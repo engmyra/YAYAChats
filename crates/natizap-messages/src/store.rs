@@ -233,6 +233,18 @@ impl MessageStore {
         Ok(Self { connection })
     }
 
+    /// Opens the store for reading alone: read-only when the file
+    /// is there, creating it when it is not. A plain `open` takes
+    /// an immediate write lock to check migrations, and every
+    /// reader doing that fought the worker's writes for the lock.
+    pub(crate) fn open_reading(path: &Path) -> rusqlite::Result<Self> {
+        if path.exists() {
+            Self::open_readonly(path)
+        } else {
+            Self::open(path)
+        }
+    }
+
     /// How many messages are filed under any of `chats`: the loading
     /// card's diagnostic, read without touching the worker.
     pub(crate) fn count_for(&self, chats: &[ChatId]) -> rusqlite::Result<i64> {
@@ -276,6 +288,12 @@ impl MessageStore {
         }
         migrating.commit()?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
+        // WAL with NORMAL: a commit no longer waits on a disk sync
+        // apiece. With FULL, storing a history backlog on Windows
+        // crawled at one fsync per slice; the database itself stays
+        // consistent either way, only the last moments could be
+        // lost in a power cut.
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(Self { connection })
     }
 

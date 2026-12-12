@@ -188,11 +188,13 @@ impl MessageLog {
     /// holds in all and for this chat, and the keys involved.
     pub(crate) fn diagnostics(&self, pane: Pane, cx: &App) -> gpui::Task<String> {
         let path = self.store_path.clone();
-        let (control, bulk) = self.queue_lengths();
+        let (control, history, bulk, handled, pending) = self.queue_lengths();
         let open = self.open_chat(pane).cloned();
         cx.background_spawn(async move {
             let mut lines = vec![crate::sync::history_diagnostics()];
-            lines.push(format!("waiting inputs: {control} control, {bulk} bulk"));
+            lines.push(format!(
+                "waiting inputs: {control} control, {history} history, {bulk} bulk; worker handled {handled} inputs this run, {pending} changes pending"
+            ));
             if let Some(open) = &open {
                 lines.push(format!(
                     "chat: {} addresses: {} last_id: {} last_at: {:?}",
@@ -272,7 +274,7 @@ impl MessageLog {
                 cx.notify();
                 Some((log.store_path.clone(), log.queue_lengths()))
             });
-            let Ok(Some((path, (control, bulk)))) = diag else {
+            let Ok(Some((path, (control, history, bulk, handled, pending)))) = diag else {
                 return;
             };
             let Some(open) = chat else { return };
@@ -287,13 +289,13 @@ impl MessageLog {
             let (rows, size) = counted;
             let note = match rows {
                 Ok(rows) => format!(
-                    "Store holds {rows} messages for this chat ({} addresses).                      Waiting inputs: {control} control, {bulk} bulk.                      Store file: {} MB. Chat: {}",
+                    "Store holds {rows} messages for this chat ({} addresses).                      Waiting inputs: {control} control, {history} history, {bulk} bulk; worker handled {handled}, {pending} changes pending.                      Store file: {} MB. Chat: {}",
                     open.addresses.len(),
                     size.map_or(0, |bytes| bytes / 1_000_000),
                     open.id.as_str(),
                 ),
                 Err(error) => format!(
-                    "The store file could not be read directly: {error}.                      Waiting inputs: {control} control, {bulk} bulk. Chat: {}",
+                    "The store file could not be read directly: {error}.                      Waiting inputs: {control} control, {history} history, {bulk} bulk; worker handled {handled}, {pending} changes pending. Chat: {}",
                     open.id.as_str(),
                 ),
             };

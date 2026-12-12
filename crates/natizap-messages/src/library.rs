@@ -173,7 +173,7 @@ impl Library {
     ///
     /// Blocks on the database; run it off the UI thread.
     pub(crate) fn read(path: &Path, media_dir: &Path, chats: &[ChatId]) -> Self {
-        let messages = MessageStore::open(path).and_then(|store| store.library(chats));
+        let messages = MessageStore::open_reading(path).and_then(|store| store.library(chats));
         match messages {
             Ok(messages) => Self::of(&messages, media_dir),
             Err(error) => {
@@ -195,7 +195,7 @@ impl Library {
         limit: usize,
     ) -> Self {
         let messages =
-            MessageStore::open(path).and_then(|store| store.library_all(excluded, limit));
+            MessageStore::open_reading(path).and_then(|store| store.library_all(excluded, limit));
         match messages {
             Ok(messages) => Self::of(&messages, media_dir),
             Err(error) => {

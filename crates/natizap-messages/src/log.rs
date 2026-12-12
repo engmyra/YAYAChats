@@ -77,8 +77,6 @@ pub use records::MessageRecord;
 pub(crate) use typing::Typer;
 pub use typing::TypingLook;
 
-use worker::sync;
-
 /// How many of a chat's newest messages a conversation shows.
 const SHOWN_MESSAGES: usize = 400;
 
@@ -173,13 +171,29 @@ pub(super) enum Aside {
 #[derive(Default)]
 pub(super) struct Queues {
     pub(super) control: VecDeque<Input>,
+    /// History-sync chunks: the phone's answer to an opened empty
+    /// chat waits in this lane, ahead of routine bulk events
+    /// (receipts above all), which once buried it behind hundreds
+    /// of inputs while the chat stood empty.
+    pub(super) history: VecDeque<Input>,
     pub(super) bulk: VecDeque<Input>,
+    /// Inputs the worker has handled this run, and changes it has
+    /// expanded but not yet stored: the diagnostics' progress, so
+    /// a backlog can be told from a stall.
+    pub(super) handled: u64,
+    pub(super) pending_changes: usize,
+    /// Which worker generation owns the lanes; a watchdog restart
+    /// bumps it and the old worker, if it ever wakes, stands down.
+    pub(super) epoch: u64,
+    /// When the worker last proved it is moving.
+    pub(super) heartbeat: Option<std::time::Instant>,
 }
 
 impl std::fmt::Debug for Queues {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Queues")
             .field("control", &self.control.len())
+            .field("history", &self.history.len())
             .field("bulk", &self.bulk.len())
             .finish()
     }
@@ -207,6 +221,17 @@ impl Input {
                 | Input::Names(_)
         )
     }
+
+    fn history(&self) -> bool {
+        matches!(
+            self,
+            Input::Event(event)
+                if matches!(
+                    **event,
+                    Event::HistorySync(_)
+                )
+        )
+    }
 }
 
 /// Files `input` in its lane and wakes the worker.
@@ -217,6 +242,8 @@ pub(super) fn enqueue(queues: &SharedQueues, wake: &async_channel::Sender<()>, i
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if input.control() {
             queues.control.push_back(input);
+        } else if input.history() {
+            queues.history.push_back(input);
         } else {
             queues.bulk.push_back(input);
         }
@@ -324,7 +351,7 @@ pub struct MessageLog {
     photos: Photos,
     /// Messages translated, and the models translating them.
     translating: Translating,
-    _tasks: [Task<()>; 9],
+    _tasks: [Task<()>; 8],
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
@@ -432,14 +459,18 @@ impl MessageLog {
         });
         let account = protocol.read(cx).account();
         let ringing = protocol.read(cx).ringing();
-        let sync = cx.background_spawn(sync(
+        // The store worker runs on a thread of its own, never the
+        // shared background pool: it does blocking database work,
+        // and a pool full of other blocking work starved it while
+        // the queues grew and every chat stood empty.
+        worker::spawn(
             store_path.clone(),
             Arc::clone(&queues),
             wake,
             outputs_tx,
             account,
             ringing,
-        ));
+        );
         let presence = protocol.read(cx).subscribe(&[
             EventKind::Presence,
             EventKind::ChatPresence,
@@ -514,7 +545,6 @@ impl MessageLog {
             translating: Translating::new(models_dir),
             _tasks: [
                 forward,
-                sync,
                 apply,
                 seen,
                 retry,
@@ -601,7 +631,7 @@ impl MessageLog {
     ) -> Task<Vec<Message>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
-            let found = MessageStore::open(&path)
+            let found = MessageStore::open_reading(&path)
                 .and_then(|store| store.search(chats.as_deref(), &query, case, kind, limit));
             found.unwrap_or_else(|error| {
                 tracing::warn!(%error, "could not search the messages");
@@ -670,12 +700,18 @@ impl MessageLog {
 
     /// How many inputs wait in each lane: the loading card's
     /// diagnostic when a chat does not load.
-    pub(super) fn queue_lengths(&self) -> (usize, usize) {
+    pub(super) fn queue_lengths(&self) -> (usize, usize, usize, u64, usize) {
         let queues = self
             .queues
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (queues.control.len(), queues.bulk.len())
+        (
+            queues.control.len(),
+            queues.history.len(),
+            queues.bulk.len(),
+            queues.handled,
+            queues.pending_changes,
+        )
     }
 
     /// The folder the message store lives in, for the loading

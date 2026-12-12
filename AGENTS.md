@@ -631,12 +631,21 @@ Keep this table current when a crate is added, renamed or removed.
   background executor; only the resulting state is applied to GPUI entities
   with `entity.update`, followed by `cx.notify()`. Never block the UI thread
   on protocol, storage or network work.
-- The message worker has two input lanes: control (open/close/refresh a
-  chat) always before bulk (protocol events), bulk applied in slices, and
-  opening a chat also reads its rows straight from the store file
-  read-only, bypassing the worker. A single FIFO queue let a history-sync
-  flood after relinking keep every chat on "Loading messages…"; do not
-  merge the lanes back.
+- The message worker has three input lanes: control (open/close/refresh a
+  chat) first, history-sync chunks next, routine bulk (receipts above
+  all) last; bulk drains in time-boxed bursts of large slices with the
+  open seats rebuilt once per burst, and opening a chat also reads its
+  rows straight from the store file read-only, bypassing the worker. A
+  single FIFO queue let a history-sync flood after relinking keep every
+  chat on "Loading messages…", and one input per pass with a seat
+  rebuild apiece buried the phone's history answer behind 458 receipts;
+  do not merge the lanes back. The worker runs on a dedicated thread,
+  never GPUI's shared background pool (blocking database work there was
+  starved by other blocking work while the queues grew), with a
+  heartbeat watchdog that restarts it under a new epoch if work waits
+  and it stops answering. Pure readers open the store read-only
+  (`open_reading`): a read-write open takes an immediate write lock to
+  check migrations and fights the worker's writes.
 - GPUI comes from Zed's Git repository pinned to one commit. The root
   `[patch.crates-io]` mirrors the patches Zed applies at that commit, and
   `patches/gpui` is GPUI itself at that commit, wrapping right-to-left

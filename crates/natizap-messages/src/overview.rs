@@ -43,7 +43,7 @@ pub struct MediaTile {
 /// Blocks on the database; run it off the UI thread.
 pub(crate) fn read(path: &Path, chats: &[ChatId]) -> ChatOverview {
     let read = || -> rusqlite::Result<ChatOverview> {
-        let store = MessageStore::open(path)?;
+        let store = MessageStore::open_reading(path)?;
         let (media, recent) = store.media(chats, RECENT_MEDIA)?;
         Ok(ChatOverview {
             media,
@@ -104,7 +104,7 @@ fn tile(message: &Message) -> MediaTile {
 /// off the UI thread.
 pub(crate) fn read_last_active(path: &Path, chats: &[ChatId]) -> HashMap<ChatId, i64> {
     let read = || -> rusqlite::Result<HashMap<ChatId, i64>> {
-        MessageStore::open(path)?.last_active(chats)
+        MessageStore::open_reading(path)?.last_active(chats)
     };
     read().unwrap_or_else(|error| {
         tracing::warn!(%error, "could not read who last wrote in the chat");

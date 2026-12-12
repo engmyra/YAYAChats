@@ -51,6 +51,17 @@ pub struct Ringing {
 }
 
 impl Ringing {
+    /// A fresh follower sharing the answered-here record: for
+    /// restarting a worker that stopped answering, losing only the
+    /// calls ringing at that moment.
+    #[must_use]
+    pub fn restart(&self) -> Self {
+        Self {
+            rings: HashMap::new(),
+            answered: self.answered.clone(),
+        }
+    }
+
     pub(crate) fn new(answered: AnsweredHere) -> Self {
         Self {
             rings: HashMap::new(),

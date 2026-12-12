@@ -66,13 +66,95 @@ impl Seat {
 /// single FIFO queue was why every chat stood on "Loading
 /// messages…" even after batch 10 bounded the drain: the opened
 /// chat itself was queued behind the flood.
-pub(super) async fn sync(
+/// Starts the worker on its own thread, with a watchdog: if the
+/// queues hold work and the worker's heartbeat goes stale — blocked
+/// on a database lock, a disk, anything — a fresh worker takes over
+/// the lanes and the old one stands down when it wakes. A worker
+/// that silently stopped once left 478 inputs waiting, the store
+/// frozen, and every chat empty for the rest of the run.
+pub(super) fn spawn(
     store_path: PathBuf,
     queues: super::SharedQueues,
     wake: async_channel::Receiver<()>,
     outputs: async_channel::Sender<Output>,
     account: Account,
     ringing: Ringing,
+) {
+    let epoch = {
+        let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+        queues.epoch += 1;
+        queues.heartbeat = Some(std::time::Instant::now());
+        queues.epoch
+    };
+    let worker = (
+        store_path.clone(),
+        Arc::clone(&queues),
+        wake.clone(),
+        outputs.clone(),
+        account.clone(),
+        ringing.restart(),
+    );
+    let _ = std::thread::Builder::new()
+        .name("message-store".into())
+        .spawn(move || {
+            let (path, queues, wake, outputs, account, ringing) = worker;
+            sync(path, queues, wake, outputs, account, ringing, epoch);
+        });
+    let _ = std::thread::Builder::new()
+        .name("message-store-watchdog".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                if outputs.is_closed() {
+                    return;
+                }
+                let restart = {
+                    let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                    let waiting = queues.control.len() + queues.history.len() + queues.bulk.len();
+                    let stale = queues
+                        .heartbeat
+                        .is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(20));
+                    if waiting > 0 && stale {
+                        tracing::error!(
+                            waiting,
+                            handled = queues.handled,
+                            "message worker stopped answering; restarting it"
+                        );
+                        queues.epoch += 1;
+                        queues.heartbeat = Some(std::time::Instant::now());
+                        Some(queues.epoch)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(epoch) = restart {
+                    let worker = (
+                        store_path.clone(),
+                        Arc::clone(&queues),
+                        wake.clone(),
+                        outputs.clone(),
+                        account.clone(),
+                        ringing.restart(),
+                    );
+                    let _ = std::thread::Builder::new()
+                        .name("message-store".into())
+                        .spawn(move || {
+                            let (path, queues, wake, outputs, account, ringing) = worker;
+                            sync(path, queues, wake, outputs, account, ringing, epoch);
+                        });
+                }
+            }
+        });
+}
+
+fn sync(
+    store_path: PathBuf,
+    queues: super::SharedQueues,
+    wake: async_channel::Receiver<()>,
+    outputs: async_channel::Sender<Output>,
+    account: Account,
+    ringing: Ringing,
+    epoch: u64,
 ) {
     let Some(mut store) = open_store(&store_path) else {
         return;
@@ -86,17 +168,45 @@ pub(super) async fn sync(
     // checks: one history chunk can hold thousands.
     let mut pending: std::collections::VecDeque<MessageChange> = Default::default();
 
-    while wake.recv().await.is_ok() {
+    while wake.recv_blocking().is_ok() {
         while wake.try_recv().is_ok() {}
         loop {
+            {
+                let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                if queues.epoch != epoch {
+                    tracing::warn!("superseded message worker standing down");
+                    return;
+                }
+                queues.heartbeat = Some(std::time::Instant::now());
+            }
             let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
             let mut shown = Vec::new();
 
-            // Control lane first, all of it.
-            let controls: Vec<Input> = {
+            // Control lane first, all of it. A burst of name updates
+            // (the chat list renames as it syncs) keeps only the
+            // last: each one refreshes every seat, and handling
+            // fourteen of them rebuilt the open chat fourteen times
+            // while bulk work waited.
+            let mut controls: Vec<Input> = {
                 let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
                 queues.control.drain(..).collect()
             };
+            let names_waiting = controls
+                .iter()
+                .filter(|input| matches!(input, Input::Names(_)))
+                .count();
+            if names_waiting > 1 {
+                let mut seen = 0;
+                controls.retain(|input| {
+                    if matches!(input, Input::Names(_)) {
+                        seen += 1;
+                        seen == names_waiting
+                    } else {
+                        true
+                    }
+                });
+            }
+            let handled = controls.len() as u64;
             for input in controls {
                 handle(
                     input,
@@ -112,19 +222,45 @@ pub(super) async fn sync(
             }
             show_seats(&store, &mut seats, &mut arrived, &mut asked, &mut shown);
             for output in shown.drain(..) {
-                if outputs.send(output).await.is_err() {
+                if outputs.try_send(output).is_err() {
                     return;
                 }
             }
 
-            // One slice of bulk work, then back to the control lane.
-            if pending.is_empty() {
-                let bulk = {
-                    let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
-                    queues.bulk.pop_front()
+            // A burst of bulk work, history-sync chunks ahead of
+            // routine events: expand many inputs, store them in
+            // large slices, and rebuild the seats once at the end.
+            // One input per pass, with the open chat rebuilt after
+            // each (a receipt touches every seat, having no chat of
+            // its own), drained a 458-input backlog at a rebuild
+            // apiece and the phone's history answer waited behind
+            // all of them. The burst is time-boxed so control is
+            // rechecked often and the seats refresh while it goes.
+            let burst = std::time::Instant::now();
+            let mut handled_bulk = handled;
+            loop {
+                let control_waiting = {
+                    let queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                    !queues.control.is_empty()
                 };
-                match bulk {
-                    Some(input) => handle(
+                if control_waiting {
+                    break;
+                }
+                // Expand inputs until enough changes wait to store,
+                // or the lanes run dry.
+                let mut expanded = 0usize;
+                while pending.len() < 2_000 && expanded < 128 {
+                    let input = {
+                        let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                        queues
+                            .history
+                            .pop_front()
+                            .or_else(|| queues.bulk.pop_front())
+                    };
+                    let Some(input) = input else { break };
+                    expanded += 1;
+                    handled_bulk += 1;
+                    handle(
                         input,
                         &mut store,
                         &mut seats,
@@ -134,12 +270,12 @@ pub(super) async fn sync(
                         &mut pending,
                         &mut arrived,
                         &mut shown,
-                    ),
-                    None => break,
+                    );
                 }
-            }
-            if !pending.is_empty() {
-                let slice: Vec<MessageChange> = pending.drain(..pending.len().min(250)).collect();
+                if pending.is_empty() {
+                    break;
+                }
+                let slice: Vec<MessageChange> = pending.drain(..pending.len().min(1_000)).collect();
                 for seat in seats.values_mut() {
                     seat.refresh |= touches(&seat.chat, &slice);
                     let chat = seat.chat.id.clone();
@@ -152,18 +288,40 @@ pub(super) async fn sync(
                 if applied.is_err() {
                     tracing::error!("storing a slice of messages panicked; carrying on");
                 }
+                {
+                    let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                    queues.handled += handled_bulk;
+                    handled_bulk = 0;
+                    queues.heartbeat = Some(std::time::Instant::now());
+                    queues.pending_changes = pending.len();
+                    if queues.bulk.len() + queues.history.len() > 100 {
+                        tracing::info!(
+                            history = queues.history.len(),
+                            bulk = queues.bulk.len(),
+                            pending = pending.len(),
+                            handled = queues.handled,
+                            "message worker draining a backlog"
+                        );
+                    }
+                }
+                if burst.elapsed() > std::time::Duration::from_millis(250) {
+                    break;
+                }
+            }
+            if handled_bulk > 0 {
+                let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                queues.handled += handled_bulk;
+                queues.pending_changes = pending.len();
             }
             show_seats(&store, &mut seats, &mut arrived, &mut asked, &mut shown);
             for output in shown {
-                if outputs.send(output).await.is_err() {
+                if outputs.try_send(output).is_err() {
                     return;
                 }
             }
-            // Loop while either lane or the pending slice has work;
-            // control is rechecked at the top every time.
             let more = {
                 let queues = queues.lock().unwrap_or_else(|p| p.into_inner());
-                !queues.control.is_empty() || !queues.bulk.is_empty()
+                !queues.control.is_empty() || !queues.history.is_empty() || !queues.bulk.is_empty()
             };
             if !more && pending.is_empty() {
                 break;
