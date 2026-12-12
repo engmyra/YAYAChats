@@ -50,6 +50,9 @@ pub(super) struct Thread {
     /// Its rows were read at least once: before that it is loading,
     /// not empty.
     pub(super) loaded: bool,
+    /// Reading its rows took too long: the pane offers a retry
+    /// instead of saying loading forever.
+    pub(super) load_stuck: bool,
     /// The phone was already asked on its own for this opening, the
     /// chat having nothing kept here: not asked again until reopened
     /// or the connection returns.
@@ -128,11 +131,58 @@ impl MessageLog {
                 older: super::Older::default(),
                 going_back: None,
                 loaded: false,
+                load_stuck: false,
                 auto_asked: false,
             },
         );
         self.send_input(Input::Open(pane, chat));
+        self.watch_loading(pane, cx);
         cx.notify();
+    }
+
+    /// Reads `pane`'s chat again from the store, as a retry when its
+    /// first read never came back.
+    pub(crate) fn reopen(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        let Some(thread) = self.threads.get_mut(&pane) else {
+            return;
+        };
+        thread.loaded = false;
+        thread.load_stuck = false;
+        thread.auto_asked = false;
+        let chat = thread.open.clone();
+        tracing::warn!(
+            chat = chat.id.as_str(),
+            "retrying a chat whose messages never loaded"
+        );
+        self.send_input(Input::Open(pane, chat));
+        self.watch_loading(pane, cx);
+        cx.notify();
+    }
+
+    /// If `pane`'s rows have not been read in a while, the pane says
+    /// so and offers a retry rather than loading forever: the worker
+    /// may be buried in a history sync, or the store slow to open.
+    fn watch_loading(&self, pane: Pane, cx: &mut Context<Self>) {
+        let chat = self.open_chat(pane).map(|open| open.id.clone());
+        cx.spawn(async move |log, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(15))
+                .await;
+            let _ = log.update(cx, |log, cx| {
+                if let Some(thread) = log.threads.get_mut(&pane)
+                    && !thread.loaded
+                    && chat.as_ref() == Some(&thread.open.id)
+                {
+                    tracing::warn!(
+                        chat = thread.open.id.as_str(),
+                        "a chat's messages have not loaded in 15 seconds"
+                    );
+                    thread.load_stuck = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Closes `pane`'s chat, leaving none there.

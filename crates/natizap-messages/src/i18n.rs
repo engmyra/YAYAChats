@@ -220,6 +220,14 @@ pub const PT_BR: Catalog = &[
     ),
     ("Asking your phone…", "Pedindo ao celular…"),
     ("Loading messages…", "Carregando mensagens…"),
+    (
+        "Messages are taking long to load",
+        "As mensagens estão demorando para carregar",
+    ),
+    (
+        "The local message store has not answered yet. Your messages are kept in the natizap data folder; retrying reads them again.",
+        "O armazenamento local de mensagens ainda não respondeu. Suas mensagens ficam na pasta de dados do natizap; tentar de novo as lê outra vez.",
+    ),
     ("No messages yet", "Nenhuma mensagem ainda"),
     (
         "Asking your phone for this chat's history…",

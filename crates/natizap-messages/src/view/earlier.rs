@@ -74,6 +74,13 @@ pub(super) fn blank_pane(
     let theme = *natizap_ui::theme::ActiveTheme::theme(cx);
     let (title, note, button) = match blank {
         Blank::Loading => ("Loading messages…", None, None),
+        Blank::Stuck => (
+            "Messages are taking long to load",
+            Some(
+                "The local message store has not answered yet. Your messages are kept in the natizap data folder; retrying reads them again.",
+            ),
+            Some("Retry"),
+        ),
         Blank::Empty(Earlier::Asking) => (
             "No messages yet",
             Some("Asking your phone for this chat's history…"),
@@ -128,7 +135,13 @@ pub(super) fn blank_pane(
                             move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     let pane = view.pane;
-                                    view.log.update(cx, |log, cx| log.go_back(pane, cx));
+                                    view.log.update(cx, |log, cx| {
+                                        if blank == Blank::Stuck {
+                                            log.reopen(pane, cx);
+                                        } else {
+                                            log.go_back(pane, cx);
+                                        }
+                                    });
                                 });
                             }
                         })

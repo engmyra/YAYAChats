@@ -16,7 +16,10 @@ itself. The Windows AppUserModelID is `YAYAChats` in both
 `set_app_identity` and the installer shortcuts, and the GPUI window
 classes are `YAYAChats::Window`/`YAYAChats::PlatformWindow`: an old
 taskbar pin (AUMID `natizap`) keeps the old icon until the user unpins
-and re-pins once. Internal crate names, the Linux and macOS installed
+and re-pins once. The name shown on the phone under Linked devices is `YAYAChats`
+(`DEVICE_NAME` in `natizap-protocol`, sent as the device props OS on
+pairing; an already-linked device keeps its old name until relinked).
+Internal crate names, the Linux and macOS installed
 executable name (`natizap`; packages rename the Cargo output), the
 Linux Wayland `app_id`, the data directory (`natizap`) and config files
 stay `natizap` so existing logins and settings survive.
@@ -125,6 +128,17 @@ keeps its own, laid out the same, in `accounts/<n>/`, beside an
 `account.conf` naming it while it is offline. Themes, the speech,
 reading and translation models, the dictionaries, updates, agents, the lock, the window's layout, Do Not Disturb and backups stay natizap's own, in the
 data folder.
+
+A chat whose rows have not been read in 15 seconds says so and offers a
+retry (`MessageLog::reopen`) instead of loading forever; the store
+worker shows its seats between bounded batches of queued inputs, so a
+history-sync backlog cannot starve an opened chat, and opening
+`messages.db` retries for a while before falling back to an in-memory
+store (which would make every chat look empty), logging the path
+either way. At start, if the `natizap` data folder has no link or
+messages yet but a sibling `YAYAChats` folder does, its files are
+copied in (nothing overwritten or deleted), so a rename can never
+orphan the history.
 
 Local stores are migrated, never dropped and rebuilt: WhatsApp sends the
 history only once, right after linking, so lost data cannot be synced

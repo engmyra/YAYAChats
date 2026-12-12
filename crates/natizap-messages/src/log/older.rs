@@ -62,6 +62,8 @@ impl Thread {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Blank {
     Loading,
+    /// Reading took too long: offer a retry, never load forever.
+    Stuck,
     Empty(Earlier),
 }
 
@@ -75,6 +77,8 @@ impl MessageLog {
         }
         Some(if thread.loaded {
             Blank::Empty(self.earlier(pane).unwrap_or(Earlier::OnPhone))
+        } else if thread.load_stuck {
+            Blank::Stuck
         } else {
             Blank::Loading
         })

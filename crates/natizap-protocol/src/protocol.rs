@@ -27,7 +27,7 @@ use crate::profile::{self, Profile};
 use crate::stickers::{self, Sticker};
 
 /// Name shown on the phone under "Linked devices".
-const DEVICE_NAME: &str = "natizap";
+const DEVICE_NAME: &str = "YAYAChats";
 
 /// Why the protocol client could not start.
 #[derive(Debug, thiserror::Error)]

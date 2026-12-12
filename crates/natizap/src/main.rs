@@ -269,9 +269,56 @@ fn shared(data_dir: &Path, executable: &Path, cx: &mut App) -> Shared {
 /// Where natizap keeps its local data: the platform's per-user data
 /// directory (e.g. `~/.local/share/natizap` on Linux).
 fn data_dir() -> anyhow::Result<PathBuf> {
-    let dir = dirs::data_dir()
-        .context("no per-user data directory on this platform")?
-        .join("natizap");
+    let base = dirs::data_dir().context("no per-user data directory on this platform")?;
+    let dir = base.join("natizap");
     std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+    recover_sibling(&base, &dir);
     Ok(dir)
+}
+
+/// The data folder kept the name `natizap` through the YAYAChats
+/// rebrand, so logins and history survive it. If a build or installer
+/// ever pointed at a `YAYAChats` folder instead and this folder has no
+/// link yet, copy what that folder holds in, rather than start empty
+/// beside the real history. Nothing is overwritten or deleted.
+fn recover_sibling(base: &Path, dir: &Path) {
+    if dir.join("session.db").exists() || dir.join("messages.db").exists() {
+        return;
+    }
+    for name in ["YAYAChats", "yayachats", "Yayachats"] {
+        let sibling = base.join(name);
+        if !sibling.join("session.db").exists() && !sibling.join("messages.db").exists() {
+            continue;
+        }
+        tracing::warn!(
+            from = %sibling.display(),
+            to = %dir.display(),
+            "recovering data from a YAYAChats folder beside the natizap one"
+        );
+        copy_missing(&sibling, dir);
+        return;
+    }
+}
+
+fn copy_missing(from: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dest = to.join(entry.file_name());
+        if dest.exists() {
+            continue;
+        }
+        let copied = if entry.path().is_dir() {
+            std::fs::create_dir_all(&dest).and_then(|()| {
+                copy_missing(&entry.path(), &dest);
+                Ok(())
+            })
+        } else {
+            std::fs::copy(entry.path(), &dest).map(drop)
+        };
+        if let Err(error) = copied {
+            tracing::warn!(%error, path = %entry.path().display(), "could not recover a data file");
+        }
+    }
 }

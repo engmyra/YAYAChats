@@ -78,78 +78,114 @@ pub(super) async fn sync(
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
         let mut next = Some(input);
+        // Bounded: a history sync can queue thousands of events, and
+        // draining them all before showing any seat left every open
+        // chat on "Loading messages…" until the queue emptied. Show
+        // the seats between batches instead.
+        let mut drained = 0usize;
+        let mut opened = false;
         while let Some(input) = next.take() {
-            match input {
-                Input::Close(pane) => {
-                    seats.remove(&pane);
-                }
-                Input::Refresh => {
-                    for seat in seats.values_mut() {
-                        seat.refresh = true;
+            drained += 1;
+            opened |= matches!(input, Input::Open(..));
+            // One bad event must not kill the worker: dead, it left
+            // every chat on "Loading messages…" for the whole run.
+            let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match input {
+                    Input::Close(pane) => {
+                        seats.remove(&pane);
+                    }
+                    Input::Refresh => {
+                        for seat in seats.values_mut() {
+                            seat.refresh = true;
+                        }
+                    }
+                    Input::Reach(pane, sent_at) => {
+                        if let Some(seat) = seats.get_mut(&pane) {
+                            seat.reach =
+                                Some(seat.reach.map_or(sent_at, |reach| reach.min(sent_at)));
+                            seat.refresh = true;
+                        }
+                    }
+                    Input::Older(pane) => {
+                        if let Some(seat) = seats.get_mut(&pane) {
+                            shown.extend(go_back(seat));
+                        }
+                    }
+                    Input::Open(pane, chat) => {
+                        seats.insert(pane, Seat::new(chat, &names));
+                    }
+                    Input::Members(chat, known) => {
+                        for seat in seats.values_mut().filter(|seat| seat.chat.id == chat) {
+                            seat.members = Members {
+                                names: Arc::clone(&names),
+                                ..known.clone()
+                            };
+                            seat.refresh = true;
+                        }
+                    }
+                    Input::Names(known) => {
+                        names = known;
+                        for seat in seats.values_mut() {
+                            seat.members.names = Arc::clone(&names);
+                            seat.refresh = true;
+                        }
+                    }
+                    Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
+                        // Whoever links next may be a different account.
+                        log_error(store.clear(), "could not clear the message store");
+                        for seat in seats.values_mut() {
+                            seat.refresh = true;
+                        }
+                    }
+                    Input::Event(event) => {
+                        let changes = translating.changes(&event);
+                        let changes = store.open_votes(changes, || account.addresses());
+                        for seat in seats.values_mut() {
+                            seat.refresh |= touches(&seat.chat, &changes);
+                            let chat = seat.chat.id.clone();
+                            arrived.extend(
+                                arrivals(&seat.chat, &changes).map(|unread| (chat.clone(), unread)),
+                            );
+                        }
+                        log_error(store.apply(&changes), "could not store messages");
+                    }
+                    Input::Aside(aside) => keep_aside(&store, &aside),
+                    Input::Apply(change) => {
+                        for seat in seats.values_mut() {
+                            seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
+                        }
+                        log_error(store.apply(&[*change]), "could not store a message");
                     }
                 }
-                Input::Reach(pane, sent_at) => {
-                    if let Some(seat) = seats.get_mut(&pane) {
-                        seat.reach = Some(seat.reach.map_or(sent_at, |reach| reach.min(sent_at)));
-                        seat.refresh = true;
-                    }
-                }
-                Input::Older(pane) => {
-                    if let Some(seat) = seats.get_mut(&pane) {
-                        shown.extend(go_back(seat));
-                    }
-                }
-                Input::Open(pane, chat) => {
-                    seats.insert(pane, Seat::new(chat, &names));
-                }
-                Input::Members(chat, known) => {
-                    for seat in seats.values_mut().filter(|seat| seat.chat.id == chat) {
-                        seat.members = Members {
-                            names: Arc::clone(&names),
-                            ..known.clone()
-                        };
-                        seat.refresh = true;
-                    }
-                }
-                Input::Names(known) => {
-                    names = known;
-                    for seat in seats.values_mut() {
-                        seat.members.names = Arc::clone(&names);
-                        seat.refresh = true;
-                    }
-                }
-                Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-                    // Whoever links next may be a different account.
-                    log_error(store.clear(), "could not clear the message store");
-                    for seat in seats.values_mut() {
-                        seat.refresh = true;
-                    }
-                }
-                Input::Event(event) => {
-                    let changes = translating.changes(&event);
-                    let changes = store.open_votes(changes, || account.addresses());
-                    for seat in seats.values_mut() {
-                        seat.refresh |= touches(&seat.chat, &changes);
-                        let chat = seat.chat.id.clone();
-                        arrived.extend(
-                            arrivals(&seat.chat, &changes).map(|unread| (chat.clone(), unread)),
-                        );
-                    }
-                    log_error(store.apply(&changes), "could not store messages");
-                }
-                Input::Aside(aside) => keep_aside(&store, &aside),
-                Input::Apply(change) => {
-                    for seat in seats.values_mut() {
-                        seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
-                    }
-                    log_error(store.apply(&[*change]), "could not store a message");
-                }
+            }));
+            if handled.is_err() {
+                tracing::error!("the message worker panicked on an input; carrying on");
             }
-            next = inputs.try_recv().ok();
+            // An opened chat is shown at once, not after the batch:
+            // after a relink the history sync floods the queue, and
+            // the chat the user is looking at must not wait behind it.
+            next = if drained >= 32 || opened {
+                None
+            } else {
+                inputs.try_recv().ok()
+            };
         }
 
         for seat in seats.values_mut() {
-            shown.extend(show(&store, seat, &mut arrived, &mut asked));
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                show(&store, seat, &mut arrived, &mut asked)
+            }));
+            match read {
+                Ok(outputs) => shown.extend(outputs),
+                Err(_) => {
+                    tracing::error!(
+                        chat = seat.chat.id.as_str(),
+                        "reading a chat's messages panicked; carrying on"
+                    );
+                    seat.opened = false;
+                    seat.refresh = false;
+                }
+            }
         }
         for output in shown {
             if outputs.send(output).await.is_err() {
@@ -398,12 +434,34 @@ fn touches(open: &OpenChat, changes: &[MessageChange]) -> bool {
 }
 
 fn open_store(path: &Path) -> Option<MessageStore> {
-    MessageStore::open(path)
-        .or_else(|error| {
-            // Conversations still work for this session without the file.
-            tracing::error!(%error, path = %path.display(), "could not open the message store");
-            MessageStore::in_memory()
-        })
+    // Another copy still closing (the old tray app, say) can hold the
+    // store locked for a while. Retry before falling back: the
+    // in-memory store makes every chat look empty, as if the history
+    // were gone, when it is only locked.
+    for attempt in 1..=6 {
+        match MessageStore::open(path) {
+            Ok(store) => {
+                tracing::info!(path = %path.display(), attempt, "opened the message store");
+                return Some(store);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    attempt,
+                    "could not open the message store yet"
+                );
+                if attempt < 6 {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            }
+        }
+    }
+    tracing::error!(
+        path = %path.display(),
+        "could not open the message store; chats will look empty this run,          the file itself is untouched"
+    );
+    MessageStore::in_memory()
         .inspect_err(|error| tracing::error!(%error, "could not create an in-memory store"))
         .ok()
 }
