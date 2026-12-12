@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use natizap_protocol::{
-    CallDetails, CallOutcome, ChatId, ContentKind, Extra, Forward, Forwarding, Mark, Marked, Reply,
+    CallDetails, CallOutcome, ChatId, ContentKind, Extra, Forward, Forwarding, Mark, Marked, Media,
+    Reply,
 };
 
 pub(crate) use crate::authors::Members;
@@ -359,6 +360,42 @@ fn bubble(
 const MEDIA_BOX: (f32, f32) = (300.0, 340.0);
 /// Stickers render at a fixed size, like on the phone.
 const STICKER_SIZE: f32 = 150.0;
+
+/// A channel post's attachment, ready to render in the all-chats
+/// media browser as a chat's would be.
+pub(crate) fn channel_media_view(
+    channel: &ChatId,
+    server_id: u64,
+    sent_at: i64,
+    kind: ContentKind,
+    media: Media,
+    file: Option<PathBuf>,
+) -> Option<MediaView> {
+    attachment_view(&Message {
+        chat: channel.clone(),
+        id: format!("channel-{server_id}"),
+        from_me: false,
+        sender: None,
+        author: None,
+        sent_at,
+        kind,
+        text: None,
+        edited: false,
+        deleted: false,
+        delivery: Delivery::Sent,
+        quote: None,
+        media: Some(media),
+        media_file: file,
+        media_poster: None,
+        starred: false,
+        sender_phone: None,
+        extra: None,
+        forwarding: None,
+        link: None,
+        secret: None,
+        view_once: None,
+    })
+}
 
 pub(crate) fn media_view(message: &Message) -> Option<MediaView> {
     // What opens only once never shows inline: see [`Bubble::sealed`].

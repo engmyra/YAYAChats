@@ -15,7 +15,7 @@ use crate::thumbs;
 
 /// A chat's media, docs and links.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Library {
+pub struct Library {
     /// Photos and videos, newest first.
     pub(crate) media: Vec<Shelved>,
     /// Documents and audio files, newest first.
@@ -26,9 +26,45 @@ pub(crate) struct Library {
     pub(crate) starred: Vec<Starred>,
 }
 
+/// Where a library item came from: its chat, and who sent it. The
+/// all-chats browser names and searches by these; a chat's own browser
+/// already knows its chat.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Origin {
+    /// Which account's library it was read from, by index into the
+    /// all-chats browser's accounts; 0 in a chat's own browser.
+    pub(crate) account: usize,
+    /// The chat address the message was filed under; a channel's
+    /// address for a channel post.
+    pub(crate) chat: Option<ChatId>,
+    /// Who sent it, as their name was kept; `None` for this account.
+    pub(crate) author: Option<String>,
+    /// The sender's address, in groups.
+    pub(crate) sender: Option<ChatId>,
+    /// Whether this account sent it.
+    pub(crate) from_me: bool,
+    /// A channel post's number, when it came from a channel rather
+    /// than a chat.
+    pub(crate) channel_post: Option<u64>,
+}
+
+impl Origin {
+    fn of(message: &Message) -> Self {
+        Self {
+            account: 0,
+            chat: Some(message.chat.clone()),
+            author: message.author.clone(),
+            sender: message.sender.clone(),
+            from_me: message.from_me,
+            channel_post: None,
+        }
+    }
+}
+
 /// A message this account starred.
 #[derive(Debug, Clone)]
 pub(crate) struct Starred {
+    pub(crate) origin: Origin,
     /// What it says, or what it holds.
     pub(crate) summary: Summary,
     /// Who wrote it: `None` for this account.
@@ -42,6 +78,9 @@ pub(crate) struct Starred {
 /// A photo, video, document or audio file.
 #[derive(Debug, Clone)]
 pub(crate) struct Shelved {
+    pub(crate) origin: Origin,
+    /// Its caption, as written, for forwarding it as it came.
+    pub(crate) caption: Option<String>,
     pub(crate) media: MediaView,
     /// Its small copy, once made.
     pub(crate) small: Option<PathBuf>,
@@ -67,6 +106,7 @@ pub(crate) struct PagePreview {
 /// A web link someone wrote.
 #[derive(Debug, Clone)]
 pub(crate) struct SharedLink {
+    pub(crate) origin: Origin,
     /// The site it leads to: `github.com`.
     pub(crate) site: SharedString,
     /// The page's preview, when the sender's phone made one.
@@ -99,6 +139,24 @@ impl Shelved {
 }
 
 impl Library {
+    /// Folds `other` into this library, every shelf newest first
+    /// again: the all-chats browser reads each account's library and
+    /// shows them as one.
+    pub(crate) fn merge(&mut self, other: Library) {
+        self.media.extend(other.media);
+        self.docs.extend(other.docs);
+        self.links.extend(other.links);
+        self.starred.extend(other.starred);
+        self.media
+            .sort_by_key(|item| std::cmp::Reverse(item.sent_at));
+        self.docs
+            .sort_by_key(|item| std::cmp::Reverse(item.sent_at));
+        self.links
+            .sort_by_key(|item| std::cmp::Reverse(item.sent_at));
+        self.starred
+            .sort_by_key(|item| std::cmp::Reverse(item.sent_at));
+    }
+
     /// The small copies the photos and videos lack, newest first.
     pub(crate) fn small_copies_wanted(&self) -> Vec<thumbs::Wanted> {
         self.media
@@ -125,12 +183,35 @@ impl Library {
         }
     }
 
+    /// Reads every chat's library from the store at `path`, newest
+    /// first, at most `limit` messages, leaving out the chats filed
+    /// under `excluded` (the locked ones).
+    ///
+    /// Blocks on the database; run it off the UI thread.
+    pub(crate) fn read_all(
+        path: &Path,
+        media_dir: &Path,
+        excluded: &[ChatId],
+        limit: usize,
+    ) -> Self {
+        let messages =
+            MessageStore::open(path).and_then(|store| store.library_all(excluded, limit));
+        match messages {
+            Ok(messages) => Self::of(&messages, media_dir),
+            Err(error) => {
+                tracing::warn!(%error, "could not read every chat's media, docs and links");
+                Self::default()
+            }
+        }
+    }
+
     /// Sorts `messages`, newest first, onto the library's shelves.
     fn of(messages: &[Message], media_dir: &Path) -> Self {
         let mut library = Self::default();
         for message in messages {
             if message.starred {
                 library.starred.push(Starred {
+                    origin: Origin::of(message),
                     summary: Summary::of(message),
                     author: (!message.from_me)
                         .then(|| message.author.clone().unwrap_or_default().into()),
@@ -163,6 +244,7 @@ impl Library {
                                 .map(|jpeg| Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg))),
                         });
                 library.links.push(SharedLink {
+                    origin: Origin::of(message),
                     site: site_of(&target).into(),
                     preview,
                     target: target.into(),
@@ -195,6 +277,8 @@ impl Library {
                 _ => None,
             };
             shelf.push(Shelved {
+                origin: Origin::of(message),
+                caption: message.text.clone(),
                 small,
                 original,
                 small_path,

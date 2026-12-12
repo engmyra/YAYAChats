@@ -1,6 +1,7 @@
 //! The accounts natizap runs at once: each one's features, built from its
 //! own folder, and what all of them share.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use natizap_groups::CommunityBook;
 use natizap_layout::Layout;
 use natizap_lock::AppLock;
 use natizap_mcp::McpServer;
-use natizap_messages::{ArchivedHold, ReminderDue};
+use natizap_messages::{ArchivedHold, GlobalMediaAccount, GlobalMediaWanted, ReminderDue};
 use natizap_notifications::{Focus, Notifier};
 use natizap_profiles::ProfilePictures;
 use natizap_session::SessionState;
@@ -53,6 +54,12 @@ pub(crate) struct Shared {
     /// The hold on automatic downloads in archived chats, every
     /// account alike.
     pub(crate) archived_hold: Entity<ArchivedHold>,
+    /// Every account as the all-chats media browser reads it, kept
+    /// current by the shell as chats and channels change.
+    pub(crate) media_accounts: Rc<RefCell<Vec<GlobalMediaAccount>>>,
+    /// A pick in that browser belonging to another account, kept
+    /// while the window switches to it.
+    pub(crate) pending_media: Rc<RefCell<Option<GlobalMediaWanted>>>,
 }
 
 /// One account natizap runs: its folder and its features.
@@ -120,6 +127,7 @@ impl Account {
         });
         hush_while_focused(&shared.focus, &chats, &notifier, &desk, cx);
         let features = Features {
+            account_id: dir.id.number(),
             shared: shared.clone(),
             session,
             chats,

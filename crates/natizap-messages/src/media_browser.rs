@@ -21,6 +21,13 @@ use crate::library::{Library, SharedLink, Shelved, Starred};
 use crate::thumbs;
 use natizap_protocol::ChatId;
 
+use global::{CAP, Global, shelve};
+pub use global::{
+    GlobalChannelAction, GlobalMedia, GlobalMediaAccount, GlobalMediaChannel, GlobalMediaChat,
+    GlobalMediaKind, GlobalMediaWanted,
+};
+
+mod global;
 mod menu;
 mod render;
 mod starred;
@@ -52,7 +59,7 @@ pub(crate) struct MessageWanted {
 
 /// The user closed the window.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct BrowserClosed;
+pub struct BrowserClosed;
 
 /// A time the lines rose in.
 #[derive(Debug, Clone, Copy)]
@@ -112,7 +119,7 @@ enum Line {
 }
 
 /// The window showing a chat's media, docs and links.
-pub(crate) struct MediaBrowser {
+pub struct MediaBrowser {
     title: SharedString,
     /// Every address of the chat whose things these are.
     chats: Vec<ChatId>,
@@ -131,6 +138,12 @@ pub(crate) struct MediaBrowser {
     entrance: Option<Entrance>,
     /// Small copies made while the window shows, by index into the media.
     made: Arc<HashMap<usize, PathBuf>>,
+    /// The all-chats browser's state, when this is that window rather
+    /// than a chat's own.
+    global: Option<Global>,
+    /// Which search the lines answer, so a debounced search that a
+    /// newer keystroke replaced does nothing.
+    search_generation: u64,
     _reading: Task<()>,
     /// Making the small copies the grid lacks; dropped with the window.
     making: Task<()>,
@@ -148,6 +161,7 @@ impl std::fmt::Debug for MediaBrowser {
 impl EventEmitter<MediaChosen> for MediaBrowser {}
 impl EventEmitter<BrowserClosed> for MediaBrowser {}
 impl EventEmitter<MessageWanted> for MediaBrowser {}
+impl EventEmitter<GlobalMediaWanted> for MediaBrowser {}
 
 impl MediaBrowser {
     /// Shows `library` once it is read, under the chat's `title`, open on
@@ -160,7 +174,6 @@ impl MediaBrowser {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| TextInput::new("Search", cx));
-        cx.observe(&search, |this, _, cx| this.arrange(cx)).detach();
         let reading = cx.spawn(async move |this, cx| {
             let library = library.await;
             let _ = this.update(cx, |this, cx| {
@@ -170,7 +183,7 @@ impl MediaBrowser {
                 this.make_small_copies(cx);
             });
         });
-        Self {
+        let mut browser = Self {
             title,
             chats,
             menu: None,
@@ -182,9 +195,110 @@ impl MediaBrowser {
             focused: false,
             entrance: None,
             made: Arc::default(),
+            global: None,
+            search_generation: 0,
             _reading: reading,
             making: Task::ready(()),
-        }
+        };
+        browser.watch_search(cx);
+        browser
+    }
+
+    /// Opens the all-chats browser over `accounts`: every chat's
+    /// media, docs, links and starred messages together, the locked
+    /// chats left out, the channels' kept posts behind their switch.
+    /// Chat names blur while `blur_names` holds, as the privacy blur
+    /// asks.
+    pub fn new_global(
+        accounts: Vec<GlobalMediaAccount>,
+        blur_names: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| TextInput::new("Search", cx));
+        let channel_acts = accounts
+            .iter()
+            .enumerate()
+            .flat_map(|(index, account)| {
+                account.channels.iter().map(move |post| {
+                    (
+                        (index, post.channel.clone(), post.server_id),
+                        post.act.clone(),
+                    )
+                })
+            })
+            .collect();
+        let reading_accounts = accounts.clone();
+        let tasks: Vec<_> = accounts
+            .iter()
+            .map(|account| {
+                account
+                    .log
+                    .read(cx)
+                    .all_library(account.excluded.clone(), CAP, cx)
+            })
+            .collect();
+        let reading = cx.spawn(async move |this, cx| {
+            let mut libraries = Vec::new();
+            for task in tasks {
+                libraries.push(task.await);
+            }
+            let library = shelve(&reading_accounts, libraries);
+            let _ = this.update(cx, |this, cx| {
+                this.library = Some(Arc::new(library));
+                this.arrange(cx);
+                this.enter();
+                this.make_small_copies(cx);
+            });
+        });
+        let mut browser = Self {
+            title: "All chats".into(),
+            chats: Vec::new(),
+            menu: None,
+            library: None,
+            tab: Tab::Media,
+            search,
+            lines: Arc::from([]),
+            list: ListState::new(0, ListAlignment::Top, px(800.0)),
+            focused: false,
+            entrance: None,
+            made: Arc::default(),
+            global: Some(Global {
+                accounts,
+                account: None,
+                chat: None,
+                channels: false,
+                blur_names,
+                filter: None,
+                channel_acts,
+            }),
+            search_generation: 0,
+            _reading: reading,
+            making: Task::ready(()),
+        };
+        browser.watch_search(cx);
+        browser
+    }
+
+    /// Narrows the lines as the search is typed in, a beat after the
+    /// last keystroke, so a long library is not laid out per letter.
+    fn watch_search(&mut self, cx: &mut Context<Self>) {
+        let search = self.search.clone();
+        cx.observe(&search, |this, _, cx| {
+            this.search_generation += 1;
+            let generation = this.search_generation;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.search_generation == generation {
+                        this.arrange(cx);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
     }
 
     /// Makes the small copies the grid lacks, newest first, showing each
@@ -230,11 +344,24 @@ impl MediaBrowser {
             return;
         };
         let query = self.search.read(cx).text().trim().to_lowercase();
-        let matches = |words: &str| query.is_empty() || words.to_lowercase().contains(&query);
+        let global = &self.global;
+        let matches = |origin: &crate::library::Origin, words: &str| {
+            let Some(global) = global else {
+                return query.is_empty() || words.to_lowercase().contains(&query);
+            };
+            if !global.passes(origin) {
+                return false;
+            }
+            if query.is_empty() {
+                return true;
+            }
+            let haystack = format!("{} {}", global.words(origin), words).to_lowercase();
+            query.split_whitespace().all(|word| haystack.contains(word))
+        };
         let lines = match self.tab {
             Tab::Media => lay_out(
                 &library.media,
-                |item| matches(&item.words),
+                |item| matches(&item.origin, &item.words),
                 |items| {
                     items
                         .chunks(COLUMNS)
@@ -244,17 +371,17 @@ impl MediaBrowser {
             ),
             Tab::Docs => lay_out(
                 &library.docs,
-                |item| matches(&item.words),
+                |item| matches(&item.origin, &item.words),
                 |items| items.iter().map(|&index| Line::Doc(index)).collect(),
             ),
             Tab::Links => lay_out(
                 &library.links,
-                |link| matches(&format!("{} {}", link.shown, link.message)),
+                |link| matches(&link.origin, &format!("{} {}", link.shown, link.message)),
                 |items| items.iter().map(|&index| Line::Link(index)).collect(),
             ),
             Tab::Starred => lay_out(
                 &library.starred,
-                |starred| matches(&starred.summary.read(|text| cx.tr(text))),
+                |starred| matches(&starred.origin, &starred.summary.read(|text| cx.tr(text))),
                 |items| items.iter().map(|&index| Line::Starred(index)).collect(),
             ),
         };
@@ -264,14 +391,42 @@ impl MediaBrowser {
     }
 }
 
-impl Library {
-    /// How many things `tab` holds.
+impl MediaBrowser {
+    /// How many things `tab` holds under the filters (the search
+    /// aside, as the phone's counts stay while searching).
     fn count(&self, tab: Tab) -> usize {
+        let Some(library) = &self.library else {
+            return 0;
+        };
+        let Some(global) = &self.global else {
+            return match tab {
+                Tab::Media => library.media.len(),
+                Tab::Docs => library.docs.len(),
+                Tab::Links => library.links.len(),
+                Tab::Starred => library.starred.len(),
+            };
+        };
         match tab {
-            Tab::Media => self.media.len(),
-            Tab::Docs => self.docs.len(),
-            Tab::Links => self.links.len(),
-            Tab::Starred => self.starred.len(),
+            Tab::Media => library
+                .media
+                .iter()
+                .filter(|item| global.passes(&item.origin))
+                .count(),
+            Tab::Docs => library
+                .docs
+                .iter()
+                .filter(|item| global.passes(&item.origin))
+                .count(),
+            Tab::Links => library
+                .links
+                .iter()
+                .filter(|link| global.passes(&link.origin))
+                .count(),
+            Tab::Starred => library
+                .starred
+                .iter()
+                .filter(|starred| global.passes(&starred.origin))
+                .count(),
         }
     }
 }

@@ -28,6 +28,12 @@ impl AccountId {
     pub fn number(self) -> u32 {
         self.0
     }
+
+    /// The account counted `number`, as [`AccountId::number`] says it.
+    #[must_use]
+    pub fn numbered(number: u32) -> Self {
+        Self(number)
+    }
 }
 
 /// One account's data folder.

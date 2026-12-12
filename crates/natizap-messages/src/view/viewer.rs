@@ -8,7 +8,7 @@ use super::ConversationView;
 use crate::carousel::Carousel;
 use crate::items::MediaView;
 use crate::media_browser::{
-    BrowserClosed, MediaBrowser, MediaChosen, MediaUse, MessageWanted, Tab,
+    BrowserClosed, GlobalMedia, MediaBrowser, MediaChosen, MediaUse, MessageWanted, Tab,
 };
 use crate::overview::MediaTile;
 
@@ -105,6 +105,12 @@ impl ConversationView {
         } else {
             self.open_media(media, cx);
         }
+    }
+
+    /// Opens an attachment from the all-chats browser in this
+    /// conversation's viewer, as its own chat's would open.
+    pub fn show_global_media(&mut self, media: GlobalMedia, cx: &mut Context<Self>) {
+        self.show_media(&media.0, cx);
     }
 
     /// Opens the window of everything `chats` shared: media, docs and

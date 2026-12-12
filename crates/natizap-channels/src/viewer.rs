@@ -118,6 +118,12 @@ impl ChannelFeed {
     /// Opens the viewer on post `server_id`, among the channel's
     /// photos and videos. Opening is a press, so what shows downloads
     /// even where the channel's rule waits for one.
+    /// Opens the viewer on post `server_id`, as a click on it does:
+    /// the all-chats media browser lands here.
+    pub fn open_post(&mut self, server_id: u64, cx: &mut Context<Self>) {
+        self.open_viewer(server_id, cx);
+    }
+
     pub(crate) fn open_viewer(&mut self, server_id: u64, cx: &mut Context<Self>) {
         let ids: Vec<u64> = self
             .shown

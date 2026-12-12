@@ -16,7 +16,7 @@ use natizap_ui::motion::rise_in;
 use natizap_ui::scrollbar;
 
 use super::backdrop::dot_grid;
-use super::earlier::above_first;
+use super::earlier::{above_first, blank_pane};
 use super::marking::Marking;
 use super::summing::sum_up_button;
 use super::unread::{UnreadBand, unread_band};
@@ -126,6 +126,8 @@ impl ConversationView {
         let (reacting, marking) = (self.reacting.clone(), self.marking.clone());
         let unread = self.unread.clone();
         let earlier = log.earlier(self.pane);
+        let blank = log.blank(self.pane);
+        let blank_view = view.clone();
         // Downloads move on between draws; their bars follow.
         if !shown.downloads.is_empty() {
             window.request_animation_frame();
@@ -209,6 +211,7 @@ impl ConversationView {
             .when(self.away_from_end, |pane| {
                 pane.child(edge_fade(Edge::Bottom, px(0.0), theme))
             })
+            .children(blank.map(|blank| blank_pane(blank, &blank_view, cx)))
             .child(scrollbar)
             .children(self.day_heading(top, cx))
             .children(self.latest_button(cx));

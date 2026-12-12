@@ -16,7 +16,9 @@ use natizap_chats::{
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
 use natizap_mcp::AgentActivity;
-use natizap_messages::{ChatDownloadRule, ConversationView, ForwardRequested, MessageLog};
+use natizap_messages::{
+    ChatDownloadRule, ConversationView, ForwardRequested, MediaBrowser, MessageLog,
+};
 use natizap_notifications::{FocusBadge, Notifier};
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{ChatId, PersonName, Protocol};
@@ -57,6 +59,7 @@ mod keys;
 mod layout;
 mod list_menu;
 mod locking;
+mod media;
 mod notify;
 mod opening;
 mod panes;
@@ -71,6 +74,8 @@ mod stickers;
 /// run: they outlive the window, which comes and goes.
 #[derive(Clone)]
 pub(crate) struct Features {
+    /// Which account this is, as the user counts them.
+    pub(crate) account_id: u32,
     /// What every account's window shows alike.
     pub(crate) shared: Shared,
     pub(crate) session: Entity<Session>,
@@ -91,9 +96,13 @@ pub(crate) struct Features {
 /// The main window's content: the pairing screen until this device is linked,
 /// then the chat list beside the conversation pane.
 pub(crate) struct Root {
+    /// Which account this window shows, as the user counts them.
+    account_id: u32,
     /// What every account's window shows alike: the shortcuts, the theme,
     /// the update, the agents, the backups and the accounts.
     shared: Shared,
+    /// The all-chats media browser, while it shows over the window.
+    all_media: Option<Entity<MediaBrowser>>,
     /// Whether the shortcuts sheet shows.
     shortcuts_shown: bool,
     /// Going to a chat by name, while open.
@@ -176,6 +185,7 @@ impl Root {
 
     pub(crate) fn new(features: Features, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Features {
+            account_id,
             shared,
             session,
             chats,
@@ -259,7 +269,9 @@ impl Root {
         chat_list.update(cx, |list, cx| list.set_folded(folded, cx));
 
         Self {
+            account_id,
             shared,
+            all_media: None,
             shortcuts_shown: false,
             switcher: None,
             palette: None,

@@ -11,7 +11,8 @@ use natizap_ui::{Icon, Menu};
 
 use natizap_protocol::ContentKind;
 
-use super::{MediaBrowser, MediaChosen, MediaUse, MessageWanted, Pick};
+use super::global::GlobalChannelAction;
+use super::{GlobalMediaKind, MediaBrowser, MediaChosen, MediaUse, MessageWanted, Pick};
 
 impl MediaBrowser {
     /// The menu a right click opened, when one is open. It floats over the
@@ -51,6 +52,19 @@ impl MediaBrowser {
                 cx.tr("Save as…"),
                 act(Action::Use(MediaUse::SaveAs)),
             );
+            if self.is_global() {
+                menu = menu
+                    .action(Icon::Download, cx.tr("Download"), act(Action::Download))
+                    .action(
+                        Icon::File,
+                        cx.tr("Show in folder"),
+                        act(Action::ShowInFolder),
+                    )
+                    .action(Icon::Forward, cx.tr("Forward"), act(Action::Forward));
+            }
+        }
+        if self.is_global() && matches!(pick, Pick::Link(_)) {
+            menu = menu.action(Icon::Forward, cx.tr("Forward"), act(Action::Forward));
         }
         let menu = menu.on_dismiss(move |_, cx| {
             let _ = dismiss.update(cx, |this, cx| {
@@ -82,11 +96,33 @@ impl MediaBrowser {
             Pick::Link(index) => (None, library.links.get(index)),
         };
         match action {
+            Action::Use(how) if self.is_global() && how != MediaUse::Open => {
+                self.global_use(pick, how, cx);
+            }
+            Action::Use(MediaUse::Open) if self.is_global() => {
+                if let Some(link) = link {
+                    cx.open_url(&link.target);
+                } else {
+                    self.open_global(pick, cx);
+                }
+            }
             Action::Use(how) => {
                 if let Some(item) = media {
                     cx.emit(MediaChosen(item.media.clone(), how));
                 } else if let Some(link) = link {
                     cx.open_url(&link.target);
+                }
+            }
+            Action::Download => self.global_download(pick, cx),
+            Action::ShowInFolder => self.global_show_in_folder(pick, cx),
+            Action::Forward => {
+                if let Some(wanted) = self.wanted(pick, GlobalMediaKind::Forward) {
+                    cx.emit(wanted);
+                }
+            }
+            Action::GoTo if self.is_global() => {
+                if let Some(wanted) = self.wanted(pick, GlobalMediaKind::GoTo) {
+                    cx.emit(wanted);
                 }
             }
             Action::GoTo => {
@@ -122,6 +158,12 @@ enum Action {
     Use(MediaUse),
     GoTo,
     Copy,
+    /// Download it where downloads live (all-chats browser).
+    Download,
+    /// Show its file in the file manager (all-chats browser).
+    ShowInFolder,
+    /// Forward it to chats the user picks (all-chats browser).
+    Forward,
 }
 
 fn open_label(pick: Pick) -> &'static str {
@@ -149,3 +191,111 @@ pub(super) fn on_right_click(
 
 /// The button a right click is.
 pub(super) const RIGHT: MouseButton = MouseButton::Right;
+
+impl MediaBrowser {
+    /// The shelved item `pick` names, in the all-chats browser.
+    fn shelved(&self, pick: Pick) -> Option<crate::library::Shelved> {
+        let library = self.library.as_ref()?;
+        match pick {
+            Pick::Media(index) => library.media.get(index).cloned(),
+            Pick::Doc(index) => library.docs.get(index).cloned(),
+            Pick::Link(_) => None,
+        }
+    }
+
+    /// Saves or copies a global item through its own account (or its
+    /// channel), downloading it first if needed.
+    fn global_use(&mut self, pick: Pick, how: MediaUse, cx: &mut Context<Self>) {
+        let Some(item) = self.shelved(pick) else {
+            return;
+        };
+        if how == MediaUse::SaveAs {
+            self.global_save_as(item, cx);
+            return;
+        }
+        // Copy image.
+        if let Some(act) = self.channel_act(&item) {
+            act(GlobalChannelAction::CopyImage, cx);
+        } else if let Some(log) = self.item_log(&item) {
+            let (fetch, file) = (item.media.fetch.clone(), item.media.file.clone());
+            log.update(cx, |log, cx| log.copy_image(fetch, file.as_deref(), cx));
+        }
+    }
+
+    fn global_save_as(&mut self, item: crate::library::Shelved, cx: &mut Context<Self>) {
+        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            return;
+        };
+        let picking = cx.prompt_for_new_path(&dir, Some(&item.media.fetch.save_name()));
+        let act = self.channel_act(&item);
+        let log = self.item_log(&item);
+        cx.spawn(async move |_, cx| {
+            let dest = match picking.await {
+                Ok(Ok(Some(dest))) => dest,
+                _ => return,
+            };
+            let _ = cx.update(|cx| {
+                if let Some(act) = act {
+                    act(GlobalChannelAction::SaveAs(dest), cx);
+                } else if let Some(log) = log {
+                    let (fetch, file) = (item.media.fetch.clone(), item.media.file.clone());
+                    log.update(cx, |log, cx| {
+                        log.save_as(fetch, file.as_deref(), dest, cx);
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn global_download(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let Some(item) = self.shelved(pick) else {
+            return;
+        };
+        if let Some(act) = self.channel_act(&item) {
+            act(GlobalChannelAction::Download, cx);
+        } else if let Some(log) = self.item_log(&item) {
+            let fetch = item.media.fetch.clone();
+            log.update(cx, |log, cx| log.download(fetch, cx));
+        }
+    }
+
+    fn global_show_in_folder(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let Some(item) = self.shelved(pick) else {
+            return;
+        };
+        if let Some(act) = self.channel_act(&item) {
+            act(GlobalChannelAction::ShowInFolder, cx);
+        } else if let Some(log) = self.item_log(&item) {
+            let (fetch, file) = (item.media.fetch.clone(), item.media.file.clone());
+            log.update(cx, |log, cx| {
+                log.show_in_folder(fetch, file.as_deref(), cx);
+            });
+        }
+    }
+
+    /// Its account's message log, for a chat item.
+    fn item_log(
+        &self,
+        item: &crate::library::Shelved,
+    ) -> Option<gpui::Entity<crate::log::MessageLog>> {
+        self.global
+            .as_ref()?
+            .account_at(item.origin.account)
+            .map(|account| account.log.clone())
+    }
+
+    /// How its channel acts on its file, for a channel post.
+    fn channel_act(
+        &self,
+        item: &crate::library::Shelved,
+    ) -> Option<std::rc::Rc<dyn Fn(GlobalChannelAction, &mut App)>> {
+        let post = item.origin.channel_post?;
+        let chat = item.origin.chat.clone()?;
+        self.global
+            .as_ref()?
+            .channel_acts
+            .get(&(item.origin.account, chat, post))
+            .cloned()
+    }
+}

@@ -16,6 +16,7 @@ const STAR: f32 = 40.0;
 
 pub(super) fn row(
     starred: &Starred,
+    global: &Option<super::global::Global>,
     browser: &WeakEntity<MediaBrowser>,
     theme: Theme,
     cx: &App,
@@ -25,11 +26,18 @@ pub(super) fn row(
         .clone()
         .filter(|author| !author.is_empty())
         .unwrap_or_else(|| cx.tr("You").into());
-    let below = vec![SharedString::from(format!(
+    let mut below = vec![SharedString::from(format!(
         "{who} · {}",
         short_day(starred.sent_at, cx)
     ))];
+    if let Some(origin) = global
+        .as_ref()
+        .and_then(|global| global.origin_line(&starred.origin))
+    {
+        below.push(origin);
+    }
     let (id, sent_at, browser) = (starred.message_id.clone(), starred.sent_at, browser.clone());
+    let origin = starred.origin.clone();
     entry(
         SharedString::from(format!("starred-{}", starred.message_id)),
         badge(Icon::Star, STAR, theme),
@@ -40,12 +48,30 @@ pub(super) fn row(
     )
     .on_click(move |_, _, cx| {
         let id = id.clone();
+        let origin = origin.clone();
         let _ = browser.update(cx, |browser, cx| {
-            cx.emit(MessageWanted {
-                id,
-                sent_at,
-                chats: browser.chats.clone(),
-            });
+            if let Some(global) = &browser.global {
+                if let (Some(account), Some(chat)) =
+                    (global.account_at(origin.account), origin.chat.clone())
+                {
+                    cx.emit(super::GlobalMediaWanted {
+                        account: account.id,
+                        chat,
+                        message_id: id,
+                        sent_at,
+                        kind: super::GlobalMediaKind::GoTo,
+                        media: None,
+                        channel_post: None,
+                        forward: None,
+                    });
+                }
+            } else {
+                cx.emit(MessageWanted {
+                    id,
+                    sent_at,
+                    chats: browser.chats.clone(),
+                });
+            }
         });
     })
     .into_any_element()

@@ -7,7 +7,7 @@ use gpui::{AnyElement, App, Context, WeakEntity, div};
 use natizap_ui::{Button, ButtonVariant, Tr as _};
 
 use super::ConversationView;
-use crate::log::Earlier;
+use crate::log::{Blank, Earlier};
 
 impl ConversationView {
     /// The list reached its top: the messages kept here before those
@@ -60,5 +60,79 @@ pub(super) fn above_first(
         .items_center()
         .child(div().pt_2().pb_1().child(control))
         .child(first)
+        .into_any_element()
+}
+
+/// What a chat with nothing to show says instead of standing blank:
+/// that it is loading, or that no messages are kept here, with the
+/// button that asks the phone for its history.
+pub(super) fn blank_pane(
+    blank: Blank,
+    view: &WeakEntity<ConversationView>,
+    cx: &App,
+) -> AnyElement {
+    let theme = *natizap_ui::theme::ActiveTheme::theme(cx);
+    let (title, note, button) = match blank {
+        Blank::Loading => ("Loading messages…", None, None),
+        Blank::Empty(Earlier::Asking) => (
+            "No messages yet",
+            Some("Asking your phone for this chat's history…"),
+            None,
+        ),
+        Blank::Empty(_) => (
+            "No messages yet",
+            Some("Nothing from this chat is kept on this computer yet."),
+            Some("Load earlier history"),
+        ),
+    };
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .max_w(gpui::px(360.0))
+                .px_6()
+                .py_5()
+                .rounded_xl()
+                .bg(gpui::rgb(theme.panel))
+                .border_1()
+                .border_color(gpui::rgb(theme.line))
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(gpui::rgb(theme.text))
+                        .child(cx.tr(title)),
+                )
+                .children(note.map(|note| {
+                    div()
+                        .text_sm()
+                        .text_center()
+                        .text_color(gpui::rgb(theme.muted))
+                        .child(cx.tr(note))
+                }))
+                .children(button.map(|label| {
+                    Button::new("blank-load-history")
+                        .label(cx.tr(label))
+                        .variant(ButtonVariant::Primary)
+                        .round()
+                        .on_click({
+                            let view = view.clone();
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    let pane = view.pane;
+                                    view.log.update(cx, |log, cx| log.go_back(pane, cx));
+                                });
+                            }
+                        })
+                })),
+        )
         .into_any_element()
 }

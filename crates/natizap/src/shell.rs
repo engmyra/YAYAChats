@@ -6,14 +6,19 @@
 mod mini_call;
 mod replying;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, WindowHandle, WindowId};
 use natizap_accounts::{AccountAsked, AccountId, add_account, forget_account};
 use natizap_calls::{CallDesk, CallRang, RecordingAnnounced};
+use natizap_channels::StoredAction;
 use natizap_chats::ChatList;
+use natizap_messages::{
+    GlobalChannelAction, GlobalMediaAccount, GlobalMediaChannel, GlobalMediaChat,
+};
 use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
 use natizap_protocol::ChatAction;
 use natizap_protocol::ChatId;
@@ -48,6 +53,10 @@ pub(crate) struct Shell {
     mini: Option<mini_call::MiniCall>,
     /// The floating call was closed by hand for the call under way.
     mini_dismissed: bool,
+    /// Each account's channels' kept posts as the all-chats media
+    /// browser shows them, read again when that account's channels
+    /// change rather than on every chat change.
+    media_channels: HashMap<AccountId, Vec<GlobalMediaChannel>>,
 }
 
 /// An account and what the shell hears from it, which goes with it.
@@ -95,6 +104,7 @@ impl Shell {
             main_visibility_watch: None,
             mini: None,
             mini_dismissed: false,
+            media_channels: HashMap::new(),
         };
         shell.refresh_cards(cx);
         shell
@@ -170,6 +180,10 @@ impl Shell {
                 move |_, _, cx| tell_download_home(&messages, &protocol, &desk, cx)
             }),
             cx.observe(&features.chats, |shell, _, cx| shell.refresh_cards(cx)),
+            cx.observe(&features.channels, move |shell, _, cx| {
+                shell.media_channels.remove(&id);
+                shell.refresh_media(cx);
+            }),
             cx.observe(&features.protocol, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.session, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.pictures, |shell, _, cx| shell.refresh_cards(cx)),
@@ -219,6 +233,70 @@ impl Shell {
         self.shared
             .accounts
             .update(cx, |book, cx| book.set_cards(cards, cx));
+        self.refresh_media(cx);
+    }
+
+    /// Keeps every account as the all-chats media browser reads it:
+    /// its name and number, its chats (archived ones marked, locked
+    /// ones left out altogether) and its channels' kept posts.
+    fn refresh_media(&mut self, cx: &mut App) {
+        let cards: HashMap<AccountId, (gpui::SharedString, gpui::SharedString)> = self
+            .shared
+            .accounts
+            .read(cx)
+            .cards()
+            .iter()
+            .map(|card| {
+                (
+                    card.id,
+                    (
+                        card.title("Account"),
+                        card.phone.clone().unwrap_or_default(),
+                    ),
+                )
+            })
+            .collect();
+        let mut accounts = Vec::new();
+        for running in &self.accounts {
+            let id = running.account.dir.id;
+            let features = &running.account.features;
+            let channels = self
+                .media_channels
+                .entry(id)
+                .or_insert_with(|| channel_items(&features.channels, cx))
+                .clone();
+            let chats = features.chats.read(cx);
+            let mut rows: Vec<GlobalMediaChat> = Vec::new();
+            for (list, archived) in [
+                (chats.rows(), false),
+                (chats.archived(), true),
+                (chats.snoozed(), false),
+            ] {
+                for row in list.iter() {
+                    if rows.iter().any(|known| known.id == row.id) {
+                        continue;
+                    }
+                    rows.push(GlobalMediaChat {
+                        id: row.id.clone(),
+                        addresses: row.addresses.to_vec(),
+                        title: row.title.clone(),
+                        archived,
+                        blurred: row.blurred,
+                    });
+                }
+            }
+            let (name, number) = cards.get(&id).cloned().unwrap_or_default();
+            accounts.push(GlobalMediaAccount {
+                id: id.number(),
+                name,
+                number,
+                log: features.messages.clone(),
+                chats: rows,
+                excluded: chats.locked_addresses().into_iter().collect(),
+                channels,
+            });
+        }
+        *self.shared.media_accounts.borrow_mut() = accounts;
     }
 
     /// Shows account `id` in the window.
@@ -242,9 +320,11 @@ impl Shell {
             .update(cx, |book, cx| book.set_active(id, cx));
         if let Some(window) = self.window {
             let _ = window.update(cx, |_, window, cx| {
-                window
-                    .replace_root(cx, |window, cx| Root::new(features, window, cx))
-                    .update(cx, Root::skip_opening);
+                let root = window.replace_root(cx, |window, cx| Root::new(features, window, cx));
+                root.update(cx, |root, cx| root.skip_opening(cx));
+                let _ = root.update(cx, |root, cx| {
+                    root.apply_pending_media(window, cx);
+                });
             });
         }
     }
@@ -288,6 +368,7 @@ impl Shell {
             self.switch_to(AccountId::FIRST, cx);
         }
         let Running { account, .. } = self.accounts.remove(at);
+        self.media_channels.remove(&id);
         self.refresh_cards(cx);
         self.reconcile_mini(cx);
         let unlinking = account.features.protocol.read(cx).log_out(cx);
@@ -495,4 +576,41 @@ fn tell_download_home(
     });
     let home = folder.zip(number);
     desk.update(cx, |desk, cx| desk.set_download_home(home, cx));
+}
+
+/// An account's channels' kept posts as the all-chats media browser
+/// shows them, each acting through its channel book.
+fn channel_items(
+    book: &Entity<natizap_channels::ChannelBook>,
+    cx: &App,
+) -> Vec<GlobalMediaChannel> {
+    book.read(cx)
+        .stored_posts()
+        .into_iter()
+        .map(|post| {
+            let (book, channel, server_id) = (book.clone(), post.channel.clone(), post.server_id);
+            GlobalMediaChannel {
+                channel: post.channel,
+                name: post.channel_name.into(),
+                server_id: post.server_id,
+                sent_at: post.sent_at,
+                kind: post.kind,
+                text: post.text,
+                media: post.media,
+                file: post.file,
+                act: Rc::new(move |action, cx| {
+                    let action = match action {
+                        GlobalChannelAction::Download => StoredAction::Download,
+                        GlobalChannelAction::Open => StoredAction::Open,
+                        GlobalChannelAction::ShowInFolder => StoredAction::ShowInFolder,
+                        GlobalChannelAction::SaveAs(dest) => StoredAction::SaveAs(dest),
+                        GlobalChannelAction::CopyImage => StoredAction::CopyImage,
+                    };
+                    book.update(cx, |book, cx| {
+                        book.act_on_stored(&channel, server_id, action, cx);
+                    });
+                }),
+            }
+        })
+        .collect()
 }

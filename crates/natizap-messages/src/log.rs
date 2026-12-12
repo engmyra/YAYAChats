@@ -32,8 +32,8 @@ mod jobs;
 mod members;
 mod older;
 use held::Held;
-pub(crate) use older::Earlier;
 use older::Older;
+pub(crate) use older::{Blank, Earlier};
 mod pane;
 mod photos;
 pub(crate) use photos::PhotoReading;
@@ -463,6 +463,7 @@ impl MessageLog {
             while connects.recv().await.is_ok() {
                 let reconnected = this.update(cx, |log, cx| {
                     log.refresh_own_phone(cx);
+                    log.retry_blank(cx);
                     log.retry_failed(cx);
                     log.schedule_online(cx);
                 });
@@ -504,6 +505,14 @@ impl MessageLog {
     pub(crate) fn library(&self, addresses: Vec<ChatId>, cx: &App) -> Task<Library> {
         let (path, media_dir) = (self.store_path.clone(), self.media_dir.clone());
         cx.background_spawn(async move { Library::read(&path, &media_dir, &addresses) })
+    }
+
+    /// Everything every chat shared, newest first, at most `limit`
+    /// messages, the chats filed under `excluded` left out: the
+    /// all-chats media browser's read. Off the UI thread.
+    pub fn all_library(&self, excluded: Vec<ChatId>, limit: usize, cx: &App) -> Task<Library> {
+        let (path, media_dir) = (self.store_path.clone(), self.media_dir.clone());
+        cx.background_spawn(async move { Library::read_all(&path, &media_dir, &excluded, limit) })
     }
 
     /// The messages holding `query`, newest first, at most `limit`: in
@@ -600,8 +609,30 @@ impl MessageLog {
                     thread.items = Arc::clone(&items);
                     thread.pinned.clone_from(&pinned);
                     thread.older = older;
+                    thread.loaded = true;
                     thread.settle_going_back();
                     shown = true;
+                }
+                // Nothing kept here at all (a group whose history
+                // never synced, say): ask the phone on our own once,
+                // rather than leave the chat standing blank.
+                if items.is_empty() && older == Older::OnPhone {
+                    let panes: Vec<Pane> = self
+                        .threads
+                        .iter_mut()
+                        .filter(|(_, thread)| {
+                            thread.open.id == chat
+                                && !thread.auto_asked
+                                && thread.going_back.is_none()
+                        })
+                        .map(|(pane, thread)| {
+                            thread.auto_asked = true;
+                            *pane
+                        })
+                        .collect();
+                    for pane in panes {
+                        self.go_back(pane, cx);
+                    }
                 }
                 if shown {
                     let starting: Vec<Fetch> = fetch

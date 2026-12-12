@@ -30,6 +30,55 @@ pub(crate) enum Then {
     CopyImage,
 }
 
+/// A post kept on this computer, as the all-chats media browser
+/// shows it among the chats' media.
+#[derive(Debug, Clone)]
+pub struct StoredPost {
+    /// The channel it was posted in.
+    pub channel: ChatId,
+    /// The channel's name.
+    pub channel_name: String,
+    /// The post's number in its channel.
+    pub server_id: u64,
+    /// When it was posted, in Unix seconds.
+    pub sent_at: i64,
+    /// What it carries.
+    pub kind: ContentKind,
+    /// Its caption or text.
+    pub text: Option<String>,
+    /// Its attachment, with the tiny preview inside it.
+    pub media: Media,
+    /// Its downloaded file, when it is already here.
+    pub file: Option<PathBuf>,
+}
+
+/// What to do with a kept post's file, downloading it first if needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredAction {
+    /// Just download it where channel downloads live.
+    Download,
+    /// Open it with the system's app for it.
+    Open,
+    /// Show it in the file manager.
+    ShowInFolder,
+    /// Copy it to this path.
+    SaveAs(PathBuf),
+    /// Put the picture itself on the clipboard.
+    CopyImage,
+}
+
+impl From<StoredAction> for Then {
+    fn from(action: StoredAction) -> Self {
+        match action {
+            StoredAction::Download => Self::Keep,
+            StoredAction::Open => Self::Open,
+            StoredAction::ShowInFolder => Self::ShowInFolder,
+            StoredAction::SaveAs(dest) => Self::SaveAs(dest),
+            StoredAction::CopyImage => Self::CopyImage,
+        }
+    }
+}
+
 /// The downloads of the open channel's posts, by post.
 #[derive(Debug, Default)]
 pub(crate) struct Downloads {
@@ -229,6 +278,122 @@ impl ChannelBook {
         self.downloads.failed.remove(&server_id);
         cx.notify();
         let target = self.target(&channel, post);
+        let fetching = self.protocol.read(cx).download(kind, media, cx);
+        cx.spawn(async move |this, cx| {
+            let written = match fetching.await {
+                Ok(bytes) => {
+                    let target = target.clone();
+                    cx.background_spawn(async move { write(&target, &bytes) })
+                        .await
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not download a channel post's media");
+                    Err(())
+                }
+            };
+            let _ = this.update(cx, |book, cx| {
+                book.downloads.busy.remove(&server_id);
+                match written {
+                    Ok(()) => {
+                        book.downloads.files.insert(server_id, target.clone());
+                        act(&then, &target, cx);
+                    }
+                    Err(()) => {
+                        book.downloads.failed.insert(server_id);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Every kept post with an attachment, of every channel followed,
+    /// newest first: what the all-chats media browser shows when its
+    /// channels switch is on. Only posts already kept here; nothing
+    /// is fetched to fill it.
+    #[must_use]
+    pub fn stored_posts(&self) -> Vec<StoredPost> {
+        let mut stored = Vec::new();
+        for channel in self.channels().to_vec() {
+            let posts = lock(self.store.as_ref())
+                .and_then(|store| store.posts(&channel.id).ok())
+                .unwrap_or_default();
+            for post in posts {
+                let (Some(kind), Some(media)) = (post.kind, post.media.clone()) else {
+                    continue;
+                };
+                if !matches!(
+                    kind,
+                    ContentKind::Photo
+                        | ContentKind::Video
+                        | ContentKind::Document
+                        | ContentKind::Audio
+                ) {
+                    continue;
+                }
+                stored.push(StoredPost {
+                    channel: channel.id.clone(),
+                    channel_name: channel.name.clone(),
+                    server_id: post.server_id,
+                    sent_at: post.sent_at,
+                    kind,
+                    text: post.text.clone(),
+                    media,
+                    file: self.existing(&channel, &post),
+                });
+            }
+        }
+        stored.sort_by_key(|post| std::cmp::Reverse(post.sent_at));
+        stored
+    }
+
+    /// Does `action` with kept post `server_id` of `channel`,
+    /// downloading it first if needed, as a press in the channel
+    /// itself does.
+    pub fn act_on_stored(
+        &mut self,
+        channel: &ChatId,
+        server_id: u64,
+        action: StoredAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_me(cx);
+        let Some(channel) = self
+            .channels()
+            .iter()
+            .find(|known| known.id == *channel)
+            .cloned()
+        else {
+            return;
+        };
+        let post = if self.open.as_ref() == Some(&channel.id) {
+            self.posts
+                .iter()
+                .find(|post| post.server_id == server_id)
+                .cloned()
+        } else {
+            lock(self.store.as_ref())
+                .and_then(|store| store.posts(&channel.id).ok())
+                .and_then(|posts| posts.into_iter().find(|post| post.server_id == server_id))
+        };
+        let Some(post) = post else {
+            return;
+        };
+        let then = Then::from(action);
+        if let Some(file) = self.existing(&channel, &post) {
+            act(&then, &file, cx);
+            return;
+        }
+        let (Some(kind), Some(media)) = (post.kind, post.media.clone()) else {
+            return;
+        };
+        if !self.downloads.busy.insert(server_id) {
+            return;
+        }
+        self.downloads.failed.remove(&server_id);
+        cx.notify();
+        let target = self.target(&channel, &post);
         let fetching = self.protocol.read(cx).download(kind, media, cx);
         cx.spawn(async move |this, cx| {
             let written = match fetching.await {

@@ -27,6 +27,42 @@ impl MessageStore {
             .collect()
     }
 
+    /// The same, over every chat but those filed under `excluded`
+    /// (the locked ones), newest first, at most `limit` messages: the
+    /// all-chats media browser's first read, capped so a long history
+    /// does not hold the window.
+    pub(crate) fn library_all(
+        &self,
+        excluded: &[ChatId],
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Message>> {
+        let kept_out = if excluded.is_empty() {
+            String::new()
+        } else {
+            format!("AND chat NOT IN ({})", vec!["?"; excluded.len()].join(", "))
+        };
+        self.connection
+            .prepare(&format!(
+                "SELECT * FROM messages WHERE deleted = 0
+                 AND view_once IS NULL {kept_out}
+                 AND (kind IN ('Photo', 'Video', 'Document', 'Audio') OR text LIKE '%.%'
+                      OR starred = 1)
+                 ORDER BY sent_at DESC LIMIT ?"
+            ))?
+            .query_map(
+                params_from_iter(
+                    excluded
+                        .iter()
+                        .map(|chat| rusqlite::types::Value::from(chat.as_str().to_owned()))
+                        .chain([rusqlite::types::Value::from(
+                            i64::try_from(limit).unwrap_or(i64::MAX),
+                        )]),
+                ),
+                message_from_row,
+            )?
+            .collect()
+    }
+
     /// How many messages filed under any of `chats` were sent at or after
     /// `sent_at`: how far back the chat must show to reach a message sent
     /// then.

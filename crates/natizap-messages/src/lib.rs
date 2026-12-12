@@ -64,6 +64,10 @@ pub use log::{
     ChatDownloadRule, ForwardRequested, MessageLog, MessageRecord, MessageSent, OpenChat, Pane,
     ReminderDue, StoredStatus, TypingLook,
 };
+pub use media_browser::{
+    BrowserClosed, GlobalChannelAction, GlobalMedia, GlobalMediaAccount, GlobalMediaChannel,
+    GlobalMediaChat, GlobalMediaKind, GlobalMediaWanted, MediaBrowser,
+};
 pub use overview::{ChatOverview, MediaTile, TileImage};
 pub use search_view::{MessageSearch, SearchHitOpened};
 pub use settings_view::ChatSettings;

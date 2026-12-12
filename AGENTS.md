@@ -245,7 +245,18 @@ hands it the messages' `MessageSearch` through
 `ChatListView::set_message_results`, passes the query on, and answers its
 `SearchHitOpened` with `ConversationView::go_to`. The
 binary draws the navigation rail (`natizap-ui`'s `Rail`) itself: its
-Settings button opens `natizap-ui`'s `SettingsWindow`, a sidebar of
+grid button opens the all-chats media browser (`MediaBrowser::new_global`
+in `natizap-messages`), every account's media, docs, links and starred
+messages in one window (each account's first read capped, locked chats
+left out altogether, archived ones badged, blurred names hidden while
+the privacy blur holds, the channels' kept posts behind a switch),
+searchable by chat, account, sender, file name and caption with
+account and chat filter dropdowns; the shell keeps every account as
+the browser reads it (`Shared::media_accounts`, channels' kept posts
+cached until that account's channels change), a pick belonging to
+another account switches to it first (`Shared::pending_media`), and
+right clicks download, save, show in folder and forward through the
+item's own account or channel. Its Settings button opens `natizap-ui`'s `SettingsWindow`, a sidebar of
 categories whose pages each feature brings, headed by a search box that
 finds settings across every page by name or meaning (each page lists its
 settings with `SettingsPage::searchable`; a match jumps to its page
@@ -778,3 +789,5 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
   and behavior changes in one commit; split them.
 - Breaking changes use `!` after the type/scope and a `BREAKING CHANGE:`
   footer.
+
+- A chat with no messages kept here never stands blank: it shows loading, then an empty state whose button asks the phone for its history (counting back from now when there is no oldest message), asked once on its own when it opens empty and again when the connection returns.

@@ -94,6 +94,17 @@ impl Root {
                     })),
             );
         }
+        rail = rail.top(
+            Button::new("rail-media")
+                .icon(Icon::Grid)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .selected(self.all_media.is_some())
+                .tooltip("Media, links and docs")
+                .on_click(cx.listener(|root, _, window, cx| {
+                    root.toggle_all_media(window, cx);
+                })),
+        );
         rail = self.other_accounts(rail, cx);
         rail = rail.bottom(
             Button::new("rail-settings")

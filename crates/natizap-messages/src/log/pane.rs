@@ -47,6 +47,13 @@ pub(super) struct Thread {
     pub(super) older: super::Older,
     /// The older messages asked for and not shown yet.
     pub(super) going_back: Option<super::older::GoingBack>,
+    /// Its rows were read at least once: before that it is loading,
+    /// not empty.
+    pub(super) loaded: bool,
+    /// The phone was already asked on its own for this opening, the
+    /// chat having nothing kept here: not asked again until reopened
+    /// or the connection returns.
+    pub(super) auto_asked: bool,
 }
 
 impl MessageLog {
@@ -120,6 +127,8 @@ impl MessageLog {
                 seen: Presence::default(),
                 older: super::Older::default(),
                 going_back: None,
+                loaded: false,
+                auto_asked: false,
             },
         );
         self.send_input(Input::Open(pane, chat));

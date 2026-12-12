@@ -14,8 +14,9 @@ use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
 use natizap_ui::motion::rise_in_after;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, dialog};
+use natizap_ui::{Button, ButtonVariant, Icon, Menu, Switch, dialog};
 
+use super::global::Filter;
 use super::menu::{RIGHT, on_right_click};
 use super::{
     BrowserClosed, COLUMNS, Entrance, Line, MediaBrowser, MediaChosen, MediaUse, Pick, Tab,
@@ -62,8 +63,9 @@ impl Render for MediaBrowser {
             .text_color(rgb(theme.text))
             .child(self.header(cx))
             .child(self.toolbar(cx))
+            .children(self.filters(cx))
             .child(self.body(cx));
-        let panel = panel.children(self.menu(cx));
+        let panel = panel.children(self.menu(cx)).children(self.filter_menu(cx));
         let browser = cx.weak_entity();
         dialog(
             window,
@@ -131,9 +133,7 @@ impl MediaBrowser {
             .children(Tab::ALL.into_iter().map(|tab| {
                 let on = tab == self.tab;
                 let label: SharedString = match &library {
-                    Some(library) => {
-                        format!("{} {}", cx.tr(tab.label()), library.count(tab)).into()
-                    }
+                    Some(_) => format!("{} {}", cx.tr(tab.label()), self.count(tab)).into(),
                     None => cx.tr(tab.label()).into(),
                 };
                 div()
@@ -190,7 +190,14 @@ impl MediaBrowser {
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let Some(library) = self.library.clone() else {
-            return notice(cx.tr("Reading the chat…"), theme);
+            return notice(
+                cx.tr(if self.is_global() {
+                    "Reading every chat…"
+                } else {
+                    "Reading the chat…"
+                }),
+                theme,
+            );
         };
         if self.lines.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
@@ -206,6 +213,7 @@ impl MediaBrowser {
             );
         }
         let (lines, made) = (Arc::clone(&self.lines), Arc::clone(&self.made));
+        let global = self.global.clone();
         let browser = cx.weak_entity();
         let entering = self
             .entrance
@@ -215,7 +223,7 @@ impl MediaBrowser {
             let Some(line) = lines.get(index) else {
                 return div().into_any_element();
             };
-            let shown = render_line(line, &library, &made, &browser, theme, cx);
+            let shown = render_line(line, &library, &made, &global, &browser, theme, cx);
             match entering {
                 Some(count) if index < ENTERING_LINES => rise_in_after(
                     SharedString::from(format!("line-{count}-{index}")),
@@ -251,6 +259,7 @@ fn render_line(
     line: &Line,
     library: &Library,
     made: &HashMap<usize, PathBuf>,
+    global: &Option<super::global::Global>,
     browser: &WeakEntity<MediaBrowser>,
     theme: Theme,
     cx: &App,
@@ -273,6 +282,7 @@ fn render_line(
                 Some(tile(
                     item,
                     made.get(&index),
+                    global,
                     browser,
                     Pick::Media(index),
                     theme,
@@ -281,27 +291,34 @@ fn render_line(
             .into_any_element(),
         Line::Doc(index) => library.docs.get(*index).map_or_else(
             || div().into_any_element(),
-            |item| doc(item, browser, Pick::Doc(*index), theme, cx),
+            |item| doc(item, global, browser, Pick::Doc(*index), theme, cx),
         ),
         Line::Link(index) => library.links.get(*index).map_or_else(
             || div().into_any_element(),
-            |shown| link(shown, browser, Pick::Link(*index), theme, cx),
+            |shown| link(shown, global, browser, Pick::Link(*index), theme, cx),
         ),
         Line::Starred(index) => library.starred.get(*index).map_or_else(
             || div().into_any_element(),
-            |starred| super::starred::row(starred, browser, theme, cx),
+            |starred| super::starred::row(starred, global, browser, theme, cx),
         ),
     }
 }
 
-fn choose(browser: &WeakEntity<MediaBrowser>, media: &MediaView, cx: &mut App) {
+fn choose(browser: &WeakEntity<MediaBrowser>, pick: Pick, media: &MediaView, cx: &mut App) {
     let media = media.clone();
-    let _ = browser.update(cx, |_, cx| cx.emit(MediaChosen(media, MediaUse::Open)));
+    let _ = browser.update(cx, |browser, cx| {
+        if browser.is_global() {
+            browser.open_global(pick, cx);
+        } else {
+            cx.emit(MediaChosen(media, MediaUse::Open));
+        }
+    });
 }
 
 fn tile(
     item: &Shelved,
     made: Option<&PathBuf>,
+    global: &Option<super::global::Global>,
     browser: &WeakEntity<MediaBrowser>,
     pick: Pick,
     theme: Theme,
@@ -311,7 +328,10 @@ fn tile(
     let browser = browser.clone();
     let video = media.fetch.kind == ContentKind::Video;
     div()
-        .id(SharedString::from(media.fetch.message_id.clone()))
+        .id(SharedString::from(format!(
+            "{}-{}",
+            item.origin.account, media.fetch.message_id
+        )))
         .relative()
         .size(px(TILE))
         .flex_none()
@@ -359,8 +379,26 @@ fn tile(
                     .children(media.detail.clone()),
             )
         })
+        .children(global.as_ref().and_then(|global| {
+            let archived = global
+                .chat_of(&item.origin)
+                .is_some_and(|chat| chat.archived);
+            let channel = item.origin.channel_post.is_some();
+            (archived || channel).then(|| {
+                div()
+                    .absolute()
+                    .top_1()
+                    .left_1()
+                    .px_1()
+                    .rounded_md()
+                    .bg(theme.scrim)
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme.text))
+                    .child(if channel { "Channel" } else { "Archived" })
+            })
+        }))
         .on_mouse_down(RIGHT, right_click)
-        .on_click(move |_, _, cx| choose(&browser, &media, cx))
+        .on_click(move |_, _, cx| choose(&browser, pick, &media, cx))
         .into_any_element()
 }
 
@@ -435,6 +473,7 @@ pub(super) fn badge(icon: Icon, side: f32, theme: Theme) -> AnyElement {
 
 fn doc(
     item: &Shelved,
+    global: &Option<super::global::Global>,
     browser: &WeakEntity<MediaBrowser>,
     pick: Pick,
     theme: Theme,
@@ -448,9 +487,14 @@ fn doc(
         .name
         .clone()
         .unwrap_or_else(|| cx.tr(if audio { "Audio" } else { "Document" }).into());
+    let origin = global
+        .as_ref()
+        .and_then(|global| global.origin_line(&item.origin))
+        .map(|line| line.to_string());
     let below = [
         media.detail_in(cx).map(|detail| detail.to_string()),
         Some(short_day(item.sent_at, cx)),
+        origin,
     ]
     .into_iter()
     .flatten()
@@ -458,7 +502,10 @@ fn doc(
     .collect::<Vec<_>>()
     .join(" · ");
     entry(
-        SharedString::from(media.fetch.message_id.clone()),
+        SharedString::from(format!(
+            "{}-{}",
+            item.origin.account, media.fetch.message_id
+        )),
         badge(if audio { Icon::Waveform } else { Icon::File }, 40.0, theme),
         title,
         theme.text,
@@ -466,7 +513,7 @@ fn doc(
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
-    .on_click(move |_, _, cx| choose(&browser, &media, cx))
+    .on_click(move |_, _, cx| choose(&browser, pick, &media, cx))
     .into_any_element()
 }
 
@@ -478,6 +525,7 @@ const LINK_PICTURE: f32 = 56.0;
 /// itself and the message it came in.
 fn link(
     link: &SharedLink,
+    global: &Option<super::global::Global>,
     browser: &WeakEntity<MediaBrowser>,
     pick: Pick,
     theme: Theme,
@@ -504,7 +552,10 @@ fn link(
             (message.trim() != link.shown.as_ref()).then(|| message.into())
         });
     let place = format!("{} · {}", link.site, short_day(link.sent_at, cx)).into();
-    let below = about.into_iter().chain([place]).collect();
+    let origin = global
+        .as_ref()
+        .and_then(|global| global.origin_line(&link.origin));
+    let below = about.into_iter().chain([place]).chain(origin).collect();
     entry(
         SharedString::from(format!("{}-{}", link.sent_at, link.target)),
         leading,
@@ -520,4 +571,228 @@ fn link(
     .on_mouse_down(RIGHT, right_click)
     .on_click(move |_, _, cx| cx.open_url(&target))
     .into_any_element()
+}
+
+impl MediaBrowser {
+    /// The all-chats filters under the tabs: the account and chat
+    /// dropdowns, and the channels switch. Nothing in a chat's own
+    /// browser.
+    fn filters(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let global = self.global.as_ref()?;
+        let theme = *cx.theme();
+        let account_label: SharedString = match global.account {
+            None => cx.tr("All accounts").into(),
+            Some(id) => global
+                .accounts
+                .iter()
+                .find(|account| account.id == id)
+                .map_or_else(
+                    || cx.tr("All accounts").into(),
+                    |account| format!("{} · {}", account.name, account.number).into(),
+                ),
+        };
+        let chat_label: SharedString = match &global.chat {
+            None => cx.tr("All chats").into(),
+            Some((account_id, chat_id)) => global
+                .accounts
+                .iter()
+                .find(|account| account.id == *account_id)
+                .and_then(|account| {
+                    account
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == *chat_id)
+                        .map(|chat| chat.title.clone())
+                })
+                .unwrap_or_else(|| cx.tr("All chats").into()),
+        };
+        let dropdown = |id: &'static str, label: SharedString, filter: Filter| {
+            div()
+                .id(id)
+                .h(px(28.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(theme.line))
+                .text_size(px(13.0))
+                .text_color(rgb(theme.text))
+                .cursor_pointer()
+                .hover(|chip| chip.bg(theme.hover))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(global) = &mut this.global {
+                            global.filter = Some((event.position, filter));
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(div().max_w(px(220.0)).truncate().child(label))
+                .child(
+                    svg()
+                        .path(Icon::ChevronDown.path())
+                        .size(px(12.0))
+                        .flex_none()
+                        .text_color(rgb(theme.muted)),
+                )
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px(px(INSET))
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .child(dropdown(
+                    "global-account-filter",
+                    account_label,
+                    Filter::Account,
+                ))
+                .child(dropdown("global-chat-filter", chat_label, Filter::Chat))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Channels"))
+                        .child(Switch::new("global-channels", global.channels).on_toggle({
+                            let browser = cx.weak_entity();
+                            move |on, _, cx| {
+                                let _ = browser.update(cx, |this, cx| {
+                                    if let Some(global) = &mut this.global {
+                                        global.channels = on;
+                                    }
+                                    this.arrange(cx);
+                                });
+                            }
+                        })),
+                ),
+        )
+    }
+
+    /// The open filter list: every account, or the chats (the first
+    /// forty the search or the account filter leaves, by name).
+    fn filter_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let global = self.global.as_ref()?;
+        let (position, filter) = global.filter?;
+        let browser = cx.weak_entity();
+        let dismiss = browser.clone();
+        let mut menu = Menu::new();
+        match filter {
+            Filter::Account => {
+                let pick = browser.clone();
+                menu = menu.action(Icon::Contact, cx.tr("All accounts"), move |_, cx| {
+                    let _ = pick.update(cx, |this, cx| {
+                        if let Some(global) = &mut this.global {
+                            global.account = None;
+                            global.chat = None;
+                            global.filter = None;
+                        }
+                        this.arrange(cx);
+                    });
+                });
+                for account in &global.accounts {
+                    let pick = browser.clone();
+                    let id = account.id;
+                    menu = menu.action(
+                        Icon::Contact,
+                        format!("{} · {}", account.name, account.number),
+                        move |_, cx| {
+                            let _ = pick.update(cx, |this, cx| {
+                                if let Some(global) = &mut this.global {
+                                    global.account = Some(id);
+                                    if global
+                                        .chat
+                                        .as_ref()
+                                        .is_some_and(|(chat_account, _)| *chat_account != id)
+                                    {
+                                        global.chat = None;
+                                    }
+                                    global.filter = None;
+                                }
+                                this.arrange(cx);
+                            });
+                        },
+                    );
+                }
+            }
+            Filter::Chat => {
+                let pick = browser.clone();
+                menu = menu.action(Icon::Chats, cx.tr("All chats"), move |_, cx| {
+                    let _ = pick.update(cx, |this, cx| {
+                        if let Some(global) = &mut this.global {
+                            global.chat = None;
+                            global.filter = None;
+                        }
+                        this.arrange(cx);
+                    });
+                });
+                let query = self.search.read(cx).text().trim().to_lowercase();
+                let mut chats: Vec<(u32, SharedString, natizap_protocol::ChatId, bool)> = global
+                    .accounts
+                    .iter()
+                    .filter(|account| global.account.is_none_or(|wanted| wanted == account.id))
+                    .flat_map(|account| {
+                        account.chats.iter().map(move |chat| {
+                            (
+                                account.id,
+                                chat.title.clone(),
+                                chat.id.clone(),
+                                chat.archived,
+                            )
+                        })
+                    })
+                    .filter(|(_, title, id, _)| {
+                        query.is_empty()
+                            || title.to_lowercase().contains(&query)
+                            || id.as_str().contains(&query)
+                    })
+                    .collect();
+                chats.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+                chats.truncate(40);
+                for (account_id, title, chat_id, archived) in chats {
+                    let pick = browser.clone();
+                    let label = if archived {
+                        format!("{title} · {}", cx.tr("Archived"))
+                    } else {
+                        title.to_string()
+                    };
+                    menu = menu.action(Icon::Chats, label, move |_, cx| {
+                        let _ = pick.update(cx, |this, cx| {
+                            if let Some(global) = &mut this.global {
+                                global.chat = Some((account_id, chat_id.clone()));
+                                global.filter = None;
+                            }
+                            this.arrange(cx);
+                        });
+                    });
+                }
+            }
+        }
+        let menu = menu.on_dismiss(move |_, cx| {
+            let _ = dismiss.update(cx, |this, cx| {
+                if let Some(global) = &mut this.global {
+                    global.filter = None;
+                }
+                cx.notify();
+            });
+        });
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu),
+            )
+            .with_priority(3),
+        )
+    }
 }

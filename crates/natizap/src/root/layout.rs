@@ -244,6 +244,7 @@ impl Root {
             .children(self.picker.clone())
             .children(self.new_group.clone())
             .children(self.settings.clone())
+            .children(self.all_media.clone())
             .children(self.status_viewer.clone())
             .children(self.status_composer.clone())
             .into_any_element()

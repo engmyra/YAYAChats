@@ -219,6 +219,17 @@ pub const PT_BR: Catalog = &[
         "Carregar mensagens antigas do celular",
     ),
     ("Asking your phone…", "Pedindo ao celular…"),
+    ("Loading messages…", "Carregando mensagens…"),
+    ("No messages yet", "Nenhuma mensagem ainda"),
+    (
+        "Asking your phone for this chat's history…",
+        "Pedindo ao celular o histórico desta conversa…",
+    ),
+    (
+        "Nothing from this chat is kept on this computer yet.",
+        "Nada desta conversa está guardado neste computador ainda.",
+    ),
+    ("Load earlier history", "Carregar histórico antigo"),
     // The message's menu and its dialogs.
     ("Send again", "Enviar de novo"),
     ("Edit", "Editar"),
@@ -664,6 +675,10 @@ pub const PT_BR: Catalog = &[
     ("Clean up old media", "Limpar mídia antiga"),
     ("Older than {days} days", "Mais de {days} dias"),
     ("All chats", "Todas as conversas"),
+    ("All accounts", "Todas as contas"),
+    ("Reading every chat…", "Lendo todas as conversas…"),
+    ("Archived", "Arquivada"),
+    ("Channel", "Canal"),
     (
         "{count} files, {size}, would be deleted. Their messages stay and can be downloaded again.",
         "{count} arquivos, {size}, seriam apagados. As mensagens ficam e podem ser baixadas de novo.",

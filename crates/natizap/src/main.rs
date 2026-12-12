@@ -261,6 +261,8 @@ fn shared(data_dir: &Path, executable: &Path, cx: &mut App) -> Shared {
         keep_running: cx.new(|_| KeepRunning::new(data_dir.join("tray.conf"))),
         archived_hold: cx
             .new(|_| natizap_messages::ArchivedHold::new(data_dir.join("autodownload.conf"))),
+        media_accounts: Default::default(),
+        pending_media: Default::default(),
     }
 }
 

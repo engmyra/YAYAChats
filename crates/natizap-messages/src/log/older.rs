@@ -57,7 +57,45 @@ impl Thread {
     }
 }
 
+/// A chat showing no messages: still reading, or read and empty,
+/// with what asking for its history would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Blank {
+    Loading,
+    Empty(Earlier),
+}
+
 impl MessageLog {
+    /// `pane`'s chat when it shows nothing, so the pane says why
+    /// instead of standing blank.
+    pub(crate) fn blank(&self, pane: Pane) -> Option<Blank> {
+        let thread = self.threads.get(&pane)?;
+        if !thread.items.is_empty() {
+            return None;
+        }
+        Some(if thread.loaded {
+            Blank::Empty(self.earlier(pane).unwrap_or(Earlier::OnPhone))
+        } else {
+            Blank::Loading
+        })
+    }
+
+    /// The connection is back: chats standing empty ask the phone
+    /// for their history again, the first ask having gone nowhere.
+    pub(super) fn retry_blank(&mut self, cx: &mut Context<Self>) {
+        let panes: Vec<Pane> = self
+            .threads
+            .iter()
+            .filter(|(_, thread)| {
+                thread.loaded && thread.items.is_empty() && thread.going_back.is_none()
+            })
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in panes {
+            self.go_back(pane, cx);
+        }
+    }
+
     /// What going further back in `pane`'s chat would do now.
     pub(crate) fn earlier(&self, pane: Pane) -> Option<Earlier> {
         let thread = self.threads.get(&pane)?;

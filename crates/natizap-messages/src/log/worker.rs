@@ -220,7 +220,20 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
             None
         }
         Older::OnPhone => {
-            let (chat, before) = seat.oldest.clone()?;
+            // Nothing shown yet: there is no oldest message to count
+            // back from, so ask for the latest there are, counting
+            // back from now. Without this a chat with no history on
+            // this computer could never be filled from the phone.
+            let (chat, before) = seat.oldest.clone().unwrap_or_else(|| {
+                (
+                    seat.chat.id.clone(),
+                    Anchor {
+                        id: String::new(),
+                        from_me: false,
+                        sent_at: Local::now().timestamp() + 60,
+                    },
+                )
+            });
             seat.extra += usize::from(PHONE_PAGE);
             Some(Output::Resend {
                 chat,
