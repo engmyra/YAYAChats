@@ -1293,8 +1293,9 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
     fn DrawGlyphRun(
         &self,
         clientdrawingcontext: *const ::core::ffi::c_void,
-        // natizap: zed-industries/zed#67281 — the baseline origin is where an
-        // RTL run starts; its glyphs extend leftwards from it.
+        // natizap: zed-industries/zed#67281 — the baseline origin is the
+        // run's left edge on the line, RTL runs included: DirectWrite has
+        // already placed the run, so glyphs start at the origin.
         baselineoriginx: f32,
         _baselineoriginy: f32,
         _measuringmode: DWRITE_MEASURING_MODE,
@@ -1431,9 +1432,12 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             };
 
             // natizap: zed-industries/zed#67281 — DirectWrite has already
-            // reordered and shaped the run; at odd bidi levels its glyphs
-            // extend leftwards from the baseline origin, so lay them out from
-            // there instead of accumulating advances from the line's width.
+            // reordered and shaped the run and placed it on the line: the
+            // baseline origin is its left edge whatever the bidi level, so
+            // glyphs accumulate rightwards from the origin. Starting an RTL
+            // run at origin-minus-advance shifted Arabic left by its whole
+            // width, clipping it out of its bubble. The run's full width is
+            // summed first so the line width can include the whole run.
             // (Kept on plain `Vec<ShapedGlyph>`: this copy does not adopt
             // upstream's `ShapedGlyphs` type, so the glyphs are sorted into
             // paint order here and split by index order in `LineLayout`.)
@@ -1443,6 +1447,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 &mut context.text_system.glyph_utf16_starts_scratch,
             );
             let is_rtl = glyphrun.bidiLevel % 2 == 1;
+            let run_width: f32 = glyph_advances.iter().sum();
             let mut advance = 0.0;
             let mut glyphs: Vec<ShapedGlyph> = glyph_ids
                 .iter()
@@ -1453,11 +1458,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                         color_font && is_color_glyph(font_face, id, &context.components.factory);
                     let glyph_advance = glyph_advances[glyph_idx];
                     let offset = glyph_offsets[glyph_idx];
-                    let x = if is_rtl {
-                        baselineoriginx - advance - glyph_advance - offset.advanceOffset
-                    } else {
-                        baselineoriginx + advance + offset.advanceOffset
-                    };
+                    let x = baselineoriginx + advance + offset.advanceOffset;
                     let utf16_idx = desc.textPosition as usize + glyph_utf16_starts[glyph_idx];
                     advance += glyph_advance;
                     ShapedGlyph {
@@ -1479,11 +1480,8 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
             }
-            let (left, right) = if is_rtl {
-                (baselineoriginx - advance, baselineoriginx)
-            } else {
-                (baselineoriginx, baselineoriginx + advance)
-            };
+            let left = baselineoriginx;
+            let right = baselineoriginx + run_width;
             context.width = context.width.max(right);
             context.push_run(left, ShapedRun { font_id, glyphs });
         }

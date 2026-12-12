@@ -72,9 +72,13 @@ cached class carrying an old icon.
 It ports zed-industries/zed#67281 (still open upstream, so no pin bump can
 bring it): DirectWrite had already reordered and shaped each run, but the
 renderer dropped its `bidiLevel` and `baselineOriginX`, so Arabic, Hebrew
-and Persian came out reversed on Windows. A right-to-left run is now laid
-out leftwards from its baseline origin, its glyphs are sorted left to
-right, the run width ignores glyph offsets, and UTF-16 positions map to
+and Persian came out reversed on Windows. The baseline origin is the run's
+left edge on the line whatever its bidi level — DirectWrite has already
+placed the run — so glyphs accumulate rightwards from the origin (starting
+an RTL run at origin-minus-advance shifted it left by its whole width and
+clipped it), its glyphs are sorted left to right, the run's full width is
+summed from its advances and the line width includes the whole run, and
+UTF-16 positions map to
 UTF-8 through a table (none for ASCII) since such runs report their
 clusters in descending order. When a style boundary splits an RTL span
 into several runs, the runs are ordered by their position on the line.
