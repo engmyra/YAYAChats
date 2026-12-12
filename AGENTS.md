@@ -171,7 +171,9 @@ flipping to its left when the window has no room on the right; a
 flyout (every `natizap-ui` `Menu` flyout, the channels' included)
 hides shortly after the pointer leaves both its parent entry and the
 flyout panel — a short grace lets a diagonal move into the flyout
-land, hovering another parent swaps to it, and a row opening no
+land, hovering another parent swaps to it at once with no rest delay
+(menus draw instantly, no entrance animation to replay on a swap, and
+both panels keep their estimated width so the pair never shifts), and a row opening no
 submenu or leaving the menu counts as away — while Escape or a press
 outside both panels closes them; clearing or deleting it emits `ChatForgotten`, which the binary
 answers with `MessageLog::forget`, closing the chat if it was open. Photos and videos open in the
@@ -355,7 +357,9 @@ flyout), forward (through the chats' picker, by `PostForwardRequested`
 answered with `MessageLog::forward_request`), download, save as and
 copy text or the channel's link; a channel photo or video opens in
 the feed's own viewer over the window, where a photo's Edit opens the
-same editor, its Done preview fitted to the window with Forward
+same editor, its Done preview fitted inside the window with margins
+and its bar in a row of its own under it (zoom controls, wheel, drag
+and double click as in a viewer) with Forward
 to…/Share/Send on its bar beside save/copy: a channel cannot be
 posted to from here, so those ask through the chats' picker (by
 `EditedPhotoForwardRequested`, answered with
