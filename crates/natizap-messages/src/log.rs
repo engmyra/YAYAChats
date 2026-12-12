@@ -99,6 +99,9 @@ pub struct OpenChat {
     pub muted: bool,
     /// Locked on this computer: it cannot be exported.
     pub locked: bool,
+    /// When its latest known message was sent, Unix seconds: the
+    /// anchor an empty chat's history request counts back from.
+    pub last_at: Option<i64>,
 }
 
 /// This computer sent a message, so other views can reflect it right away.
@@ -705,11 +708,11 @@ impl MessageLog {
                         .iter_mut()
                         .filter(|(_, thread)| {
                             thread.open.id == chat
-                                && !thread.auto_asked
+                                && thread.auto_asked == 0
                                 && thread.going_back.is_none()
                         })
                         .map(|(pane, thread)| {
-                            thread.auto_asked = true;
+                            thread.auto_asked = 1;
                             *pane
                         })
                         .collect();

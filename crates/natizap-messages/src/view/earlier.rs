@@ -83,17 +83,19 @@ pub(super) fn blank_pane(
             })),
             Some("Retry"),
         ),
-        Blank::Empty(Earlier::Asking) => (
+        Blank::Empty(Earlier::Asking, diag) => (
             "No messages yet",
-            Some(cx.tr("Asking your phone for this chat's history…").into()),
+            Some(diag.unwrap_or_else(|| {
+                cx.tr("Asking your phone for this chat's history…").into()
+            })),
             None,
         ),
-        Blank::Empty(_) => (
+        Blank::Empty(_, diag) => (
             "No messages yet",
-            Some(
+            Some(diag.unwrap_or_else(|| {
                 cx.tr("Nothing from this chat is kept on this computer yet.")
-                    .into(),
-            ),
+                    .into()
+            })),
             Some("Load earlier history"),
         ),
     };

@@ -58,10 +58,13 @@ pub(super) struct Thread {
     /// how many rows the store holds for this chat, so the card
     /// says something checkable instead of only "taking long".
     pub(super) load_diag: Option<gpui::SharedString>,
-    /// The phone was already asked on its own for this opening, the
-    /// chat having nothing kept here: not asked again until reopened
-    /// or the connection returns.
-    pub(super) auto_asked: bool,
+    /// How many times the phone was asked on its own for this
+    /// opening, the chat having nothing kept here: retried a few
+    /// times, then left to the button.
+    pub(super) auto_asked: u8,
+    /// What the last history ask did, for the empty card: sent,
+    /// refused, or unanswered, with the attempt count.
+    pub(super) ask_diag: Option<gpui::SharedString>,
 }
 
 impl MessageLog {
@@ -138,7 +141,8 @@ impl MessageLog {
                 loaded: false,
                 load_stuck: false,
                 load_diag: None,
-                auto_asked: false,
+                auto_asked: 0,
+                ask_diag: None,
             },
         );
         self.send_input(Input::Open(pane, chat.clone()));
@@ -188,7 +192,7 @@ impl MessageLog {
         thread.loaded = false;
         thread.load_stuck = false;
         thread.load_diag = None;
-        thread.auto_asked = false;
+        thread.auto_asked = 0;
         let chat = thread.open.clone();
         tracing::warn!(
             chat = chat.id.as_str(),

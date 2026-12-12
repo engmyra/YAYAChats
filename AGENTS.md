@@ -134,6 +134,17 @@ than one account each notification's title names its account. Themes, the speech
 reading and translation models, the dictionaries, updates, agents, the lock, the window's layout, Do Not Disturb and backups stay natizap's own, in the
 data folder.
 
+Pairing advertises the win_hybrid device-props row whole (UWP,
+require_full_sync, 365-day limit, on_demand_ready and
+complete_on_demand_ready, os YAYAChats): the browser row left fresh
+links with chat names but no messages and the phone ignored
+on-demand history requests, so an empty chat asked and asked and
+nothing arrived. Device props travel at pairing; a link made
+before this keeps its old row until relinked. An empty chat's
+on-demand request counts back from just after its latest known
+message, never a future anchor, retries a few times while
+unanswered, and its card says what the last ask did.
+
 A chat whose rows have not been read in 15 seconds says so and offers a
 retry (`MessageLog::reopen`) instead of loading forever; the store
 worker shows its seats between bounded batches of queued inputs, so a

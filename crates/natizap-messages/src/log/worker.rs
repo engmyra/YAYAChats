@@ -353,12 +353,17 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
             // back from now. Without this a chat with no history on
             // this computer could never be filled from the phone.
             let (chat, before) = seat.oldest.clone().unwrap_or_else(|| {
+                // Count back from just after the chat's latest known
+                // message, never from the future: a future anchor
+                // with an empty id is not a message the phone knows,
+                // and it answered nothing.
+                let now = Local::now().timestamp();
                 (
                     seat.chat.id.clone(),
                     Anchor {
                         id: String::new(),
                         from_me: false,
-                        sent_at: Local::now().timestamp() + 60,
+                        sent_at: seat.chat.last_at.map_or(now, |at| (at + 1).min(now)),
                     },
                 )
             });
