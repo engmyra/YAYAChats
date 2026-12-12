@@ -58,9 +58,18 @@ impl Seat {
 
 /// Stores incoming changes and rebuilds the rows of the chats on screen,
 /// one per pane, when they are affected, off the UI thread.
+///
+/// Two lanes (see `Queues`): control inputs — a chat opened above
+/// all — are always handled before bulk work, and bulk work is
+/// sliced, so a history-sync flood after a relink can never keep an
+/// opened chat waiting behind thousands of events. That flood in a
+/// single FIFO queue was why every chat stood on "Loading
+/// messages…" even after batch 10 bounded the drain: the opened
+/// chat itself was queued behind the flood.
 pub(super) async fn sync(
     store_path: PathBuf,
-    inputs: async_channel::Receiver<Input>,
+    queues: super::SharedQueues,
+    wake: async_channel::Receiver<()>,
     outputs: async_channel::Sender<Output>,
     account: Account,
     ringing: Ringing,
@@ -73,126 +82,209 @@ pub(super) async fn sync(
     // Chats whose missing media was asked for, once per launch.
     let mut asked: HashSet<ChatId> = HashSet::new();
     let mut translating = Sync::new(ringing);
+    // Changes from bulk events, applied in slices between control
+    // checks: one history chunk can hold thousands.
+    let mut pending: std::collections::VecDeque<MessageChange> = Default::default();
 
-    while let Ok(input) = inputs.recv().await {
-        let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
-        let mut shown = Vec::new();
-        let mut next = Some(input);
-        // Bounded: a history sync can queue thousands of events, and
-        // draining them all before showing any seat left every open
-        // chat on "Loading messages…" until the queue emptied. Show
-        // the seats between batches instead.
-        let mut drained = 0usize;
-        let mut opened = false;
-        while let Some(input) = next.take() {
-            drained += 1;
-            opened |= matches!(input, Input::Open(..));
-            // One bad event must not kill the worker: dead, it left
-            // every chat on "Loading messages…" for the whole run.
-            let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match input {
-                    Input::Close(pane) => {
-                        seats.remove(&pane);
-                    }
-                    Input::Refresh => {
-                        for seat in seats.values_mut() {
-                            seat.refresh = true;
-                        }
-                    }
-                    Input::Reach(pane, sent_at) => {
-                        if let Some(seat) = seats.get_mut(&pane) {
-                            seat.reach =
-                                Some(seat.reach.map_or(sent_at, |reach| reach.min(sent_at)));
-                            seat.refresh = true;
-                        }
-                    }
-                    Input::Older(pane) => {
-                        if let Some(seat) = seats.get_mut(&pane) {
-                            shown.extend(go_back(seat));
-                        }
-                    }
-                    Input::Open(pane, chat) => {
-                        seats.insert(pane, Seat::new(chat, &names));
-                    }
-                    Input::Members(chat, known) => {
-                        for seat in seats.values_mut().filter(|seat| seat.chat.id == chat) {
-                            seat.members = Members {
-                                names: Arc::clone(&names),
-                                ..known.clone()
-                            };
-                            seat.refresh = true;
-                        }
-                    }
-                    Input::Names(known) => {
-                        names = known;
-                        for seat in seats.values_mut() {
-                            seat.members.names = Arc::clone(&names);
-                            seat.refresh = true;
-                        }
-                    }
-                    Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-                        // Whoever links next may be a different account.
-                        log_error(store.clear(), "could not clear the message store");
-                        for seat in seats.values_mut() {
-                            seat.refresh = true;
-                        }
-                    }
-                    Input::Event(event) => {
-                        let changes = translating.changes(&event);
-                        let changes = store.open_votes(changes, || account.addresses());
-                        for seat in seats.values_mut() {
-                            seat.refresh |= touches(&seat.chat, &changes);
-                            let chat = seat.chat.id.clone();
-                            arrived.extend(
-                                arrivals(&seat.chat, &changes).map(|unread| (chat.clone(), unread)),
-                            );
-                        }
-                        log_error(store.apply(&changes), "could not store messages");
-                    }
-                    Input::Aside(aside) => keep_aside(&store, &aside),
-                    Input::Apply(change) => {
-                        for seat in seats.values_mut() {
-                            seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
-                        }
-                        log_error(store.apply(&[*change]), "could not store a message");
-                    }
-                }
-            }));
-            if handled.is_err() {
-                tracing::error!("the message worker panicked on an input; carrying on");
-            }
-            // An opened chat is shown at once, not after the batch:
-            // after a relink the history sync floods the queue, and
-            // the chat the user is looking at must not wait behind it.
-            next = if drained >= 32 || opened {
-                None
-            } else {
-                inputs.try_recv().ok()
+    while wake.recv().await.is_ok() {
+        while wake.try_recv().is_ok() {}
+        loop {
+            let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
+            let mut shown = Vec::new();
+
+            // Control lane first, all of it.
+            let controls: Vec<Input> = {
+                let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                queues.control.drain(..).collect()
             };
-        }
-
-        for seat in seats.values_mut() {
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                show(&store, seat, &mut arrived, &mut asked)
-            }));
-            match read {
-                Ok(outputs) => shown.extend(outputs),
-                Err(_) => {
-                    tracing::error!(
-                        chat = seat.chat.id.as_str(),
-                        "reading a chat's messages panicked; carrying on"
-                    );
-                    seat.opened = false;
-                    seat.refresh = false;
+            for input in controls {
+                handle(
+                    input,
+                    &mut store,
+                    &mut seats,
+                    &mut names,
+                    &mut translating,
+                    &account,
+                    &mut pending,
+                    &mut arrived,
+                    &mut shown,
+                );
+            }
+            show_seats(&store, &mut seats, &mut arrived, &mut asked, &mut shown);
+            for output in shown.drain(..) {
+                if outputs.send(output).await.is_err() {
+                    return;
                 }
             }
-        }
-        for output in shown {
-            if outputs.send(output).await.is_err() {
-                return;
+
+            // One slice of bulk work, then back to the control lane.
+            if pending.is_empty() {
+                let bulk = {
+                    let mut queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                    queues.bulk.pop_front()
+                };
+                match bulk {
+                    Some(input) => handle(
+                        input,
+                        &mut store,
+                        &mut seats,
+                        &mut names,
+                        &mut translating,
+                        &account,
+                        &mut pending,
+                        &mut arrived,
+                        &mut shown,
+                    ),
+                    None => break,
+                }
+            }
+            if !pending.is_empty() {
+                let slice: Vec<MessageChange> = pending.drain(..pending.len().min(250)).collect();
+                for seat in seats.values_mut() {
+                    seat.refresh |= touches(&seat.chat, &slice);
+                    let chat = seat.chat.id.clone();
+                    arrived
+                        .extend(arrivals(&seat.chat, &slice).map(|unread| (chat.clone(), unread)));
+                }
+                let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    log_error(store.apply(&slice), "could not store messages");
+                }));
+                if applied.is_err() {
+                    tracing::error!("storing a slice of messages panicked; carrying on");
+                }
+            }
+            show_seats(&store, &mut seats, &mut arrived, &mut asked, &mut shown);
+            for output in shown {
+                if outputs.send(output).await.is_err() {
+                    return;
+                }
+            }
+            // Loop while either lane or the pending slice has work;
+            // control is rechecked at the top every time.
+            let more = {
+                let queues = queues.lock().unwrap_or_else(|p| p.into_inner());
+                !queues.control.is_empty() || !queues.bulk.is_empty()
+            };
+            if !more && pending.is_empty() {
+                break;
             }
         }
     }
+}
+
+/// Shows every seat that opened or changed.
+fn show_seats(
+    store: &MessageStore,
+    seats: &mut HashMap<Pane, Seat>,
+    arrived: &mut Vec<(ChatId, Unread)>,
+    asked: &mut HashSet<ChatId>,
+    shown: &mut Vec<Output>,
+) {
+    for seat in seats.values_mut() {
+        if !seat.opened && !seat.refresh {
+            continue;
+        }
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            show(store, seat, arrived, asked)
+        }));
+        match read {
+            Ok(outputs) => shown.extend(outputs),
+            Err(_) => {
+                tracing::error!(
+                    chat = seat.chat.id.as_str(),
+                    "reading a chat's messages panicked; carrying on"
+                );
+                seat.opened = false;
+                seat.refresh = false;
+            }
+        }
+    }
+}
+
+/// Handles one input. Bulk events only expand into `pending`; the
+/// caller applies those in slices. One bad input must not kill the
+/// worker: dead, it left every chat loading for the whole run.
+#[allow(clippy::too_many_arguments)]
+fn handle(
+    input: Input,
+    store: &mut MessageStore,
+    seats: &mut HashMap<Pane, Seat>,
+    names: &mut Arc<HashMap<ChatId, PersonName>>,
+    translating: &mut Sync,
+    account: &Account,
+    pending: &mut std::collections::VecDeque<MessageChange>,
+    arrived: &mut Vec<(ChatId, Unread)>,
+    shown: &mut Vec<Output>,
+) {
+    let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match input {
+            Input::Close(pane) => {
+                seats.remove(&pane);
+            }
+            Input::Refresh => {
+                for seat in seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
+            Input::Reach(pane, sent_at) => {
+                if let Some(seat) = seats.get_mut(&pane) {
+                    seat.reach = Some(seat.reach.map_or(sent_at, |reach| reach.min(sent_at)));
+                    seat.refresh = true;
+                }
+            }
+            Input::Older(pane) => {
+                if let Some(seat) = seats.get_mut(&pane) {
+                    shown.extend(go_back(seat));
+                }
+            }
+            Input::Open(pane, chat) => {
+                seats.insert(pane, Seat::new(chat, names));
+            }
+            Input::Members(chat, known) => {
+                for seat in seats.values_mut().filter(|seat| seat.chat.id == chat) {
+                    seat.members = Members {
+                        names: Arc::clone(names),
+                        ..known.clone()
+                    };
+                    seat.refresh = true;
+                }
+            }
+            Input::Names(known) => {
+                *names = known;
+                for seat in seats.values_mut() {
+                    seat.members.names = Arc::clone(names);
+                    seat.refresh = true;
+                }
+            }
+            Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
+                // Whoever links next may be a different account.
+                pending.clear();
+                log_error(store.clear(), "could not clear the message store");
+                for seat in seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
+            Input::Event(event) => {
+                let changes = translating.changes(&event);
+                let changes = store.open_votes(changes, || account.addresses());
+                pending.extend(changes);
+            }
+            Input::Aside(aside) => keep_aside(store, &aside),
+            Input::Apply(change) => pending.push_back(*change),
+        }
+    }));
+    if handled.is_err() {
+        tracing::error!("the message worker panicked on an input; carrying on");
+    }
+    let _ = arrived;
+}
+
+/// Reads `chat`'s rows straight from `store`, bypassing the worker
+/// queue entirely: opening a chat must show what is on disk even
+/// while history sync floods the worker. The worker still refreshes
+/// the seat afterwards with anything newer.
+pub(super) fn read_output(store: &MessageStore, chat: &OpenChat, members: &Members) -> Output {
+    thread(store, chat, members, None, 0).0
 }
 
 /// What changed in `seat`'s chat: its unread messages to acknowledge,

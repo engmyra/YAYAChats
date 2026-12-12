@@ -125,7 +125,12 @@ drawn from them,
 drawn in the theme in use and `updates/` for downloaded update packages).
 The first account keeps its files there; each account added after it
 keeps its own, laid out the same, in `accounts/<n>/`, beside an
-`account.conf` naming it while it is offline. Themes, the speech,
+`account.conf` naming it while it is offline. Ctrl+1 to Ctrl+9
+switches to the account at that place at once (with one account, or
+past the last, it still picks that chat in the list); every account
+on the rail, the shown one included, carries its unread-chats badge
+and a tooltip naming it, its number and its shortcut, and with more
+than one account each notification's title names its account. Themes, the speech,
 reading and translation models, the dictionaries, updates, agents, the lock, the window's layout, Do Not Disturb and backups stay natizap's own, in the
 data folder.
 
@@ -601,6 +606,12 @@ Keep this table current when a crate is added, renamed or removed.
   background executor; only the resulting state is applied to GPUI entities
   with `entity.update`, followed by `cx.notify()`. Never block the UI thread
   on protocol, storage or network work.
+- The message worker has two input lanes: control (open/close/refresh a
+  chat) always before bulk (protocol events), bulk applied in slices, and
+  opening a chat also reads its rows straight from the store file
+  read-only, bypassing the worker. A single FIFO queue let a history-sync
+  flood after relinking keep every chat on "Loading messages…"; do not
+  merge the lanes back.
 - GPUI comes from Zed's Git repository pinned to one commit. The root
   `[patch.crates-io]` mirrors the patches Zed applies at that commit, and
   `patches/gpui` is GPUI itself at that commit, wrapping right-to-left

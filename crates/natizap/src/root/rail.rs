@@ -2,7 +2,7 @@
 //! own avatar, which opens your profile in place of the chat list.
 
 use gpui::prelude::*;
-use gpui::{Context, Window, px};
+use gpui::{Context, Window, div, px};
 use natizap_accounts::AccountSettings;
 use natizap_backup::BackupSettings;
 use natizap_calls::CallSettings;
@@ -19,8 +19,8 @@ use natizap_themes::ThemeSettings;
 use natizap_tray::TraySettings;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{
-    Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed, SettingsPage, SettingsWindow,
-    avatar, rail_avatar,
+    BadgeTone, Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed, SettingsPage,
+    SettingsWindow, avatar, badge, count_label, rail_avatar,
 };
 
 use super::brand::mark;
@@ -120,15 +120,48 @@ impl Root {
                 .pictures
                 .update(cx, |pictures, cx| pictures.picture(&me.phone, cx));
             let name = me.name.clone().unwrap_or_default();
+            // The shown account's own badge and tooltip, as the other
+            // accounts on the rail carry theirs.
+            let (place, unread) = self
+                .shared
+                .accounts
+                .read(cx)
+                .cards()
+                .iter()
+                .enumerate()
+                .find(|(_, card)| card.id == self.shared.accounts.read(cx).active())
+                .map_or((1, 0), |(place, card)| (place + 1, card.unread));
+            let mut tooltip = if name.is_empty() {
+                format!("Profile · {}", me.phone.as_str())
+            } else {
+                format!("Profile · {name} · {}", me.phone.as_str())
+            };
+            if unread > 0 {
+                tooltip.push_str(&format!(" · {} unread", count_label(unread)));
+            }
+            if place <= 9 && self.shared.accounts.read(cx).cards().len() > 1 {
+                tooltip.push_str(&format!(" · Ctrl+{place}"));
+            }
             rail = rail.bottom(
-                rail_avatar(
-                    "rail-me",
-                    avatar(me.phone.as_str(), &name, picture, px(RAIL_AVATAR)),
-                    on_profile,
-                    theme,
-                )
-                .tooltip(natizap_ui::Tooltip::text("Profile"))
-                .on_click(cx.listener(|root, _, _, cx| root.toggle_own_profile(cx))),
+                div()
+                    .relative()
+                    .child(
+                        rail_avatar(
+                            "rail-me",
+                            avatar(me.phone.as_str(), &name, picture, px(RAIL_AVATAR)),
+                            on_profile,
+                            theme,
+                        )
+                        .tooltip(natizap_ui::Tooltip::text(tooltip))
+                        .on_click(cx.listener(|root, _, _, cx| root.toggle_own_profile(cx))),
+                    )
+                    .when(unread > 0, |slot| {
+                        slot.child(div().absolute().top(px(-4.0)).right(px(-6.0)).child(badge(
+                            count_label(unread),
+                            BadgeTone::Accent,
+                            theme,
+                        )))
+                    }),
             );
         }
         rail

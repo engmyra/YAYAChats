@@ -14,7 +14,7 @@ use natizap_ui::{CommandChosen, CommandPalette, PaletteDismissed, dialog, shortc
 
 use super::{Place, Root};
 use crate::keys::{
-    GoBack, GoForward, OpenSettings, ShowCalendar, ShowCalls, ShowChannels, ShowChats,
+    AccountAt, GoBack, GoForward, OpenSettings, ShowCalendar, ShowCalls, ShowChannels, ShowChats,
     ShowCommunities, ShowPalette, ShowShortcuts, ShowStatus,
 };
 
@@ -64,7 +64,26 @@ impl Root {
             .on_action(Self::step_chats::<PreviousChat>(cx))
             .on_action(Self::step_chats::<NextChat>(cx))
             .on_action(Self::step_chats::<NextUnreadChat>(cx))
-            .on_action(Self::step_chats::<ChatAt>(cx))
+            .on_action(cx.listener(|root, action: &AccountAt, _, cx| {
+                // Ctrl+1..9: that account at once; with one account,
+                // or past the last, the chat at that place, as
+                // Ctrl and a digit always picked.
+                let cards = root.shared.accounts.read(cx).cards().to_vec();
+                if cards.len() > 1 {
+                    if let Some(card) = cards.get(action.0 - 1) {
+                        let id = card.id;
+                        root.shared
+                            .accounts
+                            .update(cx, |book, cx| book.choose(id, cx));
+                        return;
+                    }
+                }
+                root.close_own_profile(cx);
+                root.place = Place::Chats;
+                root.chat_list.update(cx, |list, cx| {
+                    list.step(ChatStep::from(&ChatAt(action.0)), cx);
+                });
+            }))
             // Ahead of the conversation, which would take escape to close
             // what it has open beneath the sheet or the settings.
             .capture_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {

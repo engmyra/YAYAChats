@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::actions;
+use gpui::{Action, actions};
 use natizap_ui::{Hotkey, HotkeyGroup, Shortcut};
 
 actions!(
@@ -66,6 +66,12 @@ actions!(
     ]
 );
 
+/// Shows the account at this place among the accounts, counting
+/// from 1 (Ctrl+1 to Ctrl+9).
+#[derive(Debug, Clone, PartialEq, Eq, Action)]
+#[action(namespace = natizap, no_json)]
+pub(crate) struct AccountAt(pub(crate) usize);
+
 /// Every shortcut, grouped as the shortcuts sheet lists them. `secondary`
 /// is Cmd on macOS and Ctrl elsewhere.
 pub(crate) fn hotkeys() -> Rc<[HotkeyGroup]> {
@@ -94,8 +100,7 @@ pub(crate) fn hotkeys() -> Rc<[HotkeyGroup]> {
     ];
     app.extend(natizap_lock::hotkeys());
     app.extend(natizap_notifications::hotkeys());
-    // Alt and the place's number on the rail, top to bottom; Ctrl and a
-    // number already picks a chat in the list.
+    // Alt and the place's number on the rail, top to bottom.
     let places = vec![
         Hotkey::new(Shortcut::new("alt-1"), "Chats", ShowChats),
         Hotkey::new(Shortcut::new("alt-2"), "Status", ShowStatus),
@@ -144,11 +149,27 @@ pub(crate) fn hotkeys() -> Rc<[HotkeyGroup]> {
         )
         .unlisted(),
     ];
+    // Ctrl and the account's place switches account at once; with
+    // one account (or past the last) it still picks that chat in
+    // the list, as Ctrl and a digit always did.
+    let mut accounts = vec![Hotkey::new(
+        Shortcut::new("ctrl-1"),
+        "Account 1 to 9",
+        AccountAt(1),
+    )];
+    accounts.extend((2..=9).map(|place| {
+        // Binding keys must be 'static.
+        const KEYS: [&str; 8] = [
+            "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+        ];
+        Hotkey::new(Shortcut::new(KEYS[place - 2]), "Account", AccountAt(place)).unlisted()
+    }));
     let mut chats = natizap_chats::hotkeys();
     chats.extend(natizap_groups::hotkeys());
     Rc::from([
         HotkeyGroup::new("General", app),
         HotkeyGroup::new("Go to", places),
+        HotkeyGroup::new("Accounts", accounts),
         HotkeyGroup::new("Panes", panes),
         HotkeyGroup::new("Chats", chats),
         HotkeyGroup::new("Conversation", natizap_messages::hotkeys()),

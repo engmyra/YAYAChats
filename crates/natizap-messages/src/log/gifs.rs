@@ -62,7 +62,7 @@ impl MessageLog {
             sent_at,
         });
         let sending = self.protocol.read(cx).send_gif(&chat, media, file, cx);
-        let inputs = self.inputs.clone();
+        let inputs = self.input_sender();
         cx.background_spawn(async move {
             let change = match sending.await {
                 Ok(sent) => MessageChange::Accepted {
@@ -78,7 +78,7 @@ impl MessageLog {
                 }
             };
             // Only fails while shutting down, when nothing is left to update.
-            let _ = inputs.send(Input::from(change)).await;
+            super::enqueue_to(&inputs, Input::from(change));
         })
         .detach();
     }

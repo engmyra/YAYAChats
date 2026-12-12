@@ -170,7 +170,7 @@ impl MessageLog {
                             text: done.text.clone(),
                         },
                     );
-                    let _ = log.inputs.send(Input::Aside(Aside::Translation(
+                    log.send_input(Input::Aside(Aside::Translation(
                         message_id.clone(),
                         code(into).to_owned(),
                         done.from.clone(),

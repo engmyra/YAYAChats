@@ -61,7 +61,15 @@ impl Recording {
         file.write_all(&header(rate, 0))?;
         let writer = std::thread::Builder::new()
             .name("natizap-call-recording".into())
-            .spawn(move || write(file, rate, &microphone, &speaker))?;
+            .spawn(move || {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    write(file, rate, &microphone, &speaker);
+                }))
+                .is_err()
+                {
+                    tracing::warn!("the recording writer panicked and stopped");
+                }
+            })?;
         Ok(Self {
             path,
             since: Instant::now(),

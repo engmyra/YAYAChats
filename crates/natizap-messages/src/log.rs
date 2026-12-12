@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use natizap_ocr::TextModels;
@@ -113,7 +114,7 @@ pub struct MessageSent {
     pub sent_at: i64,
 }
 
-enum Input {
+pub(super) enum Input {
     Event(Arc<Event>),
     Open(Pane, OpenChat),
     Close(Pane),
@@ -133,7 +134,7 @@ enum Input {
 }
 
 /// What the store keeps beside the messages.
-enum Aside {
+pub(super) enum Aside {
     /// What was written in a chat and not sent, by the chat's address;
     /// `None` forgets it.
     Draft(String, Option<String>),
@@ -152,6 +153,66 @@ enum Aside {
     Remind(Reminder),
     /// A reminder rung or given up, by its message's id.
     Unremind(String),
+}
+
+/// Inputs waiting for the worker, in two lanes. Control inputs (a
+/// chat opened, closed, refreshed) must never wait behind the bulk
+/// lane: after a relink, history sync floods it with thousands of
+/// events, and an opened chat queued behind them stood on "Loading
+/// messages…" until the flood drained. The worker always empties
+/// the control lane first and checks it between slices of bulk work.
+#[derive(Default)]
+pub(super) struct Queues {
+    pub(super) control: VecDeque<Input>,
+    pub(super) bulk: VecDeque<Input>,
+}
+
+impl std::fmt::Debug for Queues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Queues")
+            .field("control", &self.control.len())
+            .field("bulk", &self.bulk.len())
+            .finish()
+    }
+}
+
+pub(super) type SharedQueues = Arc<Mutex<Queues>>;
+
+/// A handle for filing inputs from background work.
+pub(super) type InputSender = (SharedQueues, async_channel::Sender<()>);
+
+pub(super) fn enqueue_to(sender: &InputSender, input: Input) {
+    enqueue(&sender.0, &sender.1, input);
+}
+
+impl Input {
+    fn control(&self) -> bool {
+        matches!(
+            self,
+            Input::Open(..)
+                | Input::Close(_)
+                | Input::Refresh
+                | Input::Reach(..)
+                | Input::Older(_)
+                | Input::Members(..)
+                | Input::Names(_)
+        )
+    }
+}
+
+/// Files `input` in its lane and wakes the worker.
+pub(super) fn enqueue(queues: &SharedQueues, wake: &async_channel::Sender<()>, input: Input) {
+    {
+        let mut queues = queues
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if input.control() {
+            queues.control.push_back(input);
+        } else {
+            queues.bulk.push_back(input);
+        }
+    }
+    let _ = wake.try_send(());
 }
 
 impl From<MessageChange> for Input {
@@ -191,7 +252,8 @@ enum Output {
 #[derive(Debug)]
 pub struct MessageLog {
     protocol: Entity<Protocol>,
-    inputs: async_channel::Sender<Input>,
+    queues: SharedQueues,
+    wake: async_channel::Sender<()>,
     /// The chat each pane shows, and what is known of it.
     threads: HashMap<Pane, Thread>,
     sent_count: u64,
@@ -347,23 +409,24 @@ impl MessageLog {
         own_phone: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (inputs_tx, inputs) = async_channel::unbounded();
+        let queues: SharedQueues = Arc::default();
+        let (wake_tx, wake) = async_channel::unbounded();
         let (outputs_tx, outputs) = async_channel::unbounded();
 
         let events = protocol.read(cx).subscribe(&Sync::events());
-        let forward_tx = inputs_tx.clone();
+        let forward_queues = Arc::clone(&queues);
+        let forward_wake = wake_tx.clone();
         let forward = cx.background_spawn(async move {
             while let Ok(event) = events.recv().await {
-                if forward_tx.send(Input::Event(event)).await.is_err() {
-                    break;
-                }
+                enqueue(&forward_queues, &forward_wake, Input::Event(event));
             }
         });
         let account = protocol.read(cx).account();
         let ringing = protocol.read(cx).ringing();
         let sync = cx.background_spawn(sync(
             store_path.clone(),
-            inputs,
+            Arc::clone(&queues),
+            wake,
             outputs_tx,
             account,
             ringing,
@@ -407,7 +470,8 @@ impl MessageLog {
         let translated = Self::load_translations(store_path.clone(), cx);
         let mut log = Self {
             protocol,
-            inputs: inputs_tx,
+            queues,
+            wake: wake_tx,
             threads: HashMap::new(),
             sent_count: 0,
             maps_dir: media_dir.join("maps").into(),
@@ -587,11 +651,30 @@ impl MessageLog {
         }
     }
 
+    pub(super) fn input_sender(&self) -> InputSender {
+        (Arc::clone(&self.queues), self.wake.clone())
+    }
+
     fn send_input(&self, input: Input) {
-        // The channel is unbounded and the worker lives as long as `self`.
-        if self.inputs.try_send(input).is_err() {
-            tracing::error!("message worker stopped");
-        }
+        enqueue(&self.queues, &self.wake, input);
+    }
+
+    /// How many inputs wait in each lane: the loading card's
+    /// diagnostic when a chat does not load.
+    pub(super) fn queue_lengths(&self) -> (usize, usize) {
+        let queues = self
+            .queues
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (queues.control.len(), queues.bulk.len())
+    }
+
+    /// The folder the message store lives in, for the loading
+    /// card's "open the data folder" button.
+    pub(crate) fn store_dir(&self) -> PathBuf {
+        self.store_path
+            .parent()
+            .map_or_else(|| self.store_path.clone(), Path::to_path_buf)
     }
 
     fn receive(&mut self, output: Output, cx: &mut Context<Self>) {

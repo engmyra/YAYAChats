@@ -65,6 +65,17 @@ pub(crate) fn recording_badge(call: &CallShown, cx: &App) -> Option<Div> {
 /// recorded, that the law may ask the other end's consent, and the
 /// answers — tell them, and don't ask again.
 pub(crate) fn recording_dialog(desk: &Entity<CallDesk>, cx: &App) -> Option<AlertDialog> {
+    if let Some(why) = desk.read(cx).record_error().map(str::to_owned) {
+        let dismissing = desk.clone();
+        let dismiss = move |_: &mut Window, cx: &mut App| {
+            dismissing.update(cx, CallDesk::dismiss_record_error);
+        };
+        return Some(
+            AlertDialog::new(cx.tr("Recording could not start"), dismiss.clone())
+                .description(why)
+                .action(cx.tr("OK"), ButtonVariant::Primary, dismiss),
+        );
+    }
     let (question, announcement) = desk.read(cx).record_question()?;
     let theme = *cx.theme();
     let tick = |id: &'static str, on: bool, label: &'static str, announce: bool| {

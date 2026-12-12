@@ -34,6 +34,10 @@ pub struct GlobalMediaChat {
     pub archived: bool,
     /// Whether it is blurred on this computer.
     pub blurred: bool,
+    /// Whether it is a group, shown with the group icon.
+    pub group: bool,
+    /// Latest activity, in Unix seconds; orders the picker.
+    pub active_at: i64,
 }
 
 /// What to do with a channel post's file from the all-chats browser.
@@ -169,8 +173,11 @@ pub(super) struct Global {
     pub(super) accounts: Vec<GlobalMediaAccount>,
     /// The account filtered to, by its number; `None` for all.
     pub(super) account: Option<u32>,
-    /// The chat filtered to, by account number and chat address.
-    pub(super) chat: Option<(u32, ChatId)>,
+    /// The chats filtered to, by account number and chat address;
+    /// empty shows every chat.
+    pub(super) chats: Vec<(u32, ChatId)>,
+    /// The picker's working selection, applied on Apply.
+    pub(super) pending_chats: Vec<(u32, ChatId)>,
     /// Whether the channels' kept posts show among the chats' media.
     pub(super) channels: bool,
     /// Whether chat names are blurred until hovered, as the privacy
@@ -212,16 +219,19 @@ impl Global {
         if self.account.is_some_and(|wanted| wanted != account.id) {
             return false;
         }
-        if let Some((wanted_account, wanted_chat)) = &self.chat {
-            if *wanted_account != account.id {
-                return false;
-            }
+        if !self.chats.is_empty() {
             let Some(chat) = origin.chat.as_ref() else {
                 return false;
             };
-            let known = account.chats.iter().find(|known| known.id == *wanted_chat);
-            let matches =
-                chat == wanted_chat || known.is_some_and(|known| known.addresses.contains(chat));
+            let matches = self.chats.iter().any(|(wanted_account, wanted_chat)| {
+                *wanted_account == account.id
+                    && (chat == wanted_chat
+                        || account
+                            .chats
+                            .iter()
+                            .find(|known| known.id == *wanted_chat)
+                            .is_some_and(|known| known.addresses.contains(chat)))
+            });
             if !matches {
                 return false;
             }

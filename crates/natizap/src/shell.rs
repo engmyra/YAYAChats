@@ -225,11 +225,22 @@ impl Shell {
     }
 
     fn refresh_cards(&mut self, cx: &mut App) {
-        let cards = self
+        let cards: Vec<_> = self
             .accounts
             .iter_mut()
             .map(|running| running.account.card(cx))
             .collect();
+        // With more than one account, each one's notifications say
+        // which account they are for.
+        let many = cards.len() > 1;
+        for (running, card) in self.accounts.iter().zip(&cards) {
+            let label = many.then(|| card.title("Account"));
+            running
+                .account
+                .features
+                .notifier
+                .update(cx, |notifier, _| notifier.set_account(label));
+        }
         self.shared
             .accounts
             .update(cx, |book, cx| book.set_cards(cards, cx));
@@ -273,10 +284,20 @@ impl Shell {
                 (chats.snoozed(), false),
             ] {
                 for row in list.iter() {
-                    if rows.iter().any(|known| known.id == row.id) {
+                    // Only chats already in the chat list, never the
+                    // whole address book; locked chats stay out.
+                    if row.locked || !row.id.is_conversation() {
+                        continue;
+                    }
+                    if rows
+                        .iter()
+                        .any(|known| known.id == row.id || known.addresses.contains(&row.id))
+                    {
                         continue;
                     }
                     rows.push(GlobalMediaChat {
+                        group: row.id.is_group(),
+                        active_at: row.sent_at.unwrap_or(0),
                         id: row.id.clone(),
                         addresses: row.addresses.to_vec(),
                         title: row.title.clone(),

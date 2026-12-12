@@ -72,23 +72,28 @@ pub(super) fn blank_pane(
     cx: &App,
 ) -> AnyElement {
     let theme = *natizap_ui::theme::ActiveTheme::theme(cx);
-    let (title, note, button) = match blank {
+    let stuck = matches!(blank, Blank::Stuck(_));
+    let (title, note, button): (&str, Option<gpui::SharedString>, Option<&str>) = match blank {
         Blank::Loading => ("Loading messages…", None, None),
-        Blank::Stuck => (
+        Blank::Stuck(diag) => (
             "Messages are taking long to load",
-            Some(
-                "The local message store has not answered yet. Your messages are kept in the natizap data folder; retrying reads them again.",
-            ),
+            Some(diag.unwrap_or_else(|| {
+                cx.tr("The local message store has not answered yet. Your messages are kept in the natizap data folder; retrying reads them again.")
+                    .into()
+            })),
             Some("Retry"),
         ),
         Blank::Empty(Earlier::Asking) => (
             "No messages yet",
-            Some("Asking your phone for this chat's history…"),
+            Some(cx.tr("Asking your phone for this chat's history…").into()),
             None,
         ),
         Blank::Empty(_) => (
             "No messages yet",
-            Some("Nothing from this chat is kept on this computer yet."),
+            Some(
+                cx.tr("Nothing from this chat is kept on this computer yet.")
+                    .into(),
+            ),
             Some("Load earlier history"),
         ),
     };
@@ -123,7 +128,7 @@ pub(super) fn blank_pane(
                         .text_sm()
                         .text_center()
                         .text_color(gpui::rgb(theme.muted))
-                        .child(cx.tr(note))
+                        .child(note)
                 }))
                 .children(button.map(|label| {
                     Button::new("blank-load-history")
@@ -136,7 +141,7 @@ pub(super) fn blank_pane(
                                 let _ = view.update(cx, |view, cx| {
                                     let pane = view.pane;
                                     view.log.update(cx, |log, cx| {
-                                        if blank == Blank::Stuck {
+                                        if stuck {
                                             log.reopen(pane, cx);
                                         } else {
                                             log.go_back(pane, cx);
@@ -144,6 +149,19 @@ pub(super) fn blank_pane(
                                     });
                                 });
                             }
+                        })
+                }))
+                .children(stuck.then(|| {
+                    let view = view.clone();
+                    Button::new("blank-open-data-folder")
+                        .label(cx.tr("Open data folder"))
+                        .variant(ButtonVariant::Secondary)
+                        .round()
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                let dir = view.log.read(cx).store_dir();
+                                cx.reveal_path(&dir);
+                            });
                         })
                 })),
         )

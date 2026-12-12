@@ -7,9 +7,10 @@ use gpui::{App, AppContext as _, Context};
 use natizap_protocol::{ChatId, GroupInfo};
 use natizap_ui::Tr as _;
 
-use super::{Input, MessageLog, OpenChat, Pinned};
+use super::{Input, MessageLog, OpenChat, Pinned, worker};
 use crate::items::{Item, Members};
 use crate::presence::Presence;
+use crate::store::MessageStore;
 
 /// Where a conversation shows: one of the panes the window's chat area
 /// is split into, by its number.
@@ -53,6 +54,10 @@ pub(super) struct Thread {
     /// Reading its rows took too long: the pane offers a retry
     /// instead of saying loading forever.
     pub(super) load_stuck: bool,
+    /// Why loading is taking long, once known: queue lengths and
+    /// how many rows the store holds for this chat, so the card
+    /// says something checkable instead of only "taking long".
+    pub(super) load_diag: Option<gpui::SharedString>,
     /// The phone was already asked on its own for this opening, the
     /// chat having nothing kept here: not asked again until reopened
     /// or the connection returns.
@@ -132,12 +137,46 @@ impl MessageLog {
                 going_back: None,
                 loaded: false,
                 load_stuck: false,
+                load_diag: None,
                 auto_asked: false,
             },
         );
-        self.send_input(Input::Open(pane, chat));
+        self.send_input(Input::Open(pane, chat.clone()));
+        self.read_direct(pane, chat, cx);
         self.watch_loading(pane, cx);
         cx.notify();
+    }
+
+    /// Reads `chat`'s rows straight from the store file, read-only,
+    /// bypassing the worker queue: what is on disk shows at once
+    /// even while history sync floods the worker after a relink.
+    /// The worker refreshes the seat afterwards; if it answered
+    /// first, this read is dropped.
+    fn read_direct(&self, pane: Pane, chat: OpenChat, cx: &mut Context<Self>) {
+        let path = self.store_path.clone();
+        let members = Members {
+            names: Arc::clone(&self.names),
+            ..Members::default()
+        };
+        let reading = cx.background_spawn(async move {
+            let store = MessageStore::open_readonly(&path)
+                .inspect_err(
+                    |error| tracing::warn!(%error, "direct chat read could not open the store"),
+                )
+                .ok()?;
+            Some(worker::read_output(&store, &chat, &members))
+        });
+        cx.spawn(async move |log, cx| {
+            if let Some(output) = reading.await {
+                let _ = log.update(cx, |log, cx| {
+                    let waiting = log.threads.get(&pane).is_some_and(|thread| !thread.loaded);
+                    if waiting {
+                        log.receive(output, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Reads `pane`'s chat again from the store, as a retry when its
@@ -148,13 +187,15 @@ impl MessageLog {
         };
         thread.loaded = false;
         thread.load_stuck = false;
+        thread.load_diag = None;
         thread.auto_asked = false;
         let chat = thread.open.clone();
         tracing::warn!(
             chat = chat.id.as_str(),
             "retrying a chat whose messages never loaded"
         );
-        self.send_input(Input::Open(pane, chat));
+        self.send_input(Input::Open(pane, chat.clone()));
+        self.read_direct(pane, chat, cx);
         self.watch_loading(pane, cx);
         cx.notify();
     }
@@ -163,21 +204,56 @@ impl MessageLog {
     /// so and offers a retry rather than loading forever: the worker
     /// may be buried in a history sync, or the store slow to open.
     fn watch_loading(&self, pane: Pane, cx: &mut Context<Self>) {
-        let chat = self.open_chat(pane).map(|open| open.id.clone());
+        let chat = self.open_chat(pane).map(|open| open.clone());
         cx.spawn(async move |log, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(15))
+                .timer(std::time::Duration::from_secs(5))
                 .await;
+            // Still loading after 5 seconds: say why, with numbers
+            // read straight from the store file and the queues.
+            let diag = log.update(cx, |log, cx| {
+                let thread = log.threads.get_mut(&pane)?;
+                if thread.loaded
+                    || chat.as_ref().map(|open| &open.id) != Some(&thread.open.id)
+                {
+                    return None;
+                }
+                thread.load_stuck = true;
+                cx.notify();
+                Some((log.store_path.clone(), log.queue_lengths()))
+            });
+            let Ok(Some((path, (control, bulk)))) = diag else {
+                return;
+            };
+            let Some(open) = chat else { return };
+            let addresses = open.addresses.clone();
+            let counted = cx
+                .background_spawn(async move {
+                    let rows = MessageStore::open_readonly(&path)
+                        .and_then(|store| store.count_for(&addresses));
+                    (rows, std::fs::metadata(&path).map(|meta| meta.len()))
+                })
+                .await;
+            let (rows, size) = counted;
+            let note = match rows {
+                Ok(rows) => format!(
+                    "Store holds {rows} messages for this chat ({} addresses).                      Waiting inputs: {control} control, {bulk} bulk.                      Store file: {} MB. Chat: {}",
+                    open.addresses.len(),
+                    size.map_or(0, |bytes| bytes / 1_000_000),
+                    open.id.as_str(),
+                ),
+                Err(error) => format!(
+                    "The store file could not be read directly: {error}.                      Waiting inputs: {control} control, {bulk} bulk. Chat: {}",
+                    open.id.as_str(),
+                ),
+            };
+            tracing::warn!(chat = open.id.as_str(), "{note}");
             let _ = log.update(cx, |log, cx| {
                 if let Some(thread) = log.threads.get_mut(&pane)
                     && !thread.loaded
-                    && chat.as_ref() == Some(&thread.open.id)
+                    && thread.open.id == open.id
                 {
-                    tracing::warn!(
-                        chat = thread.open.id.as_str(),
-                        "a chat's messages have not loaded in 15 seconds"
-                    );
-                    thread.load_stuck = true;
+                    thread.load_diag = Some(note.into());
                     cx.notify();
                 }
             });

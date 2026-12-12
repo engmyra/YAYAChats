@@ -13,19 +13,37 @@ impl Root {
     /// `rail` with a button for each account the window does not show.
     pub(super) fn other_accounts(&self, mut rail: Rail, cx: &mut Context<Self>) -> Rail {
         let theme = *cx.theme();
-        let others: Vec<_> = self.shared.accounts.read(cx).others().cloned().collect();
-        for card in others {
+        let active = self.shared.accounts.read(cx).active();
+        let others: Vec<_> = self
+            .shared
+            .accounts
+            .read(cx)
+            .cards()
+            .iter()
+            .enumerate()
+            .filter(|(_, card)| card.id != active)
+            .map(|(place, card)| (place + 1, card.clone()))
+            .collect();
+        for (place, card) in others {
             let id = card.id;
             let title = card.title(cx.tr("Account"));
             let seed = card.phone.clone().unwrap_or_else(|| title.clone());
             let face = avatar(&seed, &title, card.picture.clone(), px(RAIL_AVATAR))
                 // Not the account shown: it steps back.
                 .opacity(0.72);
-            let tooltip: SharedString = if card.unread > 0 {
-                format!("{title} · {}", count_label(card.unread)).into()
-            } else {
-                title
-            };
+            let mut tooltip = title.to_string();
+            if let Some(phone) = &card.phone {
+                if phone.as_ref() != title.as_ref() {
+                    tooltip.push_str(&format!(" · {phone}"));
+                }
+            }
+            if card.unread > 0 {
+                tooltip.push_str(&format!(" · {} unread", count_label(card.unread)));
+            }
+            if place <= 9 {
+                tooltip.push_str(&format!(" · Ctrl+{place}"));
+            }
+            let tooltip: SharedString = tooltip.into();
             let button = rail_avatar(
                 SharedString::from(format!("rail-account-{}", id.number())),
                 face,

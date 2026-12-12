@@ -263,6 +263,12 @@ impl Notifier {
         self.directory.private = private;
     }
 
+    /// The account this notifier speaks for, named in its popups
+    /// while more than one account runs; `None` with one account.
+    pub fn set_account(&mut self, account: Option<SharedString>) {
+        self.directory.account = account;
+    }
+
     /// Tells the user of a message in `chat` they asked to be reminded of,
     /// `summary` saying what it is: always, the window in use or not and
     /// the chat muted or not, since the user asked for it, and chiming

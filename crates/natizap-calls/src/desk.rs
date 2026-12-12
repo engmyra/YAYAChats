@@ -242,6 +242,8 @@ pub struct CallDesk {
     caption_question: Option<CaptionQuestion>,
     /// The recording consent note being asked, if any.
     record_question: Option<RecordQuestion>,
+    /// Why recording could not start, shown instead of closing.
+    record_error: Option<String>,
     /// The announcement written in the consent note; empty sends
     /// the usual words.
     announcement: Entity<natizap_ui::TextInput>,
@@ -319,6 +321,7 @@ impl CallDesk {
             translation: TranslationModels::in_dir(&models.join("translation")),
             caption_question: None,
             record_question: None,
+            record_error: None,
             announcement: cx.new(|cx| natizap_ui::TextInput::new(announcement_words, cx)),
             download_home: None,
             _tasks: [hearing, loading],

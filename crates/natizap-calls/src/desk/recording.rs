@@ -45,6 +45,20 @@ impl CallDesk {
     /// going. The first time, the consent note is asked first and
     /// nothing records until it is agreed to.
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        // Panic isolation at the button: Record must never close the app.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.toggle_recording_inner(cx);
+        }))
+        .is_err()
+        {
+            self.fail_recording(
+                "Recording hit an internal error and was stopped. The call is still going; please try Record again.".into(),
+                cx,
+            );
+        }
+    }
+
+    fn toggle_recording_inner(&mut self, cx: &mut Context<Self>) {
         if self
             .call
             .as_ref()
@@ -69,6 +83,23 @@ impl CallDesk {
             .map(|question| (question, self.announcement.clone()))
     }
 
+    /// Why recording could not start, if it failed.
+    pub(crate) fn record_error(&self) -> Option<&str> {
+        self.record_error.as_deref()
+    }
+
+    /// Dismisses the recording error.
+    pub(crate) fn dismiss_record_error(&mut self, cx: &mut Context<Self>) {
+        self.record_error = None;
+        cx.notify();
+    }
+
+    fn fail_recording(&mut self, why: String, cx: &mut Context<Self>) {
+        tracing::warn!(%why, "call recording could not start");
+        self.record_error = Some(why);
+        cx.notify();
+    }
+
     /// Ticks or unticks one of the consent note's answers.
     pub(crate) fn tick_record_question(&mut self, announce: bool, cx: &mut Context<Self>) {
         if let Some(question) = self.record_question.as_mut() {
@@ -84,6 +115,20 @@ impl CallDesk {
     /// The user agreed to record: their answers are kept and the
     /// recording starts.
     pub(crate) fn agree_to_recording(&mut self, cx: &mut Context<Self>) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.agree_to_recording_inner(cx);
+        }))
+        .is_err()
+        {
+            self.record_question = None;
+            self.fail_recording(
+                "Recording hit an internal error and was stopped. The call is still going; please try Record again.".into(),
+                cx,
+            );
+        }
+    }
+
+    fn agree_to_recording_inner(&mut self, cx: &mut Context<Self>) {
         let Some(question) = self.record_question.take() else {
             return;
         };
@@ -113,20 +158,51 @@ impl CallDesk {
             return;
         }
         let Some(audio) = call.audio.as_ref() else {
+            self.fail_recording(
+                "The call's sound is not open yet. Wait until you can hear each other, then press Record again.".into(),
+                cx,
+            );
             return;
         };
         let (peer, rate, serial) = (call.peer.clone(), audio.format().rate, call.serial);
+        if rate == 0 {
+            self.fail_recording(
+                "The call's sound reported no sample rate, so recording cannot start.".into(),
+                cx,
+            );
+            return;
+        }
         let title = self.log.read(cx).title(&peer).to_string();
         let path = self.recording_home().target(&title);
-        let (microphone, speaker) = audio.record(BACKLOG);
-        let recording = match Recording::start(path.clone(), rate, microphone, speaker) {
-            Ok(recording) => recording,
-            Err(error) => {
+        // Panic isolation: a fault in the audio taps or file setup
+        // must never take the whole app (and the call) down with it.
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (microphone, speaker) = audio.record(BACKLOG);
+            Recording::start(path.clone(), rate, microphone, speaker)
+        }));
+        let recording = match started {
+            Ok(Ok(recording)) => recording,
+            Ok(Err(error)) => {
                 audio.stop_recording();
-                tracing::warn!(%error, path = %path.display(), "could not start recording");
+                self.fail_recording(
+                    format!(
+                        "Could not create the recording file {}: {error}",
+                        path.display()
+                    ),
+                    cx,
+                );
+                return;
+            }
+            Err(_) => {
+                audio.stop_recording();
+                self.fail_recording(
+                    "Recording hit an internal error and was stopped. The call is still going; please try Record again.".into(),
+                    cx,
+                );
                 return;
             }
         };
+        self.record_error = None;
         tracing::info!(path = %path.display(), "call recording started");
         let ticking = cx.spawn(async move |this, cx| {
             let timer = cx.background_executor().clone();
@@ -177,7 +253,9 @@ impl CallDesk {
         }
         let path = going.recording.path.clone();
         cx.background_spawn(async move {
-            going.recording.finish();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                going.recording.finish();
+            }));
             tracing::info!(path = %path.display(), "call recording stopped");
         })
         .detach();

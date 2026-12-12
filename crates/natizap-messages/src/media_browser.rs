@@ -129,6 +129,8 @@ pub struct MediaBrowser {
     library: Option<Arc<Library>>,
     tab: Tab,
     search: Entity<TextInput>,
+    /// The chat picker's own search, in the all-chats browser.
+    picker_search: Entity<TextInput>,
     lines: Arc<[Line]>,
     list: ListState,
     /// Whether the search field took the keyboard yet: it does at the
@@ -190,6 +192,7 @@ impl MediaBrowser {
             library: None,
             tab,
             search,
+            picker_search: cx.new(|cx| TextInput::new("Search chats", cx)),
             lines: Arc::from([]),
             list: ListState::new(0, ListAlignment::Top, px(800.0)),
             focused: false,
@@ -257,6 +260,7 @@ impl MediaBrowser {
             library: None,
             tab: Tab::Media,
             search,
+            picker_search: cx.new(|cx| TextInput::new("Search chats", cx)),
             lines: Arc::from([]),
             list: ListState::new(0, ListAlignment::Top, px(800.0)),
             focused: false,
@@ -265,7 +269,8 @@ impl MediaBrowser {
             global: Some(Global {
                 accounts,
                 account: None,
-                chat: None,
+                chats: Vec::new(),
+                pending_chats: Vec::new(),
                 channels: false,
                 blur_names,
                 filter: None,
@@ -282,6 +287,8 @@ impl MediaBrowser {
     /// Narrows the lines as the search is typed in, a beat after the
     /// last keystroke, so a long library is not laid out per letter.
     fn watch_search(&mut self, cx: &mut Context<Self>) {
+        let picker_search = self.picker_search.clone();
+        cx.observe(&picker_search, |_, _, cx| cx.notify()).detach();
         let search = self.search.clone();
         cx.observe(&search, |this, _, cx| {
             this.search_generation += 1;

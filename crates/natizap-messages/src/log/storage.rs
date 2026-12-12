@@ -66,13 +66,14 @@ impl MessageLog {
             }
         }
         let deleting = cx.background_spawn(async move { storage::delete_files(&files) });
-        let inputs = self.inputs.clone();
+        let inputs = self.input_sender();
         cx.spawn(async move |log, cx| {
             let outcome = deleting.await;
             for path in &outcome.removed {
-                let _ = inputs.try_send(Input::from(MessageChange::MediaForgotten {
-                    file: path.clone(),
-                }));
+                super::enqueue_to(
+                    &inputs,
+                    Input::from(MessageChange::MediaForgotten { file: path.clone() }),
+                );
             }
             let _ = log.update(cx, |_, cx| cx.notify());
             outcome

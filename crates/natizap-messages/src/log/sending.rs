@@ -160,7 +160,7 @@ impl MessageLog {
         sending: Task<Result<Sent, ActionError>>,
         cx: &mut Context<Self>,
     ) -> Task<Result<String, ActionError>> {
-        let inputs = self.inputs.clone();
+        let inputs = self.input_sender();
         cx.background_spawn(async move {
             let sent = sending.await;
             let change = match &sent {
@@ -177,7 +177,7 @@ impl MessageLog {
                 }
             };
             // Only fails while shutting down, when nothing is left to update.
-            let _ = inputs.send(Input::from(change)).await;
+            super::enqueue_to(&inputs, Input::from(change));
             sent.map(|sent| sent.id)
         })
     }
@@ -251,7 +251,7 @@ impl MessageLog {
                     (local_id, forwarded.forward.clone())
                 })
                 .collect();
-            let inputs = self.inputs.clone();
+            let inputs = self.input_sender();
             cx.spawn(async move |log, cx| {
                 for (local_id, forward) in queued {
                     let Ok(sending) = log.update(cx, |log, cx| {
@@ -276,7 +276,7 @@ impl MessageLog {
                         }
                     };
                     // Only fails while shutting down, when nothing is left to update.
-                    let _ = inputs.send(Input::from(change)).await;
+                    super::enqueue_to(&inputs, Input::from(change));
                 }
             })
             .detach();
@@ -310,7 +310,7 @@ impl MessageLog {
             .protocol
             .read(cx)
             .send_sticker(&chat, sticker, file, cx);
-        let inputs = self.inputs.clone();
+        let inputs = self.input_sender();
         cx.background_spawn(async move {
             let change = match sending.await {
                 // Gone up again when its link had expired: it now lives
@@ -328,7 +328,7 @@ impl MessageLog {
                 }
             };
             // Only fails while shutting down, when nothing is left to update.
-            let _ = inputs.send(Input::from(change)).await;
+            super::enqueue_to(&inputs, Input::from(change));
         })
         .detach();
     }

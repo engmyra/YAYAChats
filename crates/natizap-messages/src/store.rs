@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use natizap_protocol::{ChatId, Forwarding, Media, Unread};
 use rusqlite::types::Value;
-use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, params_from_iter};
 
 use crate::message::{Delivery, Message, MessageChange, Reaction, ViewOnce};
 
@@ -218,6 +218,33 @@ impl MessageStore {
     /// Opens the store at `path`, creating it if needed.
     pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
         Self::init(Connection::open(path)?)
+    }
+
+    /// Opens the store read-only, without migrating: reading a chat
+    /// straight from disk must not wait behind the worker's write
+    /// queue or another opener's migration lock. WAL lets this read
+    /// while the worker writes.
+    pub(crate) fn open_readonly(path: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self { connection })
+    }
+
+    /// How many messages are filed under any of `chats`: the loading
+    /// card's diagnostic, read without touching the worker.
+    pub(crate) fn count_for(&self, chats: &[ChatId]) -> rusqlite::Result<i64> {
+        if chats.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = vec!["?"; chats.len()].join(", ");
+        self.connection.query_row(
+            &format!("SELECT COUNT(*) FROM messages WHERE chat IN ({placeholders})"),
+            params_from_iter(chats.iter().map(ChatId::as_str)),
+            |row| row.get(0),
+        )
     }
 
     /// A store that lives only as long as the process.

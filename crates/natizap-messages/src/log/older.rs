@@ -59,11 +59,12 @@ impl Thread {
 
 /// A chat showing no messages: still reading, or read and empty,
 /// with what asking for its history would do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Blank {
     Loading,
-    /// Reading took too long: offer a retry, never load forever.
-    Stuck,
+    /// Reading took too long: offer a retry, never load forever,
+    /// and say what the store and queues look like.
+    Stuck(Option<SharedString>),
     Empty(Earlier),
 }
 
@@ -78,7 +79,7 @@ impl MessageLog {
         Some(if thread.loaded {
             Blank::Empty(self.earlier(pane).unwrap_or(Earlier::OnPhone))
         } else if thread.load_stuck {
-            Blank::Stuck
+            Blank::Stuck(thread.load_diag.clone())
         } else {
             Blank::Loading
         })

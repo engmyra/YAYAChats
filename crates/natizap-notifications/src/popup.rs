@@ -35,6 +35,9 @@ pub(crate) struct Directory {
     pub(crate) hidden: HashSet<ChatId>,
     /// natizap is locked: no notification says who or what.
     pub(crate) private: bool,
+    /// The account these notifications are for, named when more
+    /// than one account runs, so a popup says which one spoke.
+    pub(crate) account: Option<SharedString>,
 }
 
 impl Directory {
@@ -110,6 +113,10 @@ impl Directory {
                 tr("Alert: {word} · {chat}"),
                 &[("word", word), ("chat", &title)],
             ),
+            None => title,
+        };
+        let title = match &self.account {
+            Some(account) => format!("{title} · {account}"),
             None => title,
         };
         let body = if !previews {

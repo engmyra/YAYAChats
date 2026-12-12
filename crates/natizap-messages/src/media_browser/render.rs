@@ -575,8 +575,8 @@ fn link(
 
 impl MediaBrowser {
     /// The all-chats filters under the tabs: the account and chat
-    /// dropdowns, and the channels switch. Nothing in a chat's own
-    /// browser.
+    /// dropdowns, the selected chats as chips, and the channels
+    /// switch. Nothing in a chat's own browser.
     fn filters(&self, cx: &mut Context<Self>) -> Option<Div> {
         let global = self.global.as_ref()?;
         let theme = *cx.theme();
@@ -591,12 +591,11 @@ impl MediaBrowser {
                     |account| format!("{} · {}", account.name, account.number).into(),
                 ),
         };
-        let chat_label: SharedString = match &global.chat {
-            None => cx.tr("All chats").into(),
-            Some((account_id, chat_id)) => global
+        let chat_title = |account_id: u32, chat_id: &natizap_protocol::ChatId| {
+            global
                 .accounts
                 .iter()
-                .find(|account| account.id == *account_id)
+                .find(|account| account.id == account_id)
                 .and_then(|account| {
                     account
                         .chats
@@ -604,7 +603,13 @@ impl MediaBrowser {
                         .find(|chat| chat.id == *chat_id)
                         .map(|chat| chat.title.clone())
                 })
-                .unwrap_or_else(|| cx.tr("All chats").into()),
+        };
+        let chat_label: SharedString = match global.chats.as_slice() {
+            [] => cx.tr("All chats").into(),
+            [(account_id, chat_id)] => {
+                chat_title(*account_id, chat_id).unwrap_or_else(|| cx.tr("All chats").into())
+            }
+            many => format!("{} {}", many.len(), cx.tr("chats")).into(),
         };
         let dropdown = |id: &'static str, label: SharedString, filter: Filter| {
             div()
@@ -623,9 +628,15 @@ impl MediaBrowser {
                 .hover(|chip| chip.bg(theme.hover))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         if let Some(global) = &mut this.global {
+                            if filter == Filter::Chat {
+                                global.pending_chats = global.chats.clone();
+                            }
                             global.filter = Some((event.position, filter));
+                        }
+                        if filter == Filter::Chat {
+                            window.focus(&this.picker_search.focus_handle(cx), cx);
                         }
                         cx.notify();
                     }),
@@ -639,61 +650,120 @@ impl MediaBrowser {
                         .text_color(rgb(theme.muted)),
                 )
         };
+        let chips: Vec<_> = global
+            .chats
+            .iter()
+            .filter_map(|(account_id, chat_id)| {
+                chat_title(*account_id, chat_id).map(|title| (*account_id, chat_id.clone(), title))
+            })
+            .collect();
         Some(
             div()
                 .flex()
-                .items_center()
-                .gap_1p5()
-                .px(px(INSET))
-                .py_2()
+                .flex_col()
                 .border_b_1()
                 .border_color(rgb(theme.line))
-                .child(dropdown(
-                    "global-account-filter",
-                    account_label,
-                    Filter::Account,
-                ))
-                .child(dropdown("global-chat-filter", chat_label, Filter::Chat))
-                .child(div().flex_1())
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .text_size(px(13.0))
-                        .text_color(rgb(theme.muted))
-                        .child(cx.tr("Channels"))
-                        .child(Switch::new("global-channels", global.channels).on_toggle({
-                            let browser = cx.weak_entity();
-                            move |on, _, cx| {
-                                let _ = browser.update(cx, |this, cx| {
-                                    if let Some(global) = &mut this.global {
-                                        global.channels = on;
-                                    }
-                                    this.arrange(cx);
-                                });
-                            }
-                        })),
-                ),
+                        .gap_1p5()
+                        .px(px(INSET))
+                        .py_2()
+                        .child(dropdown(
+                            "global-account-filter",
+                            account_label,
+                            Filter::Account,
+                        ))
+                        .child(dropdown("global-chat-filter", chat_label, Filter::Chat))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(13.0))
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr("Channels"))
+                                .child(Switch::new("global-channels", global.channels).on_toggle(
+                                    {
+                                        let browser = cx.weak_entity();
+                                        move |on, _, cx| {
+                                            let _ = browser.update(cx, |this, cx| {
+                                                if let Some(global) = &mut this.global {
+                                                    global.channels = on;
+                                                }
+                                                this.arrange(cx);
+                                            });
+                                        }
+                                    },
+                                )),
+                        ),
+                )
+                .when(!chips.is_empty(), |bar| {
+                    bar.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .px(px(INSET))
+                            .pb_2()
+                            .children(chips.into_iter().map(|(account_id, chat_id, title)| {
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "chat-chip-{account_id}-{}",
+                                        chat_id.as_str()
+                                    )))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded_full()
+                                    .bg(rgb(theme.raised))
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.text))
+                                    .cursor_pointer()
+                                    .hover(|chip| chip.bg(theme.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(global) = &mut this.global {
+                                            global.chats.retain(|(account, chat)| {
+                                                !(*account == account_id && *chat == chat_id)
+                                            });
+                                        }
+                                        this.arrange(cx);
+                                    }))
+                                    .child(div().max_w(px(180.0)).truncate().child(title))
+                                    .child(
+                                        svg()
+                                            .path(Icon::Close.path())
+                                            .size(px(11.0))
+                                            .flex_none()
+                                            .text_color(rgb(theme.muted)),
+                                    )
+                            })),
+                    )
+                }),
         )
     }
 
-    /// The open filter list: every account, or the chats (the first
-    /// forty the search or the account filter leaves, by name).
+    /// The open filter list: every account, or the chat picker —
+    /// searchable, multi-select, only chats already in the chat
+    /// list, most recent first, in a bounded scrolling panel.
     fn filter_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let global = self.global.as_ref()?;
         let (position, filter) = global.filter?;
         let browser = cx.weak_entity();
         let dismiss = browser.clone();
-        let mut menu = Menu::new();
-        match filter {
+        let theme = *cx.theme();
+        let panel: AnyElement = match filter {
             Filter::Account => {
+                let mut menu = Menu::new();
                 let pick = browser.clone();
                 menu = menu.action(Icon::Contact, cx.tr("All accounts"), move |_, cx| {
                     let _ = pick.update(cx, |this, cx| {
                         if let Some(global) = &mut this.global {
                             global.account = None;
-                            global.chat = None;
                             global.filter = None;
                         }
                         this.arrange(cx);
@@ -709,13 +779,7 @@ impl MediaBrowser {
                             let _ = pick.update(cx, |this, cx| {
                                 if let Some(global) = &mut this.global {
                                     global.account = Some(id);
-                                    if global
-                                        .chat
-                                        .as_ref()
-                                        .is_some_and(|(chat_account, _)| *chat_account != id)
-                                    {
-                                        global.chat = None;
-                                    }
+                                    global.chats.retain(|(chat_account, _)| *chat_account == id);
                                     global.filter = None;
                                 }
                                 this.arrange(cx);
@@ -723,76 +787,312 @@ impl MediaBrowser {
                         },
                     );
                 }
-            }
-            Filter::Chat => {
-                let pick = browser.clone();
-                menu = menu.action(Icon::Chats, cx.tr("All chats"), move |_, cx| {
-                    let _ = pick.update(cx, |this, cx| {
+                menu.on_dismiss(move |_, cx| {
+                    let _ = dismiss.update(cx, |this, cx| {
                         if let Some(global) = &mut this.global {
-                            global.chat = None;
                             global.filter = None;
                         }
-                        this.arrange(cx);
+                        cx.notify();
                     });
-                });
-                let query = self.search.read(cx).text().trim().to_lowercase();
-                let mut chats: Vec<(u32, SharedString, natizap_protocol::ChatId, bool)> = global
-                    .accounts
-                    .iter()
-                    .filter(|account| global.account.is_none_or(|wanted| wanted == account.id))
-                    .flat_map(|account| {
-                        account.chats.iter().map(move |chat| {
-                            (
-                                account.id,
-                                chat.title.clone(),
-                                chat.id.clone(),
-                                chat.archived,
-                            )
-                        })
-                    })
-                    .filter(|(_, title, id, _)| {
-                        query.is_empty()
-                            || title.to_lowercase().contains(&query)
-                            || id.as_str().contains(&query)
-                    })
-                    .collect();
-                chats.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-                chats.truncate(40);
-                for (account_id, title, chat_id, archived) in chats {
-                    let pick = browser.clone();
-                    let label = if archived {
-                        format!("{title} · {}", cx.tr("Archived"))
-                    } else {
-                        title.to_string()
-                    };
-                    menu = menu.action(Icon::Chats, label, move |_, cx| {
-                        let _ = pick.update(cx, |this, cx| {
-                            if let Some(global) = &mut this.global {
-                                global.chat = Some((account_id, chat_id.clone()));
-                                global.filter = None;
-                            }
-                            this.arrange(cx);
-                        });
-                    });
-                }
+                })
+                .into_any_element()
             }
-        }
-        let menu = menu.on_dismiss(move |_, cx| {
-            let _ = dismiss.update(cx, |this, cx| {
-                if let Some(global) = &mut this.global {
-                    global.filter = None;
-                }
-                cx.notify();
-            });
-        });
+            Filter::Chat => self.chat_picker(cx).into_any_element(),
+        };
+        let _ = theme;
         Some(
             gpui::deferred(
                 gpui::anchored()
                     .position(position)
                     .snap_to_window_with_margin(px(8.0))
-                    .child(menu),
+                    .child(panel),
             )
             .with_priority(3),
         )
+    }
+
+    /// The chat picker panel: its own search, checkboxes over the
+    /// existing chats (recent first, name with number small, group
+    /// icon), and Clear / Apply over the working selection.
+    fn chat_picker(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let global = self.global.as_ref().expect("chat picker is global");
+        let theme = *cx.theme();
+        let query = self.picker_search.read(cx).text().trim().to_lowercase();
+        let digits: String = query.chars().filter(char::is_ascii_digit).collect();
+        let mut chats: Vec<(u32, super::global::GlobalMediaChat)> = global
+            .accounts
+            .iter()
+            .filter(|account| global.account.is_none_or(|wanted| wanted == account.id))
+            .flat_map(|account| {
+                account
+                    .chats
+                    .iter()
+                    .cloned()
+                    .map(move |chat| (account.id, chat))
+            })
+            .filter(|(_, chat)| {
+                query.is_empty()
+                    || chat.title.to_lowercase().contains(&query)
+                    || (!digits.is_empty()
+                        && chat
+                            .addresses
+                            .iter()
+                            .any(|address| address.as_str().contains(&digits)))
+            })
+            .collect();
+        chats.sort_by(|a, b| {
+            b.1.active_at
+                .cmp(&a.1.active_at)
+                .then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
+        });
+        let shown = chats.len();
+        chats.truncate(200);
+        let pending = global.pending_chats.clone();
+        let rows: Vec<AnyElement> = if chats.is_empty() {
+            vec![
+                div()
+                    .px_3()
+                    .py_3()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("No chats match"))
+                    .into_any_element(),
+            ]
+        } else {
+            chats
+                .into_iter()
+                .map(|(account_id, chat)| {
+                    let chosen = pending
+                        .iter()
+                        .any(|(account, id)| *account == account_id && *id == chat.id);
+                    let number = chat
+                        .addresses
+                        .iter()
+                        .find_map(|address| address.phone_number());
+                    let small = match (chat.group, chat.archived, number) {
+                        (true, true, _) => {
+                            Some(format!("{} · {}", cx.tr("Group"), cx.tr("Archived")))
+                        }
+                        (true, false, _) => Some(cx.tr("Group").to_owned()),
+                        (false, true, Some(number)) => {
+                            Some(format!("{number} · {}", cx.tr("Archived")))
+                        }
+                        (false, false, Some(number)) if number != chat.title.as_ref() => {
+                            Some(number)
+                        }
+                        _ => None,
+                    };
+                    let chat_id = chat.id.clone();
+                    div()
+                        .id(SharedString::from(format!(
+                            "chat-pick-{account_id}-{}",
+                            chat.id.as_str()
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .px_3()
+                        .py_1p5()
+                        .cursor_pointer()
+                        .hover(|row| row.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(global) = &mut this.global {
+                                if let Some(at) =
+                                    global.pending_chats.iter().position(|(account, id)| {
+                                        *account == account_id && *id == chat_id
+                                    })
+                                {
+                                    global.pending_chats.remove(at);
+                                } else {
+                                    global.pending_chats.push((account_id, chat_id.clone()));
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(18.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.0))
+                                .border_1()
+                                .map(|box_| {
+                                    if chosen {
+                                        box_.bg(rgb(theme.accent))
+                                            .border_color(rgb(theme.accent))
+                                            .text_color(rgb(theme.accent_ink))
+                                            .child(svg().path(Icon::Check.path()).size(px(12.0)))
+                                    } else {
+                                        box_.border_color(rgb(theme.line))
+                                    }
+                                }),
+                        )
+                        .child(
+                            svg()
+                                .path(
+                                    if chat.group {
+                                        Icon::Community
+                                    } else {
+                                        Icon::Contact
+                                    }
+                                    .path(),
+                                )
+                                .size(px(16.0))
+                                .flex_none()
+                                .text_color(rgb(theme.muted)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.5))
+                                        .text_color(rgb(theme.text))
+                                        .child(chat.title.clone()),
+                                )
+                                .children(small.map(|small| {
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(theme.muted))
+                                        .child(small)
+                                })),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let selected = pending.len();
+        div()
+            .id("chat-picker")
+            .w(px(340.0))
+            .flex()
+            .flex_col()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .map(|surface| theme.glass(surface))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if let Some(global) = &mut this.global {
+                    global.filter = None;
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mx_3()
+                    .mt_3()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_full()
+                    .bg(rgb(theme.raised))
+                    .text_size(px(13.5))
+                    .child(
+                        svg()
+                            .path(Icon::Search.path())
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(rgb(theme.muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
+            )
+            .child(
+                div()
+                    .id("chat-picker-list")
+                    .mt_2()
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .when(shown > 200, |panel| {
+                panel.child(
+                    div()
+                        .px_3()
+                        .pt_1()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{} {shown}", cx.tr("Showing first 200 of"))),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2p5()
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(if selected == 0 {
+                                cx.tr("All chats").to_owned()
+                            } else {
+                                format!("{selected} {}", cx.tr("selected"))
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("chat-picker-clear")
+                            .px_3()
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .text_size(px(13.0))
+                            .text_color(rgb(theme.text))
+                            .cursor_pointer()
+                            .hover(|chip| chip.bg(theme.hover))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(global) = &mut this.global {
+                                    global.pending_chats.clear();
+                                }
+                                let picker = this.picker_search.clone();
+                                picker.update(cx, |input, cx| input.clear(window, cx));
+                                cx.notify();
+                            }))
+                            .child(cx.tr("Clear")),
+                    )
+                    .child(
+                        div()
+                            .id("chat-picker-apply")
+                            .px_3()
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(rgb(theme.accent))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.accent_ink))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(global) = &mut this.global {
+                                    global.chats = global.pending_chats.clone();
+                                    global.filter = None;
+                                }
+                                this.arrange(cx);
+                            }))
+                            .child(cx.tr("Apply")),
+                    ),
+            )
     }
 }
