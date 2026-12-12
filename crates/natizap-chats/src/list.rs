@@ -43,6 +43,11 @@ pub struct ChatRow {
     pub preview_kind: Option<ContentKind>,
     /// When the latest message was sent, in Unix seconds.
     pub sent_at: Option<i64>,
+    /// The latest message's id and whether this account sent it:
+    /// the anchor an empty chat's history request counts back from.
+    pub preview_id: Option<String>,
+    /// Whether this account sent the latest message.
+    pub preview_from_me: bool,
     /// Unread messages.
     pub unread: u32,
     /// Marked as unread by hand.
@@ -125,6 +130,8 @@ impl ChatRow {
                 .map(|preview| preview.kind)
                 .filter(|kind| *kind != ContentKind::Text),
             sent_at: chat.preview.as_ref().map(|preview| preview.sent_at),
+            preview_id: chat.preview.as_ref().and_then(|preview| preview.id.clone()),
+            preview_from_me: chat.preview.as_ref().is_some_and(|preview| preview.from_me),
             unread: chat.unread,
             marked_unread: chat.marked_unread,
             pinned: chat.pinned_at.is_some(),
@@ -483,6 +490,7 @@ impl ChatList {
             sent_at,
             from_me: true,
             author: None,
+            id: None,
         };
         self.send(Input::Change(ChatChange::Message(chat, preview)));
     }

@@ -241,6 +241,25 @@ pub(crate) fn items(
         folded[run.start + 1..run.end].fill(true);
     }
     for (message, folded) in messages.iter().zip(folded) {
+        // A row with nothing to show (no text, media, extra, link
+        // or quote, and not a call, deletion or view-once) is not
+        // drawn: history can file such shells, and each stood as a
+        // tall empty gap between the messages that do show.
+        if !folded
+            && !message.deleted
+            && message.view_once.is_none()
+            && call_of(message).is_none()
+            && message
+                .text
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+            && message.media.is_none()
+            && message.extra.is_none()
+            && message.link.is_none()
+            && message.quote.is_none()
+        {
+            continue;
+        }
         let Some(sent) = Local.timestamp_opt(message.sent_at, 0).single() else {
             continue;
         };

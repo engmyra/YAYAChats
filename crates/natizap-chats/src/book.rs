@@ -15,6 +15,10 @@ pub(crate) struct Preview {
     pub(crate) from_me: bool,
     /// Who sent it, for group chats.
     pub(crate) author: Option<String>,
+    /// The message's id, when known: an empty chat's on-demand
+    /// history request must anchor on a real message the phone
+    /// knows, not an empty id it ignores.
+    pub(crate) id: Option<String>,
 }
 
 /// How long a chat stays muted.
@@ -579,6 +583,7 @@ mod tests {
             sent_at,
             from_me,
             author: None,
+            id: None,
         }
     }
 

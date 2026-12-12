@@ -145,6 +145,20 @@ on-demand request counts back from just after its latest known
 message, never a future anchor, retries a few times while
 unanswered, and its card says what the last ask did.
 
+A bubble's time sits under its text in a column, never beside it in
+a wrapping row: that row squeezed the styled text to its minimum
+width on Windows, collapsing the bubble to a dot and the clock with
+the words invisible (call cards, plain text, still showed). The
+chat list keeps its preview message's id (`preview_id` in
+`chats.db`), and an empty chat's on-demand history request anchors
+on that real message; an empty anchor id is one the phone does not
+know and it answered nothing. Storing a slice of changes isolates
+each change under its own savepoint, so one bad row in a history
+chunk cannot roll back the whole slice. Rows with nothing to show
+are not drawn. An empty or stuck chat's card offers Copy
+diagnostics: history-sync counts this run, store totals, rows for
+the chat and its addresses.
+
 A chat whose rows have not been read in 15 seconds says so and offers a
 retry (`MessageLog::reopen`) instead of loading forever; the store
 worker shows its seats between bounded batches of queued inputs, so a

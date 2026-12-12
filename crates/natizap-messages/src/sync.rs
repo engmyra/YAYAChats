@@ -257,24 +257,47 @@ fn history_delivery(info: &wa::WebMessageInfo) -> Delivery {
     }
 }
 
+/// What history sync has brought this run, for the empty chat's
+/// diagnostics: chunks, conversations, messages in them, changes
+/// filed from them, and messages dropped with no readable content.
+pub(crate) static HISTORY_COUNTS: [std::sync::atomic::AtomicUsize; 5] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+fn count(index: usize, by: usize) {
+    HISTORY_COUNTS[index].fetch_add(by, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The history counts as one line, for copying into a report.
+pub(crate) fn history_diagnostics() -> String {
+    let read = |index: usize| HISTORY_COUNTS[index].load(std::sync::atomic::Ordering::Relaxed);
+    format!(
+        "history sync this run: {} chunks, {} conversations, {} messages in chunks, \
+         {} changes filed, {} dropped with no readable content",
+        read(0),
+        read(1),
+        read(2),
+        read(3),
+        read(4)
+    )
+}
+
 fn history_changes(history: &LazyHistorySync) -> Vec<MessageChange> {
     let (sync_type, request) = (history.sync_type(), history.peer_data_request_session_id());
     let Some(history) = history.get() else {
         tracing::warn!("could not decode a history sync chunk");
         return Vec::new();
     };
-    tracing::info!(
-        sync_type,
-        request,
-        conversations = history.conversations.len(),
-        messages = history
-            .conversations
-            .iter()
-            .map(|conversation| conversation.messages.len())
-            .sum::<usize>(),
-        "history sync arrived"
-    );
-    history
+    let messages: usize = history
+        .conversations
+        .iter()
+        .map(|conversation| conversation.messages.len())
+        .sum();
+    let changes: Vec<MessageChange> = history
         .conversations
         .iter()
         .flat_map(|conversation| {
@@ -285,7 +308,33 @@ fn history_changes(history: &LazyHistorySync) -> Vec<MessageChange> {
                 .filter_map(|entry| entry.message.as_option())
                 .flat_map(move |info| history_message(&chat, info))
         })
-        .collect()
+        .collect();
+    count(0, 1);
+    count(1, history.conversations.len());
+    count(2, messages);
+    count(3, changes.len());
+    // A conversation chunk whose messages filed nothing, or a
+    // chunk with conversations but no messages at all, is the
+    // shape of "previews show, threads empty": say so loudly.
+    if messages == 0 && !history.conversations.is_empty() {
+        tracing::warn!(
+            sync_type,
+            request,
+            conversations = history.conversations.len(),
+            call_records = history.call_log_records.len(),
+            "history sync chunk carried conversations but no messages"
+        );
+    } else {
+        tracing::info!(
+            sync_type,
+            request,
+            conversations = history.conversations.len(),
+            messages,
+            changes = changes.len(),
+            "history sync arrived"
+        );
+    }
+    changes
 }
 
 fn history_message(chat: &ChatId, info: &wa::WebMessageInfo) -> Vec<MessageChange> {
@@ -390,7 +439,13 @@ fn missed_call_stub(info: &wa::WebMessageInfo) -> Option<Content> {
 fn history_content(chat: &ChatId, info: &wa::WebMessageInfo) -> Option<MessageChange> {
     let key = info.key.as_option()?;
     let content = match info.message.as_option() {
-        Some(message) => Content::of(message)?,
+        Some(message) => match Content::of(message) {
+            Some(content) => content,
+            None => {
+                count(4, 1);
+                return None;
+            }
+        },
         None => missed_call_stub(info)?,
     };
     let from_me = key.from_me.unwrap_or(false);

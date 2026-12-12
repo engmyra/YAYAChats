@@ -48,6 +48,8 @@ fn chat_of(count: usize) -> rusqlite::Result<(MessageStore, Seat)> {
         muted: false,
         locked: false,
         last_at: None,
+        last_id: None,
+        last_from_me: false,
     };
     Ok((store, Seat::new(chat, &Arc::default())))
 }

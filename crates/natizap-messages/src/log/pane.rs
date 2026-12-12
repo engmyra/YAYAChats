@@ -183,6 +183,52 @@ impl MessageLog {
         .detach();
     }
 
+    /// A report for copying into a bug report when a chat stands
+    /// empty: what history sync brought this run, what the store
+    /// holds in all and for this chat, and the keys involved.
+    pub(crate) fn diagnostics(&self, pane: Pane, cx: &App) -> gpui::Task<String> {
+        let path = self.store_path.clone();
+        let (control, bulk) = self.queue_lengths();
+        let open = self.open_chat(pane).cloned();
+        cx.background_spawn(async move {
+            let mut lines = vec![crate::sync::history_diagnostics()];
+            lines.push(format!("waiting inputs: {control} control, {bulk} bulk"));
+            if let Some(open) = &open {
+                lines.push(format!(
+                    "chat: {} addresses: {} last_id: {} last_at: {:?}",
+                    open.id.as_str(),
+                    open.addresses
+                        .iter()
+                        .map(ChatId::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    open.last_id.as_deref().unwrap_or("-"),
+                    open.last_at
+                ));
+            }
+            match MessageStore::open_readonly(&path) {
+                Ok(store) => {
+                    match store.totals() {
+                        Ok((total, chats)) => lines.push(format!(
+                            "store: {total} messages under {chats} chat addresses"
+                        )),
+                        Err(error) => lines.push(format!("store totals failed: {error}")),
+                    }
+                    if let Some(open) = &open {
+                        match store.count_for(&open.addresses) {
+                            Ok(rows) => lines.push(format!("rows for this chat: {rows}")),
+                            Err(error) => {
+                                lines.push(format!("count for this chat failed: {error}"))
+                            }
+                        }
+                    }
+                }
+                Err(error) => lines.push(format!("store could not be opened read-only: {error}")),
+            }
+            lines.join("\n")
+        })
+    }
+
     /// Reads `pane`'s chat again from the store, as a retry when its
     /// first read never came back.
     pub(crate) fn reopen(&mut self, pane: Pane, cx: &mut Context<Self>) {

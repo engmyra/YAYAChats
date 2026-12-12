@@ -450,29 +450,20 @@ fn shape(
                 .filter(|_| bubble.media.is_none())
                 .map(|link| link::link_card(&bubble.id, link, theme)),
         )
-        // Time sits beside short text and drops below text that fills the
-        // bubble, as in WhatsApp. For right-to-left text the row runs
-        // right to left, so the time sits on the left of the last line
-        // instead; the bubble itself stays on the sender's side, set in
-        // `render_bubble`, whatever the text's direction.
+        // The time sits under the text, at the bubble's trailing
+        // edge (the left for right-to-left text). It used to sit
+        // beside short text in a wrapping row, but that row
+        // squeezed the styled text to its minimum width on
+        // Windows: the bubble collapsed to a dot and the clock,
+        // the words invisible. A column shrink-wraps to the
+        // text's own width, capped by the bubble's max width.
+        .child(body.max_w_full())
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_end()
-                .gap_x_2()
-                .when(is_rtl(bubble), Styled::flex_row_reverse)
-                // Without a max width the text keeps its unwrapped width and
-                // overflows the bubble.
-                .child(body.min_w_0().max_w_full())
-                .child(
-                    if is_rtl(bubble) {
-                        meta.mr_auto()
-                    } else {
-                        meta.ml_auto()
-                    }
-                    .pb(px(1.0)),
-                ),
+                .when(is_rtl(bubble), Styled::justify_start)
+                .when(!is_rtl(bubble), Styled::justify_end)
+                .child(meta.pb(px(1.0))),
         )
         .children(translation_line(
             &bubble.id,

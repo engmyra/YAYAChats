@@ -177,6 +177,8 @@ impl Root {
                 muted: false,
                 locked: false,
                 last_at: None,
+                last_id: None,
+                last_from_me: false,
             };
             let pane = self.focused_pane();
             self.messages

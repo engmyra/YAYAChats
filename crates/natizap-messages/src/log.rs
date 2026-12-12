@@ -102,6 +102,12 @@ pub struct OpenChat {
     /// When its latest known message was sent, Unix seconds: the
     /// anchor an empty chat's history request counts back from.
     pub last_at: Option<i64>,
+    /// The latest known message's id, when the chat list knows it:
+    /// the on-demand anchor. An empty id is a message the phone
+    /// does not know, and it answers nothing.
+    pub last_id: Option<String>,
+    /// Whether this account sent that message.
+    pub last_from_me: bool,
 }
 
 /// This computer sent a message, so other views can reflect it right away.

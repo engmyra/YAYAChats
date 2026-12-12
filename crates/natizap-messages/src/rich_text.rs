@@ -193,7 +193,11 @@ impl Shown<'_> {
         // Text written right to left reads from the bubble's right edge, as
         // on the phone.
         let element = if rtl {
-            div().text_right().child(element).into_any_element()
+            div()
+                .w_full()
+                .text_right()
+                .child(element)
+                .into_any_element()
         } else {
             element.into_any_element()
         };

@@ -247,6 +247,16 @@ impl MessageStore {
         )
     }
 
+    /// How many messages the store holds in all, and under how
+    /// many distinct chat addresses: the empty chat's diagnostics.
+    pub(crate) fn totals(&self) -> rusqlite::Result<(i64, i64)> {
+        self.connection.query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT chat) FROM messages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
     /// A store that lives only as long as the process.
     pub(crate) fn in_memory() -> rusqlite::Result<Self> {
         Self::init(Connection::open_in_memory()?)
@@ -269,100 +279,123 @@ impl MessageStore {
         Ok(Self { connection })
     }
 
-    /// Applies a batch of changes in one transaction.
+    /// Applies a batch of changes in one transaction, each under
+    /// its own savepoint: one bad change (a history chunk can hold
+    /// thousands, and one poisoned row among them) must not roll
+    /// back the whole slice and leave every chat in it empty.
     pub(crate) fn apply(&mut self, changes: &[MessageChange]) -> rusqlite::Result<()> {
         let tx = self.connection.transaction()?;
         for change in changes {
-            match change {
-                // History and live delivery can repeat a message; the first
-                // copy wins, and edits and deletions are applied on top.
-                MessageChange::Received(message) | MessageChange::Sending(message) => {
-                    insert(&tx, message)?;
-                }
-                MessageChange::Edited { chat, id, text } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2",
-                    )?
-                    .execute(params![chat.as_str(), id, text])?;
-                }
-                MessageChange::Deleted { chat, id } => {
-                    tx.prepare_cached(
+            tx.execute_batch("SAVEPOINT one_change")?;
+            let applied = (|| -> rusqlite::Result<()> {
+                match change {
+                    // History and live delivery can repeat a message; the first
+                    // copy wins, and edits and deletions are applied on top.
+                    MessageChange::Received(message) | MessageChange::Sending(message) => {
+                        insert(&tx, message)?;
+                    }
+                    MessageChange::Edited { chat, id, text } => {
+                        tx.prepare_cached(
+                            "UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2",
+                        )?
+                        .execute(params![chat.as_str(), id, text])?;
+                    }
+                    MessageChange::Deleted { chat, id } => {
+                        tx.prepare_cached(
                         "UPDATE messages SET text = NULL, deleted = 1 WHERE chat = ?1 AND id = ?2",
                     )?
                     .execute(params![chat.as_str(), id])?;
-                }
-                MessageChange::Removed { chat, id } => forget::remove(&tx, chat, id)?,
-                MessageChange::Accepted {
-                    chat,
-                    local_id,
-                    id,
-                    media,
-                    secret,
-                } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET id = ?3, delivery = 'sent',
+                    }
+                    MessageChange::Removed { chat, id } => forget::remove(&tx, chat, id)?,
+                    MessageChange::Accepted {
+                        chat,
+                        local_id,
+                        id,
+                        media,
+                        secret,
+                    } => {
+                        tx.prepare_cached(
+                            "UPDATE messages SET id = ?3, delivery = 'sent',
                              secret = coalesce(?4, secret)
                          WHERE chat = ?1 AND id = ?2",
-                    )?
-                    .execute(params![chat.as_str(), local_id, id, secret])?;
-                    if let Some(media) = media {
-                        record_upload(&tx, chat, id, media)?;
+                        )?
+                        .execute(params![
+                            chat.as_str(),
+                            local_id,
+                            id,
+                            secret
+                        ])?;
+                        if let Some(media) = media {
+                            record_upload(&tx, chat, id, media)?;
+                        }
+                    }
+                    MessageChange::Progressed {
+                        ids,
+                        delivery,
+                        by,
+                        at,
+                    } => progress(&tx, ids, *delivery, by, *at)?,
+                    MessageChange::MediaSaved {
+                        message_id,
+                        file,
+                        direct_path,
+                    } => save_media(&tx, message_id, file, direct_path.as_deref())?,
+                    MessageChange::Pinned { message_id, until } => {
+                        tx.prepare_cached("UPDATE messages SET pinned_until = ?2 WHERE id = ?1")?
+                            .execute(params![message_id, until])?;
+                    }
+                    MessageChange::Starred {
+                        message_id,
+                        starred,
+                    } => {
+                        star(&tx, message_id, *starred)?;
+                    }
+                    MessageChange::PosterSaved { message_id, file } => {
+                        save_poster(&tx, message_id, file)?;
+                    }
+                    MessageChange::Reacted {
+                        message_id,
+                        reactor,
+                        emoji,
+                        ..
+                    } => react(&tx, message_id, reactor.as_ref(), emoji.as_deref())?,
+                    MessageChange::Voted {
+                        poll_id,
+                        voter,
+                        options,
+                        cast_at,
+                    } => votes::record(&tx, poll_id, voter.as_ref(), options, *cast_at)?,
+                    MessageChange::Forgotten { chat, keep_starred } => {
+                        forget::forget(&tx, chat, *keep_starred)?;
+                    }
+                    // Opened into `Voted` by `open_votes` before it is kept.
+                    MessageChange::VoteArrived(_) => {}
+                    MessageChange::OpenedOnce { message_id } => view_once::open(&tx, message_id)?,
+                    MessageChange::MediaForgotten { file } => {
+                        tx.prepare_cached(
+                            "UPDATE messages SET media_file = NULL, media_poster = NULL, \
+                         media_forgotten = 1 WHERE media_file = ?1",
+                        )?
+                        .execute(params![file.to_string_lossy()])?;
+                    }
+                    MessageChange::Rejected { chat, local_id } => {
+                        tx.prepare_cached(
+                            "UPDATE messages SET delivery = 'failed' WHERE chat = ?1 AND id = ?2",
+                        )?
+                        .execute(params![chat.as_str(), local_id])?;
                     }
                 }
-                MessageChange::Progressed {
-                    ids,
-                    delivery,
-                    by,
-                    at,
-                } => progress(&tx, ids, *delivery, by, *at)?,
-                MessageChange::MediaSaved {
-                    message_id,
-                    file,
-                    direct_path,
-                } => save_media(&tx, message_id, file, direct_path.as_deref())?,
-                MessageChange::Pinned { message_id, until } => {
-                    tx.prepare_cached("UPDATE messages SET pinned_until = ?2 WHERE id = ?1")?
-                        .execute(params![message_id, until])?;
-                }
-                MessageChange::Starred {
-                    message_id,
-                    starred,
-                } => {
-                    star(&tx, message_id, *starred)?;
-                }
-                MessageChange::PosterSaved { message_id, file } => {
-                    save_poster(&tx, message_id, file)?;
-                }
-                MessageChange::Reacted {
-                    message_id,
-                    reactor,
-                    emoji,
-                    ..
-                } => react(&tx, message_id, reactor.as_ref(), emoji.as_deref())?,
-                MessageChange::Voted {
-                    poll_id,
-                    voter,
-                    options,
-                    cast_at,
-                } => votes::record(&tx, poll_id, voter.as_ref(), options, *cast_at)?,
-                MessageChange::Forgotten { chat, keep_starred } => {
-                    forget::forget(&tx, chat, *keep_starred)?;
-                }
-                // Opened into `Voted` by `open_votes` before it is kept.
-                MessageChange::VoteArrived(_) => {}
-                MessageChange::OpenedOnce { message_id } => view_once::open(&tx, message_id)?,
-                MessageChange::MediaForgotten { file } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET media_file = NULL, media_poster = NULL, \
-                         media_forgotten = 1 WHERE media_file = ?1",
-                    )?
-                    .execute(params![file.to_string_lossy()])?;
-                }
-                MessageChange::Rejected { chat, local_id } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET delivery = 'failed' WHERE chat = ?1 AND id = ?2",
-                    )?
-                    .execute(params![chat.as_str(), local_id])?;
+                Ok(())
+            })();
+            match applied {
+                Ok(()) => tx.execute_batch("RELEASE one_change")?,
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        chat = change.chat().map_or("-", ChatId::as_str),
+                        "one message change could not be stored; the rest of the slice is kept"
+                    );
+                    tx.execute_batch("ROLLBACK TO one_change; RELEASE one_change")?;
                 }
             }
         }

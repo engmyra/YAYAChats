@@ -73,6 +73,7 @@ pub(super) fn blank_pane(
 ) -> AnyElement {
     let theme = *natizap_ui::theme::ActiveTheme::theme(cx);
     let stuck = matches!(blank, Blank::Stuck(_));
+    let empty = matches!(blank, Blank::Empty(..));
     let (title, note, button): (&str, Option<gpui::SharedString>, Option<&str>) = match blank {
         Blank::Loading => ("Loading messages…", None, None),
         Blank::Stuck(diag) => (
@@ -151,6 +152,28 @@ pub(super) fn blank_pane(
                                     });
                                 });
                             }
+                        })
+                }))
+                .children((stuck || empty).then(|| {
+                    let view = view.clone();
+                    Button::new("blank-copy-diagnostics")
+                        .label(cx.tr("Copy diagnostics"))
+                        .variant(ButtonVariant::Secondary)
+                        .round()
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                let pane = view.pane;
+                                let report = view.log.read(cx).diagnostics(pane, cx);
+                                cx.spawn(async move |_, cx| {
+                                    let report = report.await;
+                                    let _ = cx.update(|cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            report,
+                                        ));
+                                    });
+                                })
+                                .detach();
+                            });
                         })
                 }))
                 .children(stuck.then(|| {

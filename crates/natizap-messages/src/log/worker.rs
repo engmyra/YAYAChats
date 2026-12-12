@@ -361,8 +361,11 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
                 (
                     seat.chat.id.clone(),
                     Anchor {
-                        id: String::new(),
-                        from_me: false,
+                        // The chat list's preview message: a real
+                        // message the phone knows. An empty id was
+                        // ignored, so empty chats asked forever.
+                        id: seat.chat.last_id.clone().unwrap_or_default(),
+                        from_me: seat.chat.last_from_me,
                         sent_at: seat.chat.last_at.map_or(now, |at| (at + 1).min(now)),
                     },
                 )
