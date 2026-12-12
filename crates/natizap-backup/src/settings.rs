@@ -13,9 +13,12 @@ use natizap_ui::{
     Alert, AlertTone, Button, ButtonVariant, Icon, Switch, TextInput, Tr as _, fill, separator,
 };
 
+mod zip_section;
+
 use crate::keeper::{Activity, Backups};
 use crate::key::BackupKey;
 use crate::preferences::Schedule;
+use crate::settings_zip::Summary;
 
 /// Changes how [`Backups`] are kept, and restores one: the backups page
 /// of the settings window.
@@ -29,6 +32,12 @@ pub struct BackupSettings {
     key_field: Entity<TextInput>,
     /// Why the key typed was refused.
     key_problem: Option<SharedString>,
+    /// A settings zip picked to import, checked and waiting for the
+    /// user to say go: what it holds, and its entries.
+    importing: Option<(Summary, Vec<(String, Vec<u8>)>)>,
+    /// How the last settings export or import went.
+    zip_note: Option<SharedString>,
+    zip_busy: bool,
 }
 
 impl BackupSettings {
@@ -42,6 +51,9 @@ impl BackupSettings {
             restoring: None,
             key_field,
             key_problem: None,
+            importing: None,
+            zip_note: None,
+            zip_busy: false,
         }
     }
 
@@ -413,6 +425,8 @@ impl Render for BackupSettings {
                     .child(self.where_and_when(cx))
                     .child(self.now_section(theme, cx))
             })
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(self.settings_zip_section(theme, cx))
             .child(div().px_5().py_1().child(separator(theme)))
             .child(self.restore_section(theme, cx))
     }

@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn configurations_are_json_naming_the_executable() -> Result<(), serde_json::Error> {
-        let path = Path::new(r"C:\Program Files\natizap\natizap.exe");
+        let path = Path::new(r"C:\Users\me\AppData\Local\Programs\YAYAChats\YAYAChats.exe");
         for (agent, key) in [
             (Agent::ClaudeDesktop, "mcpServers"),
             (Agent::Cursor, "mcpServers"),

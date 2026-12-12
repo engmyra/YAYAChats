@@ -466,6 +466,7 @@ impl StatusViewer {
                                     .children(post.link.clone().map(link_button)),
                             ),
                     )
+                    .children(self.save_button(post, cx))
                     .child(
                         Button::new("close-status")
                             .icon(Icon::Close)
@@ -475,6 +476,40 @@ impl StatusViewer {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusClosed))),
                     ),
             )
+    }
+}
+
+impl StatusViewer {
+    /// Keeps a copy of the photo or video on screen in the download
+    /// folder; a tick once it is kept. Saving does not mark the
+    /// status seen beyond watching it, which already does.
+    fn save_button(&self, post: &Post, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !matches!(post.kind, ContentKind::Photo | ContentKind::Video) {
+            return None;
+        }
+        let (saved, saving) = {
+            let book = self.book.read(cx);
+            (book.is_saved(post), book.is_saving(post))
+        };
+        let post = post.clone();
+        Some(
+            Button::new("save-status")
+                .icon(if saved { Icon::Check } else { Icon::Download })
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .selected(saved)
+                .tooltip(cx.tr(if saved {
+                    "Saved to your download folder"
+                } else if saving {
+                    "Saving…"
+                } else {
+                    "Save status to download folder"
+                }))
+                .on_click(cx.listener(move |viewer, _, _, cx| {
+                    viewer.book.update(cx, |book, cx| book.save_post(&post, cx));
+                    cx.notify();
+                })),
+        )
     }
 }
 

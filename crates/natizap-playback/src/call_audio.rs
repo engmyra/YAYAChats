@@ -106,6 +106,10 @@ pub struct CallAudio {
     meter: Arc<Meter>,
     volume: Arc<Volume>,
     tap: Arc<Tap>,
+    /// Copies of each side for a recording, apart from the captions'
+    /// tap so the two never take each other's frames.
+    record_microphone: Arc<Tap>,
+    record_speaker: Arc<Tap>,
 }
 
 impl Drop for CallAudio {
@@ -147,12 +151,14 @@ impl CallAudio {
         let voice = VoiceProcessing::new(format.rate);
         let volume = Arc::new(Volume::default());
         let tap = Arc::new(Tap::default());
+        let record_microphone = Arc::new(Tap::default());
+        let record_speaker = Arc::new(Tap::default());
         let (input, output) = streams(
             format,
             devices,
             (&heard, &said),
             &voice,
-            (&meter, &volume, &tap),
+            (&meter, &volume, &tap, &record_microphone, &record_speaker),
         )?;
         let calls = Self {
             _microphone: input,
@@ -164,6 +170,8 @@ impl CallAudio {
             meter: Arc::clone(&meter),
             volume,
             tap,
+            record_microphone,
+            record_speaker,
         };
         let (opus, packets) = async_channel::bounded(SPEAKER_BACKLOG);
         let decoded = speaker.clone();
@@ -219,6 +227,35 @@ impl CallAudio {
         self.tap.close();
     }
 
+    /// Both sides of the call for a recording, as they are: the
+    /// microphone's frames as cleaned for the call (heard here even
+    /// while muted, since muting only stops them reaching the other
+    /// end) and the other end's frames as they reach the speaker,
+    /// before the user's own loudness for them. Both mono at the
+    /// call's rate. Up to `backlog` frames wait on each side; past
+    /// that, new ones are lost rather than holding the card back.
+    /// A recording already going stops hearing them.
+    #[must_use]
+    pub fn record(
+        &self,
+        backlog: usize,
+    ) -> (
+        async_channel::Receiver<Vec<i16>>,
+        async_channel::Receiver<Vec<i16>>,
+    ) {
+        (
+            self.record_microphone.open(backlog),
+            self.record_speaker.open(backlog),
+        )
+    }
+
+    /// Stops [`record`](Self::record)ing: both ends close once what
+    /// waits in them is taken.
+    pub fn stop_recording(&self) {
+        self.record_microphone.close();
+        self.record_speaker.close();
+    }
+
     /// Moves the call to `devices`' microphone and speaker; the call goes on
     /// as it was.
     ///
@@ -236,7 +273,13 @@ impl CallAudio {
             devices,
             (&self.heard, &self.said),
             &self.voice,
-            (&self.meter, &self.volume, &self.tap),
+            (
+                &self.meter,
+                &self.volume,
+                &self.tap,
+                &self.record_microphone,
+                &self.record_speaker,
+            ),
         )?;
         self._microphone = input;
         self._speaker = output;
@@ -253,7 +296,13 @@ fn streams(
         &async_channel::Receiver<Vec<i16>>,
     ),
     voice: &VoiceProcessing,
-    (meter, volume, tap): (&Arc<Meter>, &Arc<Volume>, &Arc<Tap>),
+    (meter, volume, tap, record_microphone, record_speaker): (
+        &Arc<Meter>,
+        &Arc<Volume>,
+        &Arc<Tap>,
+        &Arc<Tap>,
+        &Arc<Tap>,
+    ),
 ) -> Result<(Stream, Stream), CallAudioError> {
     let input =
         devices::microphone(devices.microphone.as_deref()).ok_or(CallAudioError::NoMicrophone)?;
@@ -265,13 +314,19 @@ fn streams(
             heard.clone(),
             voice.clone(),
             Arc::clone(meter),
+            Arc::clone(record_microphone),
         )?,
         play(
             &output,
             format,
             said.clone(),
             voice.clone(),
-            (Arc::clone(meter), Arc::clone(volume), Arc::clone(tap)),
+            (
+                Arc::clone(meter),
+                Arc::clone(volume),
+                Arc::clone(tap),
+                Arc::clone(record_speaker),
+            ),
         )?,
     ))
 }
@@ -282,12 +337,13 @@ fn listen(
     heard: async_channel::Sender<Vec<i16>>,
     voice: VoiceProcessing,
     meter: Arc<Meter>,
+    record: Arc<Tap>,
 ) -> Result<Stream, CallAudioError> {
     let (stream, config) = open_microphone(
         device,
         CALL_PERIOD,
         |config| {
-            let mut microphone = Microphone::new(*config, format, heard, voice, meter);
+            let mut microphone = Microphone::new(*config, format, heard, voice, meter, record);
             move |input: &[f32]| microphone.hear(input)
         },
         |error| tracing::warn!(%error, "microphone failed during a call"),
@@ -307,7 +363,7 @@ fn play(
     format: CallFormat,
     said: async_channel::Receiver<Vec<i16>>,
     voice: VoiceProcessing,
-    (meter, volume, tap): (Arc<Meter>, Arc<Volume>, Arc<Tap>),
+    (meter, volume, tap, record): (Arc<Meter>, Arc<Volume>, Arc<Tap>, Arc<Tap>),
 ) -> Result<Stream, CallAudioError> {
     let config = closest_f32(
         &device.default_output_config().map_err(device_error)?,
@@ -320,7 +376,7 @@ fn play(
         channels = config.channels,
         "call speaker open"
     );
-    let mut speaker = Speaker::new(config, format, said, voice, meter, (volume, tap));
+    let mut speaker = Speaker::new(config, format, said, voice, meter, (volume, tap, record));
     let stream = device
         .build_output_stream(
             config,

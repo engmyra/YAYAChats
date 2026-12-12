@@ -121,7 +121,6 @@ impl ChatList {
                     Event::Messages(batch) => batch
                         .messages
                         .iter()
-                        .filter(|inbound| !inbound.info.source.is_group)
                         .map(|inbound| {
                             (
                                 ChatId::new(&inbound.info.source.chat.to_string()),

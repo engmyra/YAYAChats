@@ -68,7 +68,10 @@ use jobs::Jobs;
 pub(crate) use jobs::{DownloadJob, DownloadState};
 pub(crate) use members::Mentionable;
 use prefs::ChatPrefs;
-pub(crate) use prefs::{AUTO_SIZE_LIMIT, AutoAge, AutoDownload, Backdrop, SpeechLanguage};
+pub(crate) use prefs::{
+    AUTO_SIZE_LIMIT, AutoAge, AutoDownload, Backdrop, SmartTemplate, SpeechLanguage,
+    TranslateTarget,
+};
 pub use records::MessageRecord;
 pub(crate) use typing::Typer;
 pub use typing::TypingLook;
@@ -142,6 +145,9 @@ enum Aside {
     QuickReply(String, Option<String>),
     /// What a voice note says, by its message id.
     Transcript(String, String),
+    /// A message translated: its id, the language translated into, the
+    /// language it was in when told, and the translation.
+    Translation(String, String, Option<String>, String),
     /// A message to be reminded of, kept until it rings.
     Remind(Reminder),
     /// A reminder rung or given up, by its message's id.
@@ -247,7 +253,7 @@ pub struct MessageLog {
     photos: Photos,
     /// Messages translated, and the models translating them.
     translating: Translating,
-    _tasks: [Task<()>; 8],
+    _tasks: [Task<()>; 9],
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
@@ -398,6 +404,7 @@ impl MessageLog {
         let scheduler = Self::run_schedule(store_path.clone(), cx);
         let quick = Self::load_quick_replies(store_path.clone(), cx);
         let transcribed = Self::load_transcripts(store_path.clone(), cx);
+        let translated = Self::load_translations(store_path.clone(), cx);
         let mut log = Self {
             protocol,
             inputs: inputs_tx,
@@ -441,6 +448,7 @@ impl MessageLog {
                 scheduler,
                 quick,
                 transcribed,
+                translated,
             ],
         };
         log.resume_reading_photos(cx);

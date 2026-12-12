@@ -2,6 +2,7 @@
 //! file as `key=value` lines, so a key this version does not know stays
 //! harmless.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use natizap_protocol::ContentKind;
@@ -226,8 +227,70 @@ impl AutoDownload {
     }
 }
 
+/// The language messages are translated into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TranslateTarget {
+    /// Arabic becomes English and anything else Arabic, by the script
+    /// the message is written in.
+    #[default]
+    Auto,
+    English,
+    Arabic,
+    /// The interface's language, as translation first worked.
+    Interface,
+}
+
+impl TranslateTarget {
+    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::English, Self::Arabic, Self::Interface];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::English => "en",
+            Self::Arabic => "ar",
+            Self::Interface => "interface",
+        }
+    }
+
+    /// How the settings name it; Arabic in its own language.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Arabic / English)",
+            Self::English => "English",
+            Self::Arabic => "العربية",
+            Self::Interface => "Interface language",
+        }
+    }
+}
+
+/// One smart-reply template the user keeps: when an incoming message
+/// holds `trigger` (any case), `reply` is offered as a chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SmartTemplate {
+    pub(crate) trigger: String,
+    pub(crate) reply: String,
+}
+
+/// The templates kept before the user edits any.
+fn default_smart_templates() -> Vec<SmartTemplate> {
+    [
+        ("price", "Please send me the price."),
+        ("السعر", "من فضلك أرسل لي السعر."),
+        ("invoice", "Please send the invoice."),
+        ("الفاتورة", "من فضلك أرسل الفاتورة."),
+        ("site", "I will check on site and confirm."),
+        ("الموقع", "سأتحقق في الموقع وأؤكد لك."),
+    ]
+    .into_iter()
+    .map(|(trigger, reply)| SmartTemplate {
+        trigger: trigger.to_owned(),
+        reply: reply.to_owned(),
+    })
+    .collect()
+}
+
 /// Every chat setting, read and written together.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ChatPrefs {
     pub(super) typing: TypingLook,
     pub(super) backdrop: Backdrop,
@@ -244,6 +307,40 @@ pub(super) struct ChatPrefs {
     /// The folder downloads live in, under the account's number and
     /// then one folder per chat.
     pub(super) media_copies: Option<PathBuf>,
+    /// The language messages are translated into.
+    pub(super) translate_target: TranslateTarget,
+    /// Chats whose incoming messages translate on their own, by address.
+    pub(super) auto_translate: HashSet<String>,
+    /// Smart reply chips are offered over the composer.
+    pub(super) smart_replies: bool,
+    /// Chats with no smart reply chips, by address.
+    pub(super) smart_replies_off: HashSet<String>,
+    /// The user's smart-reply templates, in the order kept.
+    pub(super) smart_templates: Vec<SmartTemplate>,
+    /// The templates are the user's own, not the defaults: only then
+    /// are they written, so better defaults reach everyone else.
+    pub(super) smart_templates_custom: bool,
+}
+
+impl Default for ChatPrefs {
+    fn default() -> Self {
+        Self {
+            typing: TypingLook::default(),
+            backdrop: Backdrop::default(),
+            undo_send: false,
+            speech: SpeechLanguage::default(),
+            spell_check: true,
+            photo_text: false,
+            auto_download: AutoDownload::default(),
+            media_copies: None,
+            translate_target: TranslateTarget::default(),
+            auto_translate: HashSet::new(),
+            smart_replies: true,
+            smart_replies_off: HashSet::new(),
+            smart_templates: default_smart_templates(),
+            smart_templates_custom: false,
+        }
+    }
 }
 
 impl ChatPrefs {
@@ -258,6 +355,18 @@ impl ChatPrefs {
                 .filter_map(|line| line.split_once('='))
                 .find(|(key, _)| key.trim() == wanted)
                 .map(|(_, value)| value.trim().to_owned())
+        };
+        let chats = |wanted: &str| -> HashSet<String> {
+            value(wanted)
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|chat| !chat.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
         };
         Self {
             typing: value("typing")
@@ -289,13 +398,48 @@ impl ChatPrefs {
             media_copies: value("media_copies")
                 .filter(|folder| !folder.is_empty())
                 .map(PathBuf::from),
+            translate_target: value("translate_target")
+                .and_then(|value| {
+                    TranslateTarget::ALL
+                        .into_iter()
+                        .find(|target| target.key() == value)
+                })
+                .unwrap_or_default(),
+            auto_translate: chats("auto_translate"),
+            // On unless turned off, files written before it existed too.
+            smart_replies: value("smart_replies").is_none_or(|value| value != "off"),
+            smart_replies_off: chats("smart_replies_off"),
+            // No marker means the templates were never edited, so the
+            // defaults stand; with it, the lines after it are the list,
+            // empty included. A template is `trigger<TAB>reply`, kept on
+            // its own line so commas and equals signs stay free in it.
+            smart_templates_custom: value("smart_templates").is_some(),
+            smart_templates: if value("smart_templates").is_some() {
+                text.lines()
+                    .filter_map(|line| line.split_once('='))
+                    .filter(|(key, _)| key.trim() == "smart_template")
+                    .filter_map(|(_, kept)| kept.split_once('\t'))
+                    .map(|(trigger, reply)| SmartTemplate {
+                        trigger: trigger.trim().to_owned(),
+                        reply: reply.trim().to_owned(),
+                    })
+                    .filter(|template| !template.trigger.is_empty() && !template.reply.is_empty())
+                    .collect()
+            } else {
+                default_smart_templates()
+            },
         }
     }
 
     /// The file's text.
     pub(super) fn format(&self) -> String {
-        format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\n",
+        let chats = |chats: &HashSet<String>| {
+            let mut chats: Vec<&str> = chats.iter().map(String::as_str).collect();
+            chats.sort_unstable();
+            chats.join(",")
+        };
+        let mut text = format!(
+            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\ntranslate_target={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
@@ -307,7 +451,28 @@ impl ChatPrefs {
             self.media_copies
                 .as_deref()
                 .map_or_else(String::new, |folder| folder.display().to_string()),
-        )
+            self.translate_target.key(),
+            chats(&self.auto_translate),
+            if self.smart_replies { "on" } else { "off" },
+            chats(&self.smart_replies_off),
+        );
+        if self.smart_templates_custom {
+            text.push_str("smart_templates=custom\n");
+        }
+        for template in self
+            .smart_templates
+            .iter()
+            .filter(|_| self.smart_templates_custom)
+        {
+            // One line each: a newline in a reply would read back as a
+            // setting of its own, so it is kept as a space.
+            text.push_str(&format!(
+                "smart_template={}\t{}\n",
+                template.trigger.replace(['\n', '\t'], " "),
+                template.reply.replace(['\n', '\t'], " "),
+            ));
+        }
+        text
     }
 }
 
@@ -334,6 +499,15 @@ mod tests {
                 age: AutoAge::Week,
             },
             media_copies: Some(PathBuf::from("/home/ana/WhatsApp files=all")),
+            translate_target: TranslateTarget::Arabic,
+            auto_translate: ["5511@s.whatsapp.net".to_owned()].into(),
+            smart_replies: false,
+            smart_replies_off: ["5522@s.whatsapp.net".to_owned()].into(),
+            smart_templates: vec![SmartTemplate {
+                trigger: "price".to_owned(),
+                reply: "It is R$ 10, = final".to_owned(),
+            }],
+            smart_templates_custom: true,
         };
         assert_eq!(ChatPrefs::parse(&prefs.format()), prefs);
         // Files written before the backdrop existed.
@@ -348,6 +522,12 @@ mod tests {
                 photo_text: false,
                 auto_download: AutoDownload::default(),
                 media_copies: None,
+                translate_target: TranslateTarget::Auto,
+                auto_translate: HashSet::new(),
+                smart_replies: true,
+                smart_replies_off: HashSet::new(),
+                smart_templates: default_smart_templates(),
+                smart_templates_custom: false,
             }
         );
         // Every kind turned off is kept as such, not read back as the default.

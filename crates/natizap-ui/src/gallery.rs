@@ -221,14 +221,15 @@ impl Gallery {
                 Icon::Palette,
                 "Appearance",
                 cx.new(|_| DemoPage("How natizap looks")),
-            ),
+            )
+            .searchable(&[("Theme", "How natizap looks")]),
             SettingsPage::new(
                 Icon::Bell,
                 "Notifications",
                 cx.new(|_| DemoPage("How natizap tells you")),
             ),
         ];
-        let settings = cx.new(|_| SettingsWindow::new(pages));
+        let settings = cx.new(|cx| SettingsWindow::new(pages, cx));
         cx.subscribe(&settings, |this, _, _: &SettingsClosed, cx| {
             this.settings = None;
             cx.notify();

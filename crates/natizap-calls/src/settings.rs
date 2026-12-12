@@ -2,13 +2,19 @@
 //! the microphone, speaker and camera calls use. Choosing a device during
 //! a call moves the call to it.
 
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Local};
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, FontWeight, SharedString, Window, div, px, rgb, svg};
+use gpui::{
+    Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Window, div, px, rgb, svg,
+};
 use natizap_playback::{Device, cameras, microphones, speakers};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Icon, Tr as _, separator};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Switch, Tr as _, fill, separator};
 
 use crate::desk::{CallDesk, DeviceKind};
+use crate::recording::{RecordingFound, list};
 use crate::ringtone::Ringtone;
 
 /// The devices there are, once listed.
@@ -26,6 +32,8 @@ pub struct CallSettings {
     desk: Entity<CallDesk>,
     /// `None` while the devices are being listed.
     listed: Option<Listed>,
+    /// The recordings found, newest first; `None` while looking.
+    recordings: Option<Vec<RecordingFound>>,
 }
 
 impl CallSettings {
@@ -49,7 +57,52 @@ impl CallSettings {
             });
         })
         .detach();
-        Self { desk, listed: None }
+        let mut settings = Self {
+            desk,
+            listed: None,
+            recordings: None,
+        };
+        settings.reload_recordings(cx);
+        settings
+    }
+
+    /// Looks for the recordings again, off the UI thread.
+    fn reload_recordings(&mut self, cx: &mut Context<Self>) {
+        let folder = self.desk.read(cx).recording_home().folder();
+        self.recordings = None;
+        let looking = cx.background_spawn(async move { list(&folder) });
+        cx.spawn(async move |this, cx| {
+            let found = looking.await;
+            let _ = this.update(cx, |settings, cx| {
+                settings.recordings = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for the folder recordings go into, then keeps it.
+    fn choose_recording_folder(&mut self, cx: &mut Context<Self>) {
+        let desk = self.desk.clone();
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Record into this folder").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                Ok(Ok(_)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not ask where to record");
+                    return;
+                }
+            };
+            desk.update(cx, |desk, cx| desk.set_recording_folder(Some(folder), cx));
+            let _ = this.update(cx, |settings, cx| settings.reload_recordings(cx));
+        })
+        .detach();
     }
 
     /// A ringtone to choose; choosing it plays it.
@@ -164,6 +217,226 @@ impl DeviceKind {
     }
 }
 
+impl CallSettings {
+    /// Recording: where it goes, whether it starts itself, whether
+    /// the other end is told, and the recordings there are.
+    fn recording(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let desk = self.desk.read(cx);
+        let (auto, announce, note_seen) = (
+            desk.auto_record(),
+            desk.recording_announce(),
+            desk.recording_note_seen(),
+        );
+        let announcement = desk.announcement_text(cx);
+        let chosen = desk.recording_folder().map(Path::to_owned);
+        let home = desk.recording_home().folder();
+        let folder_detail: SharedString = match &chosen {
+            Some(folder) => folder.display().to_string().into(),
+            None => fill(
+                cx.tr("Beside your downloads, in {folder}, a folder per contact and date"),
+                &[("folder", &home.display().to_string())],
+            )
+            .into(),
+        };
+        let switch = |id: &'static str,
+                      label: &'static str,
+                      detail: SharedString,
+                      on: bool,
+                      turn: fn(&mut CallDesk, bool, &mut Context<CallDesk>)| {
+            let desk = self.desk.clone();
+            row(
+                cx.tr(label),
+                detail,
+                Switch::new(id, on).on_toggle(move |on, _, cx| {
+                    desk.update(cx, |desk, cx| turn(desk, on, cx));
+                }),
+                theme,
+            )
+        };
+        let mut section = section(cx.tr("Call recording"), theme)
+            .child(note(
+                cx.tr(
+                    "Recording is off until you press Record in a call (or turn it on                      below), and a red dot with a clock shows while it goes. Both sides                      are mixed into a WAV file, about 2 MB a minute; your microphone is                      recorded as heard here, even while muted. Recording someone may                      need their consent where you or they are.",
+                ),
+                theme,
+            ))
+            .child(switch(
+                "auto-record",
+                "Record every call",
+                cx.tr("Starts by itself once a call is under way").into(),
+                auto,
+                CallDesk::set_auto_record,
+            ))
+            .child(switch(
+                "recording-announce",
+                "Tell the other end",
+                fill(
+                    cx.tr("Sends them a message: \u{201c}{text}\u{201d}"),
+                    &[("text", &announcement)],
+                )
+                .into(),
+                announce,
+                CallDesk::set_recording_announce,
+            ))
+            .child(switch(
+                "recording-note",
+                "Show the consent note",
+                cx.tr("Asked before a recording starts").into(),
+                !note_seen,
+                |desk, show, cx| desk.set_recording_note_seen(!show, cx),
+            ))
+            .child(row(
+                cx.tr("Recording folder"),
+                folder_detail,
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(chosen.is_some().then(|| {
+                        let desk = self.desk.clone();
+                        Button::new("stop-recording-folder")
+                            .label(cx.tr("Stop"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(move |settings, _, _, cx| {
+                                desk.update(cx, |desk, cx| {
+                                    desk.set_recording_folder(None, cx);
+                                });
+                                settings.reload_recordings(cx);
+                            }))
+                    }))
+                    .child(
+                        Button::new("choose-recording-folder")
+                            .label(cx.tr("Choose folder…"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|settings, _, _, cx| {
+                                settings.choose_recording_folder(cx);
+                            })),
+                    ),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.muted))
+                            .child(cx.tr("Recordings")),
+                    )
+                    .child(
+                        Button::new("refresh-recordings")
+                            .label(cx.tr("Refresh"))
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(|settings, _, _, cx| {
+                                settings.reload_recordings(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("open-recordings-folder")
+                            .label(cx.tr("Open folder"))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Small)
+                            .on_click(move |_, _, cx| {
+                                let _ = std::fs::create_dir_all(&home);
+                                cx.open_with_system(&home);
+                            }),
+                    ),
+            );
+        section = match &self.recordings {
+            None => section.child(note(cx.tr("Looking for recordings…"), theme)),
+            Some(found) if found.is_empty() => {
+                section.child(note(cx.tr("No recordings yet."), theme))
+            }
+            Some(found) => section.children(found.iter().map(|recording| {
+                let path: PathBuf = recording.path.clone();
+                let when: DateTime<Local> = recording.at.into();
+                row(
+                    recording
+                        .path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                    format!(
+                        "{} · {}",
+                        when.format("%Y-%m-%d %H:%M"),
+                        megabytes(recording.bytes)
+                    )
+                    .into(),
+                    Button::new(SharedString::from(format!(
+                        "show-recording-{}",
+                        recording.path.display()
+                    )))
+                    .label(cx.tr("Show in folder"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                    theme,
+                )
+            })),
+        };
+        section
+    }
+}
+
+/// A settings row: its name and what it does, and its control.
+fn row(
+    label: impl Into<SharedString>,
+    detail: SharedString,
+    control: impl IntoElement,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(rgb(theme.text))
+                        .child(label.into()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(detail),
+                ),
+        )
+        .child(control)
+}
+
+/// A line of explanation.
+fn note(text: &'static str, theme: Theme) -> Div {
+    div()
+        .text_size(px(12.5))
+        .text_color(rgb(theme.muted))
+        .child(text)
+}
+
+/// A file's size as the list says it.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a recording's size, said roughly"
+)]
+fn megabytes(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1_000_000.0;
+    if megabytes < 0.1 {
+        format!("{} KB", bytes / 1_000)
+    } else {
+        format!("{megabytes:.1} MB")
+    }
+}
+
 /// A section of the page, under its heading.
 fn section(heading: &'static str, theme: Theme) -> Div {
     div().flex().flex_col().gap_2().px_5().py_3().child(
@@ -207,10 +480,13 @@ impl Render for CallSettings {
                 .text_color(rgb(theme.muted))
                 .child(cx.tr("Looking for devices…")),
         };
+        let recording = self.recording(theme, cx);
         div()
             .flex()
             .flex_col()
             .child(ringtone)
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(recording)
             .child(div().px_5().py_1().child(separator(theme)))
             .child(devices)
     }

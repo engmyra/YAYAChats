@@ -60,6 +60,9 @@ impl MessageLog {
                 self.background
                     .waiting
                     .retain(|waiting| waiting.message_id != *id);
+                self.background
+                    .asked
+                    .retain(|(waiting, _)| waiting.message_id != *id);
             }
         }
         let deleting = cx.background_spawn(async move { storage::delete_files(&files) });

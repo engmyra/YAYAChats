@@ -257,6 +257,8 @@ icons! {
     Translate => "translate.svg",
     /// Sound: marks voice notes.
     Waveform => "waveform.svg",
+    /// Records a call, or stops the recording.
+    Record => "record.svg",
     /// A sticker with a sound, and playing it.
     Volume => "volume.svg",
 }

@@ -13,6 +13,7 @@ use natizap_protocol::{ActionError, ChatId, ContentKind, Protocol, Unread};
 
 use crate::post::{Post, Poster, gather};
 use crate::read::{STATUS_EVENTS, changes};
+use crate::saver::SavedStatus;
 use crate::store::{Change, StatusStore, Viewer};
 
 /// Requests to the store's worker.
@@ -26,6 +27,9 @@ enum Input {
 struct Snapshot {
     posts: Arc<[Post]>,
     viewers: Arc<[Viewer]>,
+    favourites: Arc<[ChatId]>,
+    auto_save: bool,
+    saved: Arc<[SavedStatus]>,
 }
 
 /// Why a status could not be posted.
@@ -47,10 +51,18 @@ pub enum PostError {
 
 /// The status updates of the people this account knows, and its own.
 pub struct StatusBook {
-    protocol: Entity<Protocol>,
+    pub(crate) protocol: Entity<Protocol>,
     inputs: async_channel::Sender<Input>,
     snapshot: Snapshot,
     media_dir: PathBuf,
+    /// The account's data folder, where `conversation.conf` names the
+    /// download folder the saver keeps copies in.
+    pub(crate) data_dir: PathBuf,
+    /// Posts asked to be saved whose file is not here yet, by poster
+    /// and id; they save as soon as it downloads.
+    pub(crate) pending_saves: HashSet<(ChatId, String)>,
+    /// Posts whose copy is being written, by poster and id.
+    pub(crate) copying: HashSet<(ChatId, String)>,
     /// Posts whose photo or video is downloading, by id.
     fetching: HashSet<String>,
     /// Posts whose file could not be downloaded this run, by id, so they
@@ -109,6 +121,9 @@ impl StatusBook {
             }
         })
         .detach();
+        let data_dir = path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let (snapshots_tx, snapshots) = async_channel::unbounded();
         let work = cx.background_spawn(work(path, inputs, snapshots_tx));
         let apply = cx.spawn(async move |this, cx| {
@@ -119,6 +134,7 @@ impl StatusBook {
                 let applied = this.update(cx, |book, cx| {
                     book.snapshot = snapshot;
                     book.fetch_next(cx);
+                    book.saver_tick(cx);
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -131,6 +147,9 @@ impl StatusBook {
             inputs: inputs_tx,
             snapshot: Snapshot::default(),
             media_dir,
+            data_dir,
+            pending_saves: HashSet::new(),
+            copying: HashSet::new(),
             fetching: HashSet::new(),
             failed: HashSet::new(),
             wanted: None,
@@ -195,6 +214,9 @@ impl StatusBook {
     /// Names people by every address they go by.
     pub fn set_titles(&mut self, titles: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
         self.titles = titles;
+        // A copy kept from now on lands in the folder named for the
+        // poster as they are now known.
+        self.saver_tick(cx);
         cx.notify();
     }
 
@@ -308,11 +330,31 @@ impl StatusBook {
         })
     }
 
-    fn send(&self, change: Change) {
+    pub(crate) fn send(&self, change: Change) {
         // The channel is unbounded and the worker lives as long as `self`.
         if self.inputs.try_send(Input::Change(change)).is_err() {
             tracing::error!("status worker stopped");
         }
+    }
+
+    /// The posts of the last day, as kept.
+    pub(crate) fn posts(&self) -> &[Post] {
+        &self.snapshot.posts
+    }
+
+    /// The saver favourites, as kept.
+    pub(crate) fn favourite_list(&self) -> &[ChatId] {
+        &self.snapshot.favourites
+    }
+
+    /// Whether favourite posters' statuses save on their own, as kept.
+    pub(crate) fn auto_save_kept(&self) -> bool {
+        self.snapshot.auto_save
+    }
+
+    /// The kept copies, as kept.
+    pub(crate) fn saved_list(&self) -> &[SavedStatus] {
+        &self.snapshot.saved
     }
 
     /// Downloads `post`'s photo or video next, as it is on screen; one
@@ -481,9 +523,24 @@ fn read(store: &mut StatusStore) -> Snapshot {
         tracing::error!(%error, "could not read who saw your status");
         Vec::new()
     });
+    let favourites = store.favourites().unwrap_or_else(|error| {
+        tracing::error!(%error, "could not read the status saver favourites");
+        Vec::new()
+    });
+    let auto_save = store.auto_save().unwrap_or_else(|error| {
+        tracing::error!(%error, "could not read the status saver setting");
+        false
+    });
+    let saved = store.saved().unwrap_or_else(|error| {
+        tracing::error!(%error, "could not read the saved statuses");
+        Vec::new()
+    });
     Snapshot {
         posts: Arc::from(posts),
         viewers: Arc::from(viewers),
+        favourites: Arc::from(favourites),
+        auto_save,
+        saved: Arc::from(saved),
     }
 }
 

@@ -350,6 +350,34 @@ impl MessageLog {
             cx.notify();
             return;
         }
+        // Asked for by hand still waits its turn past a few at once:
+        // an album's Download all, or a run of old files in an
+        // archived chat whose links expired, otherwise starts every
+        // fetch (and every re-upload request to the sender's phone)
+        // together, and the decrypting and hashing of them all at
+        // once is what froze the app. Queued ones show as queued on
+        // the Downloads page and start as running ones finish.
+        if !background && self.running.len() >= AT_ONCE {
+            match self
+                .background
+                .asked
+                .iter_mut()
+                .find(|(waiting, _)| waiting.message_id == fetch.message_id)
+            {
+                Some((_, thens)) => {
+                    if !thens.contains(&then) {
+                        thens.push(then.clone());
+                    }
+                }
+                None => self
+                    .background
+                    .asked
+                    .push_back((fetch.clone(), vec![then.clone()])),
+            }
+            self.note_job(&fetch, &then, DownloadState::Queued);
+            cx.notify();
+            return;
+        }
         self.note_job(&fetch, &then, DownloadState::Active);
         self.fetching.insert(fetch.message_id.clone(), vec![then]);
         let retry = background.then(|| fetch.clone());
@@ -379,7 +407,17 @@ impl MessageLog {
         };
         // An expired link cannot serve the file; the phone that sent it is
         // asked to upload it again, as a tap does in the phone app.
-        let downloading: Task<Result<Downloaded, ActionError>> = if fetch.media.link_expired() {
+        let expired = fetch.media.link_expired();
+        let downloading: Task<Result<Downloaded, ActionError>> = if expired {
+            // Old media, as an archived chat holds, waits on the
+            // sender's phone uploading it again: show the ring (and
+            // its stop button) meanwhile, as a tracked download
+            // does, instead of leaving the download disc up with
+            // nothing seeming to happen.
+            if let Some(size) = fetch.media.size.filter(|size| *size > 0) {
+                self.receiving
+                    .insert(fetch.message_id.clone(), (Received::default(), size));
+            }
             let recovering = protocol.recover(fetch.kind, fetch.media, fetch.origin, cx);
             cx.background_spawn(async move {
                 let (bytes, media) = recovering.await?;
@@ -436,6 +474,7 @@ impl MessageLog {
                     log.background.waiting.push_front(retry);
                     log.set_job_state(&message_id, DownloadState::Queued);
                     log.rest_background(cx);
+                    log.next_asked(cx);
                     cx.notify();
                     return;
                 }
@@ -456,12 +495,32 @@ impl MessageLog {
                     }
                 }
                 cx.notify();
+                log.next_asked(cx);
                 if background {
                     log.next_background(cx);
                 }
             });
         });
-        self.running.insert(id, Running { task, background });
+        let started = std::time::Instant::now();
+        self.running.insert(
+            id.clone(),
+            Running {
+                task,
+                background,
+                started,
+            },
+        );
+        if expired {
+            // The phone may never answer the re-upload request (off,
+            // or the file gone): without a bound this download, its
+            // progress tick and its queue slot hang for good, which
+            // in an archived chat read as the whole app hanging.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REUPLOAD_WAIT).await;
+                let _ = this.update(cx, |log, cx| log.expire_fetch(&id, started, cx));
+            })
+            .detach();
+        }
         self.tick_downloads(cx);
         cx.notify();
     }
@@ -470,6 +529,17 @@ impl MessageLog {
     /// button asked. It downloads again only when asked for.
     pub(crate) fn stop_download(&mut self, message_id: &str, cx: &mut Context<Self>) {
         let Some(running) = self.running.remove(message_id) else {
+            // Queued behind the cap, not running yet: stopping takes
+            // it out of the queue.
+            let queued = self.background.asked.len();
+            self.background
+                .asked
+                .retain(|(waiting, _)| waiting.message_id != message_id);
+            if self.background.asked.len() != queued {
+                self.forget_job(message_id);
+                self.stopped.insert(message_id.to_owned());
+                cx.notify();
+            }
             return;
         };
         drop(running.task);
@@ -481,7 +551,60 @@ impl MessageLog {
             self.background.running = self.background.running.saturating_sub(1);
             self.next_background(cx);
         }
+        self.next_asked(cx);
         cx.notify();
+    }
+
+    /// Gives up on the expired-link download of `message_id` that
+    /// started at `started`: the sender's phone did not upload it
+    /// again in time. It fails as a download that could not land
+    /// does, freeing its place for the next queued one; asking
+    /// again by hand retries it.
+    fn expire_fetch(
+        &mut self,
+        message_id: &str,
+        started: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .running
+            .get(message_id)
+            .is_none_or(|running| running.started != started)
+        {
+            return;
+        }
+        let Some(running) = self.running.remove(message_id) else {
+            return;
+        };
+        drop(running.task);
+        self.receiving.remove(message_id);
+        if let Some(waiting) = self.fetching.get_mut(message_id) {
+            waiting.clear();
+        }
+        self.fail_job(
+            message_id,
+            "the phone that sent it did not upload it again in time",
+        );
+        self.failed.fetches.insert(message_id.to_owned());
+        if running.background {
+            self.background.running = self.background.running.saturating_sub(1);
+            self.next_background(cx);
+        }
+        self.next_asked(cx);
+        cx.notify();
+    }
+
+    /// Starts what was asked for by hand and queued behind the cap,
+    /// as many as may go at once.
+    pub(super) fn next_asked(&mut self, cx: &mut Context<Self>) {
+        while self.running.len() < AT_ONCE {
+            let Some((fetch, thens)) = self.background.asked.pop_front() else {
+                return;
+            };
+            for then in thens {
+                self.fetch(fetch.clone(), then, cx);
+            }
+        }
     }
 
     /// Files message `message_id`'s attachment, downloaded to `path`,
@@ -630,6 +753,15 @@ impl MessageLog {
 /// again; a chat's worth of old attachments at once runs into WhatsApp's
 /// rate limit, which then refuses everything for a while.
 const BACKGROUND_AT_ONCE: usize = 2;
+/// How many attachments download at once in all, asked for by hand
+/// included; the rest queue. Each one is decrypted and hashed as it
+/// lands, and an expired link also asks the sender's phone to upload
+/// it again, so an album or an archived chat's old media started
+/// together saturates the machine and WhatsApp alike.
+const AT_ONCE: usize = 3;
+/// How long an expired link's download waits for the sender's phone
+/// to upload the file again (and for it to arrive) before giving up.
+const REUPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// How long they wait once WhatsApp says it is asked too often.
 const BACKGROUND_REST: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -638,6 +770,9 @@ const BACKGROUND_REST: std::time::Duration = std::time::Duration::from_secs(30);
 pub(super) struct Background {
     pub(super) running: usize,
     pub(super) waiting: VecDeque<Fetch>,
+    /// Asked for by hand, queued behind [`AT_ONCE`], with what waits
+    /// on each.
+    pub(super) asked: VecDeque<(Fetch, Vec<Then>)>,
     /// Waiting out WhatsApp's rate limit.
     resting: bool,
 }
@@ -649,6 +784,9 @@ pub(super) struct Running {
     pub(super) task: Task<()>,
     /// Whether it was started without being asked for.
     pub(super) background: bool,
+    /// When it started, so a re-upload watchdog only ever gives up
+    /// on the attempt it was set for.
+    pub(super) started: std::time::Instant,
 }
 
 /// How far along an attachment's download is.

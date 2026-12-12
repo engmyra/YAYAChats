@@ -2,8 +2,10 @@
 //! the CPU by `candle`, downloaded once into natizap's models folder when
 //! the user first asks for a translation.
 //!
-//! One model turns any language into English; for Portuguese a second
-//! turns English into it. The language a message is in is told by
+//! One model turns any language (Arabic among them) into English; a
+//! second turns English into Portuguese, and a third into Arabic, so
+//! Arabic and English translate both ways and other languages reach
+//! Arabic through English. The language a message is in is told by
 //! `whatlang`. [`TranslationModels`] fetches and checks the models;
 //! [`Translator`], loaded from them, translates. Both block: run them off
 //! the UI thread.
@@ -41,10 +43,11 @@ pub enum TranslateError {
 }
 
 /// A language messages are translated into: the interface's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tongue {
     Portuguese,
     English,
+    Arabic,
 }
 
 impl Tongue {
@@ -52,6 +55,7 @@ impl Tongue {
         match self {
             Self::Portuguese => Lang::Por,
             Self::English => Lang::Eng,
+            Self::Arabic => Lang::Ara,
         }
     }
 
@@ -60,6 +64,7 @@ impl Tongue {
         match self {
             Self::Portuguese => &[&TO_ENGLISH, &FROM_ENGLISH],
             Self::English => &[&TO_ENGLISH],
+            Self::Arabic => &[&TO_ENGLISH, &TO_ARABIC],
         }
     }
 }
@@ -127,6 +132,34 @@ const FROM_ENGLISH: Model = Model {
         ),
     ],
     megabytes: 314,
+};
+
+/// English into Arabic. Unlike the other two this repository has no
+/// safetensors conversion, so its weights stay the PyTorch file candle
+/// also reads (see `marian`).
+const TO_ARABIC: Model = Model {
+    folder: "opus-mt-en-ar",
+    repository: "Helsinki-NLP/opus-mt-en-ar",
+    commit: "03087980e8ce753d64b3248ed0a912444545b840",
+    files: [
+        (
+            "config.json",
+            "5ad2d279ce62ceccb34e99e9f2bb455160c5cafa9a438e2f5785f0e9b61f48f0",
+        ),
+        (
+            "vocab.json",
+            "4d37dc73c39de711bd63330835a54ac9751b2702e737ee0943f01a2e66256115",
+        ),
+        (
+            "source.spm",
+            "81ac8f4d4ee271f4109eac67560a31f9c2d555463ba5eb95c32c6deee8ae819d",
+        ),
+        (
+            "pytorch_model.bin",
+            "d6d0270434540ec1e54c387206b27ea916831a8ccaff3ab04c7b63a03313b3cc",
+        ),
+    ],
+    megabytes: 308,
 };
 
 /// The token asking the Romance model for Brazilian Portuguese.
@@ -207,6 +240,7 @@ impl TranslationModels {
         let from_english = match into {
             Tongue::Portuguese => Some(Marian::load(&self.dir.join(FROM_ENGLISH.folder))?),
             Tongue::English => None,
+            Tongue::Arabic => Some(Marian::load(&self.dir.join(TO_ARABIC.folder))?),
         };
         Ok(Translator {
             into,
@@ -306,7 +340,12 @@ impl Translator {
                     self.to_english.translate(sentence, None)?
                 };
                 sentences.push(match &mut self.from_english {
-                    Some(model) => model.translate(&english, Some(BRAZILIAN))?,
+                    // Only the Romance model is told which of its
+                    // languages to write; the Arabic one writes Arabic.
+                    Some(model) => model.translate(
+                        &english,
+                        (self.into == Tongue::Portuguese).then_some(BRAZILIAN),
+                    )?,
                     None => english,
                 });
             }
@@ -331,6 +370,24 @@ impl Translator {
 /// How sure telling a short text's language must be to take it as in the
 /// language translated into, when `whatlang` does not call it reliable.
 const SURE: f64 = 0.5;
+
+/// Whether `text` reads as Arabic: more of its letters are in the
+/// Arabic script than not. The script tells it surer than `whatlang`
+/// tells a short message, and it is what picks the direction of an
+/// Arabic-English translation.
+#[must_use]
+pub fn looks_arabic(text: &str) -> bool {
+    let (mut arabic, mut other) = (0, 0);
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        if matches!(c, '\u{0600}'..='\u{06ff}' | '\u{0750}'..='\u{077f}' | '\u{08a0}'..='\u{08ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+        {
+            arabic += 1;
+        } else {
+            other += 1;
+        }
+    }
+    arabic > other
+}
 
 /// The sentences of `line`: cut after `.`, `!`, `?` or `…` and a space.
 fn sentences_of(line: &str) -> Vec<&str> {

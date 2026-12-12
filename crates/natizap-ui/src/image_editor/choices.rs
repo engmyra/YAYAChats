@@ -4,7 +4,7 @@
 use gpui::{Context, Window};
 
 use super::edit::{Area, Filter, Op, ShapeKind, Spot, erased, float, whole};
-use super::{Adjusting, INKS, ImageEditor, Ratio, Tool, Weight};
+use super::{Adjusting, ImageEditor, Ratio, Tool, Weight};
 
 impl ImageEditor {
     pub(crate) fn choose_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {

@@ -7,6 +7,7 @@ use natizap_protocol::{ChatId, ContentKind, Media, StatusLink};
 use rusqlite::{Connection, Row, params};
 
 use crate::post::{DAY, Post};
+use crate::saver::SavedStatus;
 
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
 /// `n + 1`. Stores are migrated, never rebuilt.
@@ -42,6 +43,25 @@ const MIGRATIONS: &[&str] = &[
     );",
     "ALTER TABLE posts ADD COLUMN link_label TEXT;
     ALTER TABLE posts ADD COLUMN link_url TEXT;",
+    // The status saver: favourite posters, whether their statuses save
+    // on their own, and the copies kept. Saved copies outlive the
+    // day's posts, so they are their own table, never swept with them.
+    "CREATE TABLE saver_favourites (
+        chat TEXT PRIMARY KEY
+    );
+    CREATE TABLE saver_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE saved_statuses (
+        poster TEXT NOT NULL,
+        id TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT,
+        file TEXT NOT NULL,
+        PRIMARY KEY (poster, id)
+    );",
 ];
 
 /// Someone who saw one of this account's posts.
@@ -74,6 +94,14 @@ pub(crate) enum Change {
     },
     /// Someone saw one of this account's posts.
     Viewed(Viewer),
+    /// A poster became a favourite of the saver, or stopped being one.
+    Favourite { chat: ChatId, on: bool },
+    /// Favourite posters' statuses save on their own, or stop doing so.
+    AutoSave(bool),
+    /// A copy of a status was kept in the download folder.
+    Saved(Box<SavedStatus>),
+    /// A kept copy was deleted; its file goes with it.
+    SavedRemoved { poster: ChatId, id: String },
 }
 
 pub(crate) struct StatusStore {
@@ -134,6 +162,47 @@ impl StatusStore {
                         params![viewer.id, viewer.viewer.as_str(), viewer.seen_at],
                     )?;
                 }
+                Change::Favourite { chat, on } => {
+                    if *on {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO saver_favourites VALUES (?1)",
+                            params![chat.as_str()],
+                        )?;
+                    } else {
+                        tx.execute(
+                            "DELETE FROM saver_favourites WHERE chat = ?1",
+                            params![chat.as_str()],
+                        )?;
+                    }
+                }
+                Change::AutoSave(on) => {
+                    tx.execute(
+                        "INSERT INTO saver_settings VALUES ('autosave', ?1)
+                         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                        params![if *on { "on" } else { "off" }],
+                    )?;
+                }
+                Change::Saved(saved) => {
+                    tx.execute(
+                        "INSERT INTO saved_statuses VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT (poster, id) DO UPDATE SET file = excluded.file,
+                             text = excluded.text",
+                        params![
+                            saved.poster.as_str(),
+                            saved.id,
+                            saved.sent_at,
+                            saved.kind.label(),
+                            saved.text,
+                            saved.file.to_string_lossy(),
+                        ],
+                    )?;
+                }
+                Change::SavedRemoved { poster, id } => {
+                    tx.execute(
+                        "DELETE FROM saved_statuses WHERE poster = ?1 AND id = ?2",
+                        params![poster.as_str(), id],
+                    )?;
+                }
             }
         }
         tx.commit()
@@ -164,6 +233,48 @@ impl StatusStore {
                     id: row.get(0)?,
                     viewer: ChatId::new(&row.get::<_, String>(1)?),
                     seen_at: row.get(2)?,
+                })
+            })?
+            .collect()
+    }
+}
+
+impl StatusStore {
+    /// The saver favourites, in the order they were added.
+    pub(crate) fn favourites(&self) -> rusqlite::Result<Vec<ChatId>> {
+        self.connection
+            .prepare("SELECT chat FROM saver_favourites ORDER BY rowid")?
+            .query_map([], |row| Ok(ChatId::new(&row.get::<_, String>(0)?)))?
+            .collect()
+    }
+
+    /// Whether favourite posters' statuses save on their own.
+    pub(crate) fn auto_save(&self) -> rusqlite::Result<bool> {
+        let value: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT value FROM saver_settings WHERE key = 'autosave'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        Ok(value.as_deref() == Some("on"))
+    }
+
+    /// Every kept copy, newest first; these stay past the day the
+    /// status itself lasts.
+    pub(crate) fn saved(&self) -> rusqlite::Result<Vec<SavedStatus>> {
+        self.connection
+            .prepare("SELECT * FROM saved_statuses ORDER BY sent_at DESC")?
+            .query_map([], |row| {
+                Ok(SavedStatus {
+                    poster: ChatId::new(&row.get::<_, String>("poster")?),
+                    id: row.get("id")?,
+                    sent_at: row.get("sent_at")?,
+                    kind: ContentKind::from_label(&row.get::<_, String>("kind")?)
+                        .unwrap_or(ContentKind::Photo),
+                    text: row.get("text")?,
+                    file: PathBuf::from(row.get::<_, String>("file")?),
                 })
             })?
             .collect()

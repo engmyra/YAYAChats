@@ -17,7 +17,7 @@ use crate::volume::Loudness;
 const LOUDNESS: &str = "loudness.";
 
 /// The user's choices for calls.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Choices {
     pub(crate) ringtone: Ringtone,
     pub(crate) devices: CallDevices,
@@ -34,6 +34,41 @@ pub(crate) struct Choices {
     /// coordinates, which a screen left of or above the main one makes
     /// negative.
     pub(crate) mini_place: Option<(f32, f32)>,
+    /// The folder recordings go into, if one was chosen for them;
+    /// else the download folder, else natizap's data folder.
+    pub(crate) recording_folder: Option<PathBuf>,
+    /// Record every call once it is under way, without being asked
+    /// each time. Off until the user turns it on.
+    pub(crate) auto_record: bool,
+    /// The note about recording lawfully was shown and the user
+    /// asked not to see it again (or turned auto-record on, whose
+    /// settings say the same).
+    pub(crate) recording_note_seen: bool,
+    /// Send the other end a message saying the call is being
+    /// recorded, when a recording starts.
+    pub(crate) recording_announce: bool,
+    /// What that message says, when the user wrote their own.
+    pub(crate) recording_announcement: Option<String>,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            ringtone: Ringtone::default(),
+            devices: CallDevices::default(),
+            loudness: BTreeMap::new(),
+            ring_card: None,
+            docked_height: None,
+            floating_width: None,
+            mini_place: None,
+            recording_folder: None,
+            auto_record: false,
+            recording_note_seen: false,
+            // Saying so is the default; keeping quiet is chosen.
+            recording_announce: true,
+            recording_announcement: None,
+        }
+    }
 }
 
 impl Choices {
@@ -86,6 +121,13 @@ impl Choices {
                 "docked_height" => choices.docked_height = length(value),
                 "floating_width" => choices.floating_width = length(value),
                 "mini_call" => choices.mini_place = place(value),
+                "recording_folder" => choices.recording_folder = Some(PathBuf::from(value)),
+                "auto_record" => choices.auto_record = value == "yes",
+                "recording_note_seen" => choices.recording_note_seen = value == "yes",
+                "recording_announce" => choices.recording_announce = value == "yes",
+                "recording_announcement" => {
+                    choices.recording_announcement = Some(value.to_owned());
+                }
                 _ => {
                     if let (Some(person), Ok(percent)) =
                         (key.strip_prefix(LOUDNESS), value.parse::<u16>())
@@ -126,6 +168,19 @@ impl Choices {
         }
         if let Some((x, y)) = self.mini_place {
             let _ = writeln!(text, "mini_call={x},{y}");
+        }
+        if let Some(folder) = &self.recording_folder {
+            let _ = writeln!(text, "recording_folder={}", folder.display());
+        }
+        for (key, on) in [
+            ("auto_record", self.auto_record),
+            ("recording_note_seen", self.recording_note_seen),
+            ("recording_announce", self.recording_announce),
+        ] {
+            let _ = writeln!(text, "{key}={}", if on { "yes" } else { "no" });
+        }
+        if let Some(announcement) = &self.recording_announcement {
+            let _ = writeln!(text, "recording_announcement={announcement}");
         }
         for (person, loudness) in &self.loudness {
             if *loudness != Loudness::SENT {
@@ -194,6 +249,11 @@ mod tests {
             docked_height: Some(240.0),
             floating_width: Some(416.0),
             mini_place: Some((-120.0, 48.0)),
+            recording_folder: Some("/home/ana/Calls".into()),
+            auto_record: true,
+            recording_note_seen: true,
+            recording_announce: false,
+            recording_announcement: Some("Recording = on".into()),
         };
         assert_eq!(Choices::parse(&choices.format()), choices);
     }

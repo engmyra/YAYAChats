@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState,
-    Pixels, Point, SharedString, Window, div, px, rgb,
+    Pixels, Point, SharedString, Window, div, px, rgb, rgba,
 };
 use natizap_playback::Recorder;
 use natizap_profiles::ProfilePictures;
@@ -64,6 +64,7 @@ mod replying;
 mod saving;
 mod scheduling;
 mod scrolling;
+mod smart;
 mod spelling;
 mod stickers;
 mod summing;
@@ -89,7 +90,7 @@ use drop::FilesDragged;
 use editing::EditState;
 use going::GoingTo;
 pub use header::{ChatClosed, HeaderNotes, HeaderTag, MuteRequested};
-use header::{header, header_alone, top_inset};
+use header::{header, top_inset};
 use info::MessageInfo;
 use marking::Marking;
 use message_menu::MessagePopup;
@@ -484,7 +485,15 @@ impl ConversationView {
             let focus: FocusHandle = self.composer.focus_handle(cx);
             window.focus(&focus, cx);
         }
-        self.refill(items, same_chat);
+        // A download's progress tick notifies the log twice a
+        // second with the very same items: refilling would reset
+        // the list and re-measure every bubble each tick, which in
+        // a chat full of media read as the app hanging. The redraw
+        // below still shows the fresh progress.
+        if !(same_chat && Arc::ptr_eq(&items, &self.shown_items)) {
+            self.refill(items, same_chat);
+        }
+        self.auto_translate_open(cx);
         self.keep_going(cx);
         cx.notify();
     }
@@ -685,21 +694,46 @@ impl Render for ConversationView {
             .on_action(cx.listener(|this, action, _, cx| this.forward_chosen(action, cx)))
             .on_action(cx.listener(|this, action, _, cx| this.delete_chosen(action, cx)))
             .on_action(cx.listener(|this, _: &SumUpChat, _, cx| this.sum_up(cx)))
-            .map(|pane| {
-                if let Some(preview) = self.sending.clone() {
-                    pane.child(header_alone(header))
-                        .child(div().flex_1().min_h_0().child(preview))
-                } else {
-                    pane.child(self.under_glass(header, messages, pinned, cx))
-                }
+            .child(self.under_glass(header, messages, pinned, cx))
+            .children(self.typing_note(cx))
+            .child(match self.marking_bar(cx) {
+                Some(bar) => bar.into_any_element(),
+                None => self.composer(window, cx).into_any_element(),
             })
-            .when(self.sending.is_none(), |pane| {
-                pane.children(self.typing_note(cx))
-                    .child(match self.marking_bar(cx) {
-                        Some(bar) => bar.into_any_element(),
-                        None => self.composer(window, cx).into_any_element(),
-                    })
-            })
+            // Pasted, dropped or picked files wait in a panel over
+            // this chat alone, inside its borders and clear of the
+            // header and composer: capped both ways, the picture
+            // fitted inside it, caption, send and thumbnails always
+            // showing without scrolling.
+            .children(self.sending.clone().map(|preview| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .pt(px(76.0))
+                    .pb(px(84.0))
+                    .bg(rgba((theme.deep << 8) | 0x66))
+                    .occlude()
+                    .child(
+                        div()
+                            .w_full()
+                            .h_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .max_w(px(720.0))
+                            .max_h(px(640.0))
+                            .rounded_xl()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.pane))
+                            .map(|panel| theme.glass(panel))
+                            .child(preview),
+                    )
+            }))
             .children(self.files_dragged.zone(theme, cx))
             .children(self.message_popup(cx))
             .children(self.marking_dialog(cx))

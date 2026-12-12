@@ -18,8 +18,10 @@ use crate::export::file_name;
 use crate::media::Fetch;
 
 impl MessageLog {
-    /// The folder downloads go into, if the user chose one.
-    pub(crate) fn download_folder(&self) -> Option<&Path> {
+    /// The folder downloads go into, if the user chose one. The
+    /// binary tells the call desk of it, so recordings land beside
+    /// the downloads.
+    pub fn download_folder(&self) -> Option<&Path> {
         self.prefs.media_copies.as_deref()
     }
 

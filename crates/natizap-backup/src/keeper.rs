@@ -74,6 +74,17 @@ impl Backups {
         }
     }
 
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// A settings import is staged; it takes its place at the next
+    /// start, as a restore does.
+    pub(crate) fn settings_staged(&mut self, cx: &mut Context<Self>) {
+        self.activity = Activity::Restored;
+        cx.notify();
+    }
+
     pub(crate) fn preferences(&self) -> &Preferences {
         &self.preferences
     }

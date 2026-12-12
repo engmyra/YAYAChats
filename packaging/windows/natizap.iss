@@ -34,7 +34,7 @@ OutputDir=..\..\dist
 OutputBaseFilename=YAYAChats-{#Version}-{#Arch}-setup
 SetupIconFile=yayachats.ico
 UninstallDisplayName=YAYAChats
-UninstallDisplayIcon={app}\yayachats.ico
+UninstallDisplayIcon={app}\YAYAChats.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -47,18 +47,23 @@ RestartApplications=no
 ; must not leave the old executable and icon beside the new ones.
 Type: files; Name: "{app}\natizap.exe"
 Type: files; Name: "{app}\natizap.ico"
+Type: files; Name: "{app}\yayachats.ico"
 
 [Files]
-; Cargo still builds natizap.exe; it is installed under the brand name.
-; The data folder, config files and AppUserModelID stay natizap, so
-; existing logins, settings and taskbar pinning survive the rename.
-Source: "..\..\target\release\natizap.exe"; DestDir: "{app}"; DestName: "YAYAChats.exe"; Flags: ignoreversion
-Source: "yayachats.ico"; DestDir: "{app}"; Flags: ignoreversion
+; Cargo builds YAYAChats.exe itself (the [[bin]] name), with the brand
+; icon and YAYAChats version information embedded by build.rs, so the
+; process, Task Manager and the taskbar all name it YAYAChats. The data
+; folder and config files stay natizap, so existing logins and settings
+; survive; the AppUserModelID is YAYAChats, so an old taskbar pin must
+; be unpinned and re-pinned once to pick up the new icon.
+Source: "..\..\target\release\YAYAChats.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 
 [Icons]
-Name: "{autoprograms}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\yayachats.ico"; AppUserModelID: "natizap"
-Name: "{autodesktop}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\yayachats.ico"; AppUserModelID: "natizap"; Tasks: desktopicon
+; The shortcut icon is the executable's own embedded icon, not a loose
+; .ico beside it, so a stale icon file can never shadow the new one.
+Name: "{autoprograms}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\YAYAChats.exe"; AppUserModelID: "YAYAChats"
+Name: "{autodesktop}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\YAYAChats.exe"; AppUserModelID: "YAYAChats"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

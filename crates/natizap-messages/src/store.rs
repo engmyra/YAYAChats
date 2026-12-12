@@ -197,6 +197,15 @@ const MIGRATIONS: &[&str] = &[
     // the cleanup. Asking for it in its chat fetches it again and
     // clears this (see `save_media`).
     "ALTER TABLE messages ADD COLUMN media_forgotten INTEGER;",
+    // Messages translated on this computer, by the language translated
+    // into, so each is translated once.
+    "CREATE TABLE translations (
+        message_id TEXT NOT NULL,
+        into TEXT NOT NULL,
+        from_lang TEXT,
+        text TEXT NOT NULL,
+        PRIMARY KEY (message_id, into)
+    );",
 ];
 
 /// Every message natizap has seen, on disk.
@@ -685,6 +694,7 @@ mod drafts;
 mod photo_text;
 mod quick;
 mod transcripts;
+mod translations;
 pub(crate) use quick::QuickReply;
 mod receipts;
 mod reminders;

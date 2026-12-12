@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use chrono::Local;
 use gpui::{AppContext as _, Context};
 use natizap_playback::{Heard, NoteTake, save_recording};
 use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin, Outgoing, Reply};
@@ -31,47 +32,92 @@ impl MessageLog {
                 return;
             };
             let reply = reply.take();
-            let media_dir = self.media_dir.clone();
-            let (id, origin_chat) = (local_id.clone(), chat.clone());
-            cx.spawn(async move |this, cx| {
-                let prepared = cx
-                    .background_spawn(async move {
-                        let mut outgoing = prepare(&path, caption, send_as == SendAs::Document)
-                            .map_err(|error| error.to_string())?;
-                        outgoing.view_once = send_as == SendAs::ViewOnce;
-                        // The bubble shows and plays this copy, the very
-                        // bytes sent, from the start.
-                        let kept = Fetch {
-                            message_id: id.clone(),
-                            kind: outgoing.kind,
-                            sent_at: 0,
-                            view_once: false,
-                            media: describe(&outgoing),
-                            origin: MediaOrigin {
-                                chat: origin_chat,
-                                message_id: id,
-                                from_me: true,
-                                sender: None,
-                            },
-                        }
-                        .path_in(&media_dir);
-                        std::fs::create_dir_all(&media_dir).map_err(|error| error.to_string())?;
-                        std::fs::write(&kept, &outgoing.bytes)
-                            .map_err(|error| error.to_string())?;
-                        Ok::<_, String>((outgoing, kept))
-                    })
-                    .await;
-                match prepared {
-                    Ok((outgoing, kept)) => {
-                        let _ = this.update(cx, |log, cx| {
-                            log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
-                        });
-                    }
-                    Err(error) => tracing::warn!(%error, "could not send a file"),
-                }
-            })
-            .detach();
+            self.send_file(chat, local_id, sent_at, path, caption, reply, send_as, cx);
         }
+    }
+
+    /// Sends the file at `path` to each of `chats` as a new message
+    /// with `caption`: an edited channel photo forwarded or shared to
+    /// chats the user picked, where the post itself cannot go. Each
+    /// copy shows in its chat as soon as it is read.
+    pub fn send_file_to(
+        &mut self,
+        chats: Vec<ChatId>,
+        path: PathBuf,
+        caption: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        for chat in chats {
+            let local_id = self.next_local_id();
+            let sent_at = Local::now().timestamp();
+            self.send_file(
+                chat,
+                local_id,
+                sent_at,
+                path.clone(),
+                caption.clone(),
+                None,
+                SendAs::Media,
+                cx,
+            );
+        }
+    }
+
+    /// Sends one file to `chat`, under `local_id` at `sent_at`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one file's parts, gathered once by its callers"
+    )]
+    fn send_file(
+        &mut self,
+        chat: ChatId,
+        local_id: String,
+        sent_at: i64,
+        path: PathBuf,
+        caption: Option<String>,
+        reply: Option<Reply>,
+        send_as: SendAs,
+        cx: &mut Context<Self>,
+    ) {
+        let media_dir = self.media_dir.clone();
+        let (id, origin_chat) = (local_id.clone(), chat.clone());
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move {
+                    let mut outgoing = prepare(&path, caption, send_as == SendAs::Document)
+                        .map_err(|error| error.to_string())?;
+                    outgoing.view_once = send_as == SendAs::ViewOnce;
+                    // The bubble shows and plays this copy, the very
+                    // bytes sent, from the start.
+                    let kept = Fetch {
+                        message_id: id.clone(),
+                        kind: outgoing.kind,
+                        sent_at: 0,
+                        view_once: false,
+                        media: describe(&outgoing),
+                        origin: MediaOrigin {
+                            chat: origin_chat,
+                            message_id: id,
+                            from_me: true,
+                            sender: None,
+                        },
+                    }
+                    .path_in(&media_dir);
+                    std::fs::create_dir_all(&media_dir).map_err(|error| error.to_string())?;
+                    std::fs::write(&kept, &outgoing.bytes).map_err(|error| error.to_string())?;
+                    Ok::<_, String>((outgoing, kept))
+                })
+                .await;
+            match prepared {
+                Ok((outgoing, kept)) => {
+                    let _ = this.update(cx, |log, cx| {
+                        log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
+                    });
+                }
+                Err(error) => tracing::warn!(%error, "could not send a file"),
+            }
+        })
+        .detach();
     }
 
     /// Sends what the microphone heard as a voice note to the open chat,

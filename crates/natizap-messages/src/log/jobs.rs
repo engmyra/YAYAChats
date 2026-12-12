@@ -154,6 +154,17 @@ impl MessageLog {
         self.background
             .waiting
             .retain(|waiting| waiting.message_id != id);
+        if let Some((_, thens)) = self
+            .background
+            .asked
+            .iter()
+            .find(|(waiting, _)| waiting.message_id == id)
+        {
+            job.thens = thens.clone();
+        }
+        self.background
+            .asked
+            .retain(|(waiting, _)| waiting.message_id != id);
         self.receiving.remove(id);
         self.jobs.samples.remove(id);
         self.stopped.insert(id.to_owned());
@@ -164,6 +175,7 @@ impl MessageLog {
                 self.next_background(cx);
             }
         }
+        self.next_asked(cx);
         cx.notify();
     }
 
@@ -213,6 +225,9 @@ impl MessageLog {
             self.background
                 .waiting
                 .retain(|waiting| waiting.message_id != id);
+            self.background
+                .asked
+                .retain(|(waiting, _)| waiting.message_id != id);
             self.receiving.remove(id);
             self.fetching.remove(id);
             self.stopped.insert(id.to_owned());
@@ -223,6 +238,7 @@ impl MessageLog {
                     self.next_background(cx);
                 }
             }
+            self.next_asked(cx);
             cx.notify();
         }
     }

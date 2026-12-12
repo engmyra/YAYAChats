@@ -268,7 +268,9 @@ impl CrmBook {
     /// A message in `chat` at `at`: mine moves the no-reply timer's
     /// start, theirs cancels it. Returns whether anything changed.
     pub(crate) fn heard(&mut self, chat: &ChatId, from_me: bool, at: i64) -> bool {
-        if chat.is_group() || at <= 0 {
+        // A group counts too: my message there starts its no-reply
+        // timer, and any reply in the group cancels it.
+        if at <= 0 {
             return false;
         }
         let seen = self.seen.entry(chat.clone()).or_default();

@@ -298,6 +298,12 @@ pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
             crate::paths::moved(database, &manifest.data_dir, data_dir)?;
         }
     }
+    // A settings import stages its chat state beside the files; it goes
+    // into the databases now that they are in place. Failing that must
+    // not undo the files already restored.
+    if let Err(error) = crate::settings_zip::apply_state(data_dir) {
+        tracing::error!(%error, "could not apply the imported settings state");
+    }
     fs::remove_dir_all(&pending).map_err(|error| BackupError::io(&pending, error))?;
     Ok(true)
 }

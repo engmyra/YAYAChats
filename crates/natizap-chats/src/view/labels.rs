@@ -345,17 +345,20 @@ impl ChatListView {
         // and pressing outside the pair closes both.
         let mut menu = Menu::new();
         let labels = self.list.read(cx).labels().all.clone();
-        for label in &labels {
-            let on = self
-                .list
-                .read(cx)
-                .labels()
-                .carries(&row.addresses, &label.name)
-                || self
-                    .list
-                    .read(cx)
-                    .labels()
-                    .carries(std::slice::from_ref(&row.id), &label.name);
+        // Which labels the chat carries, read in one borrow: this
+        // menu is rebuilt on every flyout swap.
+        let carried: Vec<bool> = {
+            let list = self.list.read(cx);
+            let book = list.labels();
+            labels
+                .iter()
+                .map(|label| {
+                    book.carries(&row.addresses, &label.name)
+                        || book.carries(std::slice::from_ref(&row.id), &label.name)
+                })
+                .collect()
+        };
+        for (label, on) in labels.iter().zip(carried) {
             let text = if on {
                 format!("✓ {}", label.name)
             } else {

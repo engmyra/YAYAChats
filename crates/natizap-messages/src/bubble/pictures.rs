@@ -592,7 +592,11 @@ fn download_disc(theme: Theme, icon: Icon) -> Div {
         )
 }
 
-/// Whether `media`'s file is downloaded.
+/// Whether `media`'s file is downloaded: a recorded path says so.
+/// Drawing must not stat the disk for every picture on every frame
+/// (a download folder on a slow or watched disk made the whole app
+/// hang while a download ticked); a file deleted behind natizap's
+/// back is found missing when pressed, and fetched again then.
 fn on_disk(media: &MediaView) -> bool {
-    media.file.as_deref().is_some_and(std::path::Path::exists)
+    media.file.is_some()
 }

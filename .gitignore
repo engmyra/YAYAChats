@@ -4,5 +4,5 @@
 .env.*
 !.env.example
 /dist
-# packaging/windows/natizap.ico is checked in: the build embeds it
+# packaging/windows/yayachats.ico is checked in: the build embeds it
 # in the executable, so it must exist before cargo build runs.

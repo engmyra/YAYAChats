@@ -139,7 +139,6 @@ fn gif(
     let playing = media
         .file
         .clone()
-        .filter(|file| file.exists())
         .zip(view.upgrade().map(|view| view.read(cx).gif_retired()));
     let waiting = playing.is_none();
     picture(media, corners, theme)
@@ -294,7 +293,7 @@ fn picture(media: &MediaView, corners: Corners<Pixels>, theme: Theme) -> Div {
     let (width, height) = media.size;
     let is_image = matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Sticker);
     let source: Option<ImageSource> = match (&media.file, &media.preview) {
-        (Some(file), _) if is_image && file.exists() => Some(file.clone().into()),
+        (Some(file), _) if is_image => Some(file.clone().into()),
         _ if media.poster.is_some() => media.poster.clone().map(Into::into),
         (_, Some(preview)) => Some(preview.clone().into()),
         _ => None,
@@ -419,9 +418,10 @@ fn sticker(media: &MediaView, view: &WeakEntity<ConversationView>, theme: Theme)
         .into_any_element()
 }
 
-/// Whether `media`'s file is downloaded.
+/// Whether `media`'s file is downloaded: a recorded path says so,
+/// without statting the disk while drawing (see the album pills).
 fn on_disk(media: &MediaView) -> bool {
-    media.file.as_deref().is_some_and(std::path::Path::exists)
+    media.file.is_some()
 }
 
 /// What a photo or sticker whose link expired shows over itself: the

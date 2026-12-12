@@ -64,7 +64,10 @@ tests) and in the window icon: `src/platform.rs` loads the embedded icon
 at both the big and the small system size (and logs a failure instead of
 silently showing none), and `src/window.rs` registers the window class
 with `WNDCLASSEXW` so it carries the small icon (`hIconSm`) the taskbar
-and title bar draw; with only the big one they showed no icon.
+and title bar draw; with only the big one they showed no icon. The
+window classes are renamed `YAYAChats::Window` /
+`YAYAChats::PlatformWindow` (not Zed's) so Windows cannot reuse a
+cached class carrying an old icon.
 
 It ports zed-industries/zed#67281 (still open upstream, so no pin bump can
 bring it): DirectWrite had already reordered and shaped each run, but the

@@ -182,7 +182,7 @@ jobs:
 
           # AppImage: the binary, its desktop entry and icon.
           appdir="$RUNNER_TEMP/natizap.AppDir"
-          install -Dm755 target/release/natizap "$appdir/usr/bin/natizap"
+          install -Dm755 target/release/YAYAChats "$appdir/usr/bin/natizap"
           install -Dm755 packaging/linux/AppRun "$appdir/AppRun"
           install -Dm644 packaging/linux/natizap.desktop "$appdir/natizap.desktop"
           install -Dm644 brand/yayachats-icon-512.png "$appdir/natizap.png"
@@ -196,7 +196,7 @@ jobs:
           # A plain archive, for unpacking anywhere. Its install-kind tells
           # the updater to replace the executable in place.
           archive="$RUNNER_TEMP/natizap-$version"
-          install -Dm755 target/release/natizap "$archive/natizap"
+          install -Dm755 target/release/YAYAChats "$archive/natizap"
           echo archive > "$archive/install-kind"
           install -Dm644 packaging/linux/natizap.desktop "$archive/natizap.desktop"
           install -Dm644 brand/yayachats-icon-512.png "$archive/natizap.png"
@@ -327,10 +327,10 @@ jobs:
           python -c "from PIL import Image; Image.open('brand/yayachats-icon.png').save('packaging/windows/yayachats.ico', sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])"
           & "C:\Program Files (x86)\Inno Setup 6\iscc.exe" "/DVersion=$version" "/DArch=${{ matrix.arch }}" packaging\windows\natizap.iss
           # The zip carries the executable under its installed name, as
-          # the installer lays it down; Cargo builds it as natizap.exe.
+          # the installer lays it down; Cargo builds YAYAChats.exe.
           $stage = "$env:RUNNER_TEMP\yayachats-zip"
           New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item target\release\natizap.exe "$stage\YAYAChats.exe"
+          Copy-Item target\release\YAYAChats.exe "$stage\YAYAChats.exe"
           Compress-Archive -Path "$stage\YAYAChats.exe", LICENSE `
             -DestinationPath "dist\YAYAChats-$version-${{ matrix.arch }}-windows.zip"
 
@@ -398,7 +398,7 @@ jobs:
           stage="$RUNNER_TEMP/dmg"
           app="$stage/natizap.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          install -m755 target/release/natizap "$app/Contents/MacOS/natizap"
+          install -m755 target/release/YAYAChats "$app/Contents/MacOS/natizap"
           sed "s/VERSION/$VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           # The brand icon is 512 pixels: every size up to it, none blown up.

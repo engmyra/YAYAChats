@@ -85,13 +85,7 @@ impl ConversationView {
                     })
                     .and_then(|_| self.selected_text(cx));
                 let reminder = self.log.read(cx).reminder_at(&bubble.id);
-                // A failed translation is offered again.
-                let translated = self
-                    .log
-                    .read(cx)
-                    .translations()
-                    .get(&*bubble.id)
-                    .is_some_and(|translation| *translation != Translation::Failed);
+                let translated = self.log.read(cx).translations().get(&*bubble.id).cloned();
                 Some(
                     Self::menu(&bubble, pinned, reminder, translated, selected, start, cx)
                         .at(*position)
@@ -121,12 +115,12 @@ impl ConversationView {
     /// already offers. Copy only shows for messages with text, and only
     /// delete for deleted ones; `selected`, the part of the text selected,
     /// can be copied on its own. `reminder` is when the message is to be
-    /// reminded of, if it is; `translated`, whether it shows translated.
+    /// reminded of, if it is; `translated`, how its translation stands.
     fn menu(
         bubble: &Bubble,
         pinned: bool,
         reminder: Option<i64>,
-        translated: bool,
+        translated: Option<Translation>,
         selected: Option<String>,
         start: Menu,
         cx: &mut Context<Self>,
@@ -197,7 +191,7 @@ impl ConversationView {
                     let _ = copying.update(cx, ConversationView::close_message_popup);
                 });
             }
-            menu = Self::with_translation(menu, bubble, translated, &view, cx);
+            menu = Self::with_translation(menu, bubble, translated.as_ref(), &view, cx);
             if taken {
                 menu = Self::with_live_actions(menu, bubble, pinned, &view, cx);
                 menu = Self::with_reminder(menu, bubble, reminder, &view, cx);

@@ -410,6 +410,9 @@ fn keep_aside(store: &MessageStore, aside: &Aside) {
         Aside::Unschedule(id) => store.unschedule(id),
         Aside::QuickReply(word, text) => store.keep_quick_reply(word, text.as_deref()),
         Aside::Transcript(id, text) => store.keep_transcript(id, text),
+        Aside::Translation(id, into, from, text) => {
+            store.keep_translation(id, into, from.as_deref(), text)
+        }
         Aside::Remind(reminder) => store.remind(reminder),
         Aside::Unremind(id) => store.forget_reminder(id),
     };

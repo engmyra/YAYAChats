@@ -1,0 +1,596 @@
+//! The settings alone in one plain zip, to carry to another computer:
+//! the `.conf` files, the user's own themes, and the local chat state
+//! that lives in databases (snoozes, per-chat and per-channel download
+//! rules, locked and blurred chats, scheduled messages, reminders and
+//! quick replies), read out of them as JSON.
+//!
+//! Never in it, by an allowlist rather than a denylist: the link's keys
+//! (`session.db` and every other database), the app lock's password hash
+//! (the rest of `lock.conf` — blur and timing — goes, and importing
+//! keeps the password already here), and `mcp.conf`, which is a grant
+//! to AI agents and stays this computer's own. A zip holding anything
+//! outside the allowlist is refused whole.
+//!
+//! Importing stages the files where a full restore waits
+//! (`restore.pending`), so they take their place at the next start,
+//! before any store opens; [`apply_state`] then writes the chat state
+//! back into the databases. The zip is stored uncompressed, as a chat
+//! export's is: settings are small and a zip writer is not worth a
+//! dependency. Reading also takes deflated entries, so a zip re-saved
+//! by another tool still imports.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::BackupError;
+use crate::archive::{PENDING, UNPACKING};
+use crate::zipfile::{unzip, zip_bytes};
+
+/// The entry marking a zip as a settings export, and saying when and by
+/// what it was made.
+const MANIFEST: &str = "yayachats-settings.json";
+/// Where the chat state waits in a staged restore, beside the files.
+pub(crate) const STATE: &str = "yayachats-settings-state.json";
+/// The format of the zips this version writes.
+const FORMAT: u32 = 1;
+/// The settings files an export carries, at the top of the data folder
+/// and of each account's folder in it. `lock.conf` goes without its
+/// password line; `mcp.conf` and the databases never go.
+const CONFS: &[&str] = &[
+    "account.conf",
+    "autodownload.conf",
+    "backup.conf",
+    "calls.conf",
+    "channels.conf",
+    "conversation.conf",
+    "crm.conf",
+    "focus.conf",
+    "labels.conf",
+    "layout.conf",
+    "lock.conf",
+    "notifications.conf",
+    "themes.conf",
+    "tray.conf",
+];
+
+/// What an export holds, for the confirm step and the report after.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Summary {
+    /// When the zip was made, seconds since the epoch (0 while making).
+    pub(crate) created_at: i64,
+    pub(crate) files: usize,
+    pub(crate) themes: usize,
+    pub(crate) chats: usize,
+    pub(crate) scheduled: usize,
+    pub(crate) reminders: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Manifest {
+    app: String,
+    format: u32,
+    created_at: i64,
+    version: String,
+}
+
+/// The local chat state read out of the databases, per account folder
+/// (`""` for the first account, `accounts/<n>` for the rest).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct State {
+    accounts: Vec<AccountState>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AccountState {
+    dir: String,
+    chats: Vec<ChatState>,
+    scheduled: Vec<Scheduled>,
+    reminders: Vec<Reminder>,
+    quick_replies: Vec<(String, String)>,
+    channels: Vec<(String, String)>,
+}
+
+/// One chat's local-only marks.
+#[derive(Debug, Serialize, Deserialize)]
+struct ChatState {
+    id: String,
+    snoozed_until: Option<i64>,
+    auto_download: Option<i64>,
+    locked: i64,
+    blurred: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Scheduled {
+    id: String,
+    chat: String,
+    text: String,
+    at: i64,
+    repeat: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Reminder {
+    message_id: String,
+    chat: String,
+    summary: String,
+    at: i64,
+    repeat: Option<String>,
+}
+
+/// The account folders in `data_dir`: itself first, then `accounts/<n>`.
+fn account_dirs(data_dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut dirs = vec![(String::new(), data_dir.to_owned())];
+    if let Ok(entries) = fs::read_dir(data_dir.join("accounts")) {
+        let mut rest: Vec<(String, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| {
+                (
+                    format!("accounts/{}", entry.file_name().to_string_lossy()),
+                    entry.path(),
+                )
+            })
+            .collect();
+        rest.sort();
+        dirs.extend(rest);
+    }
+    dirs
+}
+
+/// Writes the settings of `data_dir` as one zip at `out`.
+pub(crate) fn export(data_dir: &Path, out: &Path) -> Result<Summary, BackupError> {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut summary = Summary {
+        created_at: crate::keeper::now(),
+        ..Summary::default()
+    };
+    let mut state = State::default();
+    for (prefix, dir) in account_dirs(data_dir) {
+        let at = |name: &str| {
+            if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            }
+        };
+        for conf in CONFS {
+            // Only the first account keeps the shared settings; the rest
+            // keep their own beside them, laid out the same.
+            let path = dir.join(*conf);
+            let Ok(mut bytes) = fs::read(&path) else {
+                continue;
+            };
+            if *conf == "lock.conf" {
+                bytes = without_password(&bytes);
+            }
+            entries.push((at(*conf), bytes));
+        }
+        if prefix.is_empty() {
+            if let Ok(bytes) = fs::read(dir.join("spelling.txt")) {
+                entries.push(("spelling.txt".into(), bytes));
+            }
+            // The user's own themes, one file each.
+            if let Ok(themes) = fs::read_dir(dir.join("themes")) {
+                for theme in themes.filter_map(Result::ok) {
+                    if theme.path().is_file()
+                        && let Ok(bytes) = fs::read(theme.path())
+                    {
+                        summary.themes += 1;
+                        entries.push((
+                            format!("themes/{}", theme.file_name().to_string_lossy()),
+                            bytes,
+                        ));
+                    }
+                }
+            }
+        }
+        let account = read_state(&prefix, &dir);
+        summary.chats += account.chats.len();
+        summary.scheduled += account.scheduled.len();
+        summary.reminders += account.reminders.len();
+        state.accounts.push(account);
+    }
+    let manifest = Manifest {
+        app: "yayachats-settings".into(),
+        format: FORMAT,
+        created_at: summary.created_at,
+        version: env!("CARGO_PKG_VERSION").into(),
+    };
+    entries.push((MANIFEST.into(), json(&manifest)?));
+    entries.push((STATE.into(), json(&state)?));
+    summary.files = entries.len();
+    let bytes = zip_bytes(&entries).ok_or(BackupError::Damaged)?;
+    fs::write(out, bytes).map_err(|error| BackupError::io(out, error))?;
+    Ok(summary)
+}
+
+/// `lock.conf` without its password hash: the blur and timing are
+/// settings, the hash is a credential.
+fn without_password(bytes: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("password="))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn json<T: Serialize>(value: &T) -> Result<Vec<u8>, BackupError> {
+    serde_json::to_vec_pretty(value).map_err(|_| BackupError::Damaged)
+}
+
+/// One account's local chat state, read from its databases read-only.
+/// A database or table that is not there yet reads as empty.
+fn read_state(prefix: &str, dir: &Path) -> AccountState {
+    let mut account = AccountState {
+        dir: prefix.to_owned(),
+        ..AccountState::default()
+    };
+    if let Ok(db) = open_read_only(&dir.join("chats.db"))
+        && let Ok(mut statement) = db.prepare(
+            "SELECT id, snoozed_until, auto_download, locked, blurred FROM chats \
+             WHERE snoozed_until IS NOT NULL OR auto_download IS NOT NULL \
+             OR locked != 0 OR blurred != 0",
+        )
+        && let Ok(rows) = statement.query_map([], |row| {
+            Ok(ChatState {
+                id: row.get(0)?,
+                snoozed_until: row.get(1)?,
+                auto_download: row.get(2)?,
+                locked: row.get(3)?,
+                blurred: row.get(4)?,
+            })
+        })
+    {
+        account.chats = rows.filter_map(Result::ok).collect();
+    }
+    if let Ok(db) = open_read_only(&dir.join("messages.db")) {
+        if let Ok(mut statement) = db.prepare("SELECT id, chat, text, at, repeat FROM scheduled")
+            && let Ok(rows) = statement.query_map([], |row| {
+                Ok(Scheduled {
+                    id: row.get(0)?,
+                    chat: row.get(1)?,
+                    text: row.get(2)?,
+                    at: row.get(3)?,
+                    repeat: row.get(4)?,
+                })
+            })
+        {
+            account.scheduled = rows.filter_map(Result::ok).collect();
+        }
+        if let Ok(mut statement) =
+            db.prepare("SELECT message_id, chat, summary, at, repeat FROM reminders")
+            && let Ok(rows) = statement.query_map([], |row| {
+                Ok(Reminder {
+                    message_id: row.get(0)?,
+                    chat: row.get(1)?,
+                    summary: row.get(2)?,
+                    at: row.get(3)?,
+                    repeat: row.get(4)?,
+                })
+            })
+        {
+            account.reminders = rows.filter_map(Result::ok).collect();
+        }
+        account.quick_replies = pairs(&db, "SELECT word, text FROM quick_replies");
+    }
+    if let Ok(db) = open_read_only(&dir.join("channels.db")) {
+        account.channels = pairs(
+            &db,
+            "SELECT id, auto_download FROM channels WHERE auto_download IS NOT NULL",
+        );
+    }
+    account
+}
+
+fn open_read_only(path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
+    rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
+fn pairs(db: &rusqlite::Connection, sql: &str) -> Vec<(String, String)> {
+    db.prepare(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default()
+}
+
+/// Reads and checks the settings zip at `path`: its manifest, and every
+/// entry on the allowlist. Returns what it holds and its entries.
+pub(crate) fn inspect(path: &Path) -> Result<(Summary, Vec<(String, Vec<u8>)>), BackupError> {
+    let bytes = fs::read(path).map_err(|error| BackupError::io(path, error))?;
+    let entries = unzip(&bytes).ok_or(BackupError::NotABackup)?;
+    let manifest = entries
+        .iter()
+        .find(|(name, _)| name == MANIFEST)
+        .and_then(|(_, bytes)| serde_json::from_slice::<Manifest>(bytes).ok())
+        .filter(|manifest| manifest.app == "yayachats-settings" && manifest.format <= FORMAT)
+        .ok_or(BackupError::NotABackup)?;
+    if entries.iter().any(|(name, _)| !allowed(name)) {
+        return Err(BackupError::NotABackup);
+    }
+    let state = entries
+        .iter()
+        .find(|(name, _)| name == STATE)
+        .and_then(|(_, bytes)| serde_json::from_slice::<State>(bytes).ok())
+        .unwrap_or_default();
+    let summary = Summary {
+        created_at: manifest.created_at,
+        files: entries.len(),
+        themes: entries
+            .iter()
+            .filter(|(name, _)| name.starts_with("themes/"))
+            .count(),
+        chats: state.accounts.iter().map(|a| a.chats.len()).sum(),
+        scheduled: state.accounts.iter().map(|a| a.scheduled.len()).sum(),
+        reminders: state.accounts.iter().map(|a| a.reminders.len()).sum(),
+    };
+    Ok((summary, entries))
+}
+
+/// Whether `name` may ride in a settings zip: the manifest, the state,
+/// an allowlisted conf (the first account's or another's), the spelling
+/// words, or one of the user's themes. Nothing else, and no way out of
+/// the data folder.
+fn allowed(name: &str) -> bool {
+    if name == MANIFEST || name == STATE || name == "spelling.txt" {
+        return true;
+    }
+    let path = Path::new(name);
+    if path
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return false;
+    }
+    let parts: Vec<&str> = name.split('/').collect();
+    match parts.as_slice() {
+        [conf] => CONFS.contains(conf),
+        ["themes", file] => !file.is_empty(),
+        ["accounts", _, conf] => CONFS.contains(conf),
+        _ => false,
+    }
+}
+
+/// Stages checked `entries` where a restore waits for the next start,
+/// keeping this computer's app-lock password: an imported `lock.conf`
+/// brings the blur and timing, never a password.
+pub(crate) fn stage(data_dir: &Path, entries: &[(String, Vec<u8>)]) -> Result<(), BackupError> {
+    let unpacking = data_dir.join(UNPACKING);
+    let _ = fs::remove_dir_all(&unpacking);
+    fs::create_dir_all(&unpacking).map_err(|error| BackupError::io(&unpacking, error))?;
+    let staged = (|| {
+        for (name, bytes) in entries {
+            if name == MANIFEST {
+                continue;
+            }
+            let mut bytes = bytes.clone();
+            if name == "lock.conf" {
+                bytes = without_password(&bytes);
+                if let Ok(current) = fs::read_to_string(data_dir.join("lock.conf"))
+                    && let Some(password) = current
+                        .lines()
+                        .find(|line| line.trim_start().starts_with("password="))
+                {
+                    bytes.extend_from_slice(format!("{password}\n").as_bytes());
+                }
+            }
+            let to = unpacking.join(name);
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|error| BackupError::io(parent, error))?;
+            }
+            fs::write(&to, bytes).map_err(|error| BackupError::io(&to, error))?;
+        }
+        // The marker a staged restore carries, as a full backup's does.
+        let marker = format!("format=1\ndata_dir={}\n", data_dir.display());
+        let marker_at = unpacking.join("natizap-backup");
+        fs::write(&marker_at, marker).map_err(|error| BackupError::io(&marker_at, error))
+    })();
+    if let Err(error) = staged {
+        let _ = fs::remove_dir_all(&unpacking);
+        return Err(error);
+    }
+    let pending = data_dir.join(PENDING);
+    let _ = fs::remove_dir_all(&pending);
+    fs::rename(&unpacking, &pending).map_err(|error| BackupError::io(&pending, error))
+}
+
+/// Writes a staged settings import's chat state back into the
+/// databases under `data_dir`, once its files are in place. Chats and
+/// channels this computer does not have are passed over; scheduled
+/// messages, reminders and quick replies are put in by their keys.
+pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
+    let at = data_dir.join(STATE);
+    let Ok(bytes) = fs::read(&at) else {
+        return Ok(false);
+    };
+    let _ = fs::remove_file(&at);
+    let state: State = serde_json::from_slice(&bytes).map_err(|_| BackupError::Damaged)?;
+    for account in &state.accounts {
+        // The folder came from the zip: keep it inside the data folder.
+        if !account.dir.is_empty()
+            && !(account.dir.starts_with("accounts/")
+                && Path::new(&account.dir)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_))))
+        {
+            continue;
+        }
+        let dir = data_dir.join(&account.dir);
+        if let Ok(db) = rusqlite::Connection::open(dir.join("chats.db")) {
+            for chat in &account.chats {
+                let _ = db.execute(
+                    "UPDATE chats SET snoozed_until = ?1, auto_download = ?2, \
+                     locked = ?3, blurred = ?4 WHERE id = ?5",
+                    rusqlite::params![
+                        chat.snoozed_until,
+                        chat.auto_download,
+                        chat.locked,
+                        chat.blurred,
+                        chat.id
+                    ],
+                );
+            }
+        }
+        if let Ok(db) = rusqlite::Connection::open(dir.join("messages.db")) {
+            for scheduled in &account.scheduled {
+                let _ = db.execute(
+                    "INSERT OR REPLACE INTO scheduled (id, chat, text, at, repeat) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        scheduled.id,
+                        scheduled.chat,
+                        scheduled.text,
+                        scheduled.at,
+                        scheduled.repeat
+                    ],
+                );
+            }
+            for reminder in &account.reminders {
+                let _ = db.execute(
+                    "INSERT OR REPLACE INTO reminders \
+                     (message_id, chat, summary, at, repeat) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        reminder.message_id,
+                        reminder.chat,
+                        reminder.summary,
+                        reminder.at,
+                        reminder.repeat
+                    ],
+                );
+            }
+            for (word, text) in &account.quick_replies {
+                let _ = db.execute(
+                    "INSERT OR REPLACE INTO quick_replies (word, text) VALUES (?1, ?2)",
+                    [word, text],
+                );
+            }
+        }
+        if let Ok(db) = rusqlite::Connection::open(dir.join("channels.db")) {
+            for (id, rule) in &account.channels {
+                let _ = db.execute(
+                    "UPDATE channels SET auto_download = ?1 WHERE id = ?2",
+                    [rule, id],
+                );
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_export_round_trips_without_credentials() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("natizap-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        fs::create_dir_all(old.join("themes"))?;
+        fs::create_dir_all(&new)?;
+        fs::write(old.join("crm.conf"), b"notes")?;
+        fs::write(
+            old.join("lock.conf"),
+            b"after=5\nblur=names\npassword=hash\n",
+        )?;
+        fs::write(old.join("mcp.conf"), b"agents=yes\n")?;
+        fs::write(old.join("session.db"), b"keys")?;
+        fs::write(old.join("themes").join("mine.toml"), b"name='Mine'")?;
+        let chats = rusqlite::Connection::open(old.join("chats.db"))?;
+        chats.execute_batch(
+            "CREATE TABLE chats (id TEXT PRIMARY KEY, snoozed_until INTEGER, \
+             auto_download INTEGER, locked INTEGER, blurred INTEGER);\
+             INSERT INTO chats VALUES ('1@s.whatsapp.net', 99, 0, 1, 0);\
+             INSERT INTO chats VALUES ('2@s.whatsapp.net', NULL, NULL, 0, 0);",
+        )?;
+        drop(chats);
+        let messages = rusqlite::Connection::open(old.join("messages.db"))?;
+        messages.execute_batch(
+            "CREATE TABLE scheduled (id TEXT PRIMARY KEY, chat TEXT, text TEXT, \
+             at INTEGER, repeat TEXT);\
+             INSERT INTO scheduled VALUES ('s1', '1@s.whatsapp.net', 'hi\nthere', 7, 'daily');\
+             CREATE TABLE reminders (message_id TEXT PRIMARY KEY, chat TEXT, \
+             summary TEXT, at INTEGER, repeat TEXT);\
+             CREATE TABLE quick_replies (word TEXT PRIMARY KEY, text TEXT);",
+        )?;
+        drop(messages);
+
+        let zip = root.join("settings.zip");
+        let summary = export(&old, &zip)?;
+        assert_eq!(
+            (summary.chats, summary.scheduled, summary.themes),
+            (1, 1, 1)
+        );
+        let (seen, entries) = inspect(&zip)?;
+        assert_eq!(seen.files, summary.files);
+        let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(names.contains(&"crm.conf") && names.contains(&"themes/mine.toml"));
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.ends_with(".db") || *name == "mcp.conf")
+        );
+        let lock = entries
+            .iter()
+            .find(|(name, _)| name == "lock.conf")
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
+        assert!(lock.contains("blur=names") && !lock.contains("password"));
+
+        // A zip smuggling a session in is refused whole.
+        let mut smuggled = entries.clone();
+        smuggled.push(("session.db".into(), b"keys".to_vec()));
+        let bad = root.join("bad.zip");
+        fs::write(&bad, zip_bytes(&smuggled).ok_or("zip")?)?;
+        assert!(matches!(inspect(&bad), Err(BackupError::NotABackup)));
+
+        // Staged, put in place by the restore finisher, state applied;
+        // this computer's password survives.
+        fs::write(new.join("lock.conf"), b"after=0\nblur=off\npassword=mine\n")?;
+        let chats = rusqlite::Connection::open(new.join("chats.db"))?;
+        chats.execute_batch(
+            "CREATE TABLE chats (id TEXT PRIMARY KEY, snoozed_until INTEGER, \
+             auto_download INTEGER, locked INTEGER, blurred INTEGER);\
+             INSERT INTO chats VALUES ('1@s.whatsapp.net', NULL, NULL, 0, 0);",
+        )?;
+        drop(chats);
+        let messages = rusqlite::Connection::open(new.join("messages.db"))?;
+        messages.execute_batch(
+            "CREATE TABLE scheduled (id TEXT PRIMARY KEY, chat TEXT, text TEXT, \
+             at INTEGER, repeat TEXT);\
+             CREATE TABLE reminders (message_id TEXT PRIMARY KEY, chat TEXT, \
+             summary TEXT, at INTEGER, repeat TEXT);\
+             CREATE TABLE quick_replies (word TEXT PRIMARY KEY, text TEXT);",
+        )?;
+        drop(messages);
+        stage(&new, &entries)?;
+        assert!(crate::archive::finish(&new)?);
+        assert_eq!(fs::read(new.join("crm.conf"))?, b"notes");
+        let lock = fs::read_to_string(new.join("lock.conf"))?;
+        assert!(lock.contains("blur=names") && lock.contains("password=mine"));
+        let snoozed: Option<i64> = rusqlite::Connection::open(new.join("chats.db"))?.query_row(
+            "SELECT snoozed_until FROM chats",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(snoozed, Some(99));
+        let text: String = rusqlite::Connection::open(new.join("messages.db"))?.query_row(
+            "SELECT text FROM scheduled",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(text, "hi\nthere");
+        assert!(!new.join(STATE).exists());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+}

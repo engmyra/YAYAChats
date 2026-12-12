@@ -1424,7 +1424,10 @@ enum WindowOpenState {
     Windowed,
 }
 
-const WINDOW_CLASS_NAME: PCWSTR = w!("Zed::Window");
+// natizap: our own class name, not Zed's, so Windows cannot reuse a
+// cached class (and its old icon) from another GPUI app or an older
+// build; the class carries the embedded YAYAChats icon below.
+const WINDOW_CLASS_NAME: PCWSTR = w!("YAYAChats::Window");
 
 // natizap: `WNDCLASSEXW`, not `WNDCLASSW`, so the class carries the
 // small icon too (`hIconSm`): with only the big one, Windows drew no

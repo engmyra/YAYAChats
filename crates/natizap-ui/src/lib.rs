@@ -80,7 +80,7 @@ pub use image_editor::{EditCancelled, EditDone, ImageEditor, RedoEdit, UndoEdit}
 pub use input::{FilesPasted, Submitted, TextInput};
 pub use input_keys::bind_text_input_keys;
 pub use input_marks::ContextClicked;
-pub use photo_edit::{EditClosed, EditSend, PhotoEdit};
+pub use photo_edit::{EditClosed, EditForward, EditSend, PhotoEdit};
 pub use pictures::{PictureSize, pictures};
 pub use shortcut::Shortcut;
 pub use zoom::{Vec2, Zoom};

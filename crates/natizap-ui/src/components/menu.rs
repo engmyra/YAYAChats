@@ -70,7 +70,14 @@ const FLYOUT_GAP: f32 = 4.0;
 /// How long a flyout stays after the pointer leaves its parent entry
 /// and the flyout panel, so crossing the gap or a row below the parent
 /// on the way into the flyout does not close it first.
-const FLYOUT_GRACE: Duration = Duration::from_millis(300);
+const FLYOUT_GRACE: Duration = Duration::from_millis(200);
+/// How long the pointer must rest on another submenu's parent
+/// before the flyout swaps to it. Sweeping across Download, Labels
+/// and Snooze on the way somewhere else used to rebuild the whole
+/// menu and flyout at every parent crossed, which flickered and
+/// lagged; the first flyout still opens at once, and a press always
+/// opens at once.
+const FLYOUT_SWAP_INTENT: Duration = Duration::from_millis(50);
 
 /// The submenu showing beside a menu: its entries, whether it flipped
 /// to the menu's left for want of room on the right, and what hides it
@@ -94,6 +101,8 @@ struct FlyoutHover {
     generation: u64,
     parent: Option<usize>,
     inside_flyout: bool,
+    /// The parent a swap is counting down for, if one is.
+    pending: Option<usize>,
 }
 
 impl FlyoutHover {
@@ -161,6 +170,40 @@ impl FlyoutTracker {
             hover.inside_flyout = false;
         });
         self.schedule_hide(window, cx);
+    }
+
+    /// Swaps the flyout to parent `index` once the pointer has
+    /// rested on it for [`FLYOUT_SWAP_INTENT`], unless it moves on
+    /// first (leaving, or resting on another parent, calls it off).
+    fn intent(&self, index: usize, on_open: Handler, window: &mut Window, cx: &mut App) {
+        let generation = self.hover.update(cx, |hover, _| {
+            hover.pending = Some(index);
+            hover.keep();
+            hover.generation
+        });
+        let hover = self.hover.clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(FLYOUT_SWAP_INTENT).await;
+                let _ = cx.update(|window, cx| {
+                    let resting = hover.read(cx).pending == Some(index)
+                        && hover.read(cx).generation == generation;
+                    if resting {
+                        on_open(window, cx);
+                    }
+                });
+            })
+            .detach();
+    }
+
+    /// Calls off a swap counting down for parent `index`.
+    fn cancel_intent(&self, index: usize, cx: &mut App) {
+        self.hover.update(cx, |hover, _| {
+            if hover.pending == Some(index) {
+                hover.pending = None;
+                hover.keep();
+            }
+        });
     }
 
     /// Hides the flyout after [`FLYOUT_GRACE`], unless the pointer
@@ -399,11 +442,20 @@ impl RenderOnce for Menu {
             .take_while(|entry| !matches!(entry, Entry::Submenu { open: true, .. }))
             .map(Entry::height)
             .sum::<f32>();
-        let main_panel = panel(self.entries, theme, tracker.as_ref());
+        let any_open = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Submenu { open: true, .. }));
+        let main_panel = panel(self.entries, theme, tracker.as_ref(), any_open);
         let beside = flyout.map(|flyout| {
             let flipped = flyout.flipped;
+            // As wide as it was estimated when the pair was placed:
+            // swapping to a narrower flyout then does not shrink
+            // the pair and shift the menu under the pointer.
+            let width = flyout.menu.estimated_width();
             let flyout_panel = div()
                 .id("menu-flyout")
+                .min_w(width)
                 .pt(px(level.max(0.0)))
                 // Inside the flyout panel (its rows included) keeps it;
                 // leaving it hides it once the grace runs out, unless
@@ -419,7 +471,7 @@ impl RenderOnce for Menu {
                 })
                 // The flyout's own rows open nothing beside it, so they
                 // get no tracker: reaching one is inside, not away.
-                .child(panel(flyout.menu.entries, theme, None));
+                .child(panel(flyout.menu.entries, theme, None, false));
             (flyout_panel, flipped)
         });
         let mut pair = div()
@@ -444,7 +496,12 @@ impl RenderOnce for Menu {
 /// One menu panel: its entries on glass. `tracker` is the showing
 /// flyout's, for the menu panel beside it; the flyout panel itself and
 /// a menu with no flyout pass none.
-fn panel(entries: Vec<Entry>, theme: Theme, tracker: Option<&FlyoutTracker>) -> Div {
+fn panel(
+    entries: Vec<Entry>,
+    theme: Theme,
+    tracker: Option<&FlyoutTracker>,
+    any_open: bool,
+) -> Div {
     div()
         // Grows past its usual width for a long item, as translations
         // often are, rather than letting it spill out.
@@ -483,7 +540,16 @@ fn panel(entries: Vec<Entry>, theme: Theme, tracker: Option<&FlyoutTracker>) -> 
                         label,
                         open,
                         on_open,
-                    } => submenu_row(index, icon, label, open, on_open, tracker.cloned(), theme),
+                    } => submenu_row(
+                        index,
+                        icon,
+                        label,
+                        open,
+                        any_open,
+                        on_open,
+                        tracker.cloned(),
+                        theme,
+                    ),
                 }),
         )
 }
@@ -551,11 +617,16 @@ fn action_row(
 
 /// A submenu's parent entry: lit while its flyout shows, opening it on
 /// hover or a press, with a chevron saying more opens beside it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a submenu row is its entry, its state and its handlers"
+)]
 fn submenu_row(
     index: usize,
     icon: Icon,
     label: SharedString,
     open: bool,
+    any_open: bool,
     on_open: Handler,
     tracker: Option<FlyoutTracker>,
     theme: Theme,
@@ -576,24 +647,33 @@ fn submenu_row(
             .cursor_pointer()
             .when(open, |row| row.bg(rgb(theme.raised)))
             .hover(|row| row.bg(rgb(theme.raised)))
-            // Hovering another parent swaps the flyout to it; pressing
-            // opens it too, for a pointer that arrived without hovering.
-            // Leaving a parent hides its flyout after the grace, unless
-            // the pointer reaches the flyout (or another parent, which
-            // swaps) first.
+            // Hovering a parent opens its flyout at once when none
+            // shows, and swaps to it after a brief rest when another
+            // shows, so sweeping across parents rebuilds nothing;
+            // pressing always opens at once, for a pointer that
+            // arrived without hovering. Leaving a parent hides its
+            // flyout after the grace, unless the pointer reaches the
+            // flyout (or another parent, which swaps) first.
             .on_hover(move |hovered_now, window, cx| {
                 if *hovered_now {
                     if let Some(tracker) = &hover_tracker {
                         tracker.entered_parent(index, cx);
                     }
-                    hovered(window, cx);
+                    match &hover_tracker {
+                        Some(tracker) if any_open && !open => {
+                            tracker.intent(index, Rc::clone(&hovered), window, cx);
+                        }
+                        _ => hovered(window, cx),
+                    }
                 } else if let Some(tracker) = &hover_tracker {
+                    tracker.cancel_intent(index, cx);
                     tracker.left_parent(index, window, cx);
                 }
             })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 if let Some(tracker) = &tracker {
+                    tracker.cancel_intent(index, cx);
                     tracker.entered_parent(index, cx);
                 }
                 on_open(window, cx);

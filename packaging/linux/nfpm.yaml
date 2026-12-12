@@ -20,7 +20,7 @@ homepage: https://github.com/Murilinho145SG/natizap
 license: AGPL-3.0-or-later
 
 contents:
-  - src: target/release/natizap
+  - src: target/release/YAYAChats
     dst: /usr/bin/natizap
     file_info:
       mode: 0755

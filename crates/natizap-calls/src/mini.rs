@@ -19,6 +19,7 @@ use crate::bar::{camera_button, mute_button, phase_line};
 use crate::desk::{CallDesk, DeviceKind, Phase};
 use crate::keys::HANG_UP;
 use crate::look::ringed;
+use crate::recording::{record_button, recording_badge, recording_dialog};
 
 /// The user clicked the floating call: the main window should come back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +158,16 @@ impl Render for CallMiniWindow {
                     .text_color(rgb(theme.muted))
                     .child(speaker.clone()),
             )
+            .children(recording_badge(&call, cx))
+            .child(record_button(
+                &call,
+                cx,
+                ButtonSize::Medium,
+                cx.listener(|mini, _, _, cx| {
+                    cx.stop_propagation();
+                    mini.desk.update(cx, CallDesk::toggle_recording);
+                }),
+            ))
             .child(mute_button(
                 &call,
                 cx,
@@ -282,7 +293,8 @@ impl Render for CallMiniWindow {
                             .child(phase_line(&call, cx)),
                     ),
             )
-            .child(controls);
+            .child(controls)
+            .children(recording_dialog(&self.desk, cx));
         bare_window_frame(window, content, theme).into_any_element()
     }
 }

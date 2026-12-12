@@ -48,6 +48,10 @@ pub struct StorageSettings {
     cleanup_days: i64,
     /// The chat a cleanup is scoped to: its key and name.
     cleanup_chat: Option<(String, String)>,
+    /// Whether the cleanup dialog is showing: a chat's Clean up…
+    /// opens it scoped to that chat, rather than only scoping the
+    /// cleanup section at the foot of the page, off screen.
+    cleanup_open: bool,
     confirm: Option<Confirm>,
     /// What the last deletion did, said until the next scan; its
     /// dialog shows until dismissed.
@@ -80,6 +84,7 @@ impl StorageSettings {
             hashing: false,
             cleanup_days: 90,
             cleanup_chat: None,
+            cleanup_open: false,
             confirm: None,
             outcome: None,
             result_open: false,
@@ -256,6 +261,7 @@ impl StorageSettings {
                         .selected(scoped)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.cleanup_chat = Some((key.clone(), name.clone()));
+                            this.cleanup_open = true;
                             cx.notify();
                         })),
                 );
@@ -347,16 +353,22 @@ impl Render for StorageSettings {
                 cx.tr("Locked chats and messages that open only once count in the total, but are left out of the lists and cleanups below."),
                 theme,
             ));
-        if let Some(report) = self.report.clone() {
+        let report = self.report.clone();
+        if let Some(report) = &report {
             page = page
-                .child(self.by_type(&report, theme, cx))
-                .child(self.by_chat(&report, theme, cx))
-                .child(self.largest(&report, theme, cx))
+                .child(self.by_type(report, theme, cx))
+                .child(self.by_chat(report, theme, cx))
+                .child(self.largest(report, theme, cx))
                 .child(self.duplicates(theme, cx))
-                .child(self.cleanup(&report, theme, cx));
+                .child(self.cleanup(report, theme, cx));
         }
-        page.children(self.confirm_dialog(cx))
-            .children(self.result_dialog(cx))
+        page.children(
+            report
+                .as_ref()
+                .and_then(|report| self.cleanup_dialog(report, theme, cx)),
+        )
+        .children(self.confirm_dialog(cx))
+        .children(self.result_dialog(cx))
     }
 }
 

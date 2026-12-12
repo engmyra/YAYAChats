@@ -27,6 +27,7 @@ mod captioning;
 mod hearing;
 mod layout;
 mod lifecycle;
+mod recording;
 mod ringing;
 mod sharing;
 mod video;
@@ -35,6 +36,8 @@ use captioning::Captioning;
 pub(crate) use captioning::{CaptionQuestion, CaptionsShown};
 use layout::Arrangement;
 pub use layout::CallLayout;
+pub use recording::RecordingAnnounced;
+use recording::{RecordQuestion, RecordingGoing};
 pub use sharing::{ShareChoice, ShareChoices, Sharing};
 use video::CallVideo;
 pub use video::CameraState;
@@ -109,6 +112,9 @@ pub struct CallShown {
     pub quality: Option<Quality>,
     /// The other end spoke in the last second.
     pub speaking: bool,
+    /// How long the call has been recording, while it is: the red
+    /// dot and clock every view draws, so it never records silently.
+    pub recording: Option<u64>,
 }
 
 /// A call's video, as views show it.
@@ -159,6 +165,8 @@ struct Call {
     audio: Option<CallAudio>,
     /// Live captions, while on.
     captions: Option<Captioning>,
+    /// The recording going, while it is.
+    recording: Option<RecordingGoing>,
     /// When it was placed or rang, in Unix seconds.
     at: i64,
     /// Ticks the call's clock while it is live.
@@ -232,6 +240,14 @@ pub struct CallDesk {
     translation: TranslationModels,
     /// A download for captions the user is asked to agree to.
     caption_question: Option<CaptionQuestion>,
+    /// The recording consent note being asked, if any.
+    record_question: Option<RecordQuestion>,
+    /// The announcement written in the consent note; empty sends
+    /// the usual words.
+    announcement: Entity<natizap_ui::TextInput>,
+    /// Where downloads go and the account's number, as the binary
+    /// tells it, for recordings to land beside them.
+    download_home: Option<(PathBuf, String)>,
     _tasks: [Task<()>; 2],
 }
 
@@ -245,6 +261,7 @@ impl std::fmt::Debug for CallDesk {
 }
 
 impl EventEmitter<CallRang> for CallDesk {}
+impl EventEmitter<RecordingAnnounced> for CallDesk {}
 
 impl CallDesk {
     /// Takes calls through `protocol`, filing the ones made or answered
@@ -258,6 +275,10 @@ impl CallDesk {
         models: &Path,
         cx: &mut Context<Self>,
     ) -> Self {
+        let announcement_words = {
+            use natizap_ui::Tr as _;
+            cx.tr(recording::ANNOUNCEMENT).to_owned()
+        };
         let events = protocol.read(cx).subscribe(Rings::EVENTS);
         let hearing = cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -297,6 +318,9 @@ impl CallDesk {
             speech: SpeechModel::in_dir(models),
             translation: TranslationModels::in_dir(&models.join("translation")),
             caption_question: None,
+            record_question: None,
+            announcement: cx.new(|cx| natizap_ui::TextInput::new(announcement_words, cx)),
+            download_home: None,
             _tasks: [hearing, loading],
         }
     }
@@ -380,6 +404,7 @@ impl CallDesk {
             peer_microphone: call.peer_microphone,
             quality: call.judged,
             speaking: call.speaking,
+            recording: self.recording_seconds(),
         })
     }
 

@@ -17,7 +17,9 @@ use natizap_protocol::ContentKind;
 use natizap_ui::i18n::month_name;
 use natizap_ui::motion::fade_in;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonVariant, EditClosed, Icon, PhotoEdit, Tr as _, Vec2, Zoom, fill};
+use natizap_ui::{
+    Button, ButtonVariant, EditClosed, EditForward, Icon, PhotoEdit, Tr as _, Vec2, Zoom, fill,
+};
 
 use crate::feed::ChannelFeed;
 use crate::media::Then;
@@ -98,6 +100,20 @@ pub struct ChannelPlayRequested {
 
 impl EventEmitter<ChannelPlayRequested> for ChannelFeed {}
 
+/// The user wants the edited copy of a channel photo forwarded,
+/// shared or sent to a chat: a channel cannot be posted to from
+/// here, so the app asks which chat or contact, through the same
+/// picker a chat message forwards by, and sends the edited file
+/// there as a new photo (not the post itself, which would go
+/// unedited).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditedPhotoForwardRequested {
+    /// The edited copy, on this computer.
+    pub file: PathBuf,
+}
+
+impl EventEmitter<EditedPhotoForwardRequested> for ChannelFeed {}
+
 impl ChannelFeed {
     /// Opens the viewer on post `server_id`, among the channel's
     /// photos and videos. Opening is a press, so what shows downloads
@@ -144,7 +160,8 @@ impl ChannelFeed {
 
     /// Opens post `server_id`'s photo in the editor, downloading it
     /// first if it is not here yet. A channel cannot be posted to from
-    /// here, so the edited copy is saved or copied, not sent.
+    /// here, so the edited copy is forwarded or sent to a picked
+    /// chat, saved, or copied.
     pub(crate) fn edit_photo(
         &mut self,
         server_id: u64,
@@ -194,9 +211,18 @@ impl ChannelFeed {
     }
 
     fn open_editor(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| PhotoEdit::new(file, false, false, cx));
+        let editor = cx.new(|cx| PhotoEdit::new(file, false, false, true, cx));
         cx.subscribe_in(&editor, window, |feed, _, _: &EditClosed, _, cx| {
             feed.editing_photo = None;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&editor, |feed, _, forward: &EditForward, cx| {
+            feed.editing_photo = None;
+            feed.close_viewer(cx);
+            cx.emit(EditedPhotoForwardRequested {
+                file: forward.0.clone(),
+            });
             cx.notify();
         })
         .detach();

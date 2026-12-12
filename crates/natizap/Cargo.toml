@@ -6,6 +6,15 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 repository.workspace = true
+# The binary Cargo builds is YAYAChats (YAYAChats.exe on Windows, so Task
+# Manager and the taskbar name it so even before packaging); Linux and
+# macOS packages still install it as `natizap`. Without autobins off,
+# src/main.rs would also build as a second binary named after the package.
+autobins = false
+
+[[bin]]
+name = "YAYAChats"
+path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true

@@ -5,7 +5,9 @@
 //! keeps, into a folder they choose, by a schedule or when asked, and
 //! restores one; [`BackupSettings`] is its page in the settings. A restore
 //! is unpacked while natizap runs and put in place by [`finish_restore`]
-//! when it starts again, before any store opens.
+//! when it starts again, before any store opens. The page also exports
+//! the settings alone as one plain zip (no login keys, no app-lock
+//! password) and imports one back the same staged way.
 
 mod archive;
 mod i18n;
@@ -14,6 +16,8 @@ mod key;
 mod paths;
 mod preferences;
 mod settings;
+mod settings_zip;
+mod zipfile;
 
 use std::path::{Path, PathBuf};
 

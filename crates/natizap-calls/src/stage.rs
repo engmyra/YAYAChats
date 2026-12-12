@@ -26,6 +26,7 @@ use crate::keys::HANG_UP;
 use crate::look::ringed;
 use crate::person_menu::{peer_notes, person_menu};
 use crate::pointer::{Held, follower};
+use crate::recording::{record_button, recording_badge, recording_dialog};
 use crate::tiles::{Arrangement, Grab, group_size};
 
 mod video;
@@ -229,6 +230,13 @@ impl CallStage {
                     this.desk.update(cx, CallDesk::toggle_caption_translation);
                 }),
             ))
+            .child(record_button(
+                call,
+                cx,
+                ButtonSize::Large,
+                cx.listener(|this, _, _, cx| this.desk.update(cx, CallDesk::toggle_recording)),
+            ))
+            .children(recording_badge(call, cx))
             .child(
                 Button::new("call-stage-hang-up")
                     .icon(Icon::CallEnd)
@@ -479,6 +487,7 @@ impl Render for CallStage {
                 |stage| stage.child(div().absolute().inset_0().cursor_grabbing()),
             )
             .children(captions_dialog(&self.desk, cx))
+            .children(recording_dialog(&self.desk, cx))
             .into_any_element()
     }
 }

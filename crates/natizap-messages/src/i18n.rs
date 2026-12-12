@@ -174,6 +174,32 @@ pub const PT_BR: Catalog = &[
     ),
     ("Translated", "Traduzido"),
     ("Translated from {language}", "Traduzido do {language}"),
+    ("Copy translation", "Copiar tradução"),
+    (
+        "Auto-translate this chat",
+        "Traduzir esta conversa automaticamente",
+    ),
+    ("Stop auto-translating", "Parar de traduzir automaticamente"),
+    ("Hide smart replies here", "Ocultar respostas rápidas aqui"),
+    ("Show smart replies here", "Mostrar respostas rápidas aqui"),
+    ("Translation", "Tradução"),
+    ("Translate into", "Traduzir para"),
+    (
+        "On this computer, after a one-time model download. Auto-translate a chat from its menu.",
+        "Neste computador, após baixar o modelo uma vez. Traduza uma conversa automaticamente pelo menu dela.",
+    ),
+    ("Auto (Arabic / English)", "Automático (árabe / inglês)"),
+    ("Interface language", "Idioma da interface"),
+    ("Smart replies", "Respostas rápidas"),
+    ("Reply suggestions", "Sugestões de resposta"),
+    (
+        "Three chips over the composer; a tap only fills it in",
+        "Três sugestões sobre o campo de mensagem; um toque só a preenche",
+    ),
+    (
+        "When an incoming message holds the word, its reply is offered first.",
+        "Quando uma mensagem recebida contém a palavra, sua resposta é oferecida primeiro.",
+    ),
     (
         "Transcribe voice notes on this computer?",
         "Transcrever mensagens de voz neste computador?",

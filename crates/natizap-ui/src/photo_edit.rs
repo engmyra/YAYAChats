@@ -1,7 +1,9 @@
 //! Editing a photo from a viewer: the editor over the window, and when
-//! it is done a preview of the edited copy with what can be done with
-//! it — send it (where the host can), save it where picked, or copy it.
-//! The original is never touched.
+//! it is done a preview of the edited copy, fitted to the window, with
+//! what can be done with it — send it (where the host can), forward or
+//! share it to a chat the host picks (where the photo came from a
+//! channel, which cannot be posted to from here), save it where
+//! picked, or copy it. The original is never touched.
 
 use std::path::PathBuf;
 
@@ -19,6 +21,12 @@ use crate::{Button, ButtonVariant, Icon, PictureSize, Tr as _, pictures};
 #[derive(Debug, Clone)]
 pub struct EditSend(pub PathBuf);
 
+/// The user chose to forward, share or send the edited photo at this
+/// path to a chat: the host asks which, as a message forwards, and
+/// sends the edited copy there as a new photo.
+#[derive(Debug, Clone)]
+pub struct EditForward(pub PathBuf);
+
 /// The user left the editor, with nothing to send.
 #[derive(Debug, Clone, Copy)]
 pub struct EditClosed;
@@ -30,11 +38,15 @@ pub struct PhotoEdit {
     /// The edited copy, once done: the preview shows instead.
     done: Option<PathBuf>,
     can_send: bool,
+    /// Forward to…, Share and Send to a picked chat show on the
+    /// preview bar, for a host with nowhere of its own to send to.
+    can_forward: bool,
     /// Done sends at once (Edit and resend), with no preview bar.
     send_on_done: bool,
 }
 
 impl EventEmitter<EditSend> for PhotoEdit {}
+impl EventEmitter<EditForward> for PhotoEdit {}
 impl EventEmitter<EditClosed> for PhotoEdit {}
 
 impl Focusable for PhotoEdit {
@@ -46,11 +58,14 @@ impl Focusable for PhotoEdit {
 impl PhotoEdit {
     /// Opens the photo at `source` in the editor. `can_send` offers
     /// Send on the preview bar; `send_on_done` sends the moment the
-    /// editor is done instead of showing the bar.
+    /// editor is done instead of showing the bar. `can_forward`
+    /// offers Forward to…, Share and Send, each asking the host for
+    /// a chat to send the edited copy to.
     pub fn new(
         source: PathBuf,
         can_send: bool,
         send_on_done: bool,
+        can_forward: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| ImageEditor::new(source, cx));
@@ -71,6 +86,7 @@ impl PhotoEdit {
             editor,
             done: None,
             can_send,
+            can_forward,
             send_on_done,
         }
     }
@@ -136,6 +152,8 @@ impl PhotoEdit {
         let theme = *cx.theme();
         div()
             .flex()
+            .flex_wrap()
+            .flex_none()
             .items_center()
             .justify_center()
             .gap_2()
@@ -163,6 +181,32 @@ impl PhotoEdit {
                         })),
                 )
             })
+            // A channel cannot be posted to from here, so each of
+            // these asks the host for a chat or contact to send the
+            // edited copy to, through the forward picker.
+            .when(self.can_forward, |bar| {
+                bar.child(forward_button(
+                    "edit-forward",
+                    Icon::Forward,
+                    cx.tr("Forward to…").to_owned(),
+                    ButtonVariant::Secondary,
+                    cx,
+                ))
+                .child(forward_button(
+                    "edit-share",
+                    Icon::Forward,
+                    cx.tr("Share").to_owned(),
+                    ButtonVariant::Secondary,
+                    cx,
+                ))
+                .child(forward_button(
+                    "edit-send-to",
+                    Icon::Send,
+                    cx.tr("Send").to_owned(),
+                    ButtonVariant::Primary,
+                    cx,
+                ))
+            })
             .child(
                 Button::new("edit-save-as")
                     .icon(Icon::Download)
@@ -189,6 +233,26 @@ impl PhotoEdit {
     }
 }
 
+/// One of the preview bar's ways to a picked chat: Forward to…,
+/// Share or Send, all asking the host for the chat.
+fn forward_button(
+    id: &'static str,
+    icon: Icon,
+    label: String,
+    variant: ButtonVariant,
+    cx: &mut Context<PhotoEdit>,
+) -> Button {
+    Button::new(id)
+        .icon(icon)
+        .label(label)
+        .variant(variant)
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(done) = &this.done {
+                cx.emit(EditForward(done.clone()));
+            }
+        }))
+}
+
 impl Render for PhotoEdit {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
@@ -203,17 +267,33 @@ impl Render for PhotoEdit {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .m_6()
+                        .min_w_0()
+                        .m_4()
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(
-                            pictures(PictureSize::Full).size_full().child(
-                                img(done.clone())
-                                    .size_full()
-                                    .rounded(px(8.0))
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                            // Fitted to the room left, never at the
+                            // photo's own size: capped both ways, and
+                            // shrunk by the flex row on a small window,
+                            // so the bar under it always shows.
+                            div()
+                                .w_full()
+                                .h_full()
+                                .min_w_0()
+                                .min_h_0()
+                                .max_w(px(880.0))
+                                .max_h(px(620.0))
+                                .child(
+                                    pictures(PictureSize::Full).size_full().child(
+                                        img(done.clone())
+                                            .size_full()
+                                            .max_w_full()
+                                            .max_h_full()
+                                            .rounded(px(8.0))
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                                ),
                         ),
                 )
                 .child(self.preview_bar(cx)),

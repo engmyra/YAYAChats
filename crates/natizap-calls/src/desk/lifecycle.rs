@@ -140,6 +140,7 @@ impl CallDesk {
             video_request: None,
             audio: None,
             captions: None,
+            recording: None,
             at,
             ticking: None,
             quality: QualityWatch::default(),
@@ -202,6 +203,10 @@ impl CallDesk {
     }
 
     fn step(&mut self, serial: u64, step: CallProgress, cx: &mut Context<Self>) {
+        let was_live = self
+            .call
+            .as_ref()
+            .is_some_and(|call| matches!(call.phase, Phase::Live { .. }));
         let Some(call) = self.current(serial) else {
             return;
         };
@@ -249,13 +254,31 @@ impl CallDesk {
                 call.phase = Phase::Connecting;
             }
         }
+        let live_now = !was_live
+            && self
+                .call
+                .as_ref()
+                .is_some_and(|call| matches!(call.phase, Phase::Live { .. }));
         self.update_ringer(cx);
         cx.notify();
+        if live_now {
+            self.maybe_auto_record(cx);
+        }
     }
 
     /// The call ended as `end` says: its sound stops, it goes in the
     /// history, and it leaves the screen shortly after.
     pub(super) fn finish(&mut self, serial: u64, end: &CallEnd, cx: &mut Context<Self>) {
+        // The recording ends with the call, its file finished while
+        // the sound is still open to close its taps cleanly.
+        if self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.serial == serial && !matches!(call.phase, Phase::Ended(_)))
+        {
+            self.record_question = None;
+            self.stop_recording(cx);
+        }
         let log = self.log.clone();
         let Some(call) = self.current(serial) else {
             return;

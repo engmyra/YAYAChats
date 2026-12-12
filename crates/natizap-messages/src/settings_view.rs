@@ -19,15 +19,21 @@ use crate::log::{
     AutoAge, AutoDownload, Backdrop, MessageLog, PhotoReading, SpeechLanguage, TypingLook,
 };
 
+mod smart;
+
 /// Shows and changes how `log`'s conversation shows who is typing.
 pub struct ChatSettings {
-    log: Entity<MessageLog>,
+    pub(super) log: Entity<MessageLog>,
     /// The app-wide hold on automatic downloads in archived chats.
     hold: Entity<ArchivedHold>,
     /// The word of the quick reply being added.
     word: Entity<TextInput>,
     /// Its text.
     text: Entity<TextInput>,
+    /// The word a smart-reply template listens for, being added.
+    pub(super) trigger: Entity<TextInput>,
+    /// The reply it offers.
+    pub(super) reply: Entity<TextInput>,
     /// Where the auto-download age menu opened, while open.
     age_menu: Option<Point<Pixels>>,
     /// Every scheduled message and reminder, to edit or cancel.
@@ -52,11 +58,15 @@ impl ChatSettings {
         let manager = cx.new(|cx| crate::manager::Manager::new(log.clone(), cx));
         let word = cx.new(|cx| TextInput::new("word", cx));
         let text = cx.new(|cx| TextInput::new("What it sends", cx));
+        let trigger = cx.new(|cx| TextInput::new("When it says", cx));
+        let reply = cx.new(|cx| TextInput::new("Offer this reply", cx));
         Self {
             log,
             hold,
             word,
             text,
+            trigger,
+            reply,
             age_menu: None,
             manager,
         }
@@ -482,6 +492,26 @@ impl Render for ChatSettings {
             .child(self.manager.clone())
             .child(heading(cx.tr("Quick replies"), theme))
             .child(self.quick_replies(cx))
+            .child(heading(cx.tr("Translation"), theme))
+            .child(setting(
+                cx.tr("Translate into"),
+                cx.tr(
+                    "On this computer, after a one-time model download.                      Auto-translate a chat from its menu.",
+                ),
+                self.translate_targets(cx),
+                theme,
+            ))
+            .child(heading(cx.tr("Smart replies"), theme))
+            .child(setting(
+                cx.tr("Reply suggestions"),
+                cx.tr("Three chips over the composer; a tap only fills it in"),
+                Switch::new("smart-replies", self.log.read(cx).smart_replies()).on_toggle({
+                    let log = self.log.clone();
+                    move |on, _, cx| log.update(cx, |log, cx| log.set_smart_replies(on, cx))
+                }),
+                theme,
+            ))
+            .child(self.smart_templates(cx))
             .child(heading(cx.tr("Background"), theme))
             .child(setting(
                 cx.tr("Dotted background"),

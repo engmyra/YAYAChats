@@ -14,9 +14,10 @@ use crate::panel::ProfilePanel;
 
 impl ProfilePanel {
     /// Notes, tags, company/role/site and the follow-up, kept on this
-    /// computer only. `None` for a group or for yourself.
+    /// computer only, for a group (under its JID) as for a contact.
+    /// `None` only for yourself.
     pub(crate) fn crm_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.chat.is_group() || self.own {
+        if self.own {
             return None;
         }
         let theme = *cx.theme();

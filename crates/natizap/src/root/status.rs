@@ -8,8 +8,8 @@ use natizap_messages::MessageLog;
 use natizap_player::PlayerView;
 use natizap_protocol::ChatId;
 use natizap_status::{
-    ComposerClosed, PostRequested, ReplyBody, StatusBook, StatusClosed, StatusComposer,
-    StatusOpened, StatusPane, StatusPlayRequested, StatusReply, StatusViewer,
+    ComposerClosed, PostRequested, ReplyBody, SavedPlayRequested, StatusBook, StatusClosed,
+    StatusComposer, StatusOpened, StatusPane, StatusPlayRequested, StatusReply, StatusViewer,
 };
 
 use super::{Place, Root};
@@ -86,6 +86,17 @@ impl Root {
             cx.subscribe_in(&pane, window, |root, _, _: &PostRequested, window, cx| {
                 root.compose_status(window, cx);
             })
+            .detach();
+            cx.subscribe_in(
+                &pane,
+                window,
+                |_, pane, play: &SavedPlayRequested, window, cx| {
+                    let player = cx.new(|cx| PlayerView::new(&play.file, window, cx));
+                    pane.update(cx, |pane, cx| {
+                        pane.show_saved_player(&play.id, player.into(), cx);
+                    });
+                },
+            )
             .detach();
             self.places.status = Some(pane);
         }

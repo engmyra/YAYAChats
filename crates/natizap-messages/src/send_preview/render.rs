@@ -1,5 +1,7 @@
-//! How the files about to be sent are drawn: the selected one large, its
-//! caption and the send button, and every file in a strip below.
+//! How the files about to be sent are drawn, in the panel over the
+//! chat: the selected one fitted inside it (never at its own size),
+//! its caption and the send button, and every file in one strip
+//! below — all showing at once, without scrolling the panel.
 
 use std::sync::Arc;
 
@@ -40,10 +42,11 @@ impl Render for SendPreview {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .p_6()
+                    .p_4()
                     .child(big_preview(&file, cx)),
             )
             .child(self.caption_bar(window, cx))
@@ -57,12 +60,13 @@ impl SendPreview {
         let theme = *cx.theme();
         let count = self.files.len();
         div()
+            .flex_none()
             .flex()
             .items_end()
             .justify_center()
             .gap_3()
-            .px_6()
-            .pb_3()
+            .px_4()
+            .pb_2()
             .child(
                 text_pill("caption-scrollbar", &self.caption, window, cx)
                     .flex_1()
@@ -129,16 +133,21 @@ impl SendPreview {
 
     /// Every file's thumbnail, the selected one marked, and a tile to add
     /// more.
-    fn strip(&self, cx: &mut Context<Self>) -> Div {
+    fn strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
+        // One row, scrolling sideways only when the files outgrow
+        // the panel, so the strip never pushes the caption or the
+        // picture out of it.
         div()
+            .id("staged-strip")
+            .flex_none()
             .flex()
             .justify_center()
-            .flex_wrap()
+            .overflow_x_scroll()
             .gap_2()
-            .px_6()
+            .px_4()
             .pt_1()
-            .pb_4()
+            .pb_3()
             .children(
                 self.files
                     .iter()
@@ -149,6 +158,7 @@ impl SendPreview {
                 strip.child(
                     div()
                         .id("add-files")
+                        .flex_none()
                         .size(px(THUMB))
                         .flex()
                         .items_center()
@@ -174,11 +184,12 @@ impl SendPreview {
 fn top_bar(file: &Staged, cx: &mut Context<SendPreview>) -> Div {
     let theme = *cx.theme();
     div()
+        .flex_none()
         .flex()
         .items_center()
         .gap_3()
         .px_4()
-        .py_3()
+        .py_2()
         .child(
             Button::new("close-preview")
                 .icon(Icon::Close)
@@ -228,7 +239,12 @@ fn big_preview(file: &Staged, cx: &App) -> Div {
     };
     if let Some(picture) = picture {
         return div()
-            .size_full()
+            .w_full()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .max_w(px(640.0))
+            .max_h(px(420.0))
             .relative()
             .flex()
             .items_center()
@@ -237,6 +253,8 @@ fn big_preview(file: &Staged, cx: &App) -> Div {
                 pictures(PictureSize::Full).size_full().child(
                     img(picture)
                         .size_full()
+                        .max_w_full()
+                        .max_h_full()
                         .rounded(px(8.0))
                         .object_fit(ObjectFit::Contain),
                 ),
@@ -262,7 +280,8 @@ fn big_preview(file: &Staged, cx: &App) -> Div {
             });
     }
     div()
-        .w(px(320.0))
+        .w_full()
+        .max_w(px(320.0))
         .flex()
         .flex_col()
         .items_center()
@@ -311,6 +330,7 @@ fn thumbnail(
         .id(("staged", index))
         .group(group.clone())
         .relative()
+        .flex_none()
         .size(px(THUMB))
         .flex()
         .items_center()

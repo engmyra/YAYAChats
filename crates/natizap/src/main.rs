@@ -110,10 +110,13 @@ fn main() -> anyhow::Result<()> {
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
         // The identifier first, the display name second: the Windows
-        // AppUserModelID stays "natizap", matching the installer's
-        // shortcuts so taskbar pinning and grouping survive, while
-        // notifications and the system name it YAYAChats.
-        cx.set_app_identity("natizap", "YAYAChats");
+        // AppUserModelID is "YAYAChats", matching the installer's
+        // shortcuts, so the taskbar groups and pins this process under
+        // the new icon instead of the old natizap pin (which the user
+        // unpins and re-pins once). Single-instance and the tray do not
+        // key off the AUMID: the instance lock is a file in the data
+        // folder and the tray icon has its own fixed GUID.
+        cx.set_app_identity("YAYAChats", "YAYAChats");
         bind_text_input_keys(cx);
         cx.set_restart_path(executable.clone());
         cx.on_action(|_: &Restart, cx| cx.restart());
@@ -174,6 +177,8 @@ fn window_options(title: &str, open: Size<Pixels>, min: Size<Pixels>, cx: &App) 
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, open, cx))),
         titlebar: Some(titlebar_options(title.to_owned())),
+        // The Linux Wayland app_id, matching natizap.desktop; Windows
+        // ignores it and uses the AppUserModelID set at startup.
         app_id: Some("natizap".into()),
         window_decorations: Some(WindowDecorations::Client),
         // See-through only where natizap draws its own rounded frame: macOS

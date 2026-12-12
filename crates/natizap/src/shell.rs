@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, WindowHandle, WindowId};
 use natizap_accounts::{AccountAsked, AccountId, add_account, forget_account};
-use natizap_calls::{CallDesk, CallRang};
+use natizap_calls::{CallDesk, CallRang, RecordingAnnounced};
 use natizap_chats::ChatList;
 use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
 use natizap_protocol::ChatAction;
@@ -107,6 +107,7 @@ impl Shell {
         let id = account.dir.id;
         let features = &account.features;
         let reading = features.chats.clone();
+        tell_download_home(&features.messages, &features.protocol, &features.desk, cx);
         let heard = vec![
             cx.subscribe(
                 &features.notifier,
@@ -138,6 +139,36 @@ impl Shell {
             // The floating call follows the call: answered while the
             // window is away it floats, ended it goes.
             cx.observe(&features.desk, |shell, _, cx| shell.reconcile_mini(cx)),
+            // A recording tells the other end through the messages,
+            // so it shows in their chat like anything sent here.
+            cx.subscribe(&features.desk, {
+                let messages = features.messages.clone();
+                move |_, _, announced: &RecordingAnnounced, cx| {
+                    messages.update(cx, |log, cx| {
+                        log.send_to(announced.chat.clone(), announced.text.clone(), cx)
+                            .detach();
+                    });
+                }
+            }),
+            // Recordings land beside the downloads: the desk is
+            // told the download folder and the account's number
+            // whenever either changes.
+            cx.observe(&features.messages, {
+                let (messages, protocol, desk) = (
+                    features.messages.clone(),
+                    features.protocol.clone(),
+                    features.desk.clone(),
+                );
+                move |_, _, cx| tell_download_home(&messages, &protocol, &desk, cx)
+            }),
+            cx.observe(&features.protocol, {
+                let (messages, protocol, desk) = (
+                    features.messages.clone(),
+                    features.protocol.clone(),
+                    features.desk.clone(),
+                );
+                move |_, _, cx| tell_download_home(&messages, &protocol, &desk, cx)
+            }),
             cx.observe(&features.chats, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.protocol, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.session, |shell, _, cx| shell.refresh_cards(cx)),
@@ -441,4 +472,27 @@ impl Shell {
         // Closed to the tray during a call: the call floats.
         self.reconcile_mini(cx);
     }
+}
+
+/// Tells `desk` where `messages` downloads go and the account's
+/// number, as its folder there is named, or nothing while either is
+/// not known.
+fn tell_download_home(
+    messages: &Entity<natizap_messages::MessageLog>,
+    protocol: &Entity<natizap_protocol::Protocol>,
+    desk: &Entity<CallDesk>,
+    cx: &mut App,
+) {
+    let folder = messages.read(cx).download_folder().map(PathBuf::from);
+    let number = protocol.read(cx).me().and_then(|me| {
+        let digits: String = me
+            .phone
+            .as_str()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        (!digits.is_empty()).then(|| format!("+{digits}"))
+    });
+    let home = folder.zip(number);
+    desk.update(cx, |desk, cx| desk.set_download_home(home, cx));
 }

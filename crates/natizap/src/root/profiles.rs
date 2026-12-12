@@ -112,8 +112,10 @@ impl Root {
     /// contact's notes: their tags and whether anything is kept, read
     /// from the chat list's book. Told on every draw, as the blur is:
     /// a chat opening or notes saved in the profile land here without
-    /// another wire. A group, a channel and your own chat keep no
-    /// notes, so their headers show no tag button.
+    /// another wire. A group keeps notes under its JID and shows the
+    /// same chips and button as a contact; a channel, a broadcast
+    /// list and your own chat keep none, so their headers show no
+    /// tag button.
     pub(super) fn tell_header_notes(&self, cx: &mut Context<Self>) {
         for (pane, view) in self.numbered_pane_views() {
             let notes = self
@@ -195,8 +197,10 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         // Notes and follow-ups kept on this computer, even for someone
-        // with no chat in the list yet, such as a group member.
-        if !chat.is_group() {
+        // with no chat in the list yet, such as a group member; a
+        // group's are kept under the group's own JID, as a contact's
+        // are under theirs.
+        {
             let notes = self
                 .chats
                 .read(cx)

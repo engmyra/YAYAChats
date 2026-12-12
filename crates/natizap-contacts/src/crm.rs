@@ -108,10 +108,11 @@ impl ProfilePanel {
     }
 
     /// Opens on the notes and tags, ready to edit and at the top of
-    /// the profile, as the chat header's tag button asks. A group and
-    /// yourself keep no notes, so nothing opens for them.
+    /// the profile, as the chat header's tag button asks. A group
+    /// keeps its own, under its JID, as a contact does; yourself
+    /// keeps none, so nothing opens for your own chat.
     pub fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.is_group() || self.own {
+        if self.own {
             return;
         }
         self.crm.at_top = true;

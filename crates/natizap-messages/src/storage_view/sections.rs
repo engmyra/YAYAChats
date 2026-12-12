@@ -78,21 +78,64 @@ impl StorageSettings {
         section
     }
 
-    /// Cleaning up old media: how old, in which chat, and what that
-    /// would take before anything goes.
+    /// Cleaning up old media, at the foot of the page.
     pub(super) fn cleanup(
         &self,
         report: &StorageReport,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .child(heading(cx.tr("Clean up old media"), theme))
+            .child(self.cleanup_controls(report, theme, cx, "section"))
+    }
+
+    /// The cleanup dialog a chat's Clean up… opens, scoped to that
+    /// chat: the same options as the section, where the press
+    /// happened, instead of a change far down the page. Deleting
+    /// from here still asks first, and reports what went.
+    pub(super) fn cleanup_dialog(
+        &self,
+        report: &StorageReport,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AlertDialog> {
+        if !self.cleanup_open {
+            return None;
+        }
+        let view = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut gpui::App| {
+            let _ = view.update(cx, |this, cx| {
+                this.cleanup_open = false;
+                cx.notify();
+            });
+        };
+        Some(
+            AlertDialog::new(cx.tr("Clean up old media"), close.clone())
+                .body(self.cleanup_controls(report, theme, cx, "dialog"))
+                .action(cx.tr("Cancel"), ButtonVariant::Ghost, close),
+        )
+    }
+
+    /// How old, in which chat, and what that would take before
+    /// anything goes: shared by the section and the dialog, so both
+    /// offer the same choices and the same preview.
+    fn cleanup_controls(
+        &self,
+        report: &StorageReport,
+        theme: Theme,
+        cx: &mut Context<Self>,
+        place: &'static str,
+    ) -> Div {
         let key = self.cleanup_chat.as_ref().map(|(key, _)| key.as_str());
         let files = report.cleanup(self.cleanup_days, key, Self::now());
         let size: u64 = files.iter().map(|file| file.size).sum();
-        let mut ages = div().flex().gap_1().px_5().py_2();
+        let mut ages = div().flex().flex_wrap().gap_1().px_5().py_2();
         for days in [30_i64, 90, 365] {
             ages = ages.child(
-                Button::new(SharedString::from(format!("storage-age-{days}")))
+                Button::new(SharedString::from(format!("storage-{place}-age-{days}")))
                     .label(fill(
                         cx.tr("Older than {days} days"),
                         &[("days", &days.to_string())],
@@ -109,11 +152,7 @@ impl StorageSettings {
             Some((_, name)) => name.clone(),
             None => cx.tr("All chats").to_owned(),
         };
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .child(heading(cx.tr("Clean up old media"), theme))
-            .child(ages)
+        let mut section = div().flex().flex_col().child(ages)
             .child(
                 div()
                     .flex()
@@ -131,7 +170,7 @@ impl StorageSettings {
                     )
                     .when(self.cleanup_chat.is_some(), |line| {
                         line.child(
-                            Button::new("storage-cleanup-all")
+                            Button::new(SharedString::from(format!("storage-{place}-cleanup-all")))
                                 .label(cx.tr("All chats"))
                                 .variant(ButtonVariant::Ghost)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -162,13 +201,16 @@ impl StorageSettings {
             );
             section = section.child(
                 div().px_5().py_2().child(
-                    Button::new("storage-cleanup-delete")
-                        .label(cx.tr("Delete these files…"))
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm = Some(Confirm::Cleanup(files.clone(), what.clone()));
-                            cx.notify();
-                        })),
+                    Button::new(SharedString::from(format!(
+                        "storage-{place}-cleanup-delete"
+                    )))
+                    .label(cx.tr("Delete these files…"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cleanup_open = false;
+                        this.confirm = Some(Confirm::Cleanup(files.clone(), what.clone()));
+                        cx.notify();
+                    })),
                 ),
             );
         }

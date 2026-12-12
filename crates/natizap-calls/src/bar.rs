@@ -16,6 +16,7 @@ use crate::look::{quality_bars, quality_word, ringed};
 use crate::pane::CallChatRequested;
 use crate::person_menu::{peer_marks, person_menu};
 use crate::quality::Quality;
+use crate::recording::{record_button, recording_badge, recording_dialog};
 
 /// The user asked for the call in a window of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,13 +124,15 @@ impl Render for CallBar {
                             .child(call.title.clone()),
                     )
                     .children(peer_marks(&call, cx))
-                    .child(phase_line(&call, cx)),
+                    .child(phase_line(&call, cx))
+                    .children(recording_badge(&call, cx)),
             )
             // A call docked or filling the chat's area has its controls on
             // its stage.
             .when(!ended && !stage_shown, |bar| {
                 bar.child(self.controls(&call, cx))
             })
+            .children(recording_dialog(&self.desk, cx))
             .children(self.person_menu.map(|at| {
                 person_menu(
                     cx,
@@ -177,6 +180,14 @@ impl CallBar {
                 ButtonSize::Small,
                 cx.listener(|bar, _, _, cx| {
                     bar.desk.update(cx, CallDesk::toggle_screen);
+                }),
+            ))
+            .child(record_button(
+                &call,
+                cx,
+                ButtonSize::Small,
+                cx.listener(|bar, _, _, cx| {
+                    bar.desk.update(cx, CallDesk::toggle_recording);
                 }),
             ))
             .child(show_button(layout, cx))
@@ -382,7 +393,7 @@ fn video_request(cx: &mut Context<CallBar>) -> impl IntoElement + use<> {
 }
 
 /// How long a call has gone: `4:05`, or `1:02:09` past an hour.
-fn clock(seconds: u64) -> String {
+pub(crate) fn clock(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")

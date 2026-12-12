@@ -14,6 +14,7 @@ use natizap_mcp::AgentSettings;
 use natizap_messages::{ChatSettings, DownloadSettings, StorageSettings};
 use natizap_notifications::FocusSettings;
 use natizap_notifications::NotificationSettings;
+use natizap_status::StatusSettings;
 use natizap_themes::ThemeSettings;
 use natizap_tray::TraySettings;
 use natizap_ui::theme::ActiveTheme as _;
@@ -137,6 +138,7 @@ impl Root {
         let archived_hold = self.shared.archived_hold.clone();
         let chats = self.chats.clone();
         let channels = self.channels.clone();
+        let status = self.status.clone();
         let (notifier, messages, themes, desk, mcp, backups) = (
             self.notifier.clone(),
             self.messages.clone(),
@@ -161,76 +163,157 @@ impl Root {
                 Icon::Palette,
                 "Appearance",
                 cx.new(|cx| ThemeSettings::new(themes, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Theme", "colour scheme"),
+                ("Language", ""),
+                ("Customize", "make your own theme"),
+                ("Glass thickness", "transparency"),
+                ("Reduce transparency", ""),
+                ("Reduce motion", "animation"),
+            ]),
             SettingsPage::new(
                 Icon::Bell,
                 "Notifications",
                 cx.new(|cx| NotificationSettings::new(notifier, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Play a sound", "ring chime"),
+                ("Alert words", "notify even in muted chats"),
+                ("Notifications", "message alerts"),
+            ]),
             SettingsPage::new(
                 Icon::Chats,
                 "Chats",
                 cx.new(|cx| ChatSettings::new(messages.clone(), archived_hold, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Typing", "names while typing"),
+                ("Check spelling", ""),
+                ("Undo send", ""),
+                (
+                    "Automatic download",
+                    "download rules photos videos documents",
+                ),
+                ("Download folder", "where downloads go"),
+                ("Find photos by their text", "reading photos search"),
+                ("No automatic downloads in archived chats", ""),
+                ("Scheduled and reminders", "scheduled messages reminders"),
+            ]),
             SettingsPage::new(
                 Icon::Star,
                 "Labels",
                 cx.new(|cx| LabelSettings::new(chats, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Sync labels with phone", "coloured labels lists"),
+                ("Send labels to phone now", ""),
+            ]),
             SettingsPage::new(
                 Icon::Download,
                 "Downloads",
                 cx.new(|cx| DownloadSettings::new(messages.clone(), cx)),
-            ),
+            )
+            .searchable(&[("Downloads", "download queue pause resume retry failed")]),
             SettingsPage::new(
                 Icon::Archive,
                 "Storage",
                 cx.new(|cx| StorageSettings::new(messages, titles, locked, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Storage", "space by chat and type"),
+                ("Largest files", ""),
+                ("Clean up", "delete old media duplicates"),
+            ]),
             SettingsPage::new(
                 Icon::Channel,
                 "Channels",
                 cx.new(|cx| ChannelSettings::new(channels, cx)),
+            )
+            .searchable(&[(
+                "Download channel media automatically",
+                "channel download rule",
+            )]),
+            SettingsPage::new(
+                Icon::Status,
+                "Status",
+                cx.new(|cx| StatusSettings::new(status, cx)),
             ),
             SettingsPage::new(
                 Icon::Call,
                 "Calls",
                 cx.new(|cx| CallSettings::new(desk, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Ringtone", "what a call rings with"),
+                ("Calls", "microphone speaker camera devices volume"),
+            ]),
             SettingsPage::new(
                 Icon::Contact,
                 "Accounts",
                 cx.new(|cx| AccountSettings::new(accounts, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Add account", ""),
+                ("Accounts", "unlink remove account shown now"),
+            ]),
             SettingsPage::new(
                 Icon::Agent,
                 "Agents",
                 cx.new(|cx| AgentSettings::new(mcp, cx)),
-            ),
+            )
+            .searchable(&[("Agents", "AI agents MCP"), ("Add natizap to an agent", "")]),
             SettingsPage::new(
                 Icon::Backup,
                 "Backups",
                 cx.new(|cx| BackupSettings::new(backups, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Backup key", ""),
+                ("Where and when", "backup folder schedule daily weekly"),
+                ("Back up now", ""),
+                ("Restore", "restore from a backup"),
+                (
+                    "Export settings",
+                    "settings zip notes labels snooze scheduled themes",
+                ),
+                ("Import settings", "restore settings zip"),
+            ]),
             SettingsPage::new(
                 Icon::Moon,
                 "Do not disturb",
                 cx.new(|cx| FocusSettings::new(focus, cx)),
-            ),
+            )
+            .searchable(&[
+                ("Do not disturb", "silence notifications"),
+                ("Schedule", "on a schedule"),
+                ("Chats that get through", ""),
+            ]),
             SettingsPage::new(
                 Icon::Lock,
                 "Privacy",
                 cx.new(|cx| LockSettings::new(lock, cx)),
-            ),
+            )
+            .searchable(&[
+                ("App lock", "password lock natizap"),
+                ("Change password", ""),
+                ("Lock when natizap is in the background", ""),
+                ("Privacy blur", "blur chats until you hover them"),
+                ("Locked chats", ""),
+            ]),
             SettingsPage::new(
                 Icon::Tray,
                 "Tray",
                 cx.new(|cx| TraySettings::new(keep_running, cx)),
-            ),
+            )
+            .searchable(&[(
+                "Keep running after close (near the clock)",
+                "tray close minimise",
+            )]),
         ];
-        let settings = cx.new(|_| match shown {
-            Some(shown) => SettingsWindow::new_showing(pages, shown),
-            None => SettingsWindow::new(pages),
+        let settings = cx.new(|cx| match shown {
+            Some(shown) => SettingsWindow::new_showing(pages, shown, cx),
+            None => SettingsWindow::new(pages, cx),
         });
         cx.subscribe(&settings, |root, _, _: &SettingsClosed, cx| {
             root.settings = None;

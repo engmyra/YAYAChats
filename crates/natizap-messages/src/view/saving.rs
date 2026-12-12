@@ -65,7 +65,16 @@ impl ConversationView {
     /// WhatsApp into the download folder, as Download all says.
     /// What is already here is kept where it is.
     pub(crate) fn download_album(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
-        let medias: Vec<MediaView> = bubble.media.iter().chain(&bubble.album).cloned().collect();
+        // Only what is missing: one already here needs no disk
+        // checks on the UI thread, and the rest queue behind the
+        // download cap in the log.
+        let medias: Vec<MediaView> = bubble
+            .media
+            .iter()
+            .chain(&bubble.album)
+            .filter(|media| media.file.is_none())
+            .cloned()
+            .collect();
         self.log.update(cx, |log, cx| {
             for media in medias {
                 log.download(media.fetch, cx);
