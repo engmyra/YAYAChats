@@ -477,26 +477,29 @@ impl MessageLog {
         // automatic retry after a refusal tries the hosts again, or
         // every refused file floods phones when the connection returns.
         let refused_before = !background && self.failed.recover_next.contains(&fetch.message_id);
+        // The sender's phone uploading again can sit silent far
+        // longer than a host download before bytes move: the stall
+        // watchdog gives a recovery its own, longer wait.
+        let recovering = fetch.media.link_expired() || refused_before;
         let retry_fetch = (!background && !refused_before).then(|| fetch.clone());
-        let downloading: Task<Result<Downloaded, ActionError>> =
-            if fetch.media.link_expired() || refused_before {
-                let recovering = protocol.recover(fetch.kind, fetch.media, fetch.origin, cx);
-                cx.background_spawn(async move {
-                    let (bytes, media) = recovering.await?;
-                    Ok((bytes, Some(media.direct_path)))
-                })
-            } else {
-                let received = Received::default();
-                // Tracked even when the size is unknown (kept as 0):
-                // the stall watchdog and the page's speed read the
-                // byte count, and an untracked download that is
-                // flowing would look stalled and be given up on.
-                let size = fetch.media.size.filter(|size| *size > 0).unwrap_or(0);
-                self.receiving
-                    .insert(fetch.message_id.clone(), (received.clone(), size));
-                let downloading = protocol.download_tracked(fetch.kind, fetch.media, received, cx);
-                cx.background_spawn(async move { Ok((downloading.await?, None)) })
-            };
+        let downloading: Task<Result<Downloaded, ActionError>> = if recovering {
+            let recovering = protocol.recover(fetch.kind, fetch.media, fetch.origin, cx);
+            cx.background_spawn(async move {
+                let (bytes, media) = recovering.await?;
+                Ok((bytes, Some(media.direct_path)))
+            })
+        } else {
+            let received = Received::default();
+            // Tracked even when the size is unknown (kept as 0):
+            // the stall watchdog and the page's speed read the
+            // byte count, and an untracked download that is
+            // flowing would look stalled and be given up on.
+            let size = fetch.media.size.filter(|size| *size > 0).unwrap_or(0);
+            self.receiving
+                .insert(fetch.message_id.clone(), (received.clone(), size));
+            let downloading = protocol.download_tracked(fetch.kind, fetch.media, received, cx);
+            cx.background_spawn(async move { Ok((downloading.await?, None)) })
+        };
         let (message_id, kind) = (fetch.message_id, fetch.kind);
         let id = message_id.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -603,6 +606,7 @@ impl MessageLog {
             Running {
                 task,
                 background,
+                recovering,
                 last_bytes: 0,
                 last_progress: Instant::now(),
             },
@@ -627,7 +631,12 @@ impl MessageLog {
             if bytes > running.last_bytes {
                 running.last_bytes = bytes;
                 running.last_progress = now;
-            } else if has_stalled(bytes, size, now.duration_since(running.last_progress)) {
+            } else if has_stalled(
+                bytes,
+                size,
+                now.duration_since(running.last_progress),
+                running.recovering,
+            ) {
                 stalled.push(id.clone());
             } else if size > 0 && bytes >= size {
                 // All arrived: saving, not stalled.
@@ -711,10 +720,17 @@ impl MessageLog {
     pub(crate) fn downloads(&self) -> HashMap<String, Download> {
         self.receiving
             .iter()
-            .filter(|(_, (_, size))| *size > 0)
             .map(|(id, (received, size))| {
+                // An unknown size (0) still shows: the page reads
+                // the received count and speed from the same entry,
+                // and the bubble ring stands empty until the size
+                // is known rather than the transfer being invisible.
                 let download = Download {
-                    received: received.bytes().min(*size),
+                    received: if *size > 0 {
+                        received.bytes().min(*size)
+                    } else {
+                        received.bytes()
+                    },
                     size: *size,
                 };
                 (id.clone(), download)
@@ -888,6 +904,9 @@ pub(super) struct Running {
     pub(super) task: Task<()>,
     /// Whether it was started without being asked for.
     pub(super) background: bool,
+    /// Whether the sender's phone is uploading it again: silent
+    /// longer than a host download, so its stall wait is longer.
+    recovering: bool,
     /// Bytes arrived when progress was last seen, for the stall
     /// watchdog: a download making no progress for [`STALL_WAIT`]
     /// gives up instead of holding its slot — and every press
@@ -902,6 +921,12 @@ pub(super) struct Running {
 /// counts: no bytes for this long is a stall either way, and a
 /// press afterwards tries again.
 const STALL_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// How long a recovery — the sender's phone uploading again — may
+/// sit silent before it gives up: the phone may be waking, on a
+/// slow uplink, or waiting its turn, none of which a host download
+/// does, so ninety seconds is too short to call it stalled.
+const RECOVER_STALL_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// How far along an attachment's download is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -919,7 +944,12 @@ impl Download {
         reason = "a file's size is far below f32's exact range"
     )]
     pub(crate) fn fraction(self) -> f32 {
-        (self.received as f32 / self.size.max(1) as f32).clamp(0.0, 1.0)
+        if self.size == 0 {
+            // Size unknown: the ring stands empty; the received
+            // count and speed on the Downloads page carry it.
+            return 0.0;
+        }
+        (self.received as f32 / self.size as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -1074,8 +1104,13 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// An unknown size (0) stalls only on silence: bytes flowing at any
 /// size are progress, and the caller resets the clock on them. A
 /// known size fully arrived is saving, never stalled.
-fn has_stalled(bytes: u64, size: u64, quiet: std::time::Duration) -> bool {
-    quiet >= STALL_WAIT && (size == 0 || bytes < size)
+fn has_stalled(bytes: u64, size: u64, quiet: std::time::Duration, recovering: bool) -> bool {
+    let wait = if recovering {
+        RECOVER_STALL_WAIT
+    } else {
+        STALL_WAIT
+    };
+    quiet >= wait && (size == 0 || bytes < size)
 }
 
 /// Whether a download press starts a download (and earns its one log
@@ -1087,7 +1122,7 @@ fn press_starts(on_disk: bool, fetching: bool, failed: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{STALL_WAIT, has_stalled, press_starts};
+    use super::{Download, RECOVER_STALL_WAIT, STALL_WAIT, has_stalled, press_starts};
 
     #[test]
     fn a_press_starts_only_a_missing_unfetched_unfailed_file() {
@@ -1101,13 +1136,50 @@ mod tests {
     #[test]
     fn an_unknown_size_stalls_only_on_silence() {
         assert!(
-            !has_stalled(500, 0, STALL_WAIT / 2),
+            !has_stalled(500, 0, STALL_WAIT / 2, false),
             "flowing, size unknown"
         );
-        assert!(has_stalled(500, 0, STALL_WAIT), "silent, size unknown");
-        assert!(has_stalled(0, 0, STALL_WAIT), "nothing arrived at all");
-        assert!(has_stalled(499, 500, STALL_WAIT), "short of the size");
-        assert!(!has_stalled(500, 500, STALL_WAIT * 2), "arrived: saving");
+        assert!(
+            has_stalled(500, 0, STALL_WAIT, false),
+            "silent, size unknown"
+        );
+        assert!(
+            has_stalled(0, 0, STALL_WAIT, false),
+            "nothing arrived at all"
+        );
+        assert!(
+            has_stalled(499, 500, STALL_WAIT, false),
+            "short of the size"
+        );
+        assert!(
+            !has_stalled(500, 500, STALL_WAIT * 2, false),
+            "arrived: saving"
+        );
+    }
+
+    #[test]
+    fn a_recovery_gets_a_longer_silence_than_a_host_download() {
+        // The phone uploading again may sit silent past the host
+        // wait; only the longer recovery wait gives it up.
+        assert!(!has_stalled(0, 0, STALL_WAIT, true), "phone still waking");
+        assert!(
+            !has_stalled(0, 0, RECOVER_STALL_WAIT / 2, true),
+            "inside the recovery wait"
+        );
+        assert!(
+            has_stalled(0, 0, RECOVER_STALL_WAIT, true),
+            "silent past the recovery wait"
+        );
+    }
+
+    #[test]
+    fn an_unknown_size_shows_received_with_an_empty_ring() {
+        let download = Download {
+            received: 500,
+            size: 0,
+        };
+        assert_eq!(download.received, 500);
+        assert_eq!(download.fraction(), 0.0);
     }
 
     #[test]

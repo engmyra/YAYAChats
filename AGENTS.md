@@ -284,8 +284,13 @@ the notifications' `NotificationSettings` and `FocusSettings`, the messages'
 paused and failed attachments, pausing stops one and resuming restarts
 the file, as WhatsApp serves whole files only; three asked-for and two
 automatic downloads run at once, counted apart, the rest wait, a
-download silent for ninety seconds gives up whatever its size, and
-only a press asks a sender's phone to upload a refused file again) and `StorageSettings`
+download silent for ninety seconds gives up whatever its size
+(a sender's phone uploading again gets three minutes), and
+only a press asks a sender's phone to upload a refused file again;
+release note: voice notes and documents now auto-download by
+default for everyone who never opened the automatic-download
+setting, not only new installs, so say so where data cost
+matters, and a written setting is never changed) and `StorageSettings`
 (what downloaded attachments take per chat and type, the largest files,
 duplicates and cleaning up old media; every deletion asks first with
 the count, size and what goes, and reports what went, what was already
