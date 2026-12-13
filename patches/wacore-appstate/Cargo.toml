@@ -27,6 +27,6 @@ serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11.0", default-features = false }
 subtle = { version = "2.6", default-features = false }
 thiserror = "2.0.19"
-wacore-binary = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "3f6982dc025ccc3e6e64843f85976d5e89b467ee", default-features = false }
-wacore-libsignal = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "3f6982dc025ccc3e6e64843f85976d5e89b467ee" }
-waproto = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "3f6982dc025ccc3e6e64843f85976d5e89b467ee" }
+wacore-binary = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd", default-features = false }
+wacore-libsignal = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd" }
+waproto = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd" }

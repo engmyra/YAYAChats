@@ -9808,11 +9808,11 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "wacore-appstate",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
+ "wacore-binary",
  "wacore-derive",
- "wacore-libsignal 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
+ "wacore-libsignal",
  "wacore-noise",
- "waproto 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
+ "waproto",
  "zerocopy",
  "zeroize",
 ]
@@ -9833,34 +9833,15 @@ dependencies = [
  "sha2 0.11.1",
  "subtle",
  "thiserror 2.0.21",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee)",
- "wacore-libsignal 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee)",
- "waproto 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee)",
+ "wacore-binary",
+ "wacore-libsignal",
+ "waproto",
 ]
 
 [[package]]
 name = "wacore-binary"
 version = "0.7.0"
 source = "git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd#14da2200a8f4455235e72a008f48e022b29debdd"
-dependencies = [
- "bytes",
- "compact_str 0.10.0",
- "getrandom 0.4.3",
- "itoa",
- "serde",
- "serde_json",
- "siphasher",
- "smallvec",
- "smoothutf8",
- "stable_deref_trait",
- "yoke",
- "zlib-rs",
-]
-
-[[package]]
-name = "wacore-binary"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee#3f6982dc025ccc3e6e64843f85976d5e89b467ee"
 dependencies = [
  "bytes",
  "compact_str 0.10.0",
@@ -9911,38 +9892,8 @@ dependencies = [
  "sha2 0.11.1",
  "subtle",
  "thiserror 2.0.21",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
- "waproto 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
- "zeroize",
-]
-
-[[package]]
-name = "wacore-libsignal"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee#3f6982dc025ccc3e6e64843f85976d5e89b467ee"
-dependencies = [
- "aes 0.9.4",
- "aes-gcm",
- "arrayvec",
- "async-lock",
- "async-trait",
- "buffa",
- "bytes",
- "cbc 0.2.1",
- "ctr 0.10.1",
- "hex",
- "hkdf 0.13.0",
- "hmac 0.13.0",
- "itoa",
- "log",
- "portable-atomic",
- "rand 0.10.4",
- "serde",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee)",
- "waproto 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee)",
+ "wacore-binary",
+ "waproto",
  "zeroize",
 ]
 
@@ -9959,9 +9910,9 @@ dependencies = [
  "rand 0.10.4",
  "sha2 0.11.1",
  "thiserror 2.0.21",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
- "wacore-libsignal 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
- "waproto 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
+ "wacore-binary",
+ "wacore-libsignal",
+ "waproto",
  "zeroize",
 ]
 
@@ -9985,23 +9936,6 @@ dependencies = [
 name = "waproto"
 version = "0.7.0"
 source = "git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd#14da2200a8f4455235e72a008f48e022b29debdd"
-dependencies = [
- "buffa",
- "buffa-build",
- "buffa-descriptor",
- "bytes",
- "heck 0.5.0",
- "prettyplease 0.3.0",
- "quote",
- "serde",
- "sha2 0.11.1",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "waproto"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=3f6982dc025ccc3e6e64843f85976d5e89b467ee#3f6982dc025ccc3e6e64843f85976d5e89b467ee"
 dependencies = [
  "buffa",
  "buffa-build",
@@ -10484,8 +10418,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wacore",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
- "waproto 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
+ "wacore-binary",
+ "waproto",
  "whatsapp-rust-sqlite-storage",
  "whatsapp-rust-tokio-transport",
  "whatsapp-rust-ureq-http-client",
@@ -10511,7 +10445,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wacore",
- "wacore-binary 0.7.0 (git+https://github.com/oxidezap/whatsapp-rust?rev=14da2200a8f4455235e72a008f48e022b29debdd)",
+ "wacore-binary",
 ]
 
 [[package]]
