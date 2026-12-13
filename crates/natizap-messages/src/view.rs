@@ -233,6 +233,16 @@ pub struct ConversationView {
     photo_draft_open: Option<String>,
     /// A photo draft is being copied into the drafts folder.
     saving_photo_draft: bool,
+    /// Which keeping of the staged draft is current: a save that
+    /// finishes after the files were sent or thrown away deletes what
+    /// it kept instead of bringing the draft back.
+    auto_draft_gen: u64,
+    /// Which debounced keeping is latest, so only it flushes.
+    auto_draft_schedule: u64,
+    /// The newest staged snapshot waiting for the save under way.
+    auto_draft_pending: Vec<(String, crate::send_preview::PreviewDrafted)>,
+    /// The snapshot last kept, so unchanged staging is not kept again.
+    auto_draft_saved: Option<crate::send_preview::PreviewDrafted>,
     /// A photo being edited over the window, from the carousel or a
     /// message's menu.
     editing_photo: Option<Entity<PhotoEdit>>,
@@ -439,6 +449,10 @@ impl ConversationView {
             photo_drafts: Vec::new(),
             photo_draft_open: None,
             saving_photo_draft: false,
+            auto_draft_gen: 0,
+            auto_draft_schedule: 0,
+            auto_draft_pending: Vec::new(),
+            auto_draft_saved: None,
             editing_photo: None,
             browsing: None,
             refocus: false,
@@ -484,9 +498,13 @@ impl ConversationView {
             self.replying = None;
             self.reacting = None;
             self.tray.close();
-            // The files and the media window were for the chat left behind.
+            // The files and the media window were for the chat left
+            // behind: what was staged there stays as its draft, kept
+            // automatically, and its bar offers it on return.
+            self.flush_preview_draft(left.as_ref().map(SharedString::as_str), cx);
             self.sending = None;
             self.photo_draft_open = None;
+            self.auto_draft_saved = None;
             self.photo_drafts = Vec::new();
             self.refresh_photo_drafts(cx);
             self.browsing = None;
@@ -581,11 +599,18 @@ impl ConversationView {
             // The composer's menu was open.
         } else if self.carousel.is_some() {
             self.close_carousel(cx);
-        } else if self.viewing.take().is_some()
-            || self.browsing.take().is_some()
-            || self.sending.take().is_some()
-            || self.info.take().is_some()
-        {
+        } else if self.viewing.take().is_some() || self.browsing.take().is_some() {
+            cx.notify();
+        } else if self.sending.is_some() {
+            // Backing out of the preview keeps its draft, as closing
+            // it does.
+            let chat = self.shown_chat.clone();
+            self.flush_preview_draft(chat.as_ref().map(SharedString::as_str), cx);
+            self.sending = None;
+            self.photo_draft_open = None;
+            self.auto_draft_saved = None;
+            cx.notify();
+        } else if self.info.take().is_some() {
             cx.notify();
         } else if self.message_popup.is_some() {
             self.close_message_popup(cx);

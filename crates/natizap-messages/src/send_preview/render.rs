@@ -108,12 +108,15 @@ impl SendPreview {
                     .max_w(px(640.0)),
             )
             .child(
-                Button::new("save-draft")
-                    .icon(Icon::Compose)
-                    .label(cx.tr("Save as draft").to_owned())
+                // No save button: the draft keeps itself as files and
+                // captions change, and closing keeps it too. This is
+                // the way to throw the staged files away for good.
+                Button::new("discard-draft")
+                    .icon(Icon::Trash)
+                    .label(cx.tr("Discard").to_owned())
                     .variant(ButtonVariant::Secondary)
-                    .tooltip(cx.tr("Keep these files and captions for later"))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_draft(cx))),
+                    .tooltip(cx.tr("Throw these files and their draft away"))
+                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
             )
             .when(self.can_view_once(), |bar| {
                 bar.child(

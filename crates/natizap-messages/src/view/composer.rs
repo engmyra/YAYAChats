@@ -16,7 +16,9 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, FilesPasted, Icon};
 
 use super::ConversationView;
 use crate::quote::quote_block;
-use crate::send_preview::{PreviewClosed, PreviewDrafted, PreviewSent, SendPreview, write_pasted};
+use crate::send_preview::{
+    PreviewChanged, PreviewClosed, PreviewDiscarded, PreviewSent, SendPreview, write_pasted,
+};
 use crate::text_pill::text_pill;
 
 impl ConversationView {
@@ -109,11 +111,13 @@ impl ConversationView {
             .update(cx, |composer, cx| composer.clear(window, cx));
         let preview = cx.new(|cx| SendPreview::new(paths, as_document, caption, window, cx));
         self.photo_draft_open = None;
+        self.auto_draft_saved = None;
         self.show_preview(preview, window, cx);
     }
 
     /// Shows `preview` over the conversation and hears what the user
-    /// does with it: send, keep as a photo draft, or close.
+    /// does with it: send, change what is staged (its draft follows
+    /// automatically), close (the draft stays) or throw it away.
     pub(super) fn show_preview(
         &mut self,
         preview: gpui::Entity<SendPreview>,
@@ -124,6 +128,14 @@ impl ConversationView {
             &preview,
             window,
             |this, _, sent: &PreviewSent, window, cx| {
+                // Sent: the draft goes with them, and a keeping still
+                // under way must not bring it back.
+                this.auto_draft_gen += 1;
+                if let Some(chat) = this.shown_chat.clone() {
+                    this.auto_draft_pending
+                        .retain(|(kept, _)| kept != chat.as_str());
+                }
+                this.auto_draft_saved = None;
                 let reply = this.replying.take().map(|replying| replying.reply);
                 let PreviewSent { files, send_as } = sent.clone();
                 let pane = this.pane;
@@ -166,6 +178,7 @@ impl ConversationView {
                                             kept,
                                             send_as == crate::send_preview::SendAs::Document,
                                             send_as == crate::send_preview::SendAs::ViewOnce,
+                                            None,
                                             cx,
                                         );
                                         cx.spawn(async move |this, cx| {
@@ -198,27 +211,39 @@ impl ConversationView {
             },
         )
         .detach();
+        cx.subscribe_in(&preview, window, |this, _, _: &PreviewChanged, _, cx| {
+            this.schedule_auto_draft(cx);
+        })
+        .detach();
         cx.subscribe_in(
             &preview,
             window,
-            |this, _, drafted: &PreviewDrafted, window, cx| {
-                let drafted = drafted.clone();
-                this.save_photo_draft(&drafted, window, cx);
+            |this, _, _: &PreviewClosed, window, cx| {
+                // Closed, what was staged stays as the chat's draft,
+                // kept automatically; its bar offers it again.
+                let chat = this.shown_chat.clone();
+                this.flush_preview_draft(chat.as_ref().map(SharedString::as_str), cx);
+                this.photo_draft_open = None;
+                this.auto_draft_saved = None;
+                this.close_preview(window, cx);
             },
         )
         .detach();
         cx.subscribe_in(
             &preview,
             window,
-            |this, _, _: &PreviewClosed, window, cx| {
-                // Closed, a reopened draft stays kept.
-                this.photo_draft_open = None;
+            |this, _, _: &PreviewDiscarded, window, cx| {
+                // Thrown away: the draft goes too.
+                this.forget_auto_draft(cx);
                 this.close_preview(window, cx);
             },
         )
         .detach();
         window.focus(&preview.read(cx).focus_handle(cx), cx);
         self.sending = Some(preview);
+        // Staged just now: keep its draft without waiting for a change,
+        // so switching account or closing the app loses nothing.
+        self.schedule_auto_draft(cx);
         cx.notify();
     }
 

@@ -388,11 +388,10 @@ pub const PT_BR: Catalog = &[
     ("Add a caption", "Adicionar legenda"),
     ("Add", "Adicionar"),
     ("Send {count} files", "Enviar {count} arquivos"),
-    // Photo drafts: files staged and kept for later.
-    ("Save as draft", "Salvar como rascunho"),
+    // Photo drafts: files staged and kept automatically for later.
     (
-        "Keep these files and captions for later",
-        "Guardar estes arquivos e legendas para depois",
+        "Throw these files and their draft away",
+        "Descartar estes arquivos e o rascunho deles",
     ),
     ("Photo draft", "Rascunho de foto"),
     ("Delete draft", "Apagar rascunho"),

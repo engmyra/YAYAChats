@@ -54,23 +54,28 @@ impl MessageLog {
         })
     }
 
-    /// Keeps `files` (path and caption each) as a photo draft for
+    /// Keeps `files` (path and caption each) as the photo draft for
     /// `chat`: copied into the drafts folder and indexed, so they
-    /// survive a restart whatever happens to the originals.
+    /// survive a restart whatever happens to the originals. With
+    /// `replace`, that draft is updated in place under its own id, so
+    /// keeping the draft on every change copies nothing twice.
     pub(crate) fn save_photo_draft(
         &self,
         chat: String,
         files: Vec<(PathBuf, String)>,
         as_document: bool,
         view_once: bool,
+        replace: Option<String>,
         cx: &App,
     ) -> Task<Result<PhotoDraft, String>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
             let root = photo_drafts::drafts_dir(&path);
-            let id = photo_drafts::new_id();
-            let kept =
-                photo_drafts::copy_in(&root, &id, &files).map_err(|error| error.to_string())?;
+            let id = replace
+                .filter(|id| photo_drafts::plain_id(id))
+                .unwrap_or_else(photo_drafts::new_id);
+            let kept = photo_drafts::copy_in_replacing(&root, &id, &files)
+                .map_err(|error| error.to_string())?;
             let draft = PhotoDraft {
                 id,
                 chat,

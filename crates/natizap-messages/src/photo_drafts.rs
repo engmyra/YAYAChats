@@ -121,6 +121,70 @@ pub(crate) fn copy_in(
     kept
 }
 
+/// Keeps `sources` in the draft folder `root/<id>/`, updating a draft
+/// already there in place: a source already in that folder stays where
+/// it is (only its caption may have changed), the rest are copied in,
+/// and files no longer staged are removed. This is what makes keeping
+/// the draft on every change cheap after the first copy.
+pub(crate) fn copy_in_replacing(
+    root: &Path,
+    id: &str,
+    sources: &[(PathBuf, String)],
+) -> std::io::Result<Vec<DraftFile>> {
+    if sources.is_empty() || !plain_id(id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a photo draft needs files and a plain id",
+        ));
+    }
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir)?;
+    let mut files = Vec::with_capacity(sources.len());
+    for (place, (source, caption)) in sources.iter().enumerate() {
+        let file_name = source.file_name().map_or_else(
+            || "file".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        if source.parent() == Some(dir.as_path()) {
+            // Already kept here: its stored name carries its old place
+            // in front of the name it was staged under.
+            let name = file_name
+                .split_once('-')
+                .filter(|(old, _)| old.bytes().all(|byte| byte.is_ascii_digit()))
+                .map_or(file_name.as_str(), |(_, rest)| rest)
+                .to_owned();
+            files.push(DraftFile {
+                name,
+                stored: file_name,
+                caption: caption.clone(),
+            });
+            continue;
+        }
+        let stored = format!("{place}-{}", safe_name(&file_name));
+        let target = dir.join(&stored);
+        if target != *source {
+            std::fs::copy(source, &target)?;
+        }
+        files.push(DraftFile {
+            name: file_name,
+            stored,
+            caption: caption.clone(),
+        });
+    }
+    // Whatever was kept before and is staged no longer goes.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let kept = files
+                .iter()
+                .any(|file| entry.file_name().to_string_lossy() == file.stored);
+            if !kept {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(files)
+}
+
 /// Copies a draft's `files` (path and caption each) out to a folder of
 /// their own in the temporary folder, under their own names again, so
 /// the draft itself can be deleted before the copies are read to send.
@@ -167,7 +231,7 @@ pub(crate) fn remove(root: &Path, id: &str) {
 }
 
 /// Whether `id` is one plain folder name, never a path out of `root`.
-fn plain_id(id: &str) -> bool {
+pub(crate) fn plain_id(id: &str) -> bool {
     !id.is_empty()
         && id != "."
         && id != ".."
@@ -177,7 +241,7 @@ fn plain_id(id: &str) -> bool {
 }
 
 /// `name` with the characters some filesystem refuses taken out.
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let safe: String = name
         .chars()
         .map(|letter| match letter {
@@ -260,6 +324,31 @@ mod tests {
         // Removing again, or a path out of the folder, does nothing.
         remove(&root, "draft-1");
         remove(&root, "../draft-1");
+        Ok(())
+    }
+
+    #[test]
+    fn updating_in_place_reuses_kept_files_and_drops_the_rest() -> std::io::Result<()> {
+        let folder = Folder::new("replace")?;
+        let root = folder.0.join("drafts");
+        let one = folder.0.join("one.jpg");
+        let two = folder.0.join("two.jpg");
+        std::fs::write(&one, b"one")?;
+        std::fs::write(&two, b"two")?;
+        let kept = copy_in(
+            &root,
+            "draft-3",
+            &[(one, "a".to_owned()), (two, String::new())],
+        )?;
+        // The same files, now staged from the draft's own folder, with
+        // a caption changed and the second file removed.
+        let staged = root.join("draft-3").join(&kept[0].stored);
+        let updated = copy_in_replacing(&root, "draft-3", &[(staged, "b".to_owned())])?;
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].name, "one.jpg");
+        assert_eq!(updated[0].stored, kept[0].stored);
+        assert_eq!(updated[0].caption, "b");
+        assert!(!root.join("draft-3").join(&kept[1].stored).exists());
         Ok(())
     }
 

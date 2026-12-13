@@ -31,8 +31,9 @@ impl ConversationView {
         .detach();
     }
 
-    /// The open chat's photo drafts, over the composer: each to reopen
-    /// in the preview, or delete for good.
+    /// The open chat's drafts, over the composer: staged files kept
+    /// automatically when the chat or preview was left, each to reopen
+    /// in the preview or delete for good.
     pub(super) fn photo_draft_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         if self.photo_drafts.is_empty() {
             return None;
@@ -117,7 +118,8 @@ impl ConversationView {
     }
 
     /// Shows a kept draft in the preview again, captions and all, to
-    /// send, edit, keep again or close and leave kept.
+    /// send or edit; changes keep themselves, closing leaves it kept,
+    /// and Discard throws it away.
     fn open_photo_draft(
         &mut self,
         draft: &PhotoDraft,
@@ -132,6 +134,14 @@ impl ConversationView {
         if files.is_empty() {
             return;
         }
+        self.auto_draft_saved = Some(PreviewDrafted {
+            files: files
+                .iter()
+                .map(|(path, caption, _)| (path.clone(), caption.clone()))
+                .collect(),
+            as_document: draft.as_document,
+            view_once: draft.view_once,
+        });
         let preview =
             cx.new(|cx| SendPreview::draft(files, draft.as_document, draft.view_once, window, cx));
         self.photo_draft_open = Some(draft.id.clone());
@@ -153,73 +163,158 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Keeps what the preview staged as a draft for the open chat. The
-    /// preview stays until the files are safely copied; a draft that
-    /// was reopened and kept again replaces the one it came from.
-    pub(super) fn save_photo_draft(
-        &mut self,
-        drafted: &PreviewDrafted,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.saving_photo_draft {
-            return;
-        }
-        let Some(chat) = self
-            .log
-            .read(cx)
-            .open_chat(self.pane)
-            .map(|chat| chat.id.as_str().to_owned())
-        else {
-            return;
-        };
-        self.saving_photo_draft = true;
-        let shown = self.shown_chat.clone();
-        let replace = self.photo_draft_open.clone();
-        let saving = self.log.read(cx).save_photo_draft(
-            chat,
-            drafted.files.clone(),
-            drafted.as_document,
-            drafted.view_once,
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = saving.await;
-            let replaced = match (&saved, &replace) {
-                (Ok(draft), Some(old)) if *old != draft.id => {
-                    let deleting = this
-                        .update(cx, |this, cx| {
-                            this.log.read(cx).delete_photo_draft(old.clone(), cx)
-                        })
-                        .ok();
-                    if let Some(deleting) = deleting {
-                        deleting.await;
-                    }
-                    true
-                }
-                _ => false,
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.saving_photo_draft = false;
-                match saved {
-                    Ok(_) => {
-                        if this.shown_chat == shown {
-                            if replaced || replace.is_some() {
-                                this.photo_draft_open = None;
-                            }
-                            this.close_preview(window, cx);
-                        }
-                        this.refresh_photo_drafts(cx);
-                    }
-                    // The preview stays open: nothing was kept, and the
-                    // files are still there to send or try again.
-                    Err(error) => {
-                        tracing::warn!(%error, "could not save a photo draft");
-                        cx.notify();
-                    }
+    /// The staged files changed: their draft follows on its own, a
+    /// beat after the last change, so typing a caption does not copy
+    /// files on every letter. There is no save button any more.
+    pub(super) fn schedule_auto_draft(&mut self, cx: &mut Context<Self>) {
+        self.auto_draft_schedule += 1;
+        let generation = self.auto_draft_schedule;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.auto_draft_schedule == generation {
+                    let chat = this.shown_chat.clone();
+                    this.flush_preview_draft(chat.as_ref().map(SharedString::as_str), cx);
                 }
             });
         })
         .detach();
     }
+
+    /// Keeps what the preview stages now as `chat`'s draft, replacing
+    /// the draft it came from or the one kept for this staging. Called
+    /// as staging changes, and again on closing the preview, leaving
+    /// the chat or backing out, so nothing staged is lost by moving.
+    pub(super) fn flush_preview_draft(&mut self, chat: Option<&str>, cx: &mut Context<Self>) {
+        let (Some(chat), Some(preview)) = (chat, self.sending.clone()) else {
+            return;
+        };
+        let Some(drafted) = preview.update(cx, |preview, cx| preview.snapshot(cx)) else {
+            return;
+        };
+        if self
+            .auto_draft_saved
+            .as_ref()
+            .is_some_and(|saved| same_staging(saved, &drafted))
+        {
+            return;
+        }
+        self.auto_draft_saved = Some(drafted.clone());
+        if self.saving_photo_draft {
+            // One waiting snapshot per chat: the newest of each.
+            self.auto_draft_pending.retain(|(kept, _)| kept != chat);
+            self.auto_draft_pending.push((chat.to_owned(), drafted));
+            return;
+        }
+        self.keep_auto_draft(chat.to_owned(), drafted, cx);
+    }
+
+    /// One keeping of the staged draft, off the UI thread. A newer
+    /// snapshot waiting goes next; a save overtaken by sending or
+    /// discarding deletes what it kept.
+    fn keep_auto_draft(&mut self, chat: String, drafted: PreviewDrafted, cx: &mut Context<Self>) {
+        self.saving_photo_draft = true;
+        let generation = self.auto_draft_gen;
+        let replace = self.photo_draft_open.clone();
+        let saving = self.log.read(cx).save_photo_draft(
+            chat.clone(),
+            drafted.files.clone(),
+            drafted.as_document,
+            drafted.view_once,
+            replace,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving_photo_draft = false;
+                match saved {
+                    Ok(draft) if this.auto_draft_gen == generation => {
+                        // The preview now points at the draft's copies,
+                        // so the next keeping updates them in place.
+                        if this.shown_chat.as_deref() == Some(chat.as_str())
+                            && let Some(preview) = this.sending.clone()
+                        {
+                            let root = drafts_dir(&this.log.read(cx).store_path());
+                            let paths = draft
+                                .staged(&root)
+                                .into_iter()
+                                .map(|(path, _, _)| path)
+                                .collect();
+                            preview.update(cx, |preview, _| preview.adopt(paths));
+                            this.photo_draft_open = Some(draft.id.clone());
+                        }
+                        this.refresh_photo_drafts(cx);
+                    }
+                    Ok(draft) => {
+                        // Sent or thrown away while copying: the draft
+                        // must not come back.
+                        let deleting = this.log.read(cx).delete_photo_draft(draft.id.clone(), cx);
+                        cx.spawn(async move |this, cx| {
+                            deleting.await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.refresh_photo_drafts(cx);
+                            });
+                        })
+                        .detach();
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not keep the staged draft");
+                        this.auto_draft_saved = None;
+                    }
+                }
+                if !this.auto_draft_pending.is_empty() {
+                    let (chat, drafted) = this.auto_draft_pending.remove(0);
+                    this.keep_auto_draft(chat, drafted, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The staged files were sent or thrown away: no draft of them
+    /// stays, and a keeping still under way deletes its copy.
+    pub(super) fn forget_auto_draft(&mut self, cx: &mut Context<Self>) {
+        self.auto_draft_gen += 1;
+        if let Some(chat) = self.shown_chat.clone() {
+            self.auto_draft_pending
+                .retain(|(kept, _)| kept != chat.as_str());
+        }
+        self.auto_draft_saved = None;
+        if let Some(id) = self.photo_draft_open.take() {
+            let deleting = self.log.read(cx).delete_photo_draft(id, cx);
+            cx.spawn(async move |this, cx| {
+                deleting.await;
+                let _ = this.update(cx, |this, cx| this.refresh_photo_drafts(cx));
+            })
+            .detach();
+        }
+    }
+}
+
+/// Whether two snapshots stage the same files with the same captions
+/// and sending choices, wherever the files now live: a kept draft's
+/// copies carry their place in front of the staged name.
+fn same_staging(a: &PreviewDrafted, b: &PreviewDrafted) -> bool {
+    fn key(drafted: &PreviewDrafted) -> Vec<(String, String)> {
+        drafted
+            .files
+            .iter()
+            .map(|(path, caption)| {
+                let name = path.file_name().map_or_else(
+                    || "file".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let name = name
+                    .split_once('-')
+                    .filter(|(place, _)| place.bytes().all(|byte| byte.is_ascii_digit()))
+                    .map_or(name.as_str(), |(_, rest)| rest)
+                    .to_owned();
+                (name, caption.clone())
+            })
+            .collect()
+    }
+    a.as_document == b.as_document && a.view_once == b.view_once && key(a) == key(b)
 }

@@ -163,7 +163,13 @@ closing a chat closes its pane, and the binary hides the chat list while
 the window is too narrow for it and two panes; `MessageLog` emits `MessageSent`, which the
 binary forwards to the chat list's preview. `ConversationView` emits
 `DraftsChanged`, which the binary hands to `ChatListView::set_drafts`, so
-a chat left with unsent text says so. A right click on a chat in the list
+a chat left with unsent text says so. Files staged in the send
+preview keep themselves as that chat's draft automatically — on
+staging, on every change (debounced, updated in place in the drafts
+folder), and on closing the preview or leaving the chat; there is no
+save button, Discard (or removing every file) throws the draft away,
+sending clears it, and the bar over the composer offers it again on
+return. A right click on a chat in the list
 archives, mutes, pins, marks it read or blocks through `ChatList`
 itself; its submenus (download files automatically, labels and their
 edit picker, snooze) fly out beside the menu, which stays showing,

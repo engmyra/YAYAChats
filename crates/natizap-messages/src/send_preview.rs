@@ -41,13 +41,24 @@ pub(crate) struct PreviewSent {
     pub(crate) send_as: SendAs,
 }
 
-/// The user closed the preview, or removed every file from it.
+/// The user closed the preview: what is staged stays as the chat's
+/// draft, kept automatically.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreviewClosed;
 
-/// The user kept the files as a draft for later: each with its caption,
-/// and how they were to go out.
-#[derive(Debug, Clone)]
+/// The user threw the staged files away, or removed every one: the
+/// chat's draft of them goes too.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreviewDiscarded;
+
+/// What is staged changed: a file added, removed or edited, a caption
+/// typed, or how they go out toggled. The draft follows, debounced.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreviewChanged;
+
+/// What is staged now, for the draft kept automatically: each file
+/// with its caption, and how they were to go out.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreviewDrafted {
     pub(crate) files: Vec<(PathBuf, String)>,
     pub(crate) as_document: bool,
@@ -82,7 +93,8 @@ pub(crate) struct SendPreview {
 
 impl EventEmitter<PreviewSent> for SendPreview {}
 impl EventEmitter<PreviewClosed> for SendPreview {}
-impl EventEmitter<PreviewDrafted> for SendPreview {}
+impl EventEmitter<PreviewDiscarded> for SendPreview {}
+impl EventEmitter<PreviewChanged> for SendPreview {}
 
 impl SendPreview {
     /// Shows `paths` before sending them, as documents when `as_document`,
@@ -96,6 +108,8 @@ impl SendPreview {
     ) -> Self {
         let input = cx.new(|cx| TextInput::new("Add a caption", cx).wrapping());
         cx.subscribe(&input, |this, _, _: &Submitted, cx| this.send(cx))
+            .detach();
+        cx.observe(&input, |_, _, cx| cx.emit(PreviewChanged))
             .detach();
         cx.subscribe_in(&input, window, |_, _, pasted: &FilesPasted, _, cx| {
             Self::add_pasted(pasted, cx);
@@ -177,6 +191,7 @@ impl SendPreview {
                     .map(|metadata| metadata.len());
             }
             this.close_editor(window, cx);
+            cx.emit(PreviewChanged);
         })
         .detach();
         cx.subscribe_in(&editor, window, |this, _, _: &EditCancelled, window, cx| {
@@ -246,6 +261,7 @@ impl SendPreview {
             });
         })
         .detach();
+        cx.emit(PreviewChanged);
         cx.notify();
     }
 
@@ -298,9 +314,10 @@ impl SendPreview {
         self.keep_caption(cx);
         self.files.remove(index);
         if self.files.is_empty() {
-            cx.emit(PreviewClosed);
+            cx.emit(PreviewDiscarded);
             return;
         }
+        cx.emit(PreviewChanged);
         if self.selected >= index && self.selected > 0 {
             self.selected -= 1;
         }
@@ -331,13 +348,14 @@ impl SendPreview {
         cx.emit(PreviewSent { files, send_as });
     }
 
-    /// Keeps every file, captions and all, as a draft for later.
-    fn save_draft(&mut self, cx: &mut Context<Self>) {
+    /// What is staged now, captions and all, for the draft kept
+    /// automatically; `None` when nothing is staged.
+    pub(crate) fn snapshot(&mut self, cx: &Context<Self>) -> Option<PreviewDrafted> {
         self.keep_caption(cx);
         if self.files.is_empty() {
-            return;
+            return None;
         }
-        cx.emit(PreviewDrafted {
+        Some(PreviewDrafted {
             files: self
                 .files
                 .iter()
@@ -345,7 +363,24 @@ impl SendPreview {
                 .collect(),
             as_document: self.as_document,
             view_once: self.view_once && self.can_view_once(),
-        });
+        })
+    }
+
+    /// Throws the staged files away, draft and all.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PreviewDiscarded);
+    }
+
+    /// Points the staged files at their copies in the draft's folder,
+    /// once the draft is kept, so later saves update it in place
+    /// instead of copying the originals again.
+    pub(crate) fn adopt(&mut self, paths: Vec<PathBuf>) {
+        if paths.len() != self.files.len() {
+            return;
+        }
+        for (file, path) in self.files.iter_mut().zip(paths) {
+            file.path = path;
+        }
     }
 
     /// Whether what is about to go can be sent to be opened only once: a
@@ -359,6 +394,7 @@ impl SendPreview {
 
     fn toggle_view_once(&mut self, cx: &mut Context<Self>) {
         self.view_once = !self.view_once;
+        cx.emit(PreviewChanged);
         cx.notify();
     }
 
