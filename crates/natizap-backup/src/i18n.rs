@@ -94,4 +94,55 @@ pub const PT_BR: Catalog = &[
     ),
     ("the backup is damaged", "o backup está danificado"),
     ("Backups", "Backups"),
+    ("Settings only (.zip)", "Somente configurações (.zip)"),
+    ("Export settings", "Exportar configurações"),
+    (
+        "One zip with your settings, notes, tags and follow-ups, labels, \
+         snoozes, scheduled messages and reminders, download rules, \
+         privacy choices and themes. It never holds your login or \
+         session keys, your app-lock password, or agent permissions.",
+        "Um zip com suas configurações, notas, etiquetas e acompanhamentos, \
+         rótulos, sonecas, mensagens agendadas e lembretes, regras de \
+         download, escolhas de privacidade e temas. Nunca contém seu \
+         login ou chaves de sessão, a senha do bloqueio, nem permissões \
+         de agentes.",
+    ),
+    ("Export settings…", "Exportar configurações…"),
+    ("Import settings…", "Importar configurações…"),
+    ("Working…", "Trabalhando…"),
+    (
+        "Settings exported to {path} ({files} files).",
+        "Configurações exportadas para {path} ({files} arquivos).",
+    ),
+    (
+        "The settings could not be exported: {error}",
+        "Não foi possível exportar as configurações: {error}",
+    ),
+    (
+        "That file cannot be imported: {error}",
+        "Esse arquivo não pode ser importado: {error}",
+    ),
+    (
+        "Settings imported. They take their place when \
+         YAYAChats starts again.",
+        "Configurações importadas. Elas entram em vigor quando o \
+         YAYAChats abrir de novo.",
+    ),
+    (
+        "The settings could not be imported: {error}",
+        "Não foi possível importar as configurações: {error}",
+    ),
+    ("Import these settings?", "Importar estas configurações?"),
+    (
+        "Made {when}: {files} files, {themes} themes, {chats} chats with \
+         local marks, {scheduled} scheduled messages, {reminders} reminders. \
+         Importing replaces the settings here; chats, messages and your \
+         login stay. YAYAChats must start again to put them in place.",
+        "Feito em {when}: {files} arquivos, {themes} temas, {chats} conversas \
+         com marcas locais, {scheduled} mensagens agendadas, {reminders} \
+         lembretes. Importar substitui as configurações daqui; conversas, \
+         mensagens e seu login ficam. O YAYAChats precisa abrir de novo \
+         para colocá-las no lugar.",
+    ),
+    ("Import", "Importar"),
 ];

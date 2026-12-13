@@ -280,7 +280,10 @@ hands it the messages' `MessageSearch` through
 `SearchHitOpened` with `ConversationView::go_to`. The
 binary draws the navigation rail (`natizap-ui`'s `Rail`) itself: its
 Settings button opens `natizap-ui`'s `SettingsWindow`, a sidebar of
-categories whose pages each feature brings: the themes' `ThemeSettings`,
+categories whose pages each feature brings, headed by a search box that
+finds settings across every page by name or meaning (each page lists its
+settings with `SettingsPage::searchable`; a match jumps to its page
+naming the setting, Escape clears the search): the themes' `ThemeSettings`,
 the notifications' `NotificationSettings` and `FocusSettings`, the messages'
 `ChatSettings`, the chats' `LabelSettings`, `DownloadSettings` (the download queue: active, queued,
 paused and failed attachments, pausing stops one and resuming restarts
@@ -437,7 +440,14 @@ public half), into a folder they choose, by a schedule or when asked;
 its page in the settings is `BackupSettings`. A restore is unpacked
 while natizap runs and put in place at the next start by
 `natizap_backup::finish_restore`, before any store opens; the link's
-keys (`session.db`) are never backed up nor replaced.
+keys (`session.db`) are never backed up nor replaced. The same page
+exports the settings alone as one plain zip (the `.conf` files, the
+user's themes, and the local chat state read out of the databases —
+snoozes, download rules, locked and blurred chats, scheduled messages,
+reminders, quick replies — never the login/session keys, the app-lock
+password hash or `mcp.conf`'s agent grant, by allowlist) and imports
+one back after a summary is confirmed, staged for the next start the
+same way, keeping this computer's lock password.
 
 The lock's `AppLock` keeps natizap behind a password: locked at start
 and after the window has been away as long as the user chose, or at

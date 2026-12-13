@@ -298,12 +298,21 @@ pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
             crate::paths::moved(database, &manifest.data_dir, data_dir)?;
         }
     }
+    // A settings import stages its chat state beside the files; it goes
+    // into the databases now that they are in place. Failing that must
+    // not undo the files already restored.
+    if let Err(error) = crate::settings_zip::apply_state(data_dir) {
+        tracing::error!(%error, "could not apply the imported settings state");
+    }
     fs::remove_dir_all(&pending).map_err(|error| BackupError::io(&pending, error))?;
     Ok(true)
 }
 
 /// Moves `from` to `to`; folders merge, so files downloaded since the
-/// backup stay.
+/// backup stay. What `to` already holds is first moved aside and only
+/// dropped once the restored file is in place, so a failure between
+/// leaves the original whole instead of gone. A database's journal
+/// moves aside with it and goes the same way.
 /// The databases placed are added to `databases`.
 fn place(from: &Path, to: &Path, databases: &mut Vec<PathBuf>) -> Result<(), BackupError> {
     if from.is_dir() && (to.is_dir() || !to.exists()) {
@@ -315,19 +324,60 @@ fn place(from: &Path, to: &Path, databases: &mut Vec<PathBuf>) -> Result<(), Bac
         }
         return Ok(());
     }
-    if to.is_dir() {
-        fs::remove_dir_all(to).map_err(|error| BackupError::io(to, error))?;
-    }
-    if is_database(to) {
-        // The journal belongs to the database being replaced.
-        for journal in ["-wal", "-shm"] {
-            let mut name = to.as_os_str().to_owned();
-            name.push(journal);
-            let _ = fs::remove_file(PathBuf::from(name));
+    // Everything the swap sets aside, as (aside, original) pairs.
+    let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut set_aside = |path: &Path, aside: &mut Vec<(PathBuf, PathBuf)>| {
+        if !path.exists() {
+            return Ok(());
         }
-        databases.push(to.to_owned());
+        let mut name = path.as_os_str().to_owned();
+        name.push(".restore-aside");
+        let kept = PathBuf::from(name);
+        // A leftover from a restore that died mid-swap is ours alone.
+        if kept.is_dir() {
+            let _ = fs::remove_dir_all(&kept);
+        } else {
+            let _ = fs::remove_file(&kept);
+        }
+        fs::rename(path, &kept).map_err(|error| BackupError::io(path, error))?;
+        aside.push((kept, path.to_owned()));
+        Ok::<(), BackupError>(())
+    };
+    let placed = (|| {
+        set_aside(to, &mut aside)?;
+        if is_database(to) {
+            // The journal belongs to the database being replaced: it
+            // must not be read against the restored one.
+            for journal in ["-wal", "-shm"] {
+                let mut name = to.as_os_str().to_owned();
+                name.push(journal);
+                set_aside(&PathBuf::from(name), &mut aside)?;
+            }
+        }
+        fs::rename(from, to).map_err(|error| BackupError::io(to, error))
+    })();
+    match placed {
+        Ok(()) => {
+            for (kept, _) in &aside {
+                if kept.is_dir() {
+                    let _ = fs::remove_dir_all(kept);
+                } else {
+                    let _ = fs::remove_file(kept);
+                }
+            }
+            if is_database(to) {
+                databases.push(to.to_owned());
+            }
+            Ok(())
+        }
+        Err(error) => {
+            // Put the original back exactly as it was.
+            for (kept, original) in aside.iter().rev() {
+                let _ = fs::rename(kept, original);
+            }
+            Err(error)
+        }
     }
-    fs::rename(from, to).map_err(|error| BackupError::io(to, error))
 }
 
 #[cfg(test)]
@@ -385,6 +435,33 @@ mod tests {
         assert!(Manifest::parse("format=1\ndata_dir=/a\n").is_some());
         assert!(Manifest::parse("format=2\ndata_dir=/a\n").is_none());
         assert!(Manifest::parse("data_dir=/a\n").is_none());
+    }
+
+    #[test]
+    fn a_failed_place_keeps_the_original() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("natizap-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let database = root.join("messages.db");
+        fs::write(&database, b"original")?;
+        fs::write(root.join("messages.db-wal"), b"journal")?;
+        let mut databases = Vec::new();
+        // The restored file is not there: the swap fails after the
+        // original was set aside, and it must come back whole.
+        assert!(place(&root.join("missing.db"), &database, &mut databases).is_err());
+        assert_eq!(fs::read(&database)?, b"original");
+        assert_eq!(fs::read(root.join("messages.db-wal"))?, b"journal");
+        assert!(databases.is_empty());
+        // A place that works drops the aside and the old journal.
+        let restored = root.join("restored.db");
+        fs::write(&restored, b"restored")?;
+        place(&restored, &database, &mut databases)?;
+        assert_eq!(fs::read(&database)?, b"restored");
+        assert!(!root.join("messages.db-wal").exists());
+        assert!(!root.join("messages.db.restore-aside").exists());
+        assert_eq!(databases, [database]);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]
