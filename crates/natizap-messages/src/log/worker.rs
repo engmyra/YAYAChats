@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Local;
+use futures::FutureExt;
 use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::{Account, Anchor, ChatId, ContentKind, PersonName, Ringing, Unread};
 
@@ -118,10 +119,16 @@ pub(super) async fn sync(
     loop {
         // Wait for the first input in any lane, control first when
         // several are ready at once.
+        // `async_channel::Recv` is not a `FusedFuture`, so pin and fuse
+        // each receiver before selecting; biased order keeps control
+        // ahead of history ahead of bulk when several are ready.
+        let mut control = Box::pin(lanes.control.recv()).fuse();
+        let mut history = Box::pin(lanes.history.recv()).fuse();
+        let mut bulk = Box::pin(lanes.bulk.recv()).fuse();
         let first = futures::select_biased! {
-            input = lanes.control.recv() => input.map(|input| (Lane::Control, input)),
-            input = lanes.history.recv() => input.map(|input| (Lane::History, input)),
-            input = lanes.bulk.recv() => input.map(|input| (Lane::Bulk, input)),
+            input = control => input.map(|input| (Lane::Control, input)),
+            input = history => input.map(|input| (Lane::History, input)),
+            input = bulk => input.map(|input| (Lane::Bulk, input)),
         };
         let Ok((first_lane, first)) = first else {
             return;
