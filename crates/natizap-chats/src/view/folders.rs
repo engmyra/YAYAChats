@@ -52,6 +52,25 @@ impl ChatListView {
         }
     }
 
+    /// Shows the archived chats, as the rail's archive button asks.
+    pub fn show_archive(&mut self, cx: &mut Context<Self>) {
+        self.folder = Folder::Archive;
+        cx.notify();
+    }
+
+    /// Whether the archived chats show.
+    pub fn archive_shown(&self) -> bool {
+        self.folder == Folder::Archive
+    }
+
+    /// Shows the rest of the chats, leaving any folder.
+    pub fn show_chats(&mut self, cx: &mut Context<Self>) {
+        if self.folder != Folder::Chats {
+            self.folder = Folder::Chats;
+            cx.notify();
+        }
+    }
+
     /// Shows the locked chats, the password having been typed.
     pub fn show_locked(&mut self, cx: &mut Context<Self>) {
         self.folder = Folder::Locked;
@@ -91,21 +110,6 @@ impl ChatListView {
                 folder_row("snoozed", Icon::Clock, cx.tr("Snoozed"), count, theme).on_click(
                     cx.listener(|view, _, _, cx| {
                         view.folder = Folder::Snoozed;
-                        cx.notify();
-                    }),
-                ),
-            )
-        })
-    }
-
-    /// The archive's way in, under the locked chats'.
-    pub(super) fn archive_entry(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let count = self.list.read(cx).archived().len();
-        (count > 0).then(|| {
-            div().child(
-                folder_row("archived", Icon::Archive, cx.tr("Archived"), count, theme).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.folder = Folder::Archive;
                         cx.notify();
                     }),
                 ),

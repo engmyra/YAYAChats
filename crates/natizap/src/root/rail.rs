@@ -63,6 +63,7 @@ impl Root {
             Place::Chats => {
                 self.close_own_profile(cx);
                 self.place = Place::Chats;
+                self.chat_list.update(cx, |list, cx| list.show_chats(cx));
                 cx.notify();
             }
             Place::Status => self.show_status_place(window, cx),
@@ -78,6 +79,7 @@ impl Root {
         let theme = *cx.theme();
         let me = self.protocol.read(cx).me();
         let on_profile = self.own_shown;
+        let archive_shown = self.chat_list.read(cx).archive_shown();
         let mut rail = Rail::new().top(mark(self.session.read(cx).state(), theme));
         for (place, id, icon) in PLACES {
             let tooltip = self.place_tooltip(place, cx);
@@ -86,13 +88,29 @@ impl Root {
                     .icon(icon)
                     .variant(ButtonVariant::Ghost)
                     .round()
-                    .selected(self.place == place && !on_profile)
+                    .selected(
+                        self.place == place
+                            && !on_profile
+                            && !(place == Place::Chats && archive_shown),
+                    )
                     .tooltip(tooltip)
                     .on_click(cx.listener(move |root, _, window, cx| {
                         root.show_place(place, window, cx);
                     })),
             );
         }
+        rail = rail.top(
+            Button::new("rail-archive")
+                .icon(Icon::Archive)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .selected(self.place == Place::Chats && archive_shown && !on_profile)
+                .tooltip("Archived")
+                .on_click(cx.listener(|root, _, window, cx| {
+                    root.show_place(Place::Chats, window, cx);
+                    root.chat_list.update(cx, |list, cx| list.show_archive(cx));
+                })),
+        );
         rail = self.other_accounts(rail, cx);
         rail = rail.bottom(
             Button::new("rail-settings")

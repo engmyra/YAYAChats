@@ -362,7 +362,6 @@ impl Render for ChatListView {
                     .locked_entry(theme, cx)
                     .into_iter()
                     .chain(self.snoozed_entry(theme, cx))
-                    .chain(self.archive_entry(theme, cx))
                     .collect();
                 panel.children(entries)
             })
