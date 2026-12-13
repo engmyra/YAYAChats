@@ -57,6 +57,9 @@ pub(crate) struct Shelved {
     pub(crate) small_path: PathBuf,
     /// When it was sent, in Unix seconds.
     pub(crate) sent_at: i64,
+    /// Whether its file is on this computer. One that is not shows
+    /// no picture in the browser, only that it is not downloaded.
+    pub(crate) downloaded: bool,
     /// Its caption, or a document's file name, to search by.
     pub(crate) words: String,
     /// The chat it is in, and what that chat is called: named in the
@@ -102,6 +105,9 @@ impl Shelved {
     /// the message. Never the original, which would be decoded at full
     /// size for a tile.
     pub(crate) fn tile_picture(&self, made: Option<&PathBuf>) -> Option<ImageSource> {
+        if !self.downloaded {
+            return None;
+        }
         self.small
             .as_ref()
             .or(made)
@@ -256,6 +262,7 @@ impl Library {
                 small,
                 original,
                 small_path,
+                downloaded: is_downloaded(message.media_file.as_deref()),
                 media,
                 sent_at: message.sent_at,
                 words,

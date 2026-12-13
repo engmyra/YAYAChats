@@ -263,8 +263,10 @@ copied under the buttons. The panel emits `TileOpened`,
 `MediaRequested` and `StarredRequested`, which the binary answers
 with `ConversationView::show_tile`, `ConversationView::browse_media`
 and `ConversationView::browse_starred`. In that media, links and
-docs window, Select (or a right click's Select) chooses several
-items across tabs, Shift-click for a range; Download selected
+docs window, a photo or video not downloaded yet shows a plain
+tile saying so, with no thumbnail or camera mark, and stays
+selectable and downloadable; Select (or a right click's Select)
+chooses several items across tabs, Shift-click for a range; Download selected
 fetches the files into the download folder, Save selected to…
 copies them (downloading first what is missing, names numbered
 never replaced) and the chosen links as `links.txt` into a folder
