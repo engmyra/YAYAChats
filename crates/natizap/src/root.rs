@@ -396,17 +396,20 @@ impl Root {
         let mut shared: Option<Arc<HashMap<ChatId, PersonName>>> = None;
         let mut shared_titles: Option<Arc<HashMap<ChatId, gpui::SharedString>>> = None;
         cx.observe(chats, move |_, chats, cx| {
-            let list = chats.read(cx);
-            let names = list.names();
+            // The list is read and let go of before the conversation is
+            // updated: holding it borrows `cx` while `messages.update`
+            // needs it mutably.
+            let (names, titles) = {
+                let list = chats.read(cx);
+                (Arc::clone(list.names()), Arc::new(list.titles()))
+            };
             if !shared
                 .as_ref()
-                .is_some_and(|shared| Arc::ptr_eq(shared, names))
+                .is_some_and(|shared| Arc::ptr_eq(shared, &names))
             {
-                shared = Some(Arc::clone(names));
-                let names = Arc::clone(names);
+                shared = Some(Arc::clone(&names));
                 messages.update(cx, |log, cx| log.set_names(names, cx));
             }
-            let titles = Arc::new(list.titles());
             if shared_titles.as_deref() != Some(titles.as_ref()) {
                 shared_titles = Some(Arc::clone(&titles));
                 messages.update(cx, |log, cx| log.set_titles(titles, cx));
