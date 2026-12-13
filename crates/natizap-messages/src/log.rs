@@ -96,6 +96,10 @@ pub struct OpenChat {
     pub muted: bool,
     /// Locked on this computer: it cannot be exported.
     pub locked: bool,
+    /// When the chat's latest message was sent, in Unix seconds, as the
+    /// chat list knows it: the anchor a chat with nothing kept here is
+    /// filled back from, just after that message, not from now.
+    pub last_at: Option<i64>,
 }
 
 /// This computer sent a message, so other views can reflect it right away.
@@ -149,6 +153,82 @@ enum Aside {
     Unremind(String),
 }
 
+/// Which lane an [`Input`] travels in. The worker always empties
+/// `Control` before `History`, and `History` before `Bulk`, so a live
+/// message or a click never queues behind a sync backlog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lane {
+    /// The user's own actions and live messages.
+    Control,
+    /// History sync chunks from the phone.
+    History,
+    /// Receipts, stars and the rest: nobody is waiting on them.
+    Bulk,
+}
+
+impl Input {
+    fn lane(&self) -> Lane {
+        match self {
+            Input::Event(event) => match &**event {
+                Event::HistorySync(_) => Lane::History,
+                Event::Messages(_) | Event::LoggedOut(_) => Lane::Control,
+                _ => Lane::Bulk,
+            },
+            _ => Lane::Control,
+        }
+    }
+}
+
+/// The three lanes into the message worker. `History` and `Bulk` are
+/// bounded: when they fill, the forwarder that receives protocol
+/// events waits instead of queueing a startup flood without limit, so
+/// the dump is capped where it is received, not after it has already
+/// piled up in memory. `Control` is unbounded: it carries the user's
+/// actions and live messages, which must never be refused.
+#[derive(Debug, Clone)]
+pub(super) struct Inputs {
+    control: async_channel::Sender<Input>,
+    history: async_channel::Sender<Input>,
+    bulk: async_channel::Sender<Input>,
+}
+
+/// How many history chunks may wait for the worker. Each chunk can
+/// hold thousands of messages, so this stays small.
+pub(super) const HISTORY_QUEUE: usize = 16;
+/// How many bulk events may wait for the worker.
+pub(super) const BULK_QUEUE: usize = 128;
+
+impl Inputs {
+    fn sender(&self, lane: Lane) -> &async_channel::Sender<Input> {
+        match lane {
+            Lane::Control => &self.control,
+            Lane::History => &self.history,
+            Lane::Bulk => &self.bulk,
+        }
+    }
+
+    /// Queues `input` in its lane without waiting. A full bounded lane
+    /// drops it with an error in the log rather than blocking the UI.
+    fn try_send(&self, input: Input) {
+        if self.sender(input.lane()).try_send(input).is_err() {
+            tracing::error!("message worker lane full or stopped");
+        }
+    }
+
+    /// Queues `input` in its lane, waiting while a bounded lane is
+    /// full: the backpressure that caps a sync flood at the receiver.
+    async fn send(&self, input: Input) -> Result<(), async_channel::SendError<Input>> {
+        self.sender(input.lane()).send(input).await
+    }
+}
+
+/// The receiving ends of the three lanes, as the worker holds them.
+pub(super) struct Lanes {
+    pub(super) control: async_channel::Receiver<Input>,
+    pub(super) history: async_channel::Receiver<Input>,
+    pub(super) bulk: async_channel::Receiver<Input>,
+}
+
 impl From<MessageChange> for Input {
     fn from(change: MessageChange) -> Self {
         Self::Apply(Box::new(change))
@@ -186,7 +266,7 @@ enum Output {
 #[derive(Debug)]
 pub struct MessageLog {
     protocol: Entity<Protocol>,
-    inputs: async_channel::Sender<Input>,
+    inputs: Inputs,
     /// The chat each pane shows, and what is known of it.
     threads: HashMap<Pane, Thread>,
     sent_count: u64,
@@ -352,13 +432,27 @@ impl MessageLog {
         own_phone: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (inputs_tx, inputs) = async_channel::unbounded();
+        let (control_tx, control) = async_channel::unbounded();
+        let (history_tx, history) = async_channel::bounded(HISTORY_QUEUE);
+        let (bulk_tx, bulk) = async_channel::bounded(BULK_QUEUE);
+        let inputs_tx = Inputs {
+            control: control_tx,
+            history: history_tx,
+            bulk: bulk_tx,
+        };
+        let inputs = Lanes {
+            control,
+            history,
+            bulk,
+        };
         let (outputs_tx, outputs) = async_channel::unbounded();
 
         let events = protocol.read(cx).subscribe(&Sync::events());
         let forward_tx = inputs_tx.clone();
         let forward = cx.background_spawn(async move {
             while let Ok(event) = events.recv().await {
+                // Bounded lanes wait here: a startup sync flood is
+                // capped where it is received, not queued whole.
                 if forward_tx.send(Input::Event(event)).await.is_err() {
                     break;
                 }
@@ -595,10 +689,9 @@ impl MessageLog {
     }
 
     fn send_input(&self, input: Input) {
-        // The channel is unbounded and the worker lives as long as `self`.
-        if self.inputs.try_send(input).is_err() {
-            tracing::error!("message worker stopped");
-        }
+        // Local inputs are control lane, unbounded, and the worker
+        // lives as long as `self`.
+        self.inputs.try_send(input);
     }
 
     fn receive(&mut self, output: Output, cx: &mut Context<Self>) {

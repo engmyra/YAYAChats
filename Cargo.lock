@@ -5444,6 +5444,7 @@ dependencies = [
  "chrono",
  "dirs",
  "emojis",
+ "futures",
  "gpui",
  "hayro",
  "image",

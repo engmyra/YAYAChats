@@ -47,6 +47,7 @@ fn chat_of(count: usize) -> rusqlite::Result<(MessageStore, Seat)> {
         unread: 0,
         muted: false,
         locked: false,
+        last_at: None,
     };
     Ok((store, Seat::new(chat, &Arc::default())))
 }
@@ -110,4 +111,18 @@ fn past_what_is_kept_the_phone_is_asked_for_those_before_the_oldest() -> rusqlit
     })])?;
     assert_eq!(read(&store, &mut seat), 4);
     Ok(())
+}
+
+#[test]
+fn a_blank_chat_is_filled_back_from_just_after_its_latest_message() {
+    let (_store, mut seat) = chat_of(0).expect("store");
+    seat.chat.last_at = Some(1_700_000_000);
+    seat.older = Older::OnPhone;
+    match go_back(&mut seat) {
+        Some(Output::Resend { before, count, .. }) => {
+            assert_eq!(before.sent_at, 1_700_000_001, "just after the latest");
+            assert_eq!(count, PHONE_PAGE);
+        }
+        _ => panic!("the phone should be asked"),
+    }
 }

@@ -76,7 +76,13 @@ impl ConversationView {
     /// message above has not been drawn yet, as in any long chat, and a
     /// voice note downloaded far up then threw the view to the end.
     pub(super) fn refill(&mut self, items: Arc<[Item]>, same_chat: bool) {
-        let kept = (same_chat && self.away_from_end)
+        // A chat that was blank here and has just been filled from the
+        // phone (asked back from just after its latest message) opens
+        // scrolled to that latest message, in place at the end, not
+        // wherever a place left in another chat or an unread marker
+        // would put it.
+        let filled_blank = same_chat && self.shown_items.is_empty() && !items.is_empty();
+        let kept = (same_chat && self.away_from_end && !filled_blank)
             .then(|| self.top_message())
             .flatten();
         // A day's heading on top stays there, not only the message under it.
@@ -92,8 +98,13 @@ impl ConversationView {
         };
         // A chat with unread messages opens where they start, as on the
         // phone, rather than where it was left.
-        let first_unread = self.unread.place(&items).map(|first| (first, Pixels::ZERO));
-        let kept = kept.or(first_unread.clone()).or(returning);
+        let first_unread = (!filled_blank)
+            .then(|| self.unread.place(&items))
+            .flatten()
+            .map(|first| (first, Pixels::ZERO));
+        let kept = kept
+            .or(first_unread.clone())
+            .or_else(|| (!filled_blank).then_some(returning).flatten());
         self.messages.reset(items.len());
         if let Some((id, offset_in_item)) = kept
             && let Some(item_ix) = position(&items, &id)
@@ -116,6 +127,9 @@ impl ConversationView {
             self.away_from_end = true;
         } else {
             self.away_from_end = false;
+            if filled_blank {
+                self.messages.scroll_to_end();
+            }
         }
         self.shown_items = items;
     }

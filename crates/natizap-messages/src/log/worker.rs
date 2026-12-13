@@ -9,7 +9,7 @@ use chrono::Local;
 use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::{Account, Anchor, ChatId, ContentKind, PersonName, Ringing, Unread};
 
-use super::{Aside, Input, Older, OpenChat, Output, Pane, Pinned, SHOWN_MESSAGES};
+use super::{Aside, Input, Lane, Lanes, Older, OpenChat, Output, Pane, Pinned, SHOWN_MESSAGES};
 use crate::items::{Members, Summary, items};
 use crate::media::{fetch_on_sight, posters_on_sight};
 use crate::message::{Message, MessageChange};
@@ -61,121 +61,214 @@ impl Seat {
     }
 }
 
+/// The worker's state, so one input can be filed from any lane, and a
+/// history chunk can let control inputs in between its slices.
+struct Worker {
+    store: MessageStore,
+    store_path: PathBuf,
+    seats: HashMap<Pane, Seat>,
+    names: Arc<HashMap<ChatId, PersonName>>,
+    /// Chats whose missing media was asked for, once per launch.
+    asked: HashSet<ChatId>,
+    translating: Sync,
+    account: Account,
+}
+
+/// How many inputs one pass takes from each lane before the rows on
+/// screen are read again. Control is generous (live messages and the
+/// user's actions), history is a few chunks, bulk is background.
+const CONTROL_PASS: usize = 256;
+const HISTORY_PASS: usize = 4;
+const BULK_PASS: usize = 64;
+/// Changes filed from one history chunk before the control lane is
+/// checked again, so a live message waits for at most one slice of a
+/// sync chunk, never for the whole backlog.
+const HISTORY_SLICE: usize = 256;
+
 /// Stores incoming changes and rebuilds the rows of the chats on screen,
 /// one per pane, when they are affected, off the UI thread.
+///
+/// Three lanes, emptied in order control, history, bulk on every pass:
+/// a live message or a click is filed before any waiting history, and
+/// history before receipts and stars. The bounded history and bulk
+/// queues cap a startup flood where events are received (see
+/// `Inputs`), and each pass takes only a bounded number from the
+/// lower lanes, so the rows on screen are redrawn between slices of
+/// the backlog instead of after all of it.
 pub(super) async fn sync(
     store_path: PathBuf,
-    inputs: async_channel::Receiver<Input>,
+    lanes: Lanes,
     outputs: async_channel::Sender<Output>,
     account: Account,
     ringing: Ringing,
 ) {
-    let Some(mut store) = open_store(&store_path) else {
+    let Some(store) = open_store(&store_path) else {
         return;
     };
-    let mut seats: HashMap<Pane, Seat> = HashMap::new();
-    let mut names = Arc::default();
-    // Chats whose missing media was asked for, once per launch.
-    let mut asked: HashSet<ChatId> = HashSet::new();
-    let mut translating = Sync::new(ringing);
+    let mut worker = Worker {
+        store,
+        store_path,
+        seats: HashMap::new(),
+        names: Arc::default(),
+        asked: HashSet::new(),
+        translating: Sync::new(ringing),
+        account,
+    };
 
-    while let Ok(input) = inputs.recv().await {
+    loop {
+        // Wait for the first input in any lane, control first when
+        // several are ready at once.
+        let first = futures::select_biased! {
+            input = lanes.control.recv() => input.map(|input| (Lane::Control, input)),
+            input = lanes.history.recv() => input.map(|input| (Lane::History, input)),
+            input = lanes.bulk.recv() => input.map(|input| (Lane::Bulk, input)),
+        };
+        let Ok((first_lane, first)) = first else {
+            return;
+        };
+        let mut control = Vec::new();
+        let mut history = Vec::new();
+        let mut bulk = Vec::new();
+        match first_lane {
+            Lane::Control => control.push(first),
+            Lane::History => history.push(first),
+            Lane::Bulk => bulk.push(first),
+        }
+        drain(&lanes.control, CONTROL_PASS, &mut control);
+        drain(&lanes.history, HISTORY_PASS, &mut history);
+        drain(&lanes.bulk, BULK_PASS, &mut bulk);
+
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
-        let mut next = Some(input);
-        let mut drained = 0usize;
-        while let Some(input) = next.take() {
-            match input {
-                Input::Close(pane) => {
-                    seats.remove(&pane);
-                }
-                Input::Refresh => {
-                    for seat in seats.values_mut() {
-                        seat.refresh = true;
-                    }
-                }
-                Input::Reach(pane, sent_at) => {
-                    if let Some(seat) = seats.get_mut(&pane) {
-                        seat.reach = Some(seat.reach.map_or(sent_at, |reach| reach.min(sent_at)));
-                        seat.refresh = true;
-                    }
-                }
-                Input::Older(pane) => {
-                    if let Some(seat) = seats.get_mut(&pane) {
-                        shown.extend(go_back(seat));
-                    }
-                }
-                Input::Open(pane, chat) => {
-                    seats.insert(pane, Seat::new(chat, &names));
-                }
-                Input::Members(chat, known) => {
-                    for seat in seats.values_mut().filter(|seat| seat.chat.id == chat) {
-                        seat.members = Members {
-                            names: Arc::clone(&names),
-                            ..known.clone()
-                        };
-                        seat.refresh = true;
-                    }
-                }
-                Input::Names(known) => {
-                    names = known;
-                    for seat in seats.values_mut() {
-                        seat.members.names = Arc::clone(&names);
-                        seat.refresh = true;
-                    }
-                }
-                Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-                    // Whoever links next may be a different account.
-                    log_error(store.clear(), "could not clear the message store");
-                    // The photo drafts' files go with their index.
-                    let drafts = crate::photo_drafts::drafts_dir(&store_path);
-                    if let Err(error) = std::fs::remove_dir_all(&drafts)
-                        && error.kind() != std::io::ErrorKind::NotFound
-                    {
-                        tracing::warn!(%error, "could not delete the photo drafts");
-                    }
-                    for seat in seats.values_mut() {
-                        seat.refresh = true;
-                    }
-                }
-                Input::Event(event) => {
-                    let changes = translating.changes(&event);
-                    let changes = store.open_votes(changes, || account.addresses());
-                    for seat in seats.values_mut() {
-                        seat.refresh |= touches(&seat.chat, &changes);
-                        let chat = seat.chat.id.clone();
-                        arrived.extend(
-                            arrivals(&seat.chat, &changes).map(|unread| (chat.clone(), unread)),
-                        );
-                    }
-                    log_error(store.apply(&changes), "could not store messages");
-                }
-                Input::Aside(aside) => keep_aside(&store, &aside),
-                Input::Apply(change) => {
-                    for seat in seats.values_mut() {
-                        seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
-                    }
-                    log_error(store.apply(&[*change]), "could not store a message");
-                }
-            }
-            drained += 1;
-            // Bounded: a link's first sync arrives as thousands of
-            // changes at once, and filed in one unbounded pass they
-            // would keep the rows on screen from being read and drawn
-            // until the last of them was written.
-            next = if drained < DRAIN_MAX {
-                inputs.try_recv().ok()
-            } else {
-                None
-            };
+        for input in control {
+            worker.file(input, &lanes, &mut arrived, &mut shown);
+        }
+        for input in history {
+            worker.file(input, &lanes, &mut arrived, &mut shown);
+        }
+        for input in bulk {
+            worker.file(input, &lanes, &mut arrived, &mut shown);
         }
 
-        for seat in seats.values_mut() {
-            shown.extend(show(&store, seat, &mut arrived, &mut asked));
+        for seat in worker.seats.values_mut() {
+            shown.extend(show(&worker.store, seat, &mut arrived, &mut worker.asked));
         }
         for output in shown {
             if outputs.send(output).await.is_err() {
                 return;
+            }
+        }
+    }
+}
+
+/// Takes up to `most` waiting inputs from `lane` into `into`, without
+/// waiting for more.
+fn drain(lane: &async_channel::Receiver<Input>, most: usize, into: &mut Vec<Input>) {
+    while into.len() < most {
+        match lane.try_recv() {
+            Ok(input) => into.push(input),
+            Err(_) => break,
+        }
+    }
+}
+
+impl Worker {
+    /// Files one input. A history chunk is applied in slices, with
+    /// the control lane emptied between slices, so live messages that
+    /// arrive during a sync are filed at once, not after the chunk.
+    fn file(
+        &mut self,
+        input: Input,
+        lanes: &Lanes,
+        arrived: &mut Vec<(ChatId, Unread)>,
+        shown: &mut Vec<Output>,
+    ) {
+        match input {
+            Input::Close(pane) => {
+                self.seats.remove(&pane);
+            }
+            Input::Refresh => {
+                for seat in self.seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
+            Input::Reach(pane, sent_at) => {
+                if let Some(seat) = self.seats.get_mut(&pane) {
+                    seat.reach = Some(seat.reach.map_or(sent_at, |reach| reach.min(sent_at)));
+                    seat.refresh = true;
+                }
+            }
+            Input::Older(pane) => {
+                if let Some(seat) = self.seats.get_mut(&pane) {
+                    shown.extend(go_back(seat));
+                }
+            }
+            Input::Open(pane, chat) => {
+                self.seats.insert(pane, Seat::new(chat, &self.names));
+            }
+            Input::Members(chat, known) => {
+                for seat in self.seats.values_mut().filter(|seat| seat.chat.id == chat) {
+                    seat.members = Members {
+                        names: Arc::clone(&self.names),
+                        ..known.clone()
+                    };
+                    seat.refresh = true;
+                }
+            }
+            Input::Names(known) => {
+                self.names = known;
+                for seat in self.seats.values_mut() {
+                    seat.members.names = Arc::clone(&self.names);
+                    seat.refresh = true;
+                }
+            }
+            Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
+                // Whoever links next may be a different account.
+                log_error(self.store.clear(), "could not clear the message store");
+                // The photo drafts' files go with their index.
+                let drafts = crate::photo_drafts::drafts_dir(&self.store_path);
+                if let Err(error) = std::fs::remove_dir_all(&drafts)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%error, "could not delete the photo drafts");
+                }
+                for seat in self.seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
+            Input::Event(event) => {
+                let history = matches!(*event, Event::HistorySync(_));
+                let changes = self.translating.changes(&event);
+                let changes = self.store.open_votes(changes, || self.account.addresses());
+                for seat in self.seats.values_mut() {
+                    seat.refresh |= touches(&seat.chat, &changes);
+                    let chat = seat.chat.id.clone();
+                    arrived.extend(
+                        arrivals(&seat.chat, &changes).map(|unread| (chat.clone(), unread)),
+                    );
+                }
+                if history {
+                    for slice in changes.chunks(HISTORY_SLICE) {
+                        log_error(self.store.apply(slice), "could not store messages");
+                        // Live messages and clicks that arrived while
+                        // this slice was filed go next, ahead of the
+                        // rest of the chunk.
+                        let mut waiting = Vec::new();
+                        drain(&lanes.control, CONTROL_PASS, &mut waiting);
+                        for input in waiting {
+                            self.file(input, lanes, arrived, shown);
+                        }
+                    }
+                } else {
+                    log_error(self.store.apply(&changes), "could not store messages");
+                }
+            }
+            Input::Aside(aside) => keep_aside(&self.store, &aside),
+            Input::Apply(change) => {
+                for seat in self.seats.values_mut() {
+                    seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
+                }
+                log_error(self.store.apply(&[*change]), "could not store a message");
             }
         }
     }
@@ -222,8 +315,8 @@ fn show(
         shown.extend(resend.filter(|_| asked.insert(chat.id.clone())));
         // Nothing kept here and the phone has more: ask it for the
         // newest messages once, rather than leave the chat blank until
-        // someone presses for older ones. `go_back` counts back from now
-        // when there is no oldest message to count from.
+        // someone presses for older ones. `go_back` counts back from
+        // just after the chat's latest message then.
         if blank && seat.older == Older::OnPhone && !seat.asked_recent {
             seat.asked_recent = true;
             shown.extend(go_back(seat));
@@ -241,12 +334,6 @@ const REACH_CONTEXT: usize = 20;
 /// The messages the phone sends back at a time.
 const PHONE_PAGE: u8 = 50;
 
-/// How many queued changes one pass files before the rows on screen are
-/// read again and sent out. A link's first sync arrives as thousands of
-/// changes at once: unbounded, the window would not draw until the last
-/// of them was written, and a live message would wait behind all of it.
-const DRAIN_MAX: usize = 64;
-
 /// Shows `seat` the messages before those it shows: the next ones kept
 /// here, or else asks the phone for some, which arrive as a history sync.
 fn go_back(seat: &mut Seat) -> Option<Output> {
@@ -259,16 +346,25 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
         Older::OnPhone => {
             // Nothing shown yet: there is no oldest message to count back
             // from, so ask for the newest ones there are, counting back
-            // from now. Without this a chat with nothing kept on this
-            // computer could never be filled from the phone at all.
+            // from just after the chat's latest message as the chat
+            // list knows it (`last_at`), not from now: an anchor at
+            // now can page past the end of a quiet chat and come back
+            // with nothing, or with a window that does not meet the
+            // chat's last message. Only a chat whose latest message is
+            // unknown counts back from now. Without this a chat with
+            // nothing kept on this computer could never be filled from
+            // the phone at all.
             let (chat, before) = seat.oldest.clone().unwrap_or_else(|| {
-                let now = Local::now().timestamp();
+                let sent_at = seat
+                    .chat
+                    .last_at
+                    .map_or_else(|| Local::now().timestamp(), |last_at| last_at + 1);
                 (
                     seat.chat.id.clone(),
                     Anchor {
                         id: String::new(),
                         from_me: false,
-                        sent_at: now,
+                        sent_at,
                     },
                 )
             });

@@ -12,6 +12,7 @@ async-channel.workspace = true
 base64.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+futures.workspace = true
 emojis.workspace = true
 gpui.workspace = true
 hayro.workspace = true
