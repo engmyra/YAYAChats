@@ -33,9 +33,13 @@ impl Root {
             let mut titles = chats.titles();
             for (id, name) in chats.names().iter() {
                 if let Some(name) = name.saved.as_ref().or(name.chosen.as_ref()) {
-                    titles
-                        .entry(id.clone())
-                        .or_insert_with(|| name.clone().into());
+                    // A chat known only by LID titles itself
+                    // "Unknown contact"; the saved or chosen name
+                    // for that address is who posted the status.
+                    let entry = titles.entry(id.clone()).or_default();
+                    if entry.is_empty() || entry.as_ref() == "Unknown contact" {
+                        *entry = name.clone().into();
+                    }
                 }
             }
             // "My contacts": the people saved in the address book, by their

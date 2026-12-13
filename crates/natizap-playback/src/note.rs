@@ -82,7 +82,7 @@ impl NoteRecorder {
     ///
     /// Fails when the camera or the microphone will not open.
     pub fn start(camera: Option<&str>) -> Result<Self, NoteError> {
-        let capture = Capture::open(input(camera))?;
+        let capture = Capture::open(input(camera)?)?;
         let microphone = Recorder::start()?;
         let (writer, preview) = feed();
         let stop = Arc::new(AtomicBool::new(false));

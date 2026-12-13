@@ -335,13 +335,17 @@ impl Render for ChatListView {
             .child(self.search_row(theme, cx))
             .when(self.folder == Folder::Chats, |panel| {
                 panel.child(div().pt_2p5().child(chips(
-                    self.filter,
+                    // A chosen label is the selection: no filter
+                    // chip, All included, is marked beside it.
+                    self.active_label.is_none().then_some(self.filter),
                     unread,
                     due_badge,
                     has_follow_ups || self.filter == Filter::FollowUps,
                     move |filter, cx| {
                         let _ = view.update(cx, |view, cx| {
                             view.filter = filter;
+                            // All (and any filter) leaves the label.
+                            view.active_label = None;
                             cx.notify();
                         });
                     },

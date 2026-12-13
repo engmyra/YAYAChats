@@ -111,7 +111,7 @@ impl ProfilePanel {
     /// the profile, as the chat header's tag button asks. A group and
     /// yourself keep no notes, so nothing opens for them.
     pub fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.is_group() || self.own {
+        if self.own {
             return;
         }
         self.crm.at_top = true;

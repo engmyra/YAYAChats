@@ -16,6 +16,7 @@ mod keys;
 mod macos;
 mod root;
 mod shell;
+mod startup;
 mod stores;
 
 use std::path::{Path, PathBuf};
@@ -65,6 +66,7 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let data_dir = data_dir()?;
+    startup::begin(&data_dir);
     let command = std::env::args_os().nth(1);
     if command.as_deref().is_some_and(|command| command == "mcp") {
         return serve_mcp(&data_dir);
@@ -107,7 +109,9 @@ fn main() -> anyhow::Result<()> {
         // Heard for as long as natizap runs.
         let _ = reopen.try_send(());
     });
+    startup::phase("gpui application starting");
     app.run(move |cx: &mut App| {
+        startup::watch_ui(cx);
         gpui_tokio::init(cx);
         // The identifier first, the display name second: the Windows
         // AppUserModelID stays "natizap", matching the installer's
@@ -128,7 +132,9 @@ fn main() -> anyhow::Result<()> {
             // System fonts still render every screen, just less consistently.
             tracing::error!(?error, "could not load the bundled fonts");
         }
+        startup::phase("building accounts and shell");
         let shell = shell(&data_dir, &executable, cx);
+        startup::phase("accounts and shell built");
         shell.update(cx, |shell, cx| {
             shell.show(None, cx);
             shell.start_tray(cx);

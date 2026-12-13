@@ -364,7 +364,10 @@ impl Root {
         };
         let beside = self.arrangement.mode == SideMode::Open
             && f32::from(width) - RAIL_WIDTH - side_room - wide >= LEAST_CONVERSATION;
-        let panel = slide_in(id, div().size_full().child(profile), 24.0);
+        // No slide-in: a stalled animation left a blank sheet on
+        // open and close. The panel shows and goes at once.
+        let _ = id;
+        let panel = div().size_full().child(profile);
         Some(if beside {
             let sheet = sheet(theme).w(px(wide)).h_full().flex_none().child(panel);
             Self::resizable(

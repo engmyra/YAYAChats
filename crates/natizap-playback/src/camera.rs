@@ -10,7 +10,7 @@ use ffmpeg::util::frame;
 use ffmpeg::{Dictionary, codec};
 use ffmpeg_next as ffmpeg;
 
-use crate::devices::default_camera;
+use crate::devices::camera_to_open;
 use crate::feed::VideoFeed;
 use crate::h264::FRAME_RATE;
 use crate::inset::Inset;
@@ -43,7 +43,7 @@ impl Camera {
         device: Option<&str>,
         inset: Inset,
     ) -> Result<(Self, async_channel::Receiver<Vec<u8>>), VideoError> {
-        Self::open(input(device), inset)
+        Self::open(input(device)?, inset)
     }
 
     /// Opens the device `input` names: an FFmpeg input format and what
@@ -91,9 +91,9 @@ impl Camera {
 
 /// What opens `device`, or the default camera: the platform's camera
 /// input in FFmpeg and the device's name there.
-pub(crate) fn input(device: Option<&str>) -> (&'static str, String) {
-    let path = device.unwrap_or_else(|| default_camera()).to_owned();
-    (input_format(), path)
+pub(crate) fn input(device: Option<&str>) -> Result<(&'static str, String), VideoError> {
+    let path = camera_to_open(device).map_err(VideoError::Camera)?;
+    Ok((input_format(), path))
 }
 
 /// The platform's camera input in FFmpeg.
@@ -126,12 +126,41 @@ impl Capture {
             // V4L2's is "video4linux2,v4l2".
             .find(|format| format.name().split(',').any(|alias| alias == name))
             .ok_or_else(|| VideoError::Camera(format!("this build has no {name} input")))?;
-        let mut options = Dictionary::new();
-        options.set("framerate", &FRAME_RATE.to_string());
-        options.set("video_size", "640x480");
-        let input = ffmpeg::format::open_with(&path, &format, options)
-            .map_err(failed)?
-            .input();
+        // Ask for the call's size and pace first, then loosen:
+        // many Windows cameras offer no 640x480 at 15 a second and
+        // DirectShow refuses the open outright. The pipeline scales
+        // whatever size arrives, so a looser open loses nothing.
+        let rate = FRAME_RATE.to_string();
+        let attempts: [(&str, &[(&str, &str)]); 4] = [
+            (
+                "640x480 at the call's pace",
+                &[("framerate", &rate), ("video_size", "640x480")],
+            ),
+            ("640x480", &[("video_size", "640x480")]),
+            ("the camera's own size", &[("framerate", "30")]),
+            ("the camera's own settings", &[]),
+        ];
+        let mut refusals: Vec<String> = Vec::new();
+        let mut opened = None;
+        for (asked, pairs) in attempts {
+            let mut options = Dictionary::new();
+            for (key, value) in pairs {
+                options.set(key, value);
+            }
+            match ffmpeg::format::open_with(&path, &format, options) {
+                Ok(context) => {
+                    opened = Some(context.input());
+                    break;
+                }
+                Err(error) => refusals.push(format!("{asked}: {error}")),
+            }
+        }
+        let input = opened.ok_or_else(|| {
+            VideoError::Camera(format!(
+                "the camera refused every way of opening it ({})",
+                refusals.join("; ")
+            ))
+        })?;
         let stream = input
             .streams()
             .best(Type::Video)

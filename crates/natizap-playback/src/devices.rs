@@ -59,7 +59,11 @@ pub fn speakers() -> Vec<Device> {
 /// The cameras there are now.
 #[must_use]
 pub fn cameras() -> Vec<Device> {
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "windows") {
+        // PnP cameras first, by the name DirectShow opens them by:
+        // `video=0` names no DirectShow device and never opens.
+        windows_cameras().unwrap_or_default()
+    } else if cfg!(target_os = "linux") {
         v4l2_cameras()
     } else {
         // FFmpeg's inputs on the other systems open the first camera by
@@ -80,6 +84,200 @@ pub(crate) fn default_camera() -> &'static str {
     } else {
         "/dev/video0"
     }
+}
+
+/// The camera to open for `chosen`: the chosen one exactly, never a
+/// stand-in when it is busy or gone, and with no choice the first
+/// ordinary camera Windows lists — never an infrared or virtual one
+/// silently, since either shows the other end something the user did
+/// not pick. Picking one by name in the settings still opens it.
+/// Elsewhere the chosen device, or the platform's default.
+///
+/// # Errors
+///
+/// Fails when no camera can be named: listing them failed, Windows
+/// lists none, or it lists only infrared and virtual ones.
+pub(crate) fn camera_to_open(chosen: Option<&str>) -> Result<String, String> {
+    if !cfg!(target_os = "windows") {
+        return Ok(chosen.unwrap_or_else(|| default_camera()).to_owned());
+    }
+    // `video=0` is the old placeholder for the default; it names no
+    // DirectShow device and never opens.
+    if let Some(chosen) = chosen.filter(|chosen| *chosen != "video=0") {
+        return Ok(chosen.to_owned());
+    }
+    let listed = windows_cameras()?;
+    if listed.is_empty() {
+        return Err(
+            "Windows lists no camera. Check Settings > Privacy & security > Camera: \
+             camera access on, and desktop apps allowed to use it"
+                .to_owned(),
+        );
+    }
+    listed
+        .iter()
+        .find(|camera| !is_infrared_or_virtual(&camera.name))
+        .map(|camera| camera.key.clone())
+        .ok_or_else(|| {
+            "Windows lists only infrared or virtual cameras. Choose one by name \
+             in Settings > Calls > Camera if that is the one to use"
+                .to_owned()
+        })
+}
+
+/// Whether `name` is an infrared (Windows Hello) or virtual camera:
+/// fine when picked by name, never a silent stand-in for a real one.
+fn is_infrared_or_virtual(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // Whole words only, and phrases as consecutive words: a mark
+    // inside another word names nothing ("ndi" in "Indigo" is a
+    // real camera, not an NDI feed).
+    const WORDS: &[&str] = &[
+        "ir", "infrared", "virtual", "obs", "manycam", "xsplit", "droidcam", "iriun", "epoccam",
+        "ndi",
+    ];
+    const PHRASES: &[&[&str]] = &[&["windows", "hello"], &["snap", "camera"]];
+    words.iter().any(|word| WORDS.contains(word))
+        || PHRASES
+            .iter()
+            .any(|phrase| words.windows(phrase.len()).any(|window| window == *phrase))
+}
+
+/// The marker the Windows listing prints before the names, so an
+/// answer without it is a failed listing, not an empty one.
+#[cfg(any(target_os = "windows", test))]
+const LISTED_MARKER: &str = "__YAYACHATS_CAMERAS_LISTED__";
+
+/// The cameras Windows has, by the name DirectShow opens them by
+/// (`video=<name>`). DirectShow's own registry category gives that
+/// exact name, where a PnP `FriendlyName` can differ from what
+/// FFmpeg must be given. PnP says which cameras are present now, so
+/// they come first, as before; DirectShow names PnP does not have
+/// follow. That category mostly holds virtual cameras, so it must
+/// never replace the real ones: intersecting the two hid a real
+/// camera whenever its two names differed. Asked of Windows
+/// itself, off the UI thread by the caller.
+#[cfg(target_os = "windows")]
+fn windows_cameras() -> Result<Vec<Device>, String> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // OutputEncoding UTF-8, or a name with non-ASCII letters comes
+    // back in the console code page and garbles.
+    let script = format!(
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+         $OutputEncoding=[System.Text.Encoding]::UTF8; \
+         $dshow=@(); \
+         $key='Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{{860BB310-5D01-11d0-BD3B-00A0C91F26C9}}\\Instance'; \
+         if (Test-Path $key) {{ \
+           $dshow=@(Get-ChildItem $key -ErrorAction Stop | ForEach-Object {{ \
+             (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).FriendlyName \
+           }} | Where-Object {{ $_ }}) \
+         }}; \
+         $present=@(); \
+         $pnp=[bool](Get-Command Get-PnpDevice -ErrorAction SilentlyContinue); \
+         if ($pnp) {{ \
+           $present=@(Get-PnpDevice -Class Camera -Status OK -ErrorAction SilentlyContinue | \
+             Select-Object -ExpandProperty FriendlyName); \
+           $present+=@(Get-PnpDevice -Class Image -Status OK -ErrorAction SilentlyContinue | \
+             Select-Object -ExpandProperty FriendlyName) \
+         }}; \
+         $names=@($present) + @($dshow | Where-Object {{ $present -notcontains $_ }}); \
+         if ($names.Count -eq 0 -and -not $pnp) {{ \
+           throw 'Get-PnpDevice is not available to list cameras' \
+         }}; \
+         '{LISTED_MARKER}'; \
+         $names | Select-Object -Unique"
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("could not list cameras: PowerShell did not run ({error})"))?;
+    if !output.status.success() {
+        let why = decode_windows_output(&output.stderr);
+        let why = why.trim();
+        return Err(if why.is_empty() {
+            format!(
+                "could not list cameras: PowerShell failed ({})",
+                output.status
+            )
+        } else {
+            format!("could not list cameras: {why}")
+        });
+    }
+    parse_windows_cameras(&decode_windows_output(&output.stdout))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_cameras() -> Result<Vec<Device>, String> {
+    Ok(Vec::new())
+}
+
+/// The names in a Windows listing: the marker first, then one name a
+/// line. No marker means the listing itself failed.
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_cameras(text: &str) -> Result<Vec<Device>, String> {
+    let mut lines = text.lines().map(str::trim);
+    if lines.next() != Some(LISTED_MARKER) {
+        return Err("could not list cameras: Windows gave no camera list".to_owned());
+    }
+    let mut names: Vec<String> = Vec::new();
+    for name in lines {
+        if !name.is_empty() && !names.iter().any(|seen| seen == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names
+        .into_iter()
+        .map(|name| Device {
+            key: format!("video={name}"),
+            name,
+        })
+        .collect())
+}
+
+/// PowerShell's output as text: UTF-8 as the script asks for, and
+/// UTF-16 when that is what came back anyway (a byte-order mark, or
+/// the NUL beside every ASCII letter), so non-ASCII names survive
+/// either way instead of garbling.
+#[cfg(any(target_os = "windows", test))]
+fn decode_windows_output(bytes: &[u8]) -> String {
+    let utf16 = |bytes: &[u8], little: bool| {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| {
+                if little {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, false);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    let nul_odd = bytes
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter(|byte| **byte == 0)
+        .count();
+    if bytes.len() > 1 && nul_odd * 2 > bytes.len() / 2 {
+        return utf16(bytes, true);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// The microphone `key` names, else the default one.

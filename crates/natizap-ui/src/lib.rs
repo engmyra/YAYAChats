@@ -27,6 +27,7 @@ mod input_handler;
 mod input_keys;
 mod input_layout;
 mod input_marks;
+mod log_file;
 pub mod motion;
 mod photo_edit;
 mod pictures;
@@ -80,6 +81,9 @@ pub use image_editor::{EditCancelled, EditDone, ImageEditor, RedoEdit, UndoEdit}
 pub use input::{FilesPasted, Submitted, TextInput};
 pub use input_keys::bind_text_input_keys;
 pub use input_marks::ContextClicked;
+pub use log_file::{
+    LOG_CAP, append_log_line, append_log_line_synced, note as log_note, set_log_path,
+};
 pub use photo_edit::{EditClosed, EditSend, PhotoEdit};
 pub use pictures::{PictureSize, pictures};
 pub use shortcut::Shortcut;

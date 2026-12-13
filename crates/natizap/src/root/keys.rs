@@ -106,7 +106,7 @@ impl Root {
                     return;
                 }
                 // A profile beside the conversation closes before its tab.
-                if root.profile.take().is_some() {
+                if root.close_profile(cx) {
                     cx.stop_propagation();
                     cx.notify();
                     return;

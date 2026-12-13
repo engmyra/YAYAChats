@@ -131,12 +131,9 @@ impl CallDesk {
         let Some(video) = call.video.as_mut() else {
             return;
         };
-        if !video.sending {
-            video.sending = true;
-            let ends = video.fresh_ends();
-            let resumed = self.protocol.read(cx).resume_video(live, ends, cx);
-            logged(resumed, "could not send pictures again", cx);
-        }
+        // Pictures do not resume yet: until a share actually
+        // starts, the other end keeps the profile picture, never
+        // a stale last frame or a white flash.
         video.sharing = Sharing::Choosing;
         cx.notify();
         if !natizap_asks() {
@@ -226,6 +223,12 @@ impl CallDesk {
         }));
         video.shared = Some(share);
         video.sharing = Sharing::On;
+        if !video.sending {
+            video.sending = true;
+            let ends = video.fresh_ends();
+            let resumed = self.protocol.read(cx).resume_video(live, ends, cx);
+            logged(resumed, "could not send pictures again", cx);
+        }
         let told = self.protocol.read(cx).share_screen(live, true, cx);
         logged(
             told,

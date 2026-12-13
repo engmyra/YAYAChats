@@ -70,9 +70,9 @@ impl Root {
                 cx,
             )
         });
-        cx.subscribe(&panel, |root, _, _: &ProfileClosed, cx| {
-            root.profile = None;
-            cx.notify();
+        cx.subscribe_in(&panel, window, |root, _, _: &ProfileClosed, window, cx| {
+            root.close_profile(cx);
+            window.refresh();
         })
         .detach();
         cx.subscribe_in(
@@ -121,7 +121,8 @@ impl Root {
                 .read(cx)
                 .open_chat(pane)
                 .filter(|chat| {
-                    chat.id.is_conversation() && !self.protocol.read(cx).is_own(&chat.id)
+                    (chat.id.is_conversation() || chat.id.is_group())
+                        && !self.protocol.read(cx).is_own(&chat.id)
                 })
                 .map(|chat| {
                     let entry = self.chats.read(cx).crm_entry(&chat.addresses);
@@ -196,7 +197,7 @@ impl Root {
     ) {
         // Notes and follow-ups kept on this computer, even for someone
         // with no chat in the list yet, such as a group member.
-        if !chat.is_group() {
+        {
             let notes = self
                 .chats
                 .read(cx)
@@ -305,6 +306,25 @@ impl Root {
             chats.read(cx).set_disappearing(&id, *timer, cx);
         })
         .detach();
+    }
+
+    /// Closes the open profile at once: nothing loads or saves on
+    /// the way out, and teardown drops a beat later off the click.
+    pub(super) fn close_profile(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.profile.take() else {
+            return false;
+        };
+        natizap_ui::log_note("panel: contact info closed");
+        self.closed_profile = Some(panel);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            let _ = this.update(cx, |root, _| root.closed_profile = None);
+        })
+        .detach();
+        cx.notify();
+        true
     }
 }
 

@@ -404,6 +404,10 @@ impl RenderOnce for Menu {
             let flipped = flyout.flipped;
             let flyout_panel = div()
                 .id("menu-flyout")
+                // The gap is padding inside the hover area, not a
+                // bare corridor the pointer falls through.
+                .when(flipped, |panel| panel.pr(px(FLYOUT_GAP)))
+                .when(!flipped, |panel| panel.pl(px(FLYOUT_GAP)))
                 .pt(px(level.max(0.0)))
                 // Inside the flyout panel (its rows included) keeps it;
                 // leaving it hides it once the grace runs out, unless
@@ -426,7 +430,6 @@ impl RenderOnce for Menu {
             .id("menu")
             .flex()
             .items_start()
-            .gap(px(FLYOUT_GAP))
             // Pressing outside both panels dismisses; a press on either
             // is inside, so picking from the flyout keeps the pair.
             .when_some(on_dismiss, |pair, on_dismiss| {

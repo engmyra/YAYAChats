@@ -32,7 +32,7 @@ impl ChatListView {
             .flex()
             .items_center()
             .gap_1p5()
-            .child(search_field(&self.search, theme))
+            .child(search_field(&self.search, theme, cx))
             .child(
                 Button::new("hide-chat-list")
                     .icon(Icon::Sidebar)

@@ -403,6 +403,7 @@ impl MessageLog {
                         log.jobs.ticking = false;
                         return false;
                     }
+                    log.give_up_stalled(cx);
                     log.sample_speeds();
                     cx.notify();
                     true

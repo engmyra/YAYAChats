@@ -2,7 +2,7 @@
 //! archived chats in place of the rest.
 
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, FontWeight, SharedString, Stateful, div, px, rgb, svg};
+use gpui::{App, Context, Div, Entity, FontWeight, SharedString, Stateful, div, px, rgb, svg};
 use natizap_ui::theme::Theme;
 use natizap_ui::{Icon, TextInput, Tr as _};
 
@@ -80,7 +80,11 @@ pub(crate) fn none_shown(filter: Filter, theme: Theme, cx: &App) -> Div {
 }
 
 /// The rounded search field, taking the room its row leaves it.
-pub(crate) fn search_field(input: &Entity<TextInput>, theme: Theme) -> Div {
+pub(crate) fn search_field<V: 'static>(
+    input: &Entity<TextInput>,
+    theme: Theme,
+    cx: &mut Context<V>,
+) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -100,11 +104,35 @@ pub(crate) fn search_field(input: &Entity<TextInput>, theme: Theme) -> Div {
                 .text_color(rgb(theme.muted)),
         )
         .child(div().flex_1().min_w_0().child(input.clone()))
+        .when(!input.read(cx).text().is_empty(), |field| {
+            let input = input.clone();
+            field.child(
+                div()
+                    .id("search-clear")
+                    .flex_none()
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|clear| clear.bg(rgb(theme.line)))
+                    .on_click(move |_, window, cx| {
+                        input.update(cx, |input, cx| input.clear(window, cx));
+                    })
+                    .child(
+                        svg()
+                            .path(Icon::Close.path())
+                            .size(px(12.0))
+                            .text_color(rgb(theme.muted)),
+                    ),
+            )
+        })
 }
 
 /// The filter chips, `chosen` lit; `unread` counts the chats to read.
 pub(crate) fn chips(
-    chosen: Filter,
+    chosen: Option<Filter>,
     unread: usize,
     follow_up_badge: usize,
     show_follow_ups: bool,
@@ -124,7 +152,7 @@ pub(crate) fn chips(
                 .into_iter()
                 .filter(|filter| *filter != Filter::FollowUps || show_follow_ups)
                 .map(|filter| {
-                    let on = filter == chosen;
+                    let on = Some(filter) == chosen;
                     let label: SharedString = match filter {
                         Filter::Unread if unread > 0 => {
                             format!("{} {unread}", cx.tr(filter.label())).into()

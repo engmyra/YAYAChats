@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gpui::{AppContext as _, ClipboardItem, Context, Image, ImageFormat, Task};
 use natizap_playback::save_poster;
@@ -48,6 +49,7 @@ impl MessageLog {
 
     /// Downloads a photo to be shown large, if it is not here yet.
     pub(crate) fn download(&mut self, fetch: Fetch, cx: &mut Context<Self>) {
+        natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
         if self.saved_file(&fetch).is_none() {
             self.fetch(fetch, Then::Manual, cx);
         }
@@ -379,21 +381,24 @@ impl MessageLog {
         };
         // An expired link cannot serve the file; the phone that sent it is
         // asked to upload it again, as a tap does in the phone app.
-        let downloading: Task<Result<Downloaded, ActionError>> = if fetch.media.link_expired() {
-            let recovering = protocol.recover(fetch.kind, fetch.media, fetch.origin, cx);
-            cx.background_spawn(async move {
-                let (bytes, media) = recovering.await?;
-                Ok((bytes, Some(media.direct_path)))
-            })
-        } else {
-            let received = Received::default();
-            if let Some(size) = fetch.media.size.filter(|size| *size > 0) {
-                self.receiving
-                    .insert(fetch.message_id.clone(), (received.clone(), size));
-            }
-            let downloading = protocol.download_tracked(fetch.kind, fetch.media, received, cx);
-            cx.background_spawn(async move { Ok((downloading.await?, None)) })
-        };
+        let refused_before = self.failed.recover_next.contains(&fetch.message_id);
+        let retry_fetch = (!background && !refused_before).then(|| fetch.clone());
+        let downloading: Task<Result<Downloaded, ActionError>> =
+            if fetch.media.link_expired() || refused_before {
+                let recovering = protocol.recover(fetch.kind, fetch.media, fetch.origin, cx);
+                cx.background_spawn(async move {
+                    let (bytes, media) = recovering.await?;
+                    Ok((bytes, Some(media.direct_path)))
+                })
+            } else {
+                let received = Received::default();
+                if let Some(size) = fetch.media.size.filter(|size| *size > 0) {
+                    self.receiving
+                        .insert(fetch.message_id.clone(), (received.clone(), size));
+                }
+                let downloading = protocol.download_tracked(fetch.kind, fetch.media, received, cx);
+                cx.background_spawn(async move { Ok((downloading.await?, None)) })
+            };
         let (message_id, kind) = (fetch.message_id, fetch.kind);
         let id = message_id.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -447,6 +452,25 @@ impl MessageLog {
                     // every refresh, until the connection comes back; what
                     // waited on it is dropped.
                     Err(error) => {
+                        // Every media host refused a file the user
+                        // asked for: its link is dead in fact, so
+                        // ask the sender's phone to upload it again
+                        // once, rather than failing the press and
+                        // hanging the view on the same refusal.
+                        if let Some(retry_fetch) = retry_fetch.filter(|_| {
+                            error.contains("refused") || error.contains("every media host")
+                        }) {
+                            log.failed.recover_next.insert(message_id.clone());
+                            let waiting = log.fetching.remove(&message_id).unwrap_or_default();
+                            let mut waiting = waiting.into_iter();
+                            let first = waiting.next().unwrap_or(Then::Manual);
+                            log.fetch(retry_fetch, first, cx);
+                            if let Some(queued) = log.fetching.get_mut(&message_id) {
+                                queued.extend(waiting);
+                            }
+                            cx.notify();
+                            return;
+                        }
                         tracing::warn!(%error, "could not download an attachment");
                         if let Some(waiting) = log.fetching.get_mut(&message_id) {
                             waiting.clear();
@@ -461,9 +485,60 @@ impl MessageLog {
                 }
             });
         });
-        self.running.insert(id, Running { task, background });
+        self.running.insert(
+            id,
+            Running {
+                task,
+                background,
+                last_bytes: 0,
+                last_progress: Instant::now(),
+            },
+        );
         self.tick_downloads(cx);
         cx.notify();
+    }
+
+    /// Gives up downloads that have made no progress for
+    /// [`STALL_WAIT`]: their task is dropped, the job fails so the
+    /// bubble shows it, and a background slot frees for the next
+    /// waiting download. Called from the progress tick. A download
+    /// whose bytes all arrived is saving, not stalled.
+    pub(super) fn give_up_stalled(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let mut stalled = Vec::new();
+        for (id, running) in &mut self.running {
+            let (bytes, size) = self
+                .receiving
+                .get(id)
+                .map_or((0, 0), |(received, size)| (received.bytes(), *size));
+            if bytes > running.last_bytes {
+                running.last_bytes = bytes;
+                running.last_progress = now;
+            } else if size == 0 || bytes < size {
+                if now.duration_since(running.last_progress) >= STALL_WAIT {
+                    stalled.push(id.clone());
+                }
+            } else {
+                running.last_progress = now;
+            }
+        }
+        for id in stalled {
+            let Some(running) = self.running.remove(&id) else {
+                continue;
+            };
+            drop(running.task);
+            self.receiving.remove(&id);
+            if let Some(waiting) = self.fetching.get_mut(&id) {
+                waiting.clear();
+            }
+            natizap_ui::log_note(&format!("download stalled, giving up: {id}"));
+            self.fail_job(&id, "the download stalled");
+            self.failed.fetches.insert(id);
+            if running.background {
+                self.background.running = self.background.running.saturating_sub(1);
+                self.next_background(cx);
+            }
+        }
     }
 
     /// Stops downloading message `message_id`'s attachment, as its ring's
@@ -495,6 +570,7 @@ impl MessageLog {
         direct_path: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.failed.recover_next.remove(message_id);
         let waiting = self.fetching.remove(message_id).unwrap_or_default();
         self.forget_job(message_id);
         self.send_input(Input::from(MessageChange::MediaSaved {
@@ -649,7 +725,20 @@ pub(super) struct Running {
     pub(super) task: Task<()>,
     /// Whether it was started without being asked for.
     pub(super) background: bool,
+    /// Bytes arrived when progress was last seen, for the stall
+    /// watchdog: a download making no progress for [`STALL_WAIT`]
+    /// gives up instead of holding its slot — and every press
+    /// waiting on it — forever.
+    last_bytes: u64,
+    /// When progress was last seen.
+    last_progress: Instant,
 }
+
+/// How long a download may make no progress before it gives up.
+/// An expired link waiting for the sender's phone to upload again
+/// counts: no bytes for this long is a stall either way, and a
+/// press afterwards tries again.
+const STALL_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// How far along an attachment's download is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -676,6 +765,11 @@ impl Download {
 pub(super) struct Failed {
     pub(super) fetches: HashSet<String>,
     posters: HashSet<String>,
+    /// Asked-for downloads WhatsApp's media hosts refused although
+    /// the link did not read as expired: the next try asks the
+    /// sender's phone to upload the file again, as an expired link
+    /// does, instead of pressing the same refused hosts forever.
+    recover_next: HashSet<String>,
 }
 
 /// The picture format of `bytes`, if the clipboard can carry it.

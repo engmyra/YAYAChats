@@ -308,7 +308,8 @@ fn notes_cluster(
 ) -> Div {
     // The chips shrink before the buttons do, so a narrow pane
     // folds them to their dots rather than pushing calls out.
-    let mut cluster = div().min_w_0().flex().items_center().gap_1();
+    // Assigned tags must show: the cluster never shrinks away.
+    let mut cluster = div().flex_none().flex().items_center().gap_1();
     if !blurred {
         for (index, tag) in notes.tags.iter().take(HEADER_TAGS).enumerate() {
             cluster = cluster.child(tag_chip(index, tag, theme, cx));
@@ -373,7 +374,7 @@ fn tag_chip(
         .map_or(LABEL_COLORS[0].1, |(_, color)| *color);
     div()
         .id(("header-tag", index))
-        .min_w_0()
+        .flex_none()
         .flex()
         .items_center()
         .gap_1p5()

@@ -118,6 +118,8 @@ pub(crate) struct Root {
     new_group: Option<Entity<natizap_groups::NewGroupForm>>,
     /// The open chat's profile, beside the conversation.
     profile: Option<Entity<ProfilePanel>>,
+    /// A profile just closed, dropped a beat later off the click.
+    closed_profile: Option<Entity<ProfilePanel>>,
     messages: Entity<MessageLog>,
     /// Chats visited, for the mouse's back and forward buttons.
     history: History<ChatId>,
@@ -274,6 +276,7 @@ impl Root {
             picker: None,
             new_group: None,
             profile: None,
+            closed_profile: None,
             messages: messages.clone(),
             history: History::default(),
             protocol,
@@ -460,7 +463,7 @@ impl Root {
             || self.status_composer.take().is_some()
             || self.close_own_profile(cx)
             || std::mem::replace(&mut self.place, Place::Chats) != Place::Chats
-            || self.profile.take().is_some()
+            || self.close_profile(cx)
         {
             cx.notify();
             return;
