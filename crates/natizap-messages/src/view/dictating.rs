@@ -295,7 +295,7 @@ impl ConversationView {
             AlertDialog::new(cx.tr("Dictate on this computer?"), close.clone())
                 .description(fill(
                     cx.tr(
-                        "natizap downloads a {size} MB speech model once. What you say is then \
+                        "YAYAChats downloads a {size} MB speech model once. What you say is then \
                          written down here: your voice never leaves your computer.",
                     ),
                     &[("size", &MODEL_MEGABYTES.to_string())],

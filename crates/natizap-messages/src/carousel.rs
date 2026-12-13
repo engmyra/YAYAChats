@@ -1,7 +1,7 @@
 //! The open photo or video, and the chat's other photos and videos around
 //! it, as the carousel walks through them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -48,6 +48,12 @@ pub(crate) struct Carousel {
     player: Option<(String, AnyView)>,
     /// The video a player was last asked for, so it is asked once.
     pub(crate) asked: Option<String>,
+    /// Items whose download this opening already asked for: asked
+    /// once each, so a refused file is not asked for again on
+    /// every redraw the failure itself causes — that loop kept
+    /// the view loading and pressed WhatsApp without pause.
+    /// Closing and reopening asks again, as a press does.
+    pub(crate) download_asked: HashSet<String>,
     /// The strip of small pictures under the stage.
     pub(crate) strip: ScrollHandle,
     pub(crate) focus: FocusHandle,
@@ -91,6 +97,7 @@ impl Carousel {
             made: HashMap::new(),
             player: None,
             asked: None,
+            download_asked: HashSet::new(),
             strip: ScrollHandle::new(),
             focus,
             menu: None,

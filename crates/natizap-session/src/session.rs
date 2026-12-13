@@ -65,10 +65,10 @@ pub enum SessionError {
     NoMultiDevice,
     /// Another client took over this device's connection, usually a second
     /// natizap window or process.
-    #[error("this account was opened in another natizap instance")]
+    #[error("this account was opened in another YAYAChats instance")]
     Replaced,
     /// WhatsApp rejected this client's protocol version.
-    #[error("WhatsApp rejected this client version; natizap needs an update")]
+    #[error("WhatsApp rejected this client version; YAYAChats needs an update")]
     Outdated,
     /// WhatsApp refused the connection.
     #[error("WhatsApp refused the connection: {0}")]

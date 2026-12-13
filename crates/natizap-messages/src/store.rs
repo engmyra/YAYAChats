@@ -197,6 +197,23 @@ const MIGRATIONS: &[&str] = &[
     // the cleanup. Asking for it in its chat fetches it again and
     // clears this (see `save_media`).
     "ALTER TABLE messages ADD COLUMN media_forgotten INTEGER;",
+    // Photo drafts: files staged and kept for later, indexed here and
+    // copied under `drafts/<id>/` beside the store.
+    "CREATE TABLE photo_drafts (
+        id TEXT PRIMARY KEY,
+        chat TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        as_document INTEGER NOT NULL,
+        view_once INTEGER NOT NULL
+     );
+     CREATE TABLE photo_draft_files (
+        draft_id TEXT NOT NULL,
+        place INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        stored TEXT NOT NULL,
+        caption TEXT NOT NULL,
+        PRIMARY KEY (draft_id, place)
+     );",
 ];
 
 /// Every message natizap has seen, on disk.
@@ -488,7 +505,8 @@ impl MessageStore {
         self.connection.execute_batch(
             "DELETE FROM messages; DELETE FROM reactions; DELETE FROM votes;
                  DELETE FROM drafts; DELETE FROM scheduled; DELETE FROM receipts;
-                 DELETE FROM reminders; DELETE FROM photo_text;",
+                 DELETE FROM reminders; DELETE FROM photo_text;
+                 DELETE FROM photo_draft_files; DELETE FROM photo_drafts;",
         )
     }
 }
@@ -682,6 +700,7 @@ mod votes;
 pub(crate) use votes::Vote;
 mod backlog;
 mod drafts;
+mod photo_drafts;
 mod photo_text;
 mod quick;
 mod transcripts;

@@ -100,8 +100,8 @@ impl Render for TraySettings {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(rgb(theme.muted))
-                                .child(cx.tr("Closing the window leaves natizap in the tray, \
-                                     connected and notifying. Off, closing quits natizap.")),
+                                .child(cx.tr("Closing the window leaves YAYAChats in the tray, \
+                                     connected and notifying. Off, closing quits YAYAChats.")),
                         ),
                 )
                 .child(

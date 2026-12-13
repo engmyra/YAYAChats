@@ -16,7 +16,7 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, FilesPasted, Icon};
 
 use super::ConversationView;
 use crate::quote::quote_block;
-use crate::send_preview::{PreviewClosed, PreviewSent, SendPreview, write_pasted};
+use crate::send_preview::{PreviewClosed, PreviewDrafted, PreviewSent, SendPreview, write_pasted};
 use crate::text_pill::text_pill;
 
 impl ConversationView {
@@ -108,6 +108,18 @@ impl ConversationView {
         self.composer
             .update(cx, |composer, cx| composer.clear(window, cx));
         let preview = cx.new(|cx| SendPreview::new(paths, as_document, caption, window, cx));
+        self.photo_draft_open = None;
+        self.show_preview(preview, window, cx);
+    }
+
+    /// Shows `preview` over the conversation and hears what the user
+    /// does with it: send, keep as a photo draft, or close.
+    pub(super) fn show_preview(
+        &mut self,
+        preview: gpui::Entity<SendPreview>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.subscribe_in(
             &preview,
             window,
@@ -115,9 +127,73 @@ impl ConversationView {
                 let reply = this.replying.take().map(|replying| replying.reply);
                 let PreviewSent { files, send_as } = sent.clone();
                 let pane = this.pane;
-                this.log.update(cx, |log, cx| {
-                    log.send_files(pane, files, reply, send_as, cx);
-                });
+                match this.photo_draft_open.take() {
+                    // A kept draft sent at last: its files are copied
+                    // out and the draft forgotten before they go, so
+                    // the send never reads a deleted file. If the copy
+                    // fails the draft stays kept, to open and retry.
+                    Some(id) => {
+                        let chat = this
+                            .log
+                            .read(cx)
+                            .open_chat(pane)
+                            .map(|chat| chat.id.as_str().to_owned());
+                        let taking = this.log.read(cx).take_photo_draft(id, files, cx);
+                        cx.spawn_in(window, async move |this, cx| match taking.await {
+                            Ok(files) => {
+                                let _ = this.update(cx, |this, cx| {
+                                    let still = this
+                                        .log
+                                        .read(cx)
+                                        .open_chat(pane)
+                                        .map(|open| open.id.as_str().to_owned());
+                                    if still == chat {
+                                        this.log.update(cx, |log, cx| {
+                                            log.send_files(pane, files, reply, send_as, cx);
+                                        });
+                                    } else if let Some(chat) = chat {
+                                        // The chat was left while copying:
+                                        // keep the draft for it again rather
+                                        // than send it to the chat now open.
+                                        let kept = files
+                                            .into_iter()
+                                            .map(|(path, caption)| {
+                                                (path, caption.unwrap_or_default())
+                                            })
+                                            .collect();
+                                        let saving = this.log.read(cx).save_photo_draft(
+                                            chat,
+                                            kept,
+                                            send_as == crate::send_preview::SendAs::Document,
+                                            send_as == crate::send_preview::SendAs::ViewOnce,
+                                            cx,
+                                        );
+                                        cx.spawn(async move |this, cx| {
+                                            let _ = saving.await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.refresh_photo_drafts(cx);
+                                            });
+                                        })
+                                        .detach();
+                                    }
+                                    this.refresh_photo_drafts(cx);
+                                });
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "could not take a photo draft to send");
+                                let _ = this.update(cx, |this, cx| {
+                                    this.refresh_photo_drafts(cx);
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                    None => {
+                        this.log.update(cx, |log, cx| {
+                            log.send_files(pane, files, reply, send_as, cx);
+                        });
+                    }
+                }
                 this.close_preview(window, cx);
             },
         )
@@ -125,7 +201,18 @@ impl ConversationView {
         cx.subscribe_in(
             &preview,
             window,
+            |this, _, drafted: &PreviewDrafted, window, cx| {
+                let drafted = drafted.clone();
+                this.save_photo_draft(&drafted, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &preview,
+            window,
             |this, _, _: &PreviewClosed, window, cx| {
+                // Closed, a reopened draft stays kept.
+                this.photo_draft_open = None;
                 this.close_preview(window, cx);
             },
         )
@@ -273,6 +360,7 @@ impl ConversationView {
             .children(self.plan_bar(cx))
             .children(self.held_bar(cx))
             .children(self.scheduled_bar(cx))
+            .children(self.photo_draft_bar(cx))
             .children(self.mic_problem(cx))
             .children(self.dictation_bar(cx))
             .when(self.recording(), |composer| {

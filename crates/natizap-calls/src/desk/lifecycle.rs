@@ -11,6 +11,7 @@ use natizap_protocol::{
     Video, Voice,
 };
 
+use super::sharing::Sharing;
 use super::{Call, CallDesk, CallVideo, ENDED_SHOWN, FORMAT, Going, Phase, Reached, voice};
 use crate::quality::QualityWatch;
 use crate::ringtone::Ringing;
@@ -215,8 +216,22 @@ impl CallDesk {
             CallProgress::Connected => call.reached.connected = true,
             CallProgress::Ended(end) => return self.finish(serial, &end, cx),
             CallProgress::PeerVideo(on) => {
+                // A share that started before the other end answered
+                // the video upgrade could not be told as a screen
+                // then; told now, it is labelled as one.
+                let mut tell_share = false;
                 if let Some(video) = call.video.as_mut() {
                     video.peer_on = on;
+                    tell_share = on && video.sharing == Sharing::On && !video.share_told;
+                    video.share_told |= tell_share;
+                }
+                if tell_share && let Some(live) = call.going.live().cloned() {
+                    let told = self.protocol.read(cx).share_screen(&live, true, cx);
+                    logged(
+                        told,
+                        "could not tell the other end the screen is shared",
+                        cx,
+                    );
                 }
                 return cx.notify();
             }

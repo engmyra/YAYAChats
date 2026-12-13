@@ -238,7 +238,7 @@ impl Root {
     /// Gives `id` the keyboard, lighting its chat in the list.
     fn focus_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.panes.tree.focused() != id && self.panes.tree.focus(id) {
-            self.profile = None;
+            self.drop_profile(cx);
             self.light_focused(cx);
             cx.notify();
         }

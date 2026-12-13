@@ -276,21 +276,34 @@ impl ChatSettings {
         .detach();
     }
 
-    /// Where downloads go, a folder for the account's number, in it
-    /// one per chat and in that one per message date, and the way
-    /// to choose that folder or stop.
+    /// Where downloads go: the folder chosen, or by default
+    /// `YAYAChats` in Downloads; in either a folder for the
+    /// account's name or number, in it one per chat and in that one
+    /// per message date, and the way to choose that folder or go
+    /// back to the default.
     fn download_folder(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let folder = self.log.read(cx).download_folder().map(Path::to_owned);
-        let detail: SharedString = match &folder {
-            Some(folder) => folder.display().to_string().into(),
-            None => cx
-                .tr("Every file downloaded from now on, in a folder for your number, then one for each chat, then one for the message's date")
+        let log = self.log.read(cx);
+        let chosen = log.download_folder().map(Path::to_owned);
+        let root = log.download_root();
+        let detail: SharedString = match (&chosen, &root) {
+            (Some(folder), _) => fill(
+                cx.tr("{folder} — then a folder for your account name or number, one for each chat, and one for the message's date"),
+                &[("folder", &folder.display().to_string())],
+            )
+            .into(),
+            (None, Some(folder)) => fill(
+                cx.tr("{folder} (default) — then a folder for your account name or number, one for each chat, and one for the message's date. Choose a folder to use it instead"),
+                &[("folder", &folder.display().to_string())],
+            )
+            .into(),
+            (None, None) => cx
+                .tr("Downloads go to YAYAChats's own folder. Choose one to keep them in a folder for each chat instead")
                 .into(),
         };
-        let stop = folder.is_some().then(|| {
+        let stop = chosen.is_some().then(|| {
             let log = self.log.clone();
             Button::new("stop-download-folder")
-                .label(cx.tr("Stop"))
+                .label(cx.tr("Use default"))
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, _, cx| {
                     log.update(cx, |log, cx| log.set_download_folder(None, cx));

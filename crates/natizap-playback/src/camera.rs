@@ -2,15 +2,16 @@
 //! Linux, `AVFoundation` on macOS, `DirectShow` on Windows), and handed to
 //! the call's pipeline, which mirrors it for the user.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ffmpeg::media::Type;
 use ffmpeg::util::frame;
 use ffmpeg::{Dictionary, codec};
 use ffmpeg_next as ffmpeg;
 
-use crate::devices::camera_to_open;
+use crate::devices::{camera_to_open, forget_windows_cameras};
 use crate::feed::VideoFeed;
 use crate::h264::FRAME_RATE;
 use crate::inset::Inset;
@@ -107,6 +108,38 @@ fn input_format() -> &'static str {
     }
 }
 
+/// Which way of opening each camera worked last, by input format
+/// and device: kept for the run, so toggling the camera in a call
+/// does not repeat refused opens.
+static OPENED_BY: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+fn remembered_attempt(format: &str, path: &str) -> Option<usize> {
+    OPENED_BY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|opened| opened.get(&format!("{format}\u{1}{path}")).copied())
+}
+
+fn remember_attempt(format: &str, path: &str, attempt: usize) {
+    OPENED_BY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(format!("{format}\u{1}{path}"), attempt);
+}
+
+/// The attempts to try, `remembered` first and the rest in their
+/// usual loosening order.
+fn attempt_order(remembered: Option<usize>, attempts: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = remembered
+        .filter(|attempt| *attempt < attempts)
+        .into_iter()
+        .collect();
+    order.extend((0..attempts).filter(|attempt| Some(*attempt) != remembered));
+    order
+}
+
 /// The open camera and the decoder of its pictures.
 pub(crate) struct Capture {
     input: ffmpeg::format::context::Input,
@@ -140,27 +173,45 @@ impl Capture {
             ("the camera's own size", &[("framerate", "30")]),
             ("the camera's own settings", &[]),
         ];
+        // The way that opened this camera last time goes first: a
+        // refused DirectShow open can itself take a second, and
+        // paying it on every toggle is most of the wait once the
+        // probing below is gone.
+        let remembered = remembered_attempt(name, &path);
         let mut refusals: Vec<String> = Vec::new();
         let mut opened = None;
-        for (asked, pairs) in attempts {
+        for index in attempt_order(remembered, attempts.len()) {
+            let (asked, pairs) = attempts[index];
             let mut options = Dictionary::new();
+            // A camera declares its picture in its header; there is
+            // nothing to probe. Left alone, FFmpeg's stream probing
+            // analyses up to five seconds of pictures before the
+            // open returns, which is exactly the five seconds the
+            // user waited to see themselves.
+            options.set("analyzeduration", "0");
+            options.set("probesize", "32768");
             for (key, value) in pairs {
                 options.set(key, value);
             }
             match ffmpeg::format::open_with(&path, &format, options) {
                 Ok(context) => {
+                    remember_attempt(name, &path, index);
                     opened = Some(context.input());
                     break;
                 }
                 Err(error) => refusals.push(format!("{asked}: {error}")),
             }
         }
-        let input = opened.ok_or_else(|| {
-            VideoError::Camera(format!(
+        let Some(input) = opened else {
+            // The camera may have gone or changed since it was
+            // listed; the next open lists Windows' cameras afresh
+            // instead of trusting the cached listing again.
+            forget_windows_cameras();
+            return Err(VideoError::Camera(format!(
                 "the camera refused every way of opening it ({})",
                 refusals.join("; ")
-            ))
-        })?;
+            )));
+        };
         let stream = input
             .streams()
             .best(Type::Video)
@@ -213,8 +264,15 @@ impl Capture {
 mod tests {
     use std::time::Duration;
 
-    use super::Camera;
+    use super::{Camera, attempt_order};
     use crate::inset::Inset;
+
+    #[test]
+    fn the_way_that_opened_the_camera_last_goes_first() {
+        assert_eq!(attempt_order(None, 4), [0, 1, 2, 3]);
+        assert_eq!(attempt_order(Some(2), 4), [2, 0, 1, 3]);
+        assert_eq!(attempt_order(Some(9), 4), [0, 1, 2, 3]);
+    }
 
     #[test]
     fn a_camera_sends_keyframe_first_and_shows_the_user_themselves() {

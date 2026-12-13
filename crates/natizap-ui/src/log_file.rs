@@ -7,7 +7,8 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+use std::sync::{Mutex, OnceLock};
 
 /// The log file's size cap: past it, the log rotates to
 /// `yayachats.log.1` (replacing the older rotation) and starts
@@ -25,18 +26,44 @@ pub fn set_log_path(path: PathBuf) {
     }
 }
 
+/// The writer thread's queue, started on the first note.
+static NOTES: OnceLock<Option<Sender<(PathBuf, String)>>> = OnceLock::new();
+
 /// Notes one key event (download press/failure, camera refusal,
-/// panel timing) to `yayachats.log`, timestamped. Best effort.
+/// panel timing) to `yayachats.log`, timestamped. Best effort,
+/// and never on the caller's thread: notes are taken on clicks
+/// (a panel closing, a download pressed), and opening, appending
+/// and flushing a file there — under an antivirus, on a busy
+/// disk — is a visible hitch in exactly the action being noted.
+/// One writer thread appends them in the order they were noted.
 pub fn note(message: &str) {
     let path = LOG_PATH.lock().ok().and_then(|held| held.clone());
-    if let Some(path) = path {
-        append_log_line(
-            &path,
-            &format!(
-                "{} {message}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-            ),
-        );
+    let Some(path) = path else {
+        return;
+    };
+    let line = format!(
+        "{} {message}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
+    let queue = NOTES.get_or_init(|| {
+        let (sender, notes) = std::sync::mpsc::channel::<(PathBuf, String)>();
+        std::thread::Builder::new()
+            .name("yayachats-log".into())
+            .spawn(move || {
+                while let Ok((path, line)) = notes.recv() {
+                    append_log_line(&path, &line);
+                }
+            })
+            .ok()
+            .map(|_| sender)
+    });
+    match queue {
+        Some(sender) => {
+            let _ = sender.send((path, line));
+        }
+        // No writer thread could start: the note still lands,
+        // on this thread as it did before.
+        None => append_log_line(&path, &line),
     }
 }
 

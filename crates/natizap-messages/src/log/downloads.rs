@@ -48,11 +48,34 @@ impl MessageLog {
     }
 
     /// Downloads a photo to be shown large, if it is not here yet.
+    ///
+    /// A press is idempotent per message: while its download is under
+    /// way, and after it failed, pressing again does nothing — no log
+    /// line, no notify, no retry. This matters beyond a finger on the
+    /// button: the carousel settles on every notify of this log, so a
+    /// re-press there fed itself (press, notify, settle, press…)
+    /// hundreds of times a second, and a refused file was retried in
+    /// the same loop instead of resting as failed. A failed download
+    /// is tried again from the Downloads page, or when the connection
+    /// returns ([`Self::retry_failed`]).
     pub(crate) fn download(&mut self, fetch: Fetch, cx: &mut Context<Self>) {
-        natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
-        if self.saved_file(&fetch).is_none() {
-            self.fetch(fetch, Then::Manual, cx);
+        if !press_starts(
+            self.saved_file(&fetch).is_some(),
+            self.fetching.contains_key(&fetch.message_id),
+            self.failed.fetches.contains(&fetch.message_id),
+        ) {
+            return;
         }
+        natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
+        self.fetch(fetch, Then::Manual, cx);
+    }
+
+    /// Whether message `message_id`'s download failed — refused by
+    /// WhatsApp, stalled, or otherwise — and rests until retried from
+    /// the Downloads page or the connection's return. What shows it
+    /// says so instead of loading forever.
+    pub(crate) fn download_failed(&self, message_id: &str) -> bool {
+        self.failed.fetches.contains(message_id)
     }
 
     /// Plays a sticker's sound in its bubble, downloading the sticker
@@ -266,10 +289,16 @@ impl MessageLog {
         }
     }
 
-    /// Where `fetch`'s attachment was downloaded to, once it was.
+    /// Where `fetch`'s attachment was downloaded to, once it was:
+    /// the path recorded when it downloaded (the only way a
+    /// document in the chosen folder is found again), else the
+    /// media folder, else a download root's layout.
     pub(crate) fn saved_file(&self, fetch: &Fetch) -> Option<PathBuf> {
-        Some(fetch.path_in(&self.media_dir))
+        fetch
+            .saved
+            .clone()
             .filter(|path| path.exists())
+            .or_else(|| Some(fetch.path_in(&self.media_dir)).filter(|path| path.exists()))
             .or_else(|| self.in_download_folder(fetch))
     }
 
@@ -284,10 +313,14 @@ impl MessageLog {
         }
     }
 
-    /// Downloads an attachment to the media folder, then records where it
-    /// went and does `then` with it. A download already under way does
-    /// `then` too when it lands.
+    /// Downloads an attachment to where downloads live, then records
+    /// where it went and does `then` with it. A download already under
+    /// way does `then` too when it lands.
     pub(super) fn fetch(&mut self, fetch: Fetch, then: Then, cx: &mut Context<Self>) {
+        // The account may have been renamed since connecting: its
+        // download folder follows the name now known, keeping the
+        // earlier folders as places to look.
+        self.refresh_own_account(cx);
         // One the user asked for is tried again even if it failed before,
         // as a tap on it does on the phone.
         if then != Then::Keep && self.failed.fetches.remove(&fetch.message_id) {
@@ -306,7 +339,8 @@ impl MessageLog {
         }
         self.stopped.remove(&fetch.message_id);
         // Already on disk — in its date folder, where downloads went
-        // before date folders, or natizap's media folder: keep that
+        // before date folders or under the account's number, in the
+        // other download root, or natizap's media folder: keep that
         // file where it is, record it, and do what waited on it,
         // rather than fetching a second copy beside it.
         let sound = fetch.sound_path_in(&self.media_dir);
@@ -323,31 +357,89 @@ impl MessageLog {
         }
         let background = then == Then::Keep;
         if !background {
-            // Asked for now: it no longer waits its turn.
+            // Asked for now: it no longer waits its turn in the
+            // automatic queue.
             self.background
                 .waiting
                 .retain(|waiting| waiting.message_id != fetch.message_id);
+            // Already waiting for a press slot: a repeat ask for the
+            // same thing — the carousel settling on every notify
+            // re-asks for what it shows — changes nothing and must
+            // not notify, or the notify settles it into asking again
+            // in a loop, re-queueing at the back each time. A
+            // different thing to do once it lands updates the queued
+            // press in place, keeping its turn.
+            if !self.fetching.contains_key(&fetch.message_id)
+                && self.press_slots_taken() >= MANUAL_AT_ONCE
+                && let Some(entry) = self
+                    .jobs
+                    .manual_waiting
+                    .iter_mut()
+                    .find(|(queued, _)| queued.message_id == fetch.message_id)
+            {
+                if entry.1 == then {
+                    return;
+                }
+                entry.0 = fetch.clone();
+                entry.1 = then.clone();
+                self.note_job(&fetch, &then, DownloadState::Queued);
+                cx.notify();
+                return;
+            }
+            // A press slot is free (or it is already under way): it no
+            // longer waits its turn in the press queue.
+            self.jobs
+                .manual_waiting
+                .retain(|(waiting, _)| waiting.message_id != fetch.message_id);
         }
         if background && !self.fetching.contains_key(&fetch.message_id) {
             if self.background.running >= BACKGROUND_AT_ONCE || self.background.resting {
-                if !self
+                // Already waiting its turn: asking again changes
+                // nothing, and must not notify — observers settling
+                // on the notify would ask again in a loop.
+                if self
                     .background
                     .waiting
                     .iter()
                     .any(|waiting| waiting.message_id == fetch.message_id)
                 {
-                    self.background.waiting.push_back(fetch.clone());
+                    return;
                 }
+                self.background.waiting.push_back(fetch.clone());
                 self.note_job(&fetch, &then, DownloadState::Queued);
                 cx.notify();
                 return;
             }
             self.background.running += 1;
         }
+        // A press waits only for another press: the automatic cap, a
+        // resting automatic queue and a stalled automatic download are
+        // all counted apart, so none of them can hold a press up.
+        if !background
+            && !self.fetching.contains_key(&fetch.message_id)
+            && self.press_slots_taken() >= MANUAL_AT_ONCE
+        {
+            // No same-file press is queued already: the repeat-ask
+            // guard above returned for that.
+            self.jobs
+                .manual_waiting
+                .push_back((fetch.clone(), then.clone()));
+            self.note_job(&fetch, &then, DownloadState::Queued);
+            cx.notify();
+            return;
+        }
         if let Some(waiting) = self.fetching.get_mut(&fetch.message_id) {
-            if then != Then::Keep {
-                waiting.push(then.clone());
+            // Already under way (or resting failed, its waiters
+            // cleared): only a new thing to do once it lands is
+            // news. A repeat — the carousel settling on every
+            // notify re-asks for what it shows — must neither pile
+            // up waiters nor notify, or the notify settles the
+            // carousel into asking again, hundreds of times a
+            // second, which is the hang this guards.
+            if then == Then::Keep || waiting.contains(&then) {
+                return;
             }
+            waiting.push(then.clone());
             self.note_job(&fetch, &then, DownloadState::Active);
             cx.notify();
             return;
@@ -409,8 +501,9 @@ impl MessageLog {
                     let path = path.clone();
                     cx.background_spawn(async move { save(&path, &bytes).map(|()| direct_path) })
                         .await
+                        .map_err(Refusal::Other)
                 }
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(Refusal::of(&error)),
             };
             if let (Some(sound_downloading), Some(sound_path)) = (sound_downloading, &sound_path) {
                 let heard = match sound_downloading.await {
@@ -433,6 +526,9 @@ impl MessageLog {
                 }
                 if background {
                     log.background.running = log.background.running.saturating_sub(1);
+                } else {
+                    // A press slot is free: the next press waiting starts.
+                    log.next_manual(cx);
                 }
                 if let Some(retry) = retry.filter(|_| busy) {
                     // WhatsApp asked to slow down: this one waits its turn
@@ -451,15 +547,15 @@ impl MessageLog {
                     // Stays in `fetching` so a failing file is not retried on
                     // every refresh, until the connection comes back; what
                     // waited on it is dropped.
-                    Err(error) => {
+                    Err(refusal) => {
                         // Every media host refused a file the user
                         // asked for: its link is dead in fact, so
                         // ask the sender's phone to upload it again
                         // once, rather than failing the press and
                         // hanging the view on the same refusal.
-                        if let Some(retry_fetch) = retry_fetch.filter(|_| {
-                            error.contains("refused") || error.contains("every media host")
-                        }) {
+                        if let Some(retry_fetch) =
+                            retry_fetch.filter(|_| refusal == Refusal::Refused)
+                        {
                             log.failed.recover_next.insert(message_id.clone());
                             let waiting = log.fetching.remove(&message_id).unwrap_or_default();
                             let mut waiting = waiting.into_iter();
@@ -471,11 +567,22 @@ impl MessageLog {
                             cx.notify();
                             return;
                         }
-                        tracing::warn!(%error, "could not download an attachment");
+                        tracing::warn!(%refusal, "could not download an attachment");
+                        // The view shows this refusal instead of
+                        // loading forever; the log says which file
+                        // and why, once per failed attempt.
+                        natizap_ui::log_note(&format!(
+                            "media {}: {message_id}: {refusal}",
+                            if refusal == Refusal::Refused {
+                                "refused"
+                            } else {
+                                "download failed"
+                            }
+                        ));
                         if let Some(waiting) = log.fetching.get_mut(&message_id) {
                             waiting.clear();
                         }
-                        log.fail_job(&message_id, &error);
+                        log.fail_job(&message_id, &refusal.to_string());
                         log.failed.fetches.insert(message_id);
                     }
                 }
@@ -537,6 +644,8 @@ impl MessageLog {
             if running.background {
                 self.background.running = self.background.running.saturating_sub(1);
                 self.next_background(cx);
+            } else {
+                self.next_manual(cx);
             }
         }
     }
@@ -555,6 +664,8 @@ impl MessageLog {
         if running.background {
             self.background.running = self.background.running.saturating_sub(1);
             self.next_background(cx);
+        } else {
+            self.next_manual(cx);
         }
         cx.notify();
     }
@@ -603,6 +714,26 @@ impl MessageLog {
                 (id.clone(), download)
             })
             .collect()
+    }
+
+    /// How many downloads a press started are running now. An automatic
+    /// one, stalled or not, is never counted: the two caps are counted
+    /// apart, so neither can hold the other up.
+    fn press_slots_taken(&self) -> usize {
+        self.running
+            .values()
+            .filter(|running| !running.background)
+            .count()
+    }
+
+    /// Starts the presses that waited for a free press slot.
+    pub(super) fn next_manual(&mut self, cx: &mut Context<Self>) {
+        while self.press_slots_taken() < MANUAL_AT_ONCE {
+            let Some((next, then)) = self.jobs.manual_waiting.pop_front() else {
+                return;
+            };
+            self.fetch(next, then, cx);
+        }
     }
 
     /// Starts the next attachments waiting, as many as may go at once.
@@ -706,6 +837,12 @@ impl MessageLog {
 /// again; a chat's worth of old attachments at once runs into WhatsApp's
 /// rate limit, which then refuses everything for a while.
 const BACKGROUND_AT_ONCE: usize = 2;
+
+/// How many attachments asked for by hand download at once. Presses have
+/// slots of their own, so automatic downloads — and one of those stalled
+/// or resting — never hold a press up; only presses queue behind
+/// presses.
+const MANUAL_AT_ONCE: usize = 3;
 /// How long they wait once WhatsApp says it is asked too often.
 const BACKGROUND_REST: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -772,6 +909,113 @@ pub(super) struct Failed {
     recover_next: HashSet<String>,
 }
 
+/// Why a download did not land, as the page says it. The client reports
+/// a media host's refusal as free text inside [`ActionError::Rejected`],
+/// so its wording is read here once: everywhere else asks this variant
+/// rather than the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Refusal {
+    /// WhatsApp's rate limit: waiting a little and asking again works.
+    Busy,
+    /// The media hosts refused the file although its link reads as
+    /// live: only the sender's phone uploading it again can fetch it.
+    Refused,
+    /// There is no connection right now.
+    Offline,
+    /// Anything else, as the client said it.
+    Other(String),
+}
+
+impl Refusal {
+    /// What `error` means for a download.
+    fn of(error: &ActionError) -> Self {
+        match error {
+            ActionError::Busy => Self::Busy,
+            ActionError::Offline | ActionError::Interrupted => Self::Offline,
+            ActionError::InvalidAddress(_) => Self::Other(error.to_string()),
+            ActionError::Rejected(said) => {
+                // The client's own wording, read once, here. Each of these
+                // is a file the sender's phone can upload again: a host's
+                // refusal, every host failing ("every media host failed",
+                // "all available media hosts") and a link the hosts no
+                // longer know ("media not found/expired", status 404/410).
+                let said_lower = said.to_lowercase();
+                if said_lower.contains("refused")
+                    || said_lower.contains("media host")
+                    || said_lower.contains("media not found")
+                {
+                    Self::Refused
+                } else {
+                    Self::Other(said.clone())
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => write!(f, "WhatsApp asked to slow down; trying again shortly"),
+            Self::Refused => write!(
+                f,
+                "WhatsApp's media hosts refused this file; the sender's phone was asked to upload it again"
+            ),
+            Self::Offline => write!(f, "not connected to WhatsApp"),
+            Self::Other(said) => write!(f, "{said}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn rejected(said: &str) -> Refusal {
+        Refusal::of(&ActionError::Rejected(said.to_owned()))
+    }
+
+    #[test]
+    fn every_media_host_failing_asks_the_phone_again() {
+        assert_eq!(rejected("every media host failed: 403"), Refusal::Refused);
+    }
+
+    #[test]
+    fn no_media_hosts_left_asks_the_phone_again() {
+        assert_eq!(
+            rejected("Failed to download from all available media hosts"),
+            Refusal::Refused
+        );
+    }
+
+    #[test]
+    fn media_not_found_or_expired_asks_the_phone_again() {
+        for status in [404, 410] {
+            assert_eq!(
+                rejected(&format!(
+                    "Download media not found/expired with status: {status}"
+                )),
+                Refusal::Refused
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_refusal_asks_the_phone_again() {
+        assert_eq!(rejected("a media host refused the file"), Refusal::Refused);
+    }
+
+    #[test]
+    fn anything_else_stays_as_the_client_said() {
+        assert_eq!(
+            rejected("auth token expired"),
+            Refusal::Other("auth token expired".to_owned())
+        );
+        assert_eq!(Refusal::of(&ActionError::Busy), Refusal::Busy);
+        assert_eq!(Refusal::of(&ActionError::Offline), Refusal::Offline);
+    }
+}
+
 /// The picture format of `bytes`, if the clipboard can carry it.
 fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
     match image::guess_format(bytes).ok()? {
@@ -798,4 +1042,51 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
     std::fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
+/// Whether a download press starts a download (and earns its one log
+/// line): only for a file not here, not already fetching, and not
+/// resting failed. Every other press is a repeat and does nothing.
+fn press_starts(on_disk: bool, fetching: bool, failed: bool) -> bool {
+    !on_disk && !fetching && !failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::press_starts;
+
+    #[test]
+    fn a_press_starts_only_a_missing_unfetched_unfailed_file() {
+        assert!(press_starts(false, false, false));
+        assert!(!press_starts(true, false, false), "already here");
+        assert!(!press_starts(false, true, false), "already fetching");
+        assert!(!press_starts(false, false, true), "resting failed");
+        assert!(!press_starts(false, true, true), "failed, kept in fetching");
+    }
+
+    #[test]
+    fn pressing_again_while_fetching_or_failed_never_restarts() {
+        // One press starts it and logs its one line; the carousel
+        // settling on every notify and tick then re-presses, and
+        // after a refusal it re-presses still. None may start (or
+        // log) again: hundreds of identical log lines in one second
+        // was the hang.
+        let mut starts = 0;
+        let (mut fetching, mut failed) = (false, false);
+        for _ in 0..500 {
+            if press_starts(false, fetching, failed) {
+                starts += 1;
+                fetching = true;
+            }
+        }
+        assert_eq!(starts, 1, "one press, one start, one log line");
+        // It fails: fetching stays as the resting record, failed set.
+        failed = true;
+        for _ in 0..500 {
+            if press_starts(false, fetching, failed) {
+                starts += 1;
+            }
+        }
+        assert_eq!(starts, 1, "a refused file is not retried by re-pressing");
+    }
 }

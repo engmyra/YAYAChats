@@ -1,6 +1,10 @@
 //! A call's video on this side: the other end's pictures, the camera while
 //! it is on, and turning a voice call into a video call either way.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
 use gpui::{AppContext as _, Context, Entity, Task};
 use natizap_playback::{AccessUnits, Camera, Inset, ScreenShare, VideoError, decode_video};
 use natizap_protocol::Video;
@@ -25,6 +29,55 @@ pub enum CameraState {
     On,
     /// There is no camera, or it would not open.
     Missing,
+}
+
+/// Whether the call sends the user's pictures, as the other end was
+/// last told. Choosing a screen to share tells them nothing: until a
+/// share (or the camera) actually starts, they keep the profile
+/// picture, never a stale last frame or a white flash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sending {
+    /// Never told: the call is still a voice call to the other end,
+    /// so pictures begin with a video upgrade, not a resume.
+    NotYet,
+    /// Told pictures are coming, from the camera or the screen.
+    Now,
+    /// Told pictures stopped: they come back with a resume.
+    Stopped,
+}
+
+/// How pictures begin, for the verb the other end is told with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BeginSending {
+    /// A voice call becomes a video call.
+    Upgrade,
+    /// Pictures resume in a call that is already a video call.
+    Resume,
+}
+
+impl Sending {
+    /// Pictures begin: how, or none while they already flow.
+    pub(super) fn begin(&mut self) -> Option<BeginSending> {
+        let how = match self {
+            Self::NotYet => BeginSending::Upgrade,
+            Self::Stopped => BeginSending::Resume,
+            Self::Now => return None,
+        };
+        *self = Self::Now;
+        Some(how)
+    }
+
+    /// Pictures stop: whether the other end must be told. One never
+    /// told is told nothing, so cancelling a share that never started
+    /// cannot flash them off the profile picture and back.
+    pub(super) fn stop(&mut self) -> bool {
+        if *self == Self::Now {
+            *self = Self::Stopped;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// A call's video, from the moment the call has it.
@@ -52,9 +105,20 @@ pub(super) struct CallVideo {
     /// Where the other end's pictures go, to hand the call again when the
     /// camera comes back on.
     screen: AccessUnits,
-    /// Whether the call sends the other end pictures: off once the camera
-    /// was turned off, until it or the screen comes back on.
-    pub(super) sending: bool,
+    /// Whether the call sends the other end pictures, as they were
+    /// last told.
+    pub(super) sending: Sending,
+    /// Which attempt at sharing is current: cancelling and pressing
+    /// share again must not let the first attempt's capture, picker
+    /// pictures or telling finish into the second and show the last
+    /// window again.
+    pub(super) share_attempt: u64,
+    /// Whether the other end was told the pictures are the screen.
+    /// A one-to-one call has no such telling, and a voice call's
+    /// upgrade is answered after the share starts, so this can lag
+    /// the pictures; it is told again when the other end's video
+    /// comes on.
+    pub(super) share_told: bool,
     /// Whether the other end's camera is on, as they last said.
     pub(super) peer_on: bool,
 }
@@ -81,7 +145,9 @@ impl CallVideo {
                 shared_preview: None,
                 choices: None,
                 screen: screen.clone(),
-                sending: true,
+                sending: Sending::Now,
+                share_attempt: 0,
+                share_told: false,
                 peer_on: true,
             },
             Video { camera, screen },
@@ -146,7 +212,10 @@ impl CallDesk {
                     cx.notify();
                     return;
                 }
-                video.sending = false;
+                if !video.sending.stop() {
+                    cx.notify();
+                    return;
+                }
                 let stopped = self.protocol.read(cx).stop_video(&live, cx);
                 logged(
                     stopped,
@@ -156,11 +225,17 @@ impl CallDesk {
                 cx.notify();
             }
             Some(video) => {
-                if !video.sending {
-                    video.sending = true;
+                if let Some(how) = video.sending.begin() {
+                    // Fresh ends before the camera opens, so its
+                    // pictures feed the channel the call takes, never
+                    // the one a stopped share or camera left behind.
                     let ends = video.fresh_ends();
-                    let resumed = self.protocol.read(cx).resume_video(&live, ends, cx);
-                    logged(resumed, "could not send the camera again", cx);
+                    let protocol = self.protocol.read(cx);
+                    let begun = match how {
+                        BeginSending::Upgrade => protocol.start_video(&live, ends, cx),
+                        BeginSending::Resume => protocol.resume_video(&live, ends, cx),
+                    };
+                    logged(begun, "could not send the camera", cx);
                 }
                 self.open_camera(cx);
             }
@@ -202,6 +277,19 @@ impl CallDesk {
                 call.video = Some(video);
                 self.show_video();
             }
+        } else if let Some(video) = call.video.as_mut()
+            && video.sending.begin().is_some()
+        {
+            // The video is here (a share was being chosen, or pictures
+            // had stopped) but the other end was never answered: the
+            // request is taken up with fresh ends, or the camera would
+            // feed a channel nobody takes.
+            let ends = video.fresh_ends();
+            let accepted = self
+                .protocol
+                .read(cx)
+                .accept_video(&live, request, ends, cx);
+            logged(accepted, "could not take up the request for video", cx);
         }
         self.open_camera(cx);
     }
@@ -237,6 +325,10 @@ impl CallDesk {
         };
         video.camera = CameraState::Opening;
         cx.notify();
+        // From the toggle to the first picture shown, for the log:
+        // the wait the user feels, listing, opening and probing
+        // included.
+        let opening_since = Instant::now();
         let device = self.choices.devices.camera.clone();
         let inset = video.inset.clone();
         let opening = cx.background_spawn(async move { Camera::start(device.as_deref(), inset) });
@@ -253,7 +345,18 @@ impl CallDesk {
                 match opened {
                     Ok((camera, units)) => {
                         let preview = cx.new(|cx| Screen::new(camera.preview(), cx));
-                        cx.observe(&preview, |_, _, cx| cx.notify()).detach();
+                        let first_frame_logged = Rc::new(Cell::new(false));
+                        cx.observe(&preview, move |_, preview, cx| {
+                            if !first_frame_logged.get() && preview.read(cx).image().is_some() {
+                                first_frame_logged.set(true);
+                                natizap_ui::log_note(&format!(
+                                    "camera: first frame {} ms after opening",
+                                    opening_since.elapsed().as_millis()
+                                ));
+                            }
+                            cx.notify();
+                        })
+                        .detach();
                         let sent = video.sent.clone();
                         video.feeding = Some(cx.background_spawn(async move {
                             while let Ok(unit) = units.recv().await {
@@ -275,5 +378,27 @@ impl CallDesk {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BeginSending, Sending};
+
+    #[test]
+    fn a_share_that_never_started_tells_the_other_end_nothing() {
+        // Choosing a screen in a voice call: cancelling it must not
+        // announce a stop, and starting it is an upgrade, not the
+        // resume a stopped direction takes.
+        let mut sending = Sending::NotYet;
+        assert!(!sending.stop());
+        assert_eq!(sending, Sending::NotYet);
+        assert_eq!(sending.begin(), Some(BeginSending::Upgrade));
+        assert_eq!(sending.begin(), None);
+        // Stopped once told, then resumed: stop and start again.
+        assert!(sending.stop());
+        assert!(!sending.stop());
+        assert_eq!(sending.begin(), Some(BeginSending::Resume));
+        assert_eq!(sending, Sending::Now);
     }
 }

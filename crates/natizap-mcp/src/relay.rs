@@ -18,7 +18,7 @@ pub fn relay(natizap: &TcpStream) -> io::Result<()> {
         .name("natizap-mcp-stdin".into())
         .spawn(move || {
             if let Err(error) = pass_lines(io::stdin().lock(), &mut sending) {
-                tracing::warn!(%error, "stopped passing requests to natizap");
+                tracing::warn!(%error, "stopped passing requests to YAYAChats");
             }
             // The client is done: natizap closes the connection, which
             // ends the answers below.

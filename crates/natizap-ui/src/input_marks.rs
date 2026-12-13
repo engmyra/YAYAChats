@@ -43,10 +43,20 @@ impl TextInput {
     pub(crate) fn on_right_click(
         &mut self,
         event: &MouseDownEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        window.focus(&self.focus_handle, cx);
         let index = self.index_for_mouse_position(event.position);
+        // A click inside the selection keeps it, for the menu to act
+        // on; anywhere else the caret goes where the user clicked, so
+        // Paste and Delete land there.
+        if !(self.selected_range.start <= index && index <= self.selected_range.end)
+            || self.selected_range.is_empty()
+        {
+            self.move_to(index, window, cx);
+        }
+        self.open_menu(event.position, cx);
         cx.emit(ContextClicked {
             index,
             position: event.position,

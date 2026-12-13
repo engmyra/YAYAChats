@@ -35,6 +35,7 @@ use held::Held;
 pub(crate) use older::Earlier;
 use older::Older;
 mod pane;
+mod photo_drafts;
 mod photos;
 pub(crate) use photos::PhotoReading;
 use photos::Photos;
@@ -190,9 +191,11 @@ pub struct MessageLog {
     threads: HashMap<Pane, Thread>,
     sent_count: u64,
     media_dir: PathBuf,
-    /// The account's folder in the chosen download folder, named by
-    /// its phone number; nothing until the number is known.
-    account_folder: Option<String>,
+    /// The account's folders in a download root, the one downloads
+    /// go into first (its account name, or its phone number while no
+    /// name is known) and the ones they may already be in after it;
+    /// empty until a name or number is known.
+    account_folders: Vec<String>,
     /// Where the maps of shared places are kept.
     maps_dir: Arc<Path>,
     store_path: PathBuf,
@@ -218,6 +221,10 @@ pub struct MessageLog {
     jobs: Jobs,
     /// What people are called, by address.
     names: Arc<HashMap<ChatId, PersonName>>,
+    /// What every chat is called, by every address it goes by: a
+    /// group's name lives here, not among people's names, and its
+    /// download folder is named by it even while it is not open.
+    titles: Arc<HashMap<ChatId, SharedString>>,
     /// Every chat's automatic download rule, by address.
     chat_rules: Arc<HashMap<ChatId, ChatDownloadRule>>,
     /// The app-wide hold on automatic downloads in archived chats.
@@ -328,9 +335,12 @@ pub(crate) struct SoundReady {
 
 impl MessageLog {
     /// Follows `protocol`'s message events, storing messages at `store_path`
-    /// and downloaded attachments in `media_dir`; the speech model voice
-    /// notes are transcribed with, and the models photos are read with, go
-    /// in `models_dir`.
+    /// and downloaded attachments in `media_dir` (stickers and what opens
+    /// only once; the rest go to the download folder); the speech model
+    /// voice notes are transcribed with, and the models photos are read
+    /// with, go in `models_dir`. `own_name` and `own_phone` are what the
+    /// account was last known as, naming its download folder before the
+    /// connection does.
     pub fn new(
         protocol: Entity<Protocol>,
         store_path: PathBuf,
@@ -338,6 +348,7 @@ impl MessageLog {
         settings_path: PathBuf,
         models_dir: &Path,
         archived_hold: Entity<crate::hold::ArchivedHold>,
+        own_name: Option<String>,
         own_phone: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -405,7 +416,7 @@ impl MessageLog {
             sent_count: 0,
             maps_dir: media_dir.join("maps").into(),
             media_dir,
-            account_folder: own_phone.as_deref().and_then(folder::account_folder_name),
+            account_folders: folder::account_folders(own_name.as_deref(), own_phone.as_deref()),
             store_path,
             fetching: HashMap::new(),
             posters: HashSet::new(),
@@ -416,6 +427,7 @@ impl MessageLog {
             stopped: HashSet::new(),
             jobs: Jobs::default(),
             names: Arc::default(),
+            titles: Arc::default(),
             chat_rules: Arc::default(),
             archived_hold,
             opened_at: std::time::SystemTime::now()
@@ -454,7 +466,7 @@ impl MessageLog {
         cx.spawn(async move |this, cx| {
             while connects.recv().await.is_ok() {
                 let reconnected = this.update(cx, |log, cx| {
-                    log.refresh_own_phone(cx);
+                    log.refresh_own_account(cx);
                     log.retry_failed(cx);
                     log.schedule_online(cx);
                 });
@@ -526,6 +538,18 @@ impl MessageLog {
     pub fn set_names(&mut self, names: Arc<HashMap<ChatId, PersonName>>, cx: &mut Context<Self>) {
         self.names = Arc::clone(&names);
         self.send_input(Input::Names(names));
+        cx.notify();
+    }
+
+    /// Names every chat by `titles`, by every address it goes by, as
+    /// the chat list calls it: download folders and the scheduled
+    /// manager name a group by this, open or not.
+    pub fn set_titles(
+        &mut self,
+        titles: Arc<HashMap<ChatId, SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.titles = titles;
         cx.notify();
     }
 

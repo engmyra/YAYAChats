@@ -2,6 +2,7 @@
 //! posts arrive and download in the background, are marked seen on every
 //! device as they are watched, and this account posts its own.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,8 +59,12 @@ pub struct StatusBook {
     failed: HashSet<String>,
     /// The post on screen, downloaded before the others.
     wanted: Option<String>,
-    /// What people are called, by every address they go by.
-    titles: HashMap<ChatId, SharedString>,
+    /// What people are called, by every address they go by, and
+    /// where that name came from, for the log.
+    titles: HashMap<ChatId, (SharedString, &'static str)>,
+    /// The name source last logged for each person, so the log
+    /// says it once per change instead of once per redraw.
+    logged_names: RefCell<HashMap<ChatId, (&'static str, SharedString)>>,
     /// Who this account's own posts go to.
     audience: Vec<ChatId>,
     _tasks: [Task<()>; 3],
@@ -135,6 +140,7 @@ impl StatusBook {
             failed: HashSet::new(),
             wanted: None,
             titles: HashMap::new(),
+            logged_names: RefCell::default(),
             audience: Vec::new(),
             _tasks: [forward, work, apply],
         }
@@ -176,24 +182,46 @@ impl StatusBook {
     }
 
     /// What `chat` is called: the name it is saved under, else the name
-    /// its posts came with, else its number.
+    /// its posts came with, else its number. Where the name came
+    /// from is noted to the log once per change, so a poster
+    /// still showing as unknown says which sources came up empty.
     #[must_use]
     pub fn title(&self, chat: &ChatId) -> SharedString {
-        self.titles.get(chat).cloned().unwrap_or_else(|| {
-            self.snapshot
-                .posts
-                .iter()
-                .rev()
-                .find(|post| post.poster == *chat)
-                .and_then(|post| post.author.clone())
-                .or_else(|| chat.phone_number())
-                .unwrap_or_else(|| chat.as_str().to_owned())
-                .into()
-        })
+        // The newest post that came with a name: a later post
+        // without one must not hide it.
+        let author = self
+            .snapshot
+            .posts
+            .iter()
+            .rev()
+            .filter(|post| post.poster == *chat)
+            .find_map(|post| post.author.as_deref());
+        let (title, source) = resolve_title(
+            self.titles
+                .get(chat)
+                .map(|(title, source)| (title.as_ref(), *source)),
+            author,
+            chat.phone_number().as_deref(),
+        );
+        let title = SharedString::from(title);
+        let mut logged = self.logged_names.borrow_mut();
+        if logged.get(chat) != Some(&(source, title.clone())) {
+            logged.insert(chat.clone(), (source, title.clone()));
+            natizap_ui::log_note(&format!(
+                "status name: {chat} from {source}",
+                chat = chat.as_str()
+            ));
+        }
+        title
     }
 
-    /// Names people by every address they go by.
-    pub fn set_titles(&mut self, titles: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
+    /// Names people by every address they go by, each with where
+    /// the name came from.
+    pub fn set_titles(
+        &mut self,
+        titles: HashMap<ChatId, (SharedString, &'static str)>,
+        cx: &mut Context<Self>,
+    ) {
         self.titles = titles;
         cx.notify();
     }
@@ -382,6 +410,31 @@ impl StatusBook {
     }
 }
 
+/// The name to show and where it came from: the title the chat
+/// list knows, unless that title is itself the unknown placeholder
+/// or blank — a chat known only by LID titles itself "Unknown
+/// contact", which must not mask the name the post came with —
+/// then the post's author, then the phone number, then unknown.
+fn resolve_title<'a>(
+    known: Option<(&'a str, &'static str)>,
+    author: Option<&'a str>,
+    phone: Option<&'a str>,
+) -> (String, &'static str) {
+    if let Some((title, source)) = known
+        && !title.trim().is_empty()
+        && title.trim() != "Unknown contact"
+    {
+        return (title.trim().to_owned(), source);
+    }
+    if let Some(author) = author.map(str::trim).filter(|name| !name.is_empty()) {
+        return (author.to_owned(), "post pushname");
+    }
+    if let Some(phone) = phone {
+        return (phone.to_owned(), "phone number");
+    }
+    ("Unknown contact".to_owned(), "unknown")
+}
+
 /// This account's post `id`, as it is kept until WhatsApp echoes it.
 fn own_post(
     me: Option<ChatId>,
@@ -490,6 +543,30 @@ fn read(store: &mut StatusStore) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_chat_title_does_not_mask_the_posts_pushname() {
+        assert_eq!(
+            resolve_title(Some(("Unknown contact", "chat title")), Some("Ana"), None),
+            ("Ana".to_owned(), "post pushname")
+        );
+        assert_eq!(
+            resolve_title(Some(("  ", "saved name")), Some(" Ana "), None),
+            ("Ana".to_owned(), "post pushname")
+        );
+        assert_eq!(
+            resolve_title(Some(("Ana Souza", "saved name")), Some("Ana"), None),
+            ("Ana Souza".to_owned(), "saved name")
+        );
+        assert_eq!(
+            resolve_title(None, Some(""), Some("+55 11 999")),
+            ("+55 11 999".to_owned(), "phone number")
+        );
+        assert_eq!(
+            resolve_title(None, None, None),
+            ("Unknown contact".to_owned(), "unknown")
+        );
+    }
 
     #[test]
     fn names_downloaded_files_by_id_and_kind() {

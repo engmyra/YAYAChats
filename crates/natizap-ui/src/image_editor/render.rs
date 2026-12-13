@@ -44,6 +44,7 @@ impl Render for ImageEditor {
             .size_full()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .bg(rgb(theme.pane))
             .child(self.top_bar(cx))
             .child(self.stage(cx))
@@ -57,11 +58,13 @@ impl ImageEditor {
         let theme = *cx.theme();
         let faded = |enabled: bool| if enabled { 1.0 } else { 0.35 };
         div()
+            .flex_none()
             .flex()
             .items_center()
             .gap_2()
             .px_4()
             .py_3()
+            .bg(rgb(theme.pane))
             .child(
                 Button::new("cancel-edit")
                     .icon(Icon::Close)
@@ -136,6 +139,10 @@ impl ImageEditor {
             .relative()
             .flex_1()
             .min_h_0()
+            .min_w_0()
+            // The photo is fitted to this room and clipped to it, so
+            // it can never paint over the bars above or below.
+            .overflow_hidden()
             .m_6()
             .cursor_crosshair()
             .on_mouse_down(
@@ -257,6 +264,7 @@ impl ImageEditor {
     /// The tools in groups (cut and turn; mark; hide and lift; adjust
     /// the photo), and the choices of the tool in use under them.
     fn tools(&self, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
         let tool = |id: &'static str, icon: Icon, which: Tool, tip: &'static str| {
             Button::new(id)
                 .icon(icon)
@@ -364,12 +372,14 @@ impl ImageEditor {
             Tool::Export => self.export_choices(cx),
         };
         div()
+            .flex_none()
             .flex()
             .flex_col()
             .items_center()
             .gap_2()
             .px_4()
             .pb_4()
+            .bg(rgb(theme.pane))
             .child(
                 div()
                     .min_h(px(34.0))

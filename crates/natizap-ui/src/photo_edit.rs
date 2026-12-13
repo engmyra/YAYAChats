@@ -135,12 +135,19 @@ impl PhotoEdit {
     fn preview_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         div()
+            .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_center()
             .gap_2()
             .px_4()
             .py_3()
+            // Its own opaque row under the picture, so the edited copy
+            // can never paint under the buttons.
+            .bg(rgb(theme.pane))
+            .border_t_1()
+            .border_color(rgb(theme.line))
             .child(
                 Button::new("edit-back")
                     .icon(Icon::Back)
@@ -193,27 +200,57 @@ impl Render for PhotoEdit {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         match &self.done {
-            None => div().size_full().child(self.editor.clone()),
+            None => div()
+                .size_full()
+                .overflow_hidden()
+                .child(self.editor.clone()),
             Some(done) => div()
                 .size_full()
                 .flex()
                 .flex_col()
+                .overflow_hidden()
                 .bg(rgb(theme.pane))
                 .child(
+                    // The picture's own room, bounded on every side:
+                    // fitted inside it (never at the photo's own
+                    // size), capped both ways, and clipped, so it
+                    // cannot exceed the editor's borders or slide
+                    // under the preview bar, however big it is.
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .m_6()
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                        .min_w_0()
+                        .overflow_hidden()
                         .child(
-                            pictures(PictureSize::Full).size_full().child(
-                                img(done.clone())
-                                    .size_full()
-                                    .rounded(px(8.0))
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .p_6()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h_full()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .max_w(px(880.0))
+                                        .max_h(px(620.0))
+                                        .relative()
+                                        .overflow_hidden()
+                                        .child(
+                                            pictures(PictureSize::Full).absolute().inset_0().child(
+                                                img(done.clone())
+                                                    .size_full()
+                                                    .max_w_full()
+                                                    .max_h_full()
+                                                    .rounded(px(8.0))
+                                                    .object_fit(ObjectFit::Contain),
+                                            ),
+                                        ),
+                                ),
                         ),
                 )
                 .child(self.preview_bar(cx)),

@@ -24,8 +24,8 @@ impl MessageLog {
         let store_path = self.store_path.clone();
         let roots = ScanRoots {
             media_dir: self.media_dir.clone(),
-            download_folder: self.prefs.media_copies.clone(),
-            account_folder: self.account_folder.clone(),
+            download_roots: self.download_roots(),
+            account_folders: self.account_folders.clone(),
         };
         cx.background_spawn(async move { storage::scan(&store_path, &roots, &titles, &locked) })
     }

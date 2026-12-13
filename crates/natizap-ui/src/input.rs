@@ -9,8 +9,8 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{
     App, ClipboardEntry, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, SharedString, Window, div, point, px,
+    FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Window, div, point, px,
 };
 
 use crate::copied_files::copied_paths;
@@ -22,7 +22,9 @@ use crate::input_keys::{
     SelectWordLeft, SelectWordRight, Submit, Up, WordLeft, WordRight,
 };
 use crate::input_layout::TextLayout;
-use crate::text_boundary::{next_grapheme, next_word, previous_grapheme, previous_word};
+use crate::text_boundary::{
+    line_at, next_grapheme, next_word, previous_grapheme, previous_word, word_at,
+};
 
 /// The user pressed Enter in a [`TextInput`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +54,12 @@ pub struct TextInput {
     pub(crate) layout: Option<TextLayout>,
     /// How far the text is scrolled to keep the caret in view.
     pub(crate) scroll: Point<Pixels>,
-    is_selecting: bool,
+    pub(crate) is_selecting: bool,
+    /// Where the field's own right-click menu floats, while open.
+    pub(crate) menu_at: Option<Point<Pixels>>,
+    /// The owner shows the right-click menu itself (the composer's
+    /// corrections and formatting), so the field's own stays shut.
+    pub(crate) owner_menu: bool,
 }
 
 impl EventEmitter<Submitted> for TextInput {}
@@ -94,6 +101,8 @@ impl TextInput {
             layout: None,
             scroll: Point::default(),
             is_selecting: false,
+            menu_at: None,
+            owner_menu: false,
         }
     }
 
@@ -102,6 +111,15 @@ impl TextInput {
     #[must_use]
     pub fn wrapping(mut self) -> Self {
         self.wraps = true;
+        self
+    }
+
+    /// The owner shows its own right-click menu on
+    /// [`ContextClicked`](crate::ContextClicked), so the field's own
+    /// copy/cut/paste menu does not open over it.
+    #[must_use]
+    pub fn menu_from_owner(mut self) -> Self {
+        self.owner_menu = true;
         self
     }
 
@@ -507,13 +525,26 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_selecting = true;
+        self.close_menu(cx);
+        window.focus(&self.focus_handle, cx);
         let offset = self.index_for_mouse_position(event.position);
-        if event.modifiers.shift {
-            self.select_to(offset, window, cx);
-        } else {
-            self.move_to(offset, window, cx);
+        // A double click takes the word, a triple click the line, as in
+        // every text editor; dragging on from there extends it.
+        match event.click_count {
+            2 => {
+                let word = word_at(&self.content, offset);
+                self.move_to(word.start, window, cx);
+                self.select_to(word.end, window, cx);
+            }
+            count if count >= 3 => {
+                let line = line_at(&self.content, offset);
+                self.move_to(line.start, window, cx);
+                self.select_to(line.end, window, cx);
+            }
+            _ if event.modifiers.shift => self.select_to(offset, window, cx),
+            _ => self.move_to(offset, window, cx),
         }
+        self.is_selecting = true;
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -526,9 +557,25 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drag_to(event.position, window, cx);
+    }
+
+    /// Extends the selection to the pointer, wherever it has dragged
+    /// to, inside the field or out of it.
+    pub(crate) fn drag_to(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(self.index_for_mouse_position(position), window, cx);
         }
+    }
+
+    /// The pointer was let go, wherever it was: selecting ends.
+    pub(crate) fn end_drag(&mut self) {
+        self.is_selecting = false;
     }
 
     /// Scrolls text that overflows the field: down a wrapping field, along a
@@ -580,7 +627,7 @@ impl TextInput {
         }
     }
 
-    fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -701,7 +748,16 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                // Escape closes the field's own menu first, before
+                // whatever holds the field hears it.
+                if event.keystroke.key == "escape" && this.menu_at.is_some() {
+                    this.close_menu(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(TextElement::new(cx.entity()))
+            .children(self.context_menu(cx))
     }
 }
 

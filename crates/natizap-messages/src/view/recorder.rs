@@ -74,7 +74,7 @@ impl ConversationView {
             // from the microphone until allowed.
             _ => cx
                 .tr(
-                    "The microphone could not be opened. Check that natizap may use it in \
+                    "The microphone could not be opened. Check that YAYAChats may use it in \
                      your system's privacy settings.",
                 )
                 .into(),

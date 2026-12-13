@@ -82,6 +82,7 @@ impl Account {
             path,
             models,
             shared.archived_hold.clone(),
+            dir.known().name,
             dir.known().phone,
             cx,
         );
@@ -106,7 +107,15 @@ impl Account {
         })
         .detach();
         guard_locked_chats(&shared.lock, &chats, &notifier, cx);
-        let channels = cx.new(|cx| ChannelBook::new(protocol.clone(), path, cx));
+        let channels = cx.new(|cx| {
+            ChannelBook::new(
+                protocol.clone(),
+                path,
+                dir.known().name,
+                dir.known().phone,
+                cx,
+            )
+        });
         let communities =
             cx.new(|cx| CommunityBook::new(protocol.clone(), &path.join("communities.db"), cx));
         let desk = cx.new(|cx| {

@@ -2,15 +2,22 @@
 //! which becomes a video call for it. Unlike WhatsApp, no camera is
 //! needed; with one on, it shows in the shared screen's corner, since a
 //! call carries one picture.
+//!
+//! The other end is told nothing while the user chooses, and nothing
+//! is fed to the call until pictures may flow: until a share actually
+//! starts they keep the profile picture (or the camera, while it is
+//! on), never a stale last frame or a white flash. A share whose
+//! pictures cannot begin goes back to off instead of showing as on;
+//! telling them it is the screen is a label on top of the pictures,
+//! and where that telling cannot be made yet the pictures still go.
 
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, RenderImage, SharedString};
 use natizap_playback::{ScreenShare, ShareSource, SourceId, natizap_asks, share_sources};
-use natizap_protocol::LiveCall;
+use natizap_protocol::{ActionError, LiveCall};
 
-use super::lifecycle::logged;
-use super::video::CameraState;
+use super::video::{BeginSending, CameraState, Sending};
 use super::{CallDesk, Going};
 use crate::screen::{Screen, render_image};
 
@@ -19,8 +26,8 @@ use crate::screen::{Screen, render_image};
 pub enum Sharing {
     /// It is not.
     Off,
-    /// The user chooses what to share: in natizap's dialog, or in the
-    /// desktop's.
+    /// The user chooses what to share, or the chosen share is being
+    /// told to the other end: nothing of it is shown or sent yet.
     Choosing,
     /// It is, with the camera in its corner while it is on.
     On,
@@ -81,7 +88,8 @@ impl CallDesk {
         if let Some(video) = call.video.as_mut()
             && video.choices.take().is_some()
         {
-            self.begin(serial, &live, Some(source), cx);
+            let attempt = video.share_attempt;
+            self.begin(serial, attempt, &live, Some(source), cx);
         }
     }
 
@@ -109,16 +117,18 @@ impl CallDesk {
         }
     }
 
-    /// Makes sure the call sends pictures, then asks the desktop what to
-    /// share off the UI thread.
+    /// Asks what to share, off the UI thread. The call is not turned
+    /// into a video call yet, and pictures do not resume yet: that
+    /// waits until a share actually starts, so cancelling leaves the
+    /// other end on the profile picture throughout.
     fn share(&mut self, live: &LiveCall, cx: &mut Context<Self>) {
-        let has_video = self.call.as_ref().is_some_and(|call| call.video.is_some());
-        if !has_video {
-            let Some((video, ends)) = Self::video_for_call(cx) else {
+        if self.call.as_ref().is_some_and(|call| call.video.is_none()) {
+            let Some((mut video, _ends)) = Self::video_for_call(cx) else {
                 return;
             };
-            let started = self.protocol.read(cx).start_video(live, ends, cx);
-            logged(started, "could not turn the call into a video call", cx);
+            // The ends are dropped with the choice unmade; fresh ones
+            // are handed over when pictures actually begin.
+            video.sending = Sending::NotYet;
             if let Some(call) = self.call.as_mut() {
                 call.video = Some(video);
             }
@@ -131,13 +141,12 @@ impl CallDesk {
         let Some(video) = call.video.as_mut() else {
             return;
         };
-        // Pictures do not resume yet: until a share actually
-        // starts, the other end keeps the profile picture, never
-        // a stale last frame or a white flash.
+        video.share_attempt += 1;
+        let attempt = video.share_attempt;
         video.sharing = Sharing::Choosing;
         cx.notify();
         if !natizap_asks() {
-            return self.begin(serial, live, None, cx);
+            return self.begin(serial, attempt, live, None, cx);
         }
         video.choices = Some(ShareChoices::Finding);
         // Each source's picture takes a while: never on the UI thread.
@@ -148,8 +157,9 @@ impl CallDesk {
                 let Some(video) = desk.current(serial).and_then(|call| call.video.as_mut()) else {
                     return;
                 };
-                // Closed while they were looked for.
-                if video.choices.is_some() {
+                // Closed, or pressed again, while they were looked
+                // for: the last attempt's pictures are not shown.
+                if video.share_attempt == attempt && video.choices.is_some() {
                     let found = found.into_iter().map(ShareChoice::from).collect();
                     video.choices = Some(ShareChoices::Found(found));
                     cx.notify();
@@ -164,6 +174,7 @@ impl CallDesk {
     fn begin(
         &mut self,
         serial: u64,
+        attempt: u64,
         live: &LiveCall,
         source: Option<SourceId>,
         cx: &mut Context<Self>,
@@ -176,15 +187,19 @@ impl CallDesk {
         let live = live.clone();
         cx.spawn(async move |this, cx| {
             let chosen = starting.await;
-            let _ = this.update(cx, |desk, cx| desk.shared(serial, &live, chosen, cx));
+            let _ = this.update(cx, |desk, cx| {
+                desk.captured(serial, attempt, &live, chosen, cx)
+            });
         })
         .detach();
     }
 
-    /// The sharing started, or could not.
-    fn shared(
+    /// The capture started, or could not: the other end is told, in
+    /// order, and only then does the share show and feed the call.
+    fn captured(
         &mut self,
         serial: u64,
+        attempt: u64,
         live: &LiveCall,
         chosen: Result<
             (ScreenShare, async_channel::Receiver<Vec<u8>>),
@@ -195,8 +210,9 @@ impl CallDesk {
         let Some(video) = self.current(serial).and_then(|call| call.video.as_mut()) else {
             return;
         };
-        // Stopped, or the call ended, while the user chose.
-        if video.sharing != Sharing::Choosing {
+        // Stopped, pressed again, or the call ended, while the user
+        // chose: this capture is dropped, never shown or sent.
+        if video.sharing != Sharing::Choosing || video.share_attempt != attempt {
             return;
         }
         let (share, units) = match chosen {
@@ -206,6 +222,96 @@ impl CallDesk {
                 return self.stop_sharing(live, cx);
             }
         };
+        // Fresh ends first, before anything captures the channel to
+        // feed: feeding the channel a stopped share or camera left
+        // behind sent the pictures nowhere, while the other end was
+        // told they were coming and flashed white back to the
+        // profile picture.
+        let prior = video.sending;
+        let how = video.sending.begin();
+        let ends = how.map(|_| video.fresh_ends());
+        let beginning = how.zip(ends).map(|(how, ends)| {
+            let protocol = self.protocol.read(cx);
+            match how {
+                BeginSending::Upgrade => protocol.start_video(live, ends, cx),
+                BeginSending::Resume => protocol.resume_video(live, ends, cx),
+            }
+        });
+        let live = live.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(beginning) = beginning
+                && let Err(error) = beginning.await
+            {
+                let _ = this.update(cx, |desk, cx| {
+                    desk.share_failed(serial, attempt, &live, prior, &error, cx);
+                });
+                return;
+            }
+            // Told only once pictures may flow, and only while this
+            // attempt is still the one being made.
+            let told = this.update(cx, |desk, cx| {
+                let current = desk
+                    .current(serial)
+                    .and_then(|call| call.video.as_ref())
+                    .is_some_and(|video| {
+                        video.sharing == Sharing::Choosing && video.share_attempt == attempt
+                    });
+                current.then(|| desk.protocol.read(cx).share_screen(&live, true, cx))
+            });
+            let told = match told {
+                Ok(Some(told)) => told,
+                Ok(None) => {
+                    let _ = this.update(cx, |desk, cx| {
+                        desk.share_abandoned(serial, &live, false, cx);
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            // The label, not the pictures: a one-to-one call cannot
+            // be told, and a voice call's upgrade is answered later,
+            // so a refusal here does not stop the share. It is told
+            // again when the other end's video comes on.
+            let told_sharing = match told.await {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "could not tell the other end the screen is shared"
+                    );
+                    false
+                }
+            };
+            let _ = this.update(cx, |desk, cx| {
+                desk.share_started(serial, attempt, &live, told_sharing, share, units, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Pictures may flow: the share shows, and feeds the call through
+    /// the channel the call now takes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the attempt, whether it was told, and its capture"
+    )]
+    fn share_started(
+        &mut self,
+        serial: u64,
+        attempt: u64,
+        live: &LiveCall,
+        told_sharing: bool,
+        share: ScreenShare,
+        units: async_channel::Receiver<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(video) = self.current(serial).and_then(|call| call.video.as_mut()) else {
+            return;
+        };
+        if video.sharing != Sharing::Choosing || video.share_attempt != attempt {
+            // Stopped while it was being told: told back, below.
+            return self.share_abandoned(serial, live, told_sharing, cx);
+        }
         video.inset.set_lending(true);
         let preview = cx.new(|cx| Screen::new(share.preview(), cx));
         cx.observe(&preview, |_, _, cx| cx.notify()).detach();
@@ -215,6 +321,20 @@ impl CallDesk {
         video.screen_feeding = Some(cx.spawn(async move |this, cx| {
             while let Ok(unit) = units.recv().await {
                 if sent.send(unit).await.is_err() {
+                    // The call stopped taking pictures: the share is
+                    // over, not on with nothing reaching the other
+                    // end.
+                    let _ = this.update(cx, |desk, cx| {
+                        let current = desk
+                            .current(serial)
+                            .and_then(|call| call.video.as_ref())
+                            .is_some_and(|video| {
+                                video.sharing == Sharing::On && video.share_attempt == attempt
+                            });
+                        if current {
+                            desk.stop_sharing(&ending, cx);
+                        }
+                    });
                     return;
                 }
             }
@@ -222,28 +342,80 @@ impl CallDesk {
             let _ = this.update(cx, |desk, cx| desk.stop_sharing(&ending, cx));
         }));
         video.shared = Some(share);
+        video.share_told = told_sharing;
         video.sharing = Sharing::On;
-        if !video.sending {
-            video.sending = true;
-            let ends = video.fresh_ends();
-            let resumed = self.protocol.read(cx).resume_video(live, ends, cx);
-            logged(resumed, "could not send pictures again", cx);
-        }
-        let told = self.protocol.read(cx).share_screen(live, true, cx);
-        logged(
-            told,
-            "could not tell the other end the screen is shared",
-            cx,
-        );
         cx.notify();
     }
 
-    /// Stops sharing the screen: the camera, if on, sends its own pictures
-    /// again, else the call stops sending pictures.
-    fn stop_sharing(&mut self, live: &LiveCall, cx: &mut Context<Self>) {
-        let Some(video) = self.call.as_mut().and_then(|call| call.video.as_mut()) else {
+    /// Pictures could not begin: back to off, plainly, with nothing
+    /// announced stopped that was never announced started.
+    fn share_failed(
+        &mut self,
+        serial: u64,
+        attempt: u64,
+        live: &LiveCall,
+        prior: Sending,
+        error: &ActionError,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(video) = self.current(serial).and_then(|call| call.video.as_mut()) else {
             return;
         };
+        let camera_on = matches!(video.camera, CameraState::On | CameraState::Opening);
+        if video.sharing != Sharing::Choosing || video.share_attempt != attempt {
+            if video.sharing == Sharing::Off && !camera_on {
+                // Pictures never began, whatever cancelling assumed:
+                // the next start takes the same verb as this one.
+                video.sending = prior;
+            }
+            return;
+        }
+        tracing::warn!(%error, "the screen is not shared");
+        if !camera_on {
+            // Nothing was announced, so nothing is announced stopped:
+            // the profile picture stays, with no flash either way.
+            video.sending = prior;
+        }
+        self.stop_sharing(live, cx);
+    }
+
+    /// A share was stopped while it was being told: the telling is
+    /// undone, in order, unless a newer attempt or the camera has
+    /// taken the pictures over.
+    fn share_abandoned(
+        &mut self,
+        serial: u64,
+        live: &LiveCall,
+        told_sharing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(video) = self.current(serial).and_then(|call| call.video.as_mut()) else {
+            return;
+        };
+        if video.sharing != Sharing::Off {
+            return;
+        }
+        let camera_on = matches!(video.camera, CameraState::On | CameraState::Opening);
+        let stop_pictures = !camera_on && video.sending.stop();
+        if told_sharing || stop_pictures {
+            self.tell_stopped(serial, live, told_sharing, stop_pictures, cx);
+        }
+    }
+
+    /// Stops sharing the screen: the camera, if on, sends its own
+    /// pictures again, else the call stops sending pictures. One that
+    /// never started tells the other end nothing.
+    fn stop_sharing(&mut self, live: &LiveCall, cx: &mut Context<Self>) {
+        let Some(call) = self.call.as_mut() else {
+            return;
+        };
+        let serial = call.serial;
+        let Some(video) = call.video.as_mut() else {
+            return;
+        };
+        // Whatever an earlier attempt still has in flight finishes
+        // into nothing.
+        video.share_attempt += 1;
         let was_on = video.sharing == Sharing::On;
         video.sharing = Sharing::Off;
         video.choices = None;
@@ -251,24 +423,76 @@ impl CallDesk {
         video.shared = None;
         video.screen_feeding = None;
         video.shared_preview = None;
-        if was_on {
-            let told = self.protocol.read(cx).share_screen(live, false, cx);
-            logged(
-                told,
-                "could not tell the other end the screen is no longer shared",
-                cx,
-            );
-        }
+        video.share_told = false;
         let camera_on = matches!(video.camera, CameraState::On | CameraState::Opening);
-        if !camera_on && video.sending {
-            video.sending = false;
-            let stopped = self.protocol.read(cx).stop_video(live, cx);
-            logged(
-                stopped,
-                "could not tell the other end the pictures stopped",
-                cx,
-            );
-        }
+        let stop_pictures = !camera_on && video.sending.stop();
         cx.notify();
+        if was_on || stop_pictures {
+            self.tell_stopped(serial, live, was_on, stop_pictures, cx);
+        }
+    }
+
+    /// Tells the other end the screen is no longer shared, then that
+    /// pictures stopped: in that order, and only while still stopped,
+    /// so a share or camera started meanwhile is not undone by the
+    /// telling of the last one.
+    fn tell_stopped(
+        &mut self,
+        serial: u64,
+        live: &LiveCall,
+        told_sharing: bool,
+        stop_pictures: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let live = live.clone();
+        cx.spawn(async move |this, cx| {
+            if told_sharing {
+                let told = this.update(cx, |desk, cx| {
+                    let stopped = desk
+                        .current(serial)
+                        .and_then(|call| call.video.as_ref())
+                        .is_some_and(|video| video.sharing == Sharing::Off);
+                    stopped.then(|| desk.protocol.read(cx).share_screen(&live, false, cx))
+                });
+                match told {
+                    Ok(Some(told)) => {
+                        if let Err(error) = told.await {
+                            tracing::warn!(
+                                %error,
+                                "could not tell the other end the screen is no longer shared"
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+            }
+            if stop_pictures {
+                let stopped = this.update(cx, |desk, cx| {
+                    let stopped = desk
+                        .current(serial)
+                        .and_then(|call| call.video.as_ref())
+                        .is_some_and(|video| {
+                            video.sharing == Sharing::Off
+                                && video.sending == Sending::Stopped
+                                && !matches!(video.camera, CameraState::On | CameraState::Opening)
+                        });
+                    stopped.then(|| desk.protocol.read(cx).stop_video(&live, cx))
+                });
+                match stopped {
+                    Ok(Some(stopped)) => {
+                        if let Err(error) = stopped.await {
+                            tracing::warn!(
+                                %error,
+                                "could not tell the other end the pictures stopped"
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => {}
+                }
+            }
+        })
+        .detach();
     }
 }

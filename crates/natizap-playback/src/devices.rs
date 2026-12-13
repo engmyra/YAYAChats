@@ -2,6 +2,9 @@
 //! it does. Listing them probes the system, which can take a while: do it
 //! off the UI thread.
 
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use cpal::traits::{DeviceTrait as _, HostTrait as _};
 
 /// A device to choose: what stays the same across runs, to keep the choice
@@ -152,6 +155,42 @@ fn is_infrared_or_virtual(name: &str) -> bool {
 #[cfg(any(target_os = "windows", test))]
 const LISTED_MARKER: &str = "__YAYACHATS_CAMERAS_LISTED__";
 
+/// How long a Windows camera listing is trusted: listing runs
+/// PowerShell and asks PnP, which can take seconds, and it stood
+/// in front of every camera open with no device chosen. A minute
+/// covers toggling within a call; a failed open forgets it at
+/// once (see [`forget_windows_cameras`]).
+const LISTING_TRUSTED: Duration = Duration::from_secs(60);
+
+static WINDOWS_CAMERAS: Mutex<Option<(Instant, Vec<Device>)>> = Mutex::new(None);
+
+/// Windows' cameras, from the listing of the last minute when
+/// there is one.
+fn windows_cameras() -> Result<Vec<Device>, String> {
+    let cached = WINDOWS_CAMERAS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(listed, _)| listed.elapsed() < LISTING_TRUSTED)
+        .map(|(_, cameras)| cameras.clone());
+    if let Some(cameras) = cached {
+        return Ok(cameras);
+    }
+    let cameras = list_windows_cameras()?;
+    *WINDOWS_CAMERAS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), cameras.clone()));
+    Ok(cameras)
+}
+
+/// Forgets the cached Windows camera listing: the camera it named
+/// would not open, so the next open asks Windows afresh.
+pub(crate) fn forget_windows_cameras() {
+    *WINDOWS_CAMERAS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// The cameras Windows has, by the name DirectShow opens them by
 /// (`video=<name>`). DirectShow's own registry category gives that
 /// exact name, where a PnP `FriendlyName` can differ from what
@@ -162,7 +201,7 @@ const LISTED_MARKER: &str = "__YAYACHATS_CAMERAS_LISTED__";
 /// camera whenever its two names differed. Asked of Windows
 /// itself, off the UI thread by the caller.
 #[cfg(target_os = "windows")]
-fn windows_cameras() -> Result<Vec<Device>, String> {
+fn list_windows_cameras() -> Result<Vec<Device>, String> {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // OutputEncoding UTF-8, or a name with non-ASCII letters comes
@@ -213,7 +252,7 @@ fn windows_cameras() -> Result<Vec<Device>, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn windows_cameras() -> Result<Vec<Device>, String> {
+fn list_windows_cameras() -> Result<Vec<Device>, String> {
     Ok(Vec::new())
 }
 

@@ -30,15 +30,30 @@ impl Root {
             let chats = chats.read(cx);
             // People without a chat go by their names, so a status from a
             // contact only known by their LID still shows who posted it.
-            let mut titles = chats.titles();
+            // Each title carries where it came from, for the log.
+            let mut titles: std::collections::HashMap<ChatId, (SharedString, &'static str)> = chats
+                .titles()
+                .into_iter()
+                .map(|(id, title)| (id, (title, "chat title")))
+                .collect();
             for (id, name) in chats.names().iter() {
-                if let Some(name) = name.saved.as_ref().or(name.chosen.as_ref()) {
+                let named = name
+                    .saved
+                    .as_deref()
+                    .map(|name| (name, "saved name"))
+                    .or_else(|| name.chosen.as_deref().map(|name| (name, "chosen name")))
+                    .filter(|(name, _)| !name.trim().is_empty());
+                if let Some((name, source)) = named {
                     // A chat known only by LID titles itself
                     // "Unknown contact"; the saved or chosen name
                     // for that address is who posted the status.
-                    let entry = titles.entry(id.clone()).or_default();
-                    if entry.is_empty() || entry.as_ref() == "Unknown contact" {
-                        *entry = name.clone().into();
+                    let entry = titles
+                        .entry(id.clone())
+                        .or_insert_with(|| (SharedString::default(), source));
+                    if entry.0.as_ref().trim().is_empty()
+                        || entry.0.as_ref().trim() == "Unknown contact"
+                    {
+                        *entry = (name.trim().to_owned().into(), source);
                     }
                 }
             }

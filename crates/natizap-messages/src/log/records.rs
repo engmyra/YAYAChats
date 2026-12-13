@@ -57,9 +57,13 @@ impl From<Message> for MessageRecord {
 }
 
 impl MessageLog {
-    /// What `chat` is called, as far as the names kept here say: a
-    /// saved name, else a chosen one, else its number.
+    /// What `chat` is called, as far as the names kept here say:
+    /// what the chat list calls it (a group's name), else a saved
+    /// name, else a chosen one, else its number.
     pub(crate) fn name_of(&self, chat: &ChatId) -> String {
+        if let Some(title) = self.titles.get(chat).filter(|title| !title.is_empty()) {
+            return title.to_string();
+        }
         self.names
             .get(chat)
             .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))

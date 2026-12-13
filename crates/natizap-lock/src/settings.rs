@@ -205,7 +205,7 @@ impl LockSettings {
 
     fn when_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let chosen = self.lock.read(cx).lock_after();
-        section(theme, cx.tr("Lock when natizap is in the background"))
+        section(theme, cx.tr("Lock when YAYAChats is in the background"))
             .child(
                 div()
                     .flex()
@@ -226,7 +226,7 @@ impl LockSettings {
             .child(
                 row(
                     cx.tr("Password"),
-                    cx.tr("Asked when natizap opens, and to see locked chats."),
+                    cx.tr("Asked when YAYAChats opens, and to see locked chats."),
                     theme,
                 )
                 .child(
@@ -260,7 +260,7 @@ impl Render for LockSettings {
                 section(theme, cx.tr("App lock"))
                     .child(
                         row(
-                            cx.tr("Lock natizap with a password"),
+                            cx.tr("Lock YAYAChats with a password"),
                             cx.tr(
                                 "Keeps others using this computer out of your chats. It does \
                                  not encrypt them.",

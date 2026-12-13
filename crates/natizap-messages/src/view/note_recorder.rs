@@ -191,7 +191,7 @@ impl ConversationView {
             // from the camera until allowed.
             NoteError::Camera(_) => cx
                 .tr(
-                    "The camera could not be opened. Check that natizap may use it in \
+                    "The camera could not be opened. Check that YAYAChats may use it in \
                      your system's privacy settings.",
                 )
                 .into(),

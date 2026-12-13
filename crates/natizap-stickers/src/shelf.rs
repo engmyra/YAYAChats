@@ -152,7 +152,18 @@ impl StickerShelf {
             .filter(|kept| kept.hash != sticker.hash)
             .collect();
         if favorite {
-            stickers.push(sticker.clone());
+            // Keeping it again from a message without its sound (or the
+            // phone's list, which never carries one) must not silence a
+            // sound already learned.
+            let mut sticker = sticker.clone();
+            if sticker.media.sound.is_none() {
+                sticker.media.sound = self
+                    .favorites
+                    .iter()
+                    .find(|kept| kept.sticker.hash == sticker.hash)
+                    .and_then(|kept| kept.sticker.media.sound.clone());
+            }
+            stickers.push(sticker);
         }
         // A file a message brought is copied rather than downloaded again,
         // off the UI thread.
@@ -235,20 +246,38 @@ impl StickerShelf {
     /// Takes the fresh links of `stickers`, just seen in messages, for the
     /// favorites that have no file: a favorite kept for long points at a
     /// file WhatsApp's servers dropped, and sending it again in any chat,
-    /// even from the phone, puts it back there.
+    /// even from the phone, puts it back there. A favorite with its file
+    /// still takes the message's sound: the phone's favorite list has no
+    /// room for a sound, so a message is the only place one is learned,
+    /// and without it the favorite sends silent.
     fn adopt(&mut self, stickers: Vec<Sticker>, cx: &mut Context<Self>) {
         let mut found = false;
         for sticker in stickers {
-            if let Some(favorite) = self
+            let Some(favorite) = self
                 .favorites
                 .iter_mut()
-                .find(|favorite| favorite.sticker.hash == sticker.hash && favorite.file.is_none())
-            {
+                .find(|favorite| favorite.sticker.hash == sticker.hash)
+            else {
+                continue;
+            };
+            if favorite.file.is_none() {
+                let sound = sticker
+                    .media
+                    .sound
+                    .clone()
+                    .or_else(|| favorite.sticker.media.sound.clone());
                 favorite.sticker.media = sticker.media;
+                favorite.sticker.media.sound = sound;
+                found = true;
+            } else if sticker.media.sound.is_some()
+                && favorite.sticker.media.sound != sticker.media.sound
+            {
+                favorite.sticker.media.sound = sticker.media.sound;
                 found = true;
             }
         }
         if found {
+            self.save_kept(cx);
             self.fetch_missing(cx);
             cx.notify();
         }
@@ -270,17 +299,17 @@ impl StickerShelf {
     /// Shows `stickers` as the favorites. Those that come from WhatsApp or
     /// the user (`save`) are kept on disk and get the files they lack: the
     /// ones read from disk come before the connection, which downloads need.
-    fn replace(&mut self, stickers: Vec<Sticker>, save: bool, cx: &mut Context<Self>) {
-        if save {
-            let (path, kept) = (self.store_path.clone(), stickers.clone());
-            cx.background_spawn(async move {
-                if let Err(error) =
-                    StickerStore::open(&path).and_then(|mut store| store.save(&kept))
-                {
-                    tracing::warn!(%error, "could not keep the favorite stickers");
-                }
-            })
-            .detach();
+    /// A sound learned from a message survives a list that carries none,
+    /// as WhatsApp's own favorite list never does.
+    fn replace(&mut self, mut stickers: Vec<Sticker>, save: bool, cx: &mut Context<Self>) {
+        for sticker in &mut stickers {
+            if sticker.media.sound.is_none() {
+                sticker.media.sound = self
+                    .favorites
+                    .iter()
+                    .find(|kept| kept.sticker.hash == sticker.hash)
+                    .and_then(|kept| kept.sticker.media.sound.clone());
+            }
         }
         self.favorites = stickers
             .into_iter()
@@ -290,9 +319,26 @@ impl StickerShelf {
             })
             .collect();
         if save {
+            self.save_kept(cx);
             self.fetch_missing(cx);
         }
         cx.notify();
+    }
+
+    /// Keeps the favorites as they stand on disk, off the UI thread.
+    fn save_kept(&self, cx: &mut Context<Self>) {
+        let path = self.store_path.clone();
+        let kept: Vec<Sticker> = self
+            .favorites
+            .iter()
+            .map(|favorite| favorite.sticker.clone())
+            .collect();
+        cx.background_spawn(async move {
+            if let Err(error) = StickerStore::open(&path).and_then(|mut store| store.save(&kept)) {
+                tracing::warn!(%error, "could not keep the favorite stickers");
+            }
+        })
+        .detach();
     }
 
     /// Queues the files of the favorites that have none yet, newest first,
@@ -303,8 +349,11 @@ impl StickerShelf {
             .favorites
             .iter()
             .rev()
-            .filter(|favorite| favorite.file.is_none() && !favorite.sticker.lottie)
-            .filter(|favorite| !favorite.sticker.media.link_expired())
+            .filter(|favorite| !favorite.sticker.lottie)
+            .filter(|favorite| {
+                (favorite.file.is_none() && !favorite.sticker.media.link_expired())
+                    || self.sound_missing(favorite)
+            })
             .map(|favorite| favorite.sticker.clone())
             .filter(|sticker| self.fetching.insert(sticker.hash.clone()))
             .collect();
@@ -313,7 +362,8 @@ impl StickerShelf {
     }
 
     /// Downloads the next queued file, one at a time, resting after a
-    /// failure before the next.
+    /// failure before the next. A sticker with a sound brings its sound
+    /// file too, beside it, whichever of the two is missing.
     fn pump(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -323,26 +373,40 @@ impl StickerShelf {
         };
         self.busy = true;
         let path = self.file_path(&sticker.hash);
-        let downloading =
-            self.protocol
-                .read(cx)
-                .download(ContentKind::Sticker, sticker.media.clone(), cx);
+        let sound_path = sound_path_in(&self.dir, &sticker);
+        let protocol = self.protocol.clone();
         cx.spawn(async move |this, cx| {
-            let saved = match downloading.await {
-                Ok(bytes) => {
-                    let path = path.clone();
-                    cx.background_spawn(async move { save(&path, &bytes) })
-                        .await
+            // What to fetch: the sticker, its sound, or both.
+            let mut jobs: Vec<(ContentKind, natizap_protocol::Media, PathBuf)> = Vec::new();
+            if !path.exists() && !sticker.media.link_expired() {
+                jobs.push((ContentKind::Sticker, sticker.media.clone(), path.clone()));
+            }
+            if let Some(sound) = sticker.media.sound.as_deref()
+                && !sound_path.exists()
+                && !sound.link_expired()
+            {
+                jobs.push((ContentKind::Audio, (**sound).clone(), sound_path));
+            }
+            let mut saved = Ok(());
+            for (kind, media, to) in jobs {
+                let downloading = protocol.read(cx).download(kind, media, cx);
+                saved = match downloading.await {
+                    Ok(bytes) => cx.background_spawn(async move { save(&to, &bytes) }).await,
+                    Err(error) => Err(error.to_string()),
+                };
+                if saved.is_err() {
+                    break;
                 }
-                Err(error) => Err(error.to_string()),
-            };
+            }
             let rest = this
                 .update(cx, |shelf, cx| {
                     shelf.fetching.remove(&sticker.hash);
                     match saved {
                         Ok(()) => {
                             shelf.pause = FIRST_PAUSE;
-                            shelf.found(&sticker.hash, path, cx);
+                            if path.exists() {
+                                shelf.found(&sticker.hash, path, cx);
+                            }
                             None
                         }
                         Err(error) => {
@@ -351,6 +415,11 @@ impl StickerShelf {
                                 sticker = sticker.hash,
                                 "could not download a favorite sticker"
                             );
+                            // The sticker itself may have landed before
+                            // its sound failed.
+                            if path.exists() {
+                                shelf.found(&sticker.hash, path, cx);
+                            }
                             let rest = shelf.pause;
                             shelf.pause = (rest * 2).min(LONGEST_PAUSE);
                             Some(rest)
@@ -393,6 +462,42 @@ impl StickerShelf {
     fn file_path(&self, hash: &str) -> PathBuf {
         file_path_in(&self.dir, hash)
     }
+
+    /// Whether `favorite` carries a sound whose file is not here yet and
+    /// whose link still works, so it can be fetched beside the sticker:
+    /// sending the favorite after both links expire puts both up again
+    /// from these copies.
+    fn sound_missing(&self, favorite: &Favorite) -> bool {
+        favorite
+            .sticker
+            .media
+            .sound
+            .as_deref()
+            .is_some_and(|sound| {
+                !sound.link_expired() && !sound_path_in(&self.dir, &favorite.sticker).exists()
+            })
+    }
+}
+
+/// Where a sticker's sound file is kept in `dir`: beside the sticker,
+/// its name with `-sound` before the sound's extension.
+fn sound_path_in(dir: &Path, sticker: &Sticker) -> PathBuf {
+    let extension = match sticker
+        .media
+        .sound
+        .as_deref()
+        .and_then(|sound| sound.mime.as_deref())
+    {
+        Some(mime) if mime.starts_with("audio/ogg") => "ogg",
+        Some(mime) if mime.starts_with("audio/mpeg") => "mp3",
+        _ => "m4a",
+    };
+    let sticker_file = file_path_in(dir, &sticker.hash);
+    let stem = sticker_file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    sticker_file.with_file_name(format!("{stem}-sound.{extension}"))
 }
 
 /// The stickers in `event`'s messages whose link still works.
@@ -428,7 +533,35 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use std::path::Path;
 
-    use super::file_path_in;
+    use natizap_protocol::{Media, Sticker};
+
+    use super::{file_path_in, sound_path_in};
+
+    #[test]
+    fn a_sound_sits_beside_its_sticker() {
+        let sticker = Sticker::of(Media {
+            file_sha256: vec![1; 32],
+            sound: Some(Box::new(Media {
+                mime: Some("audio/mp4".into()),
+                ..Media::default()
+            })),
+            ..Media::default()
+        });
+        let beside = sound_path_in(Path::new("/stickers"), &sticker);
+        assert_eq!(
+            beside.file_name().and_then(|name| name.to_str()),
+            Some(
+                format!(
+                    "{}-sound.m4a",
+                    file_path_in(Path::new("/stickers"), &sticker.hash)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or_default()
+                )
+                .as_str()
+            )
+        );
+    }
 
     #[test]
     fn names_files_safely_by_hash() {

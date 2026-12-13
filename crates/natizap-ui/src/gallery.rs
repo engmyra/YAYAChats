@@ -220,12 +220,12 @@ impl Gallery {
             SettingsPage::new(
                 Icon::Palette,
                 "Appearance",
-                cx.new(|_| DemoPage("How natizap looks")),
+                cx.new(|_| DemoPage("How YAYAChats looks")),
             ),
             SettingsPage::new(
                 Icon::Bell,
                 "Notifications",
-                cx.new(|_| DemoPage("How natizap tells you")),
+                cx.new(|_| DemoPage("How YAYAChats tells you")),
             ),
         ];
         let settings = cx.new(|_| SettingsWindow::new(pages));
@@ -454,7 +454,7 @@ fn alerts() -> Div {
         .child(Alert::new(AlertTone::Info, "Linked").description("Your chats are syncing."))
         .child(
             Alert::new(AlertTone::Warning, "Reconnecting…")
-                .description("The connection dropped. natizap keeps trying."),
+                .description("The connection dropped. YAYAChats keeps trying."),
         )
         .child(Alert::new(AlertTone::Error, "Not sent").description("Tap to try again."))
 }

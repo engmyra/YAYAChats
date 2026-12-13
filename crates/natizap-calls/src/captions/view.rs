@@ -152,13 +152,13 @@ pub(crate) fn captions_dialog(desk: &Entity<CallDesk>, cx: &App) -> Option<Alert
     let (title, description, agree) = match question {
         CaptionQuestion::Speech => (
             "Show captions on this computer?",
-            "natizap downloads a {size} MB speech model once. What the other end says is \
+            "YAYAChats downloads a {size} MB speech model once. What the other end says is \
              then written down here: their voice never leaves your computer.",
             "Download and show captions",
         ),
         CaptionQuestion::Translation => (
             "Translate captions on this computer?",
-            "natizap downloads {size} MB of translation models once. Captions are then \
+            "YAYAChats downloads {size} MB of translation models once. Captions are then \
              translated here: they never leave your computer.",
             "Download and translate",
         ),

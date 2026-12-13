@@ -272,6 +272,7 @@ impl Root {
     pub(super) fn close_own_profile(&mut self, cx: &mut Context<Self>) -> bool {
         let shown = std::mem::take(&mut self.own_shown);
         if shown {
+            self.panel_closed_at = Some(std::time::Instant::now());
             cx.notify();
         }
         shown

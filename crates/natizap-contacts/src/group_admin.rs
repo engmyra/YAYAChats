@@ -371,7 +371,7 @@ impl ProfilePanel {
                 Err(error) => {
                     tracing::warn!(%error, "could not read the chosen photo");
                     panel.admin.note =
-                        Some(cx.tr("That file is not a photo natizap can read").into());
+                        Some(cx.tr("That file is not a photo YAYAChats can read").into());
                     cx.notify();
                 }
             });

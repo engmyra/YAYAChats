@@ -330,6 +330,11 @@ pub const PT_BR: Catalog = &[
     ("Bottom left", "Inferior esquerdo"),
     ("Bottom right", "Inferior direito"),
     ("Original", "Original"),
+    ("Copy", "Copiar"),
+    ("Cut", "Recortar"),
+    ("Paste", "Colar"),
+    ("Select all", "Selecionar tudo"),
+    ("Delete", "Apagar"),
 ];
 
 #[cfg(test)]

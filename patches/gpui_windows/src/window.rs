@@ -1431,7 +1431,9 @@ enum WindowOpenState {
     Windowed,
 }
 
-const WINDOW_CLASS_NAME: PCWSTR = w!("Zed::Window");
+// YAYAChats: its own window class, not Zed's, so Windows groups
+// and icons its windows as YAYAChats.
+const WINDOW_CLASS_NAME: PCWSTR = w!("YAYAChats::Window");
 
 // natizap: `WNDCLASSEXW`, not `WNDCLASSW`, so the class carries the
 // small icon too (`hIconSm`): with only the big one, Windows drew no

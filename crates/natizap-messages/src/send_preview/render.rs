@@ -1,5 +1,8 @@
-//! How the files about to be sent are drawn: the selected one large, its
-//! caption and the send button, and every file in a strip below.
+//! How the files about to be sent are drawn, in the panel inside the
+//! chat's borders: the selected one fitted inside it (never at its own
+//! size), its caption below it and the send button, and a strip to
+//! choose among files when there is more than one — all showing at
+//! once, without scrolling the panel.
 
 use std::sync::Arc;
 
@@ -25,7 +28,7 @@ impl Render for SendPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         if let Some(editor) = &self.editing {
-            return div().size_full().child(editor.clone());
+            return div().size_full().overflow_hidden().child(editor.clone());
         }
         let Some(file) = self.files.get(self.selected).cloned() else {
             return div();
@@ -34,20 +37,36 @@ impl Render for SendPreview {
             .size_full()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .bg(rgb(theme.pane))
             .child(top_bar(&file, cx))
             .child(
+                // The picture's own room, bounded on every side: it
+                // can never paint under the caption or the strip,
+                // however tall or wide the file is (a pasted PNG at
+                // its own size included).
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .child(big_preview(&file, cx)),
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_4()
+                            .child(big_preview(&file, cx)),
+                    ),
             )
             .child(self.caption_bar(window, cx))
-            .child(self.strip(cx))
+            // The strip is for choosing among files; one file needs
+            // no strip (adding more lives in the caption bar then),
+            // and it must not sit over the picture.
+            .when(self.files.len() > 1, |panel| panel.child(self.strip(cx)))
     }
 }
 
@@ -57,16 +76,44 @@ impl SendPreview {
         let theme = *cx.theme();
         let count = self.files.len();
         div()
+            .flex_none()
             .flex()
             .items_end()
             .justify_center()
             .gap_3()
-            .px_6()
+            .px_4()
+            .pt_2()
             .pb_3()
+            // Below the picture in its own opaque row: the caption
+            // never overlaps the picture, and the options beside it
+            // (add, view once, send) always show.
+            .bg(rgb(theme.pane))
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .when(count == 1, |bar| {
+                bar.child(
+                    Button::new("add-files")
+                        .icon(Icon::Plus)
+                        .size(ButtonSize::Large)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .tooltip(cx.tr("Add"))
+                        .on_click(cx.listener(|_, _, _, cx| Self::add_more(cx))),
+                )
+            })
             .child(
                 text_pill("caption-scrollbar", &self.caption, window, cx)
                     .flex_1()
+                    .min_w_0()
                     .max_w(px(640.0)),
+            )
+            .child(
+                Button::new("save-draft")
+                    .icon(Icon::Compose)
+                    .label(cx.tr("Save as draft").to_owned())
+                    .variant(ButtonVariant::Secondary)
+                    .tooltip(cx.tr("Keep these files and captions for later"))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_draft(cx))),
             )
             .when(self.can_view_once(), |bar| {
                 bar.child(
@@ -129,16 +176,22 @@ impl SendPreview {
 
     /// Every file's thumbnail, the selected one marked, and a tile to add
     /// more.
-    fn strip(&self, cx: &mut Context<Self>) -> Div {
+    fn strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
+        // One row, scrolling sideways only when the files outgrow the
+        // panel, so the strip never pushes the caption or the
+        // picture out of it.
         div()
+            .id("staged-strip")
+            .flex_none()
             .flex()
             .justify_center()
-            .flex_wrap()
+            .overflow_x_scroll()
             .gap_2()
-            .px_6()
-            .pt_1()
-            .pb_4()
+            .px_4()
+            .pt_2()
+            .pb_3()
+            .bg(rgb(theme.pane))
             .children(
                 self.files
                     .iter()
@@ -149,6 +202,7 @@ impl SendPreview {
                 strip.child(
                     div()
                         .id("add-files")
+                        .flex_none()
                         .size(px(THUMB))
                         .flex()
                         .items_center()
@@ -174,11 +228,13 @@ impl SendPreview {
 fn top_bar(file: &Staged, cx: &mut Context<SendPreview>) -> Div {
     let theme = *cx.theme();
     div()
+        .flex_none()
         .flex()
         .items_center()
         .gap_3()
         .px_4()
-        .py_3()
+        .py_2()
+        .bg(rgb(theme.pane))
         .child(
             Button::new("close-preview")
                 .icon(Icon::Close)
@@ -228,15 +284,23 @@ fn big_preview(file: &Staged, cx: &App) -> Div {
     };
     if let Some(picture) = picture {
         return div()
-            .size_full()
+            .w_full()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .max_w(px(640.0))
+            .max_h(px(420.0))
             .relative()
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
             .child(
-                pictures(PictureSize::Full).size_full().child(
+                pictures(PictureSize::Full).absolute().inset_0().child(
                     img(picture)
                         .size_full()
+                        .max_w_full()
+                        .max_h_full()
                         .rounded(px(8.0))
                         .object_fit(ObjectFit::Contain),
                 ),
@@ -262,7 +326,8 @@ fn big_preview(file: &Staged, cx: &App) -> Div {
             });
     }
     div()
-        .w(px(320.0))
+        .w_full()
+        .max_w(px(320.0))
         .flex()
         .flex_col()
         .items_center()
@@ -311,6 +376,7 @@ fn thumbnail(
         .id(("staged", index))
         .group(group.clone())
         .relative()
+        .flex_none()
         .size(px(THUMB))
         .flex()
         .items_center()

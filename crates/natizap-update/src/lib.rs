@@ -51,7 +51,7 @@ pub enum UpdateError {
     Checksum(String),
     /// The release's checksums do not carry natizap's signature: the
     /// release was changed by someone without the release key.
-    #[error("the release is not signed by natizap")]
+    #[error("the release is not signed by YAYAChats")]
     Unsigned(#[from] minisign_verify::Error),
     /// The checksums were signed for another release, named here.
     #[error("the release's signature is for {0}")]
@@ -253,7 +253,7 @@ fn find(
     if release.version <= *current {
         return Ok(None);
     }
-    tracing::info!(version = %release.version, "a newer natizap is out");
+    tracing::info!(version = %release.version, "a newer YAYAChats is out");
     let offered = Stage::Offered {
         version: release.version.clone(),
         page: release.page.clone(),
@@ -279,7 +279,7 @@ impl Render for Updater {
             Stage::Current => return div().into_any_element(),
             Stage::Ready { version, .. } => (
                 fill(
-                    cx.tr("natizap {version} is ready"),
+                    cx.tr("YAYAChats {version} is ready"),
                     &[("version", &version.to_string())],
                 )
                 .into(),
@@ -288,7 +288,7 @@ impl Render for Updater {
             Stage::Installing => (cx.tr("Installing the update…").into(), None),
             Stage::Offered { version, .. } => (
                 fill(
-                    cx.tr("natizap {version} is out"),
+                    cx.tr("YAYAChats {version} is out"),
                     &[("version", &version.to_string())],
                 )
                 .into(),

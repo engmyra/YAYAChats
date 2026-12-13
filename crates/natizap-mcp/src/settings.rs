@@ -126,14 +126,14 @@ impl AgentSettings {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr("Add natizap to an agent")),
+                    .child(cx.tr("Add YAYAChats to an agent")),
             )
             .child(
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
                     .child(cx.tr(
-                        "Agents reach the natizap running here, so keep it open, or in the \
+                        "Agents reach the YAYAChats running here, so keep it open, or in the \
                          tray, while they work.",
                     )),
             )
@@ -190,7 +190,7 @@ impl Render for AgentSettings {
             .child(Self::switch_row(
                 "agents",
                 (
-                    "Let AI agents use natizap",
+                    "Let AI agents use YAYAChats",
                     "Agents such as Claude Code or Codex can list your chats and \
                      contacts and read and search your messages.",
                 ),

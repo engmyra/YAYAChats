@@ -2,6 +2,17 @@ use std::collections::{HashMap, HashSet};
 
 use natizap_protocol::{ChatId, ContentKind, PersonName};
 
+/// `name` as a name to show: trimmed, and nothing when it is
+/// blank — WhatsApp sends empty and whitespace names, and one
+/// must not win over a real name under another address, or
+/// replace "Unknown contact" with a blank.
+fn named(name: &Option<String>) -> Option<String> {
+    name.as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
 /// The latest message of a chat, as shown under its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Preview {
@@ -412,12 +423,12 @@ impl ChatBook {
         let addresses = || std::iter::once(&chat.id).chain(aliases.iter().copied());
         let people = || addresses().filter_map(|address| self.people.get(address));
         people()
-            .find_map(|person| person.contact_name.clone())
-            .or_else(|| chat.subject.clone())
-            .or_else(|| people().find_map(|person| person.business_name.clone()))
+            .find_map(|person| named(&person.contact_name))
+            .or_else(|| named(&chat.subject))
+            .or_else(|| people().find_map(|person| named(&person.business_name)))
             .or_else(|| {
                 people()
-                    .find_map(|person| person.push_name.as_ref())
+                    .find_map(|person| named(&person.push_name))
                     .map(|name| format!("~ {name}"))
             })
             .or_else(|| addresses().find_map(ChatId::phone_number))
@@ -457,28 +468,46 @@ impl ChatBook {
         let mut names: HashMap<ChatId, PersonName> = self
             .people
             .iter()
-            .filter(|(_, person)| person.contact_name.is_some() || person.push_name.is_some())
-            .map(|(id, person)| {
+            .filter_map(|(id, person)| {
                 let name = PersonName {
-                    saved: person.contact_name.clone(),
-                    chosen: person.push_name.clone(),
+                    saved: named(&person.contact_name),
+                    chosen: named(&person.push_name),
                 };
-                (id.clone(), name)
+                (name.saved.is_some() || name.chosen.is_some()).then(|| (id.clone(), name))
             })
             .collect();
-        // A person saved under their phone number is the same person under
-        // their LID, which is how status updates and groups name them.
-        for (alias, chat) in &self.aliases {
-            match (names.get(alias), names.get(chat)) {
-                (None, Some(name)) => {
-                    let name = name.clone();
-                    names.insert(alias.clone(), name);
+        // A person saved under their phone number is the same person
+        // under their LID, which is how status updates and groups name
+        // them. Merge field by field across every address until
+        // nothing moves: one pass in map order left an address
+        // unknown when its alias was visited before the address the
+        // name was saved under, and a saved name under one address
+        // never met a chosen name under another.
+        loop {
+            let mut moved = false;
+            for (alias, chat) in &self.aliases {
+                let merged = PersonName {
+                    saved: names
+                        .get(alias)
+                        .and_then(|name| name.saved.clone())
+                        .or_else(|| names.get(chat).and_then(|name| name.saved.clone())),
+                    chosen: names
+                        .get(alias)
+                        .and_then(|name| name.chosen.clone())
+                        .or_else(|| names.get(chat).and_then(|name| name.chosen.clone())),
+                };
+                if merged.saved.is_none() && merged.chosen.is_none() {
+                    continue;
                 }
-                (Some(name), None) => {
-                    let name = name.clone();
-                    names.insert(chat.clone(), name);
+                for address in [alias, chat] {
+                    if names.get(address) != Some(&merged) {
+                        names.insert(address.clone(), merged.clone());
+                        moved = true;
+                    }
                 }
-                _ => {}
+            }
+            if !moved {
+                break;
             }
         }
         names
@@ -852,6 +881,34 @@ mod tests {
                 .and_then(|name| name.saved.as_deref()),
             Some("Ana")
         );
+    }
+
+    #[test]
+    fn a_name_reaches_every_address_however_many_there_are() {
+        // Saved under the phone number, chosen under one LID, and a
+        // second LID besides: every address ends with both names,
+        // whichever order the aliases are visited in. A blank name
+        // under one address wins over nothing.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::ContactName(
+            id("5@s.whatsapp.net"),
+            "Ana".into(),
+        ));
+        book.apply(ChatChange::PushName(id("5@lid"), "aninha".into()));
+        book.apply(ChatChange::PushName(id("6@lid"), "  ".into()));
+        book.apply(ChatChange::SameChat(id("5@lid"), id("5@s.whatsapp.net")));
+        book.apply(ChatChange::SameChat(id("6@lid"), id("5@lid")));
+        let names = book.names();
+        for address in ["5@s.whatsapp.net", "5@lid", "6@lid"] {
+            assert_eq!(
+                names.get(&id(address)),
+                Some(&PersonName {
+                    saved: Some("Ana".into()),
+                    chosen: Some("aninha".into()),
+                }),
+                "{address}"
+            );
+        }
     }
 
     #[test]

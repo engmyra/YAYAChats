@@ -97,7 +97,7 @@ impl Root {
         let outgoing = std::mem::replace(&mut self.panes, incoming);
         self.spaces.parked[shown] = Some(outgoing);
         self.spaces.shown = index;
-        self.profile = None;
+        self.drop_profile(cx);
         for id in self.panes.tree.panes() {
             self.show_tab(id, cx);
         }

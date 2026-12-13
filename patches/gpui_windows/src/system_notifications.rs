@@ -189,9 +189,21 @@ fn toast_document(notification: &SystemNotification) -> windows::core::Result<Xm
 
 /// Registers the app's AUMID so toasts display correctly for an unpackaged app without a Start Menu shortcut.
 fn register_app_user_model_id(app_identifier: &str, app_name: &str) {
+    // YAYAChats: the icon beside the name in toasts is the brand
+    // icon embedded in the executable itself, named by IconUri so
+    // no loose .ico file (or a stale one) is ever drawn.
+    let icon = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.to_string_lossy().into_owned());
     let result = windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{app_identifier}"))
-        .and_then(|key| key.set_string("DisplayName", app_name));
+        .and_then(|key| {
+            key.set_string("DisplayName", app_name)?;
+            if let Some(icon) = &icon {
+                key.set_string("IconUri", icon)?;
+            }
+            Ok(())
+        });
     if let Err(error) = result {
         log::warn!("failed to register AppUserModelID; notifications may not display: {error}");
     }

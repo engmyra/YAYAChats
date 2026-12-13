@@ -1,7 +1,7 @@
 //! What downloaded attachments take on disk, and freeing them: the
-//! files the store records for messages, plus any others in the
-//! chosen download folder and natizap's own media folder. Deleting
-//! a recorded file clears its recorded path (see
+//! files the store records for messages, plus any others in this
+//! account's folders in the download roots and natizap's own media
+//! folder. Deleting a recorded file clears its recorded path (see
 //! `MessageChange::MediaForgotten`), so its message shows as not
 //! downloaded and can be fetched again; the message itself stays.
 //!
@@ -217,10 +217,12 @@ pub(crate) fn chat_key(file: &StoredFile) -> String {
 pub(crate) struct ScanRoots {
     /// natizap's own media folder.
     pub(crate) media_dir: PathBuf,
-    /// The chosen download folder, when one is.
-    pub(crate) download_folder: Option<PathBuf>,
-    /// This account's folder inside it, named by its number.
-    pub(crate) account_folder: Option<String>,
+    /// The download roots: the folder in use (the chosen one, else
+    /// `Downloads/YAYAChats`) and the other, where downloads may
+    /// already be.
+    pub(crate) download_roots: Vec<PathBuf>,
+    /// This account's folders inside them, its name and number alike.
+    pub(crate) account_folders: Vec<String>,
 }
 
 /// Scans the store at `store_path` and the folders in `roots`.
@@ -271,24 +273,18 @@ pub(crate) fn scan(
         }
         Err(error) => tracing::warn!(%error, "could not read the stored media"),
     }
-    // Then whatever else sits in the folders: downloads whose
-    // message is gone, or files put there by hand.
-    if let Some(folder) = &roots.download_folder {
-        if let Some(account) = &roots.account_folder {
-            walk(&folder.join(account), true, &mut seen, &mut files);
-        }
-        // Where downloads went before each account got its own
-        // folder: chat folders straight in the chosen one. Another
-        // account's folder (named by its number) is not this
-        // account's to count or delete.
-        if let Ok(entries) = fs::read_dir(folder) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if path.is_dir() && !name.starts_with('+') {
-                    walk_chat(&path, &name, &mut seen, &mut files);
-                }
-            }
+    // Then whatever else sits in this account's folders in the
+    // download roots: downloads whose message is gone, or files put
+    // there by hand. Only this account's own folders are walked —
+    // another account's folder beside them, named by its name or
+    // number, is not this account's to count or delete, and neither
+    // is a chat folder left from before each account got its own
+    // folder, which cannot be told from another account's name
+    // folder; files recorded for a message are counted above
+    // wherever they are.
+    for root in &roots.download_roots {
+        for account in &roots.account_folders {
+            walk(&root.join(account), true, &mut seen, &mut files);
         }
     }
     walk(&roots.media_dir, false, &mut seen, &mut files);
@@ -451,15 +447,17 @@ fn hash(path: &Path) -> Option<Vec<u8>> {
     Some(hasher.finalize().to_vec())
 }
 
-/// What a deletion did: how many files went, what that freed, the
-/// paths that are gone (deleted, or already missing), and the ones
-/// that could not be deleted, with why. A failure keeps its
-/// recorded path, so its message does not download a second copy
-/// beside the file that stayed.
+/// What a deletion did: how many files went, what that freed, how
+/// many were already missing (gone before the deletion, freeing
+/// nothing), the paths that are gone (deleted, or already
+/// missing), and the ones that could not be deleted, with why. A
+/// failure keeps its recorded path, so its message does not
+/// download a second copy beside the file that stayed.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DeleteOutcome {
     pub(crate) deleted: usize,
     pub(crate) freed: u64,
+    pub(crate) missing: usize,
     pub(crate) removed: Vec<PathBuf>,
     pub(crate) failures: Vec<(PathBuf, String)>,
 }
@@ -479,6 +477,7 @@ pub(crate) fn delete_files(files: &[StoredFile]) -> DeleteOutcome {
                 outcome.removed.push(file.path.clone());
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                outcome.missing += 1;
                 outcome.removed.push(file.path.clone());
             }
             Err(error) => {
@@ -517,5 +516,70 @@ fn remove(path: &Path) -> std::io::Result<()> {
             fs::set_permissions(path, permissions)?;
             fs::remove_file(path)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(path: PathBuf, size: u64) -> StoredFile {
+        StoredFile {
+            path,
+            size,
+            kind: FileKind::Photos,
+            chat: None,
+            chat_title: "Family".into(),
+            message_id: None,
+            poster: None,
+            at: 0,
+            locked: false,
+            view_once: false,
+        }
+    }
+
+    #[test]
+    fn deleting_reports_what_went_what_was_missing_and_the_still() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("natizap-storage-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let kept = root.join("photo.jpg");
+        let still = root.join("photo-poster.jpg");
+        std::fs::write(&kept, b"12345")?;
+        std::fs::write(&still, b"still")?;
+        let mut with_still = stored(kept.clone(), 5);
+        with_still.poster = Some(still.clone());
+        let gone = stored(root.join("already-gone.jpg"), 99);
+
+        let outcome = delete_files(&[with_still.clone(), gone, with_still]);
+
+        assert_eq!(outcome.deleted, 1);
+        assert_eq!(outcome.freed, 5);
+        assert_eq!(outcome.missing, 1);
+        assert_eq!(outcome.removed.len(), 2);
+        assert!(outcome.failures.is_empty());
+        assert!(!kept.exists());
+        assert!(!still.exists());
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn cleanup_takes_only_sweepable_files_older_than_asked() {
+        let now = 200 * 24 * 3600;
+        let mut old = stored(PathBuf::from("/old.jpg"), 10);
+        old.at = now - 100 * 24 * 3600;
+        let mut recent = stored(PathBuf::from("/recent.jpg"), 10);
+        recent.at = now - 10 * 24 * 3600;
+        let mut locked = stored(PathBuf::from("/locked.jpg"), 10);
+        locked.at = old.at;
+        locked.locked = true;
+        let mut once = stored(PathBuf::from("/once.jpg"), 10);
+        once.at = old.at;
+        once.view_once = true;
+        let report = StorageReport {
+            files: vec![old, recent, locked, once],
+        };
+        let taken = report.cleanup(90, None, now);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].path, PathBuf::from("/old.jpg"));
     }
 }

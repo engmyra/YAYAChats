@@ -307,7 +307,7 @@ impl StorageSettings {
                 &[("count", &(outcome.failures.len() - lines.len()).to_string())],
             ));
         }
-        let description = if outcome.failures.is_empty() {
+        let mut description = if outcome.failures.is_empty() {
             cx.tr("The files are gone from this computer.").to_owned()
         } else {
             fill(
@@ -315,6 +315,15 @@ impl StorageSettings {
                 &[("count", &outcome.failures.len().to_string())],
             )
         };
+        if outcome.missing > 0 {
+            description = format!(
+                "{description}\n{}",
+                fill(
+                    cx.tr("{count} files were already missing, so nothing was freed for them."),
+                    &[("count", &outcome.missing.to_string())],
+                )
+            );
+        }
         Some(
             AlertDialog::new(
                 fill(

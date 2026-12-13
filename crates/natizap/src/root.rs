@@ -120,6 +120,9 @@ pub(crate) struct Root {
     profile: Option<Entity<ProfilePanel>>,
     /// A profile just closed, dropped a beat later off the click.
     closed_profile: Option<Entity<ProfilePanel>>,
+    /// When the open panel was closed, until the redraw without
+    /// it logs how long closing took.
+    panel_closed_at: Option<std::time::Instant>,
     messages: Entity<MessageLog>,
     /// Chats visited, for the mouse's back and forward buttons.
     history: History<ChatId>,
@@ -277,6 +280,7 @@ impl Root {
             new_group: None,
             profile: None,
             closed_profile: None,
+            panel_closed_at: None,
             messages: messages.clone(),
             history: History::default(),
             protocol,
@@ -380,7 +384,9 @@ impl Root {
     }
 
     /// Hands the names the chat list knows to the conversation, to name
-    /// group members by, whenever they change.
+    /// group members by, and what every chat is called, so a group's
+    /// download folder carries its name even while it is not open,
+    /// whenever they change.
     fn share_names(
         chats: &Entity<ChatList>,
         messages: &Entity<MessageLog>,
@@ -388,17 +394,23 @@ impl Root {
     ) {
         let messages = messages.clone();
         let mut shared: Option<Arc<HashMap<ChatId, PersonName>>> = None;
+        let mut shared_titles: Option<Arc<HashMap<ChatId, gpui::SharedString>>> = None;
         cx.observe(chats, move |_, chats, cx| {
-            let names = chats.read(cx).names();
-            if shared
+            let list = chats.read(cx);
+            let names = list.names();
+            if !shared
                 .as_ref()
                 .is_some_and(|shared| Arc::ptr_eq(shared, names))
             {
-                return;
+                shared = Some(Arc::clone(names));
+                let names = Arc::clone(names);
+                messages.update(cx, |log, cx| log.set_names(names, cx));
             }
-            shared = Some(Arc::clone(names));
-            let names = Arc::clone(names);
-            messages.update(cx, |log, cx| log.set_names(names, cx));
+            let titles = Arc::new(list.titles());
+            if shared_titles.as_deref() != Some(titles.as_ref()) {
+                shared_titles = Some(Arc::clone(&titles));
+                messages.update(cx, |log, cx| log.set_titles(titles, cx));
+            }
         })
         .detach();
     }
@@ -444,7 +456,7 @@ impl Root {
     /// Shows `row`'s chat in the list and the conversation.
     fn open_chat(&mut self, row: &ChatRow, cx: &mut Context<Self>) {
         // The profile beside the conversation was of the chat left behind.
-        self.profile = None;
+        self.drop_profile(cx);
         self.arrangement.drawer = false;
         self.show_chat(open_chat(row), cx);
     }
@@ -566,6 +578,15 @@ impl Render for Root {
                     }))
             }))
             .into_any_element();
+        // The first redraw after a panel closed: how long the
+        // close took to reach the screen, for the log. The note
+        // itself is written off this thread.
+        if let Some(closed_at) = self.panel_closed_at.take() {
+            natizap_ui::log_note(&format!(
+                "panel: closed, redrawn in {} ms",
+                closed_at.elapsed().as_millis()
+            ));
+        }
         // Shortcuts are heard along the focused element's ancestors: with
         // nothing focused, as at startup or once a chat closes, none would.
         if window.focused(cx).is_none() {

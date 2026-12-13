@@ -8,7 +8,8 @@ use rusqlite::{Connection, Row, params};
 
 /// Schema history: `MIGRATIONS[n]` upgrades the store from version `n` to
 /// `n + 1`; stores are migrated, never rebuilt.
-const MIGRATIONS: &[&str] = &["CREATE TABLE favorites (
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE favorites (
         hash TEXT PRIMARY KEY,
         position INTEGER NOT NULL,
         mime TEXT,
@@ -20,7 +21,18 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE favorites (
         file_sha256 BLOB NOT NULL,
         file_enc_sha256 BLOB NOT NULL,
         lottie INTEGER NOT NULL
-    );"];
+    );",
+    // A sticker's sound: WhatsApp's favorite-sticker app state has no
+    // room for it, so the sound a message brought is kept here alone,
+    // or sending the favorite again would send it silent.
+    "ALTER TABLE favorites ADD COLUMN sound_mime TEXT;
+     ALTER TABLE favorites ADD COLUMN sound_size INTEGER;
+     ALTER TABLE favorites ADD COLUMN sound_seconds INTEGER;
+     ALTER TABLE favorites ADD COLUMN sound_direct_path TEXT;
+     ALTER TABLE favorites ADD COLUMN sound_key BLOB;
+     ALTER TABLE favorites ADD COLUMN sound_sha256 BLOB;
+     ALTER TABLE favorites ADD COLUMN sound_enc_sha256 BLOB;",
+];
 
 /// The favorites on disk.
 #[derive(Debug)]
@@ -65,10 +77,14 @@ impl StickerStore {
         tx.execute("DELETE FROM favorites", [])?;
         for (position, sticker) in stickers.iter().enumerate() {
             let media = &sticker.media;
+            let sound = media.sound.as_deref();
             tx.execute(
                 "INSERT OR REPLACE INTO favorites (hash, position, mime, width, height, size,
-                     direct_path, media_key, file_sha256, file_enc_sha256, lottie)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     direct_path, media_key, file_sha256, file_enc_sha256, lottie,
+                     sound_mime, sound_size, sound_seconds, sound_direct_path,
+                     sound_key, sound_sha256, sound_enc_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                         ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     sticker.hash,
                     i64::try_from(position).unwrap_or(i64::MAX),
@@ -81,6 +97,15 @@ impl StickerStore {
                     media.file_sha256,
                     media.file_enc_sha256,
                     sticker.lottie,
+                    sound.and_then(|sound| sound.mime.clone()),
+                    sound
+                        .and_then(|sound| sound.size)
+                        .and_then(|size| i64::try_from(size).ok()),
+                    sound.and_then(|sound| sound.seconds),
+                    sound.map(|sound| sound.direct_path.clone()),
+                    sound.map(|sound| sound.media_key.clone()),
+                    sound.map(|sound| sound.file_sha256.clone()),
+                    sound.map(|sound| sound.file_enc_sha256.clone()),
                 ],
             )?;
         }
@@ -103,9 +128,35 @@ fn sticker_from_row(row: &Row<'_>) -> rusqlite::Result<Sticker> {
             media_key: row.get("media_key")?,
             file_sha256: row.get("file_sha256")?,
             file_enc_sha256: row.get("file_enc_sha256")?,
+            sound: sound_from_row(row)?,
             ..Media::default()
         },
     })
+}
+
+/// A favorite's sound as the row keeps it, when a message brought one.
+fn sound_from_row(row: &Row<'_>) -> rusqlite::Result<Option<Box<Media>>> {
+    let Some(direct_path) = row.get::<_, Option<String>>("sound_direct_path")? else {
+        return Ok(None);
+    };
+    Ok(Some(Box::new(Media {
+        mime: row.get("sound_mime")?,
+        size: row
+            .get::<_, Option<i64>>("sound_size")?
+            .and_then(|size| u64::try_from(size).ok()),
+        seconds: row.get("sound_seconds")?,
+        direct_path,
+        media_key: row
+            .get::<_, Option<Vec<u8>>>("sound_key")?
+            .unwrap_or_default(),
+        file_sha256: row
+            .get::<_, Option<Vec<u8>>>("sound_sha256")?
+            .unwrap_or_default(),
+        file_enc_sha256: row
+            .get::<_, Option<Vec<u8>>>("sound_enc_sha256")?
+            .unwrap_or_default(),
+        ..Media::default()
+    })))
 }
 
 #[cfg(test)]
@@ -130,6 +181,25 @@ mod tests {
         let mut store = StickerStore::in_memory()?;
         store.save(&[sticker(2), sticker(1)])?;
         assert_eq!(store.load()?, [sticker(2), sticker(1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_a_stickers_sound() -> rusqlite::Result<()> {
+        let mut with_sound = sticker(4);
+        with_sound.media.sound = Some(Box::new(Media {
+            mime: Some("audio/mp4".into()),
+            size: Some(1234),
+            seconds: Some(3),
+            direct_path: "/v/sound".into(),
+            media_key: vec![5; 32],
+            file_sha256: vec![6; 32],
+            file_enc_sha256: vec![7; 32],
+            ..Media::default()
+        }));
+        let mut store = StickerStore::in_memory()?;
+        store.save(&[with_sound.clone()])?;
+        assert_eq!(store.load()?, [with_sound]);
         Ok(())
     }
 

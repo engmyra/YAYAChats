@@ -241,8 +241,9 @@ pub(super) struct ChatPrefs {
     pub(super) photo_text: bool,
     /// Which media downloads as soon as it shows.
     pub(super) auto_download: AutoDownload,
-    /// The folder downloads live in, under the account's number and
-    /// then one folder per chat.
+    /// The folder downloads live in when the user chose one, under
+    /// the account's name or number and then one folder per chat;
+    /// with none chosen they live in `Downloads/YAYAChats`.
     pub(super) media_copies: Option<PathBuf>,
 }
 

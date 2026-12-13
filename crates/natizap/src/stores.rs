@@ -40,6 +40,7 @@ impl Stores {
         data_dir: &Path,
         models: &Path,
         archived_hold: Entity<ArchivedHold>,
+        own_name: Option<String>,
         own_phone: Option<String>,
         cx: &mut App,
     ) -> Self {
@@ -53,6 +54,7 @@ impl Stores {
                 data_dir.join("conversation.conf"),
                 models,
                 archived_hold,
+                own_name,
                 own_phone,
                 cx,
             )

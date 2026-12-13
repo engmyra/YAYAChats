@@ -126,6 +126,14 @@ impl DownloadSettings {
                 }
             }
         }
+        if job.state != DownloadState::Failed {
+            // A pause the queue made for itself, an expired link for
+            // one, says why here rather than looking like a pause the
+            // user chose.
+            if let Some(error) = &job.error {
+                parts.push(error.clone());
+            }
+        }
         parts.join(" · ").into()
     }
 
@@ -223,7 +231,8 @@ impl Render for DownloadSettings {
             in_state(DownloadState::Paused),
             in_state(DownloadState::Failed),
         );
-        let (pause_log, resume_log) = (self.log.clone(), self.log.clone());
+        let (pause_log, resume_log, retry_log) =
+            (self.log.clone(), self.log.clone(), self.log.clone());
         div()
             .flex()
             .flex_col()
@@ -259,7 +268,25 @@ impl Render for DownloadSettings {
                             .on_click(move |_, _, cx| {
                                 resume_log.update(cx, |log, cx| log.resume_all_downloads(cx));
                             }),
+                    )
+                    .child(
+                        Button::new("retry-failed-downloads")
+                            .label(cx.tr("Retry failed"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(move |_, _, cx| {
+                                retry_log.update(cx, |log, cx| log.retry_all_downloads(cx));
+                            }),
                     ),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .pt_1()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "Three downloads you asked for run at once, and two automatic ones; a stalled or waiting automatic download never holds up one you asked for.",
+                    )),
             )
             .when(jobs.is_empty(), |page| {
                 page.child(

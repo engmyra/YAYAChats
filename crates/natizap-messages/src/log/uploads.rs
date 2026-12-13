@@ -47,6 +47,7 @@ impl MessageLog {
                             sent_at: 0,
                             view_once: false,
                             media: describe(&outgoing),
+                            saved: None,
                             origin: MediaOrigin {
                                 chat: origin_chat,
                                 message_id: id,
@@ -110,6 +111,7 @@ impl MessageLog {
                         view_once: false,
                         gif: false,
                         round: false,
+                        sound: None,
                     };
                     Ok::<_, String>((outgoing, recorded))
                 })

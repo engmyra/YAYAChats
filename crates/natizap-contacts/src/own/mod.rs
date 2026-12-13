@@ -323,7 +323,7 @@ impl OwnProfile {
                         tracing::warn!(%error, "could not read the chosen photo");
                         profile.error = Some((
                             None,
-                            cx.tr("That file is not a photo natizap can read").into(),
+                            cx.tr("That file is not a photo YAYAChats can read").into(),
                         ));
                         cx.notify();
                     });

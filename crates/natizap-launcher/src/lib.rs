@@ -148,7 +148,7 @@ impl Launcher {
 /// and its `TryExec` hides the entry once no natizap is installed.
 fn entry(image: Option<&Path>, icon: &Path) -> String {
     let mut entry =
-        String::from("# Written by natizap so the dock shows its icon in the theme in use.\n");
+        String::from("# Written by YAYAChats so the dock shows its icon in the theme in use.\n");
     for line in ENTRY.lines() {
         if let (Some(image), true) = (image, line.starts_with("Exec=")) {
             entry.push_str("Exec=");

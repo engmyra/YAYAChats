@@ -55,6 +55,7 @@ mod mentions;
 mod message_menu;
 mod note_recorder;
 mod notes;
+mod photo_drafts;
 mod plans;
 mod quick;
 mod reacting;
@@ -225,6 +226,13 @@ pub struct ConversationView {
     favorite_stickers: HashSet<String>,
     /// Files about to be sent, shown in place of the messages.
     sending: Option<Entity<SendPreview>>,
+    /// The open chat's photo drafts, offered over the composer.
+    photo_drafts: Vec<crate::photo_drafts::PhotoDraft>,
+    /// The photo draft open in the preview, if it came from one: sent
+    /// or kept again, it is forgotten; closed, it stays kept.
+    photo_draft_open: Option<String>,
+    /// A photo draft is being copied into the drafts folder.
+    saving_photo_draft: bool,
     /// A photo being edited over the window, from the carousel or a
     /// message's menu.
     editing_photo: Option<Entity<PhotoEdit>>,
@@ -324,7 +332,7 @@ impl ConversationView {
         let messages = ListState::new(0, ListAlignment::Bottom, px(600.0));
         Self::watch_scroll(&messages, cx);
         Self::restore_drafts(&log, cx);
-        let composer = cx.new(|cx| TextInput::new("Message", cx).wrapping());
+        let composer = cx.new(|cx| TextInput::new("Message", cx).wrapping().menu_from_owner());
         let reminder_at = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         let reminder_picker = cx.new(|_| DateTimePicker::soon());
         let (emoji_picker, reaction_emojis) = Self::emoji_pickers(window, cx);
@@ -428,6 +436,9 @@ impl ConversationView {
             sticker_picker: None,
             favorite_stickers: HashSet::new(),
             sending: None,
+            photo_drafts: Vec::new(),
+            photo_draft_open: None,
+            saving_photo_draft: false,
             editing_photo: None,
             browsing: None,
             refocus: false,
@@ -475,6 +486,9 @@ impl ConversationView {
             self.tray.close();
             // The files and the media window were for the chat left behind.
             self.sending = None;
+            self.photo_draft_open = None;
+            self.photo_drafts = Vec::new();
+            self.refresh_photo_drafts(cx);
             self.browsing = None;
             self.find = None;
             self.voices.stop();
@@ -687,18 +701,47 @@ impl Render for ConversationView {
             .on_action(cx.listener(|this, _: &SumUpChat, _, cx| this.sum_up(cx)))
             .map(|pane| {
                 if let Some(preview) = self.sending.clone() {
-                    pane.child(header_alone(header))
-                        .child(div().flex_1().min_h_0().child(preview))
+                    // Pasted, dropped or picked files wait in a panel
+                    // inside this chat's borders, between the header
+                    // and the composer: capped both ways, the picture
+                    // fitted inside it, caption and options always
+                    // showing. The composer under it stays showing
+                    // and working, its right-click options included
+                    // (their menus are drawn after the panel, below).
+                    pane.child(header_alone(header)).child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px_4()
+                            .py_2()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .max_w(px(720.0))
+                                    .max_h(px(640.0))
+                                    .rounded_xl()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .bg(rgb(theme.pane))
+                                    .child(preview),
+                            ),
+                    )
                 } else {
                     pane.child(self.under_glass(header, messages, pinned, cx))
                 }
             })
-            .when(self.sending.is_none(), |pane| {
-                pane.children(self.typing_note(cx))
-                    .child(match self.marking_bar(cx) {
-                        Some(bar) => bar.into_any_element(),
-                        None => self.composer(window, cx).into_any_element(),
-                    })
+            .children(self.typing_note(cx))
+            .child(match self.marking_bar(cx) {
+                Some(bar) => bar.into_any_element(),
+                None => self.composer(window, cx).into_any_element(),
             })
             .children(self.files_dragged.zone(theme, cx))
             .children(self.message_popup(cx))

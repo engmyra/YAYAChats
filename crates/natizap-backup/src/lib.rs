@@ -58,7 +58,7 @@ pub enum BackupError {
     #[error("this key does not open this backup")]
     WrongKey,
     /// The file is not a natizap backup, or one from a newer version.
-    #[error("this is not a natizap backup this version can read")]
+    #[error("this is not a YAYAChats backup this version can read")]
     NotABackup,
     /// The backup opened but its content is cut short or corrupt.
     #[error("the backup is damaged")]

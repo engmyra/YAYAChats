@@ -3,6 +3,8 @@
 //! Offsets are byte offsets into the text and always land on grapheme
 //! boundaries, so an accented letter or an emoji moves as one.
 
+use std::ops::Range;
+
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// What a grapheme is, for deciding where a word ends.
@@ -74,6 +76,45 @@ pub(crate) fn next_word(text: &str, offset: usize) -> usize {
         .map_or(text.len(), |(index, _)| index)
 }
 
+/// The run of one class (letters, spaces or punctuation) `offset` sits
+/// in, as a double click takes it. At the very end, the last run.
+pub(crate) fn word_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = offset.min(text.len());
+    let mut graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+    graphemes.push((text.len(), ""));
+    let Some(at) = graphemes
+        .iter()
+        .position(|(index, _)| *index >= offset)
+        .map(|at| at.min(graphemes.len().saturating_sub(2)))
+    else {
+        return 0..0;
+    };
+    if graphemes.len() < 2 {
+        return 0..text.len();
+    }
+    let run = class(graphemes[at].1);
+    let mut start = at;
+    while start > 0 && class(graphemes[start - 1].1) == run {
+        start -= 1;
+    }
+    let mut end = at;
+    while end + 1 < graphemes.len() - 1 && class(graphemes[end + 1].1) == run {
+        end += 1;
+    }
+    graphemes[start].0..graphemes[end + 1].0
+}
+
+/// The line `offset` sits on, without its newline, as a triple click
+/// takes it.
+pub(crate) fn line_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = offset.min(text.len());
+    let start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[offset..]
+        .find('\n')
+        .map_or(text.len(), |at| offset + at);
+    start..end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +168,19 @@ mod tests {
         let text = "a👍🏽b";
         assert_eq!(next_grapheme(text, 1), text.len() - 1);
         assert_eq!(previous_grapheme(text, text.len() - 1), 1);
+    }
+    #[test]
+    fn a_double_click_takes_the_word_it_lands_on() {
+        assert_eq!(word_at("hello world", 2), 0..5);
+        assert_eq!(word_at("hello world", 8), 6..11);
+        assert_eq!(word_at("hello world", 11), 6..11);
+        assert_eq!(word_at("hello world", 5), 5..6);
+        assert_eq!(word_at("", 0), 0..0);
+    }
+
+    #[test]
+    fn a_triple_click_takes_the_line_it_lands_on() {
+        assert_eq!(line_at("one\ntwo three\nfour", 6), 4..13);
+        assert_eq!(line_at("one line", 3), 0..8);
     }
 }

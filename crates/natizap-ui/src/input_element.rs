@@ -1,7 +1,7 @@
 use gpui::{
     App, AvailableSpace, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, InspectorElementId, LayoutId, PaintQuad, Pixels, Size, Style, Window, fill,
-    rgb, size,
+    GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Size, Style, Window, fill, rgb, size,
 };
 
 use crate::input::TextInput;
@@ -146,5 +146,23 @@ impl Element for TextElement {
             input.scroll = layout.scroll();
             input.layout = Some(layout);
         });
+        // While selecting, the drag is followed over the whole window:
+        // the field's own mouse-move stops at its edge, which would
+        // leave the selection short of where the pointer let go.
+        if self.input.read(cx).is_selecting {
+            let moving = self.input.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    let position = event.position;
+                    let _ = moving.update(cx, |input, cx| input.drag_to(position, window, cx));
+                }
+            });
+            let releasing = self.input.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, _, _, cx| {
+                if event.button == MouseButton::Left {
+                    let _ = releasing.update(cx, |input, _| input.end_drag());
+                }
+            });
+        }
     }
 }

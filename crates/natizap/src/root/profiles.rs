@@ -166,7 +166,7 @@ impl Root {
         if let Some(row) = row {
             self.open_chat(&row, cx);
         } else {
-            self.profile = None;
+            self.drop_profile(cx);
             let chat = OpenChat {
                 id: address.clone(),
                 verified: false,
@@ -308,13 +308,31 @@ impl Root {
         .detach();
     }
 
-    /// Closes the open profile at once: nothing loads or saves on
-    /// the way out, and teardown drops a beat later off the click.
+    /// Closes the open profile at once: nothing loads, saves or
+    /// writes a log line on the way out, and teardown drops a
+    /// beat later off the click. The redraw without the panel
+    /// logs how long closing took (see `Root::render`).
     pub(super) fn close_profile(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(panel) = self.profile.take() else {
+        if self.profile.is_none() {
             return false;
+        }
+        self.panel_closed_at = Some(std::time::Instant::now());
+        self.drop_profile(cx);
+        cx.notify();
+        true
+    }
+
+    /// Takes the open profile off the window, dropping it a beat
+    /// later: freeing its members, pictures and subscriptions on
+    /// the click that dismisses it — closing it, or leaving its
+    /// chat for another — is a hitch in that click. Every path
+    /// that dismisses the panel goes through here.
+    pub(super) fn drop_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.profile.take() else {
+            return;
         };
-        natizap_ui::log_note("panel: contact info closed");
+        // A panel closed a beat ago and not yet dropped goes now:
+        // two closed panels never pile up.
         self.closed_profile = Some(panel);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -323,8 +341,6 @@ impl Root {
             let _ = this.update(cx, |root, _| root.closed_profile = None);
         })
         .detach();
-        cx.notify();
-        true
     }
 }
 

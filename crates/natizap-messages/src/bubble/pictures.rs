@@ -157,7 +157,7 @@ pub(super) fn picture_bubble(
     // A small button in the corner away from the time, shown while
     // the pointer is over the bubble: Download while the picture is
     // not here, Save as once it is, copying the file already on
-    // disk (in the chosen download folder or natizap's own) without
+    // disk (in the download folder or natizap's own) without
     // fetching it again. While it downloads the ring over the
     // picture shows the progress and stops it instead.
     let button = (downloading.is_none() && !media.fetch.view_once).then(|| {

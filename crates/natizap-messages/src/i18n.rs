@@ -388,6 +388,14 @@ pub const PT_BR: Catalog = &[
     ("Add a caption", "Adicionar legenda"),
     ("Add", "Adicionar"),
     ("Send {count} files", "Enviar {count} arquivos"),
+    // Photo drafts: files staged and kept for later.
+    ("Save as draft", "Salvar como rascunho"),
+    (
+        "Keep these files and captions for later",
+        "Guardar estes arquivos e legendas para depois",
+    ),
+    ("Photo draft", "Rascunho de foto"),
+    ("Delete draft", "Apagar rascunho"),
     ("Video", "Vídeo"),
     ("File", "Arquivo"),
     ("Add to calendar", "Adicionar à agenda"),
@@ -432,6 +440,14 @@ pub const PT_BR: Catalog = &[
     ("Next (→)", "Próxima (→)"),
     ("Go to message", "Ir para a mensagem"),
     ("Loading…", "Carregando…"),
+    (
+        "WhatsApp refused this file. Ask the sender to send it again.",
+        "O WhatsApp recusou este arquivo. Peça para quem enviou mandar de novo.",
+    ),
+    (
+        "This file could not be downloaded.",
+        "Não foi possível baixar este arquivo.",
+    ),
     ("Media, links and docs", "Mídia, links e docs"),
     ("Close", "Fechar"),
     ("Maximize", "Maximizar"),
@@ -515,15 +531,19 @@ pub const PT_BR: Catalog = &[
     ),
     ("Download folder", "Pasta de downloads"),
     (
-        "Every file downloaded from now on, in a folder for your number, then one for each chat, then one for the message's date",
-        "Cada arquivo baixado daqui em diante, numa pasta para o seu número, depois uma para cada conversa, depois uma para a data da mensagem",
+        "{folder} — then a folder for your account name or number, one for each chat, and one for the message's date",
+        "{folder} — depois uma pasta para o nome ou número da sua conta, uma para cada conversa e uma para a data da mensagem",
     ),
+    (
+        "{folder} (default) — then a folder for your account name or number, one for each chat, and one for the message's date. Choose a folder to use it instead",
+        "{folder} (padrão) — depois uma pasta para o nome ou número da sua conta, uma para cada conversa e uma para a data da mensagem. Escolha uma pasta para usá-la",
+    ),
+    ("Use default", "Usar o padrão"),
     (
         "Downloads go to YAYAChats's own folder. Choose one to keep them in a folder for each chat instead",
         "Os downloads vão para a pasta do YAYAChats. Escolha uma para guardá-los numa pasta para cada conversa",
     ),
     ("Choose folder…", "Escolher pasta…"),
-    ("Stop", "Parar"),
     ("Download into this folder", "Baixar para esta pasta"),
     (
         "GIFs, video notes and videos",
@@ -672,6 +692,10 @@ pub const PT_BR: Catalog = &[
     (
         "{count} files could not be deleted and are still on this computer:",
         "{count} arquivos não puderam ser apagados e continuam neste computador:",
+    ),
+    (
+        "{count} files were already missing, so nothing was freed for them.",
+        "{count} arquivos já não estavam aqui, então nada foi liberado por eles.",
     ),
     // Keyboard shortcuts.
     ("Find in the chat", "Pesquisar na conversa"),

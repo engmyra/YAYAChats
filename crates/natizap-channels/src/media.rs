@@ -1,18 +1,19 @@
 //! Where a channel post's attachment lives once downloaded, and
-//! downloading it: in the chosen download folder under the
-//! account's number, the channel's name and the post's local date
-//! (`YYYY-MM-DD`), as chat downloads are laid out; files in the
-//! older layouts keep being found where they are. Channel media
-//! is never fetched on sight by default: a press downloads it.
+//! downloading it: in the chosen download folder, or by default
+//! `Downloads/YAYAChats`, under the account's name or number, the
+//! channel's name and the post's local date (`YYYY-MM-DD`), as chat
+//! downloads are laid out; files in the older layouts keep being
+//! found where they are. Channel media is never fetched on sight by
+//! default: a press downloads it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{Local, TimeZone as _};
 use gpui::{AppContext as _, ClipboardItem, Context, Image, ImageFormat};
 use natizap_protocol::{Channel, ChatId, ContentKind, Media};
 
 use crate::book::{ChannelBook, lock};
+use crate::folder::{candidate_paths, download_path, download_roots, folder_name};
 use crate::store::Post;
 
 /// What to do with a post's file once it is here.
@@ -260,49 +261,57 @@ impl ChannelBook {
     }
 
     /// Where `post`'s file goes in `channel` when it downloads: the
-    /// chosen folder under the account's number, the channel's name
-    /// and the post's local date, or natizap's own media folder when
-    /// no folder was chosen (or the number is not known yet, so
-    /// accounts never mix). A date that cannot be read keeps the
-    /// channel's folder itself, as before date folders.
+    /// download root (the chosen folder, else `Downloads/YAYAChats`)
+    /// under the account's name or number, the channel's name and
+    /// the post's local date; or natizap's own media folder while no
+    /// root or account folder is known yet, so accounts never mix. A
+    /// sticker is not a file to keep and stays in the media folder.
+    /// A date that cannot be read keeps the channel's folder itself,
+    /// as before date folders.
     fn target(&self, channel: &Channel, post: &Post) -> PathBuf {
-        let folder = match (self.chosen_folder(), self.own_folder()) {
-            (Some(chosen), Some(account)) => {
-                let folder = chosen.join(account).join(folder_name(&channel.name));
-                match date_folder_name(post.sent_at) {
-                    Some(date) => folder.join(date),
-                    None => folder,
-                }
+        let root = download_roots(self.chosen_folder().as_deref())
+            .into_iter()
+            .next();
+        match (root, self.account_folders.first()) {
+            (Some(root), Some(account)) if post.kind != Some(ContentKind::Sticker) => {
+                download_path(
+                    &root,
+                    account,
+                    &channel.name,
+                    post.sent_at,
+                    &file_name(post),
+                )
             }
-            _ => self.internal_folder(channel),
-        };
-        folder.join(file_name(post))
+            _ => self.internal_folder(channel).join(file_name(post)),
+        }
     }
 
     /// `post`'s file where it already is, if it is: its date folder
     /// first, then where downloads went before date folders and
-    /// before each account got its own folder, then natizap's own
-    /// media folder. Looked in, never written to.
+    /// before each account got its own folder, in the root in use
+    /// and the other root, then natizap's own media folder. Looked
+    /// in, never written to.
     fn existing(&self, channel: &Channel, post: &Post) -> Option<PathBuf> {
-        let name = file_name(post);
-        let mut candidates = vec![self.target(channel, post)];
-        if let Some(chosen) = self.chosen_folder() {
-            if let Some(account) = self.own_folder() {
-                candidates.push(
-                    chosen
-                        .join(account)
-                        .join(folder_name(&channel.name))
-                        .join(&name),
-                );
-            }
-            candidates.push(chosen.join(folder_name(&channel.name)).join(&name));
+        if post.kind == Some(ContentKind::Sticker) {
+            let path = self.internal_folder(channel).join(file_name(post));
+            return path.exists().then_some(path);
         }
-        candidates.push(self.internal_folder(channel).join(&name));
-        candidates.into_iter().find(|path| path.exists())
+        let chosen = self.chosen_folder();
+        candidate_paths(
+            &download_roots(chosen.as_deref()),
+            &self.account_folders,
+            &channel.name,
+            post.sent_at,
+            &file_name(post),
+            chosen.as_deref(),
+            &self.internal_folder(channel),
+        )
+        .into_iter()
+        .find(|path| path.exists())
     }
 
     /// Natizap's own folder for `channel`'s files, used while no
-    /// download folder is chosen.
+    /// download root or account folder is known, and for stickers.
     fn internal_folder(&self, channel: &Channel) -> PathBuf {
         self.dir
             .join("media")
@@ -320,14 +329,6 @@ impl ChannelBook {
             .map(str::trim)
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from)
-    }
-
-    /// The account's own folder in the chosen download folder, named by
-    /// its phone number as the messages crate names it.
-    fn own_folder(&self) -> Option<String> {
-        let phone = self.me_phone.as_deref()?;
-        let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
-        (!digits.is_empty()).then(|| format!("+{digits}"))
     }
 }
 
@@ -396,16 +397,6 @@ fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-/// A post's date folder name, `YYYY-MM-DD` in local time, from
-/// when it was sent in Unix seconds; nothing when that moment
-/// cannot be read as a local date.
-fn date_folder_name(sent_at: i64) -> Option<String> {
-    Local
-        .timestamp_opt(sent_at, 0)
-        .single()
-        .map(|sent| sent.format("%Y-%m-%d").to_string())
-}
-
 /// Whether `from` and `dest` are the same file on disk.
 pub(crate) fn same_file(from: &Path, dest: &Path) -> bool {
     match (std::fs::canonicalize(from), std::fs::canonicalize(dest)) {
@@ -425,27 +416,6 @@ fn write(target: &Path, bytes: &[u8]) -> Result<(), ()> {
     std::fs::write(target, bytes).map_err(|error| {
         tracing::warn!(%error, "could not keep a channel post's media");
     })
-}
-
-/// A channel's folder name: its name with what a path cannot hold
-/// replaced, never empty.
-fn folder_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim().trim_matches('.').trim();
-    if cleaned.is_empty() {
-        "channel".to_owned()
-    } else {
-        cleaned.to_owned()
-    }
 }
 
 /// A post's file name: the document's own name when it has one, else
@@ -542,6 +512,7 @@ mod tests {
         assert_eq!(file_name(&document), "42-plan_ 2026.pdf");
         assert_eq!(folder_name("News / Daily"), "News _ Daily");
         assert_eq!(folder_name("..."), "channel");
+        assert_eq!(folder_name("CON"), "CON_");
     }
 
     #[test]

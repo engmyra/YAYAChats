@@ -194,7 +194,7 @@ impl Export {
     /// and a zip writer is not worth a dependency for this.
     fn write_zip(&self, lines: &[Line], into: &Path) -> std::io::Result<PathBuf> {
         let name = file_name(&self.title);
-        let path = free_file(into, &format!("{name} - natizap"), "zip");
+        let path = free_file(into, &format!("{name} - YAYAChats"), "zip");
         let mut entries: Vec<(String, Vec<u8>)> = vec![
             ("chat.txt".to_owned(), self.text(lines).into_bytes()),
             ("chat.html".to_owned(), self.page(lines).into_bytes()),
@@ -358,7 +358,10 @@ fn unique_name(file: &Path, taken: &mut HashSet<String>) -> String {
         .unwrap_or(name)
 }
 
-/// `title` made safe as a file name on every system.
+/// `title` made safe as a file name on every system: no character a
+/// path cannot hold, never empty, never a name Windows reserves for
+/// a device (`CON`, `NUL`, `COM1`…), and short enough that the
+/// folders and file under it still fit a Windows path.
 pub(crate) fn file_name(title: &str) -> String {
     let name: String = title
         .chars()
@@ -370,9 +373,18 @@ pub(crate) fn file_name(title: &str) -> String {
             }
         })
         .collect();
+    let name: String = name.trim().trim_matches('.').chars().take(80).collect();
     let name = name.trim().trim_matches('.');
     if name.is_empty() {
-        "chat".to_owned()
+        return "chat".to_owned();
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        format!("{name}_")
     } else {
         name.to_owned()
     }
@@ -380,12 +392,12 @@ pub(crate) fn file_name(title: &str) -> String {
 
 /// A folder named after `name` in `into` that does not exist yet.
 fn free_folder(into: &Path, name: &str) -> PathBuf {
-    let first = into.join(format!("{name} - natizap"));
+    let first = into.join(format!("{name} - YAYAChats"));
     if !first.exists() {
         return first;
     }
     (2..10_000)
-        .map(|n| into.join(format!("{name} - natizap ({n})")))
+        .map(|n| into.join(format!("{name} - YAYAChats ({n})")))
         .find(|folder| !folder.exists())
         .unwrap_or(first)
 }
@@ -508,9 +520,9 @@ mod tests {
         let page = export(false).write(&messages, &dir)?;
         assert_eq!(
             page.parent(),
-            Some(dir.join("Ana _ Bia - natizap").as_path())
+            Some(dir.join("Ana _ Bia - YAYAChats").as_path())
         );
-        let text = fs::read_to_string(dir.join("Ana _ Bia - natizap").join("chat.txt"))?;
+        let text = fs::read_to_string(dir.join("Ana _ Bia - YAYAChats").join("chat.txt"))?;
         let lines: Vec<&str> = text.lines().map(|line| &line[19..]).collect();
         assert_eq!(
             lines,

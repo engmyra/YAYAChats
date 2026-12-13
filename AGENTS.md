@@ -2,14 +2,28 @@
 
 This fork is **YAYAChats**, modified from natizap (AGPL-3.0-or-later,
 original copyright notices kept). Display name and brand icon are
-YAYAChats (`brand/yayachats-icon.svg`). On Windows the installer lays
-the executable down as `YAYAChats.exe` in `Programs\YAYAChats` (a fresh
-install; Inno reuses the previous folder on upgrade and the installer
-deletes the old `natizap.exe` there), with YAYAChats in its version
-information. Internal crate names, the Cargo binary name, the Linux and
-macOS executable name, the data directory (`natizap`), config files and
-AUMID/app_id stay `natizap` so existing logins, settings and taskbar
-pinning survive.
+YAYAChats (`brand/yayachats-icon.svg`) everywhere the system shows the
+app: the rail mark, tray and splash draw `natizap-ui`'s `brand_icon` /
+`app_icon`, and on Windows the brand icon is embedded in the executable
+as resource 1 (`crates/natizap/natizap.rc`; the release workflow makes
+`packaging/windows/yayachats.ico` from the brand PNG before Cargo runs,
+never after). On Windows the installer lays the executable down as
+`YAYAChats.exe` in `Programs\YAYAChats` (a fresh install; Inno reuses
+the previous folder on upgrade and deletes the old `natizap.exe`, any
+loose `.ico` files and the old `natizap` Start/desktop shortcuts there),
+with YAYAChats in its version information; Start and desktop shortcuts
+take their icon from the executable itself. The Windows AppUserModelID
+is `YAYAChats` in both `set_app_identity` and the installer shortcuts
+(the toast registration names the executable as its `IconUri`), and in
+the patched `gpui_windows` the visible windows' class is
+`YAYAChats::Window` (the hidden platform window's is
+`YAYAChats::PlatformWindow`), not Zed's: an old taskbar pin made under
+the `natizap` identity keeps the old icon until the user unpins and
+re-pins once. Internal crate names, the Cargo binary name, the Linux
+and macOS executable name, the Linux Wayland `app_id`, the data
+directory (`natizap`) and config files stay `natizap` so existing
+logins and settings survive. The old natizap icon files in `brand/`
+are upstream's and are referenced nowhere.
 
 Rules for AI agents and contributors working in this repository. They are
 binding: follow them on every change, and update this file in the same commit
@@ -84,11 +98,14 @@ waiting to be added, `channels.db` for the channels followed, their
 latest posts, the account's own reactions and each channel's
 automatic-download rule, `channels.conf` for whether channel media
 downloads on sight (off by default; a press always downloads, into
-the chosen download folder under the account's number, the
-channel's name and the post's date, else `media/channels/`;
-chat downloads likewise land under the account's number, the
-chat's name and the message's date, and files in the older
-undated or pre-account folders keep being found where they are;
+the chosen download folder or, with none chosen, `YAYAChats` in the
+system's Downloads folder, under the account's name or number, the
+channel's name and the post's date, else `media/channels/` while no
+account name or number is known;
+chat downloads likewise land under the account's name or number, the
+chat's name and the message's date — stickers and view-once media
+stay in `media/` — and files in the older undated, number-named,
+pre-account or other-root folders keep being found where they are;
 Download all shows only while files remain, saying how many,
 and fetches them into the download folder, while Save all to…
 copies only the already-downloaded files to a folder the user
@@ -166,14 +183,35 @@ eraser, eyedropper, border, watermark, export size/format/quality,
 undo/redo/reset over every step) over the window, then a preview bar
 to send the edited copy as a new photo through the attach preview,
 save it as `yayachats-edited-<date>` or copy it, the original
-untouched; Edit and resend skips the bar straight to the attach
-preview; when it lands on a video, `ConversationView` emits
+untouched, the edited copy fitted and clipped inside its preview
+with the bar in its own opaque row under it (a channel photo's
+editor likewise, its picture bounded inside the editor and the
+preview); Edit and resend skips the bar straight to the attach
+preview, where pasted, dropped or picked files wait in a capped
+panel inside the chat's borders between the header and the composer
+(the composer stays showing and working, its right-click options
+included), the picture fitted and clipped in its own room, the
+caption in its own opaque row below it, a thumbnail strip only when
+more than one file waits (adding more lives in the caption bar for
+one file), and the options always showing; when it lands on a
+video, `ConversationView` emits
 `PlayRequested`, which the binary answers with a `PlayerView` handed back
 through `ConversationView::show_player`. Voice notes and audio files play
 inside their bubble; both players share `natizap-playback`. A sticker
-with a sound (WhatsApp sends it as a separate audio file beside the
-sticker image) shows a speaker badge and plays or pauses it on click,
-never on sight, through the same player as voice notes. A double click anywhere in a message's row, the empty space beside the bubble included, replies to it (controls and links keep their own double clicks, and bulk-select marking wins over it), as its
+with a sound (WhatsApp wraps it in `audioStickerMessage`, its sound a
+separate audio file beside the sticker image; sent bare, the other
+side never receives it) shows a speaker badge and plays or pauses it on click,
+never on sight, through the same player as voice notes. WhatsApp's
+favorite-sticker list carries no sound, so a sound learned from a
+message is kept with the favorite on this computer (`stickers.db` and
+the sound file beside the sticker file in `media/stickers/`), the
+picker badges it, and sending the favorite sends the sound with it,
+putting an expired sound link up again from that file or leaving the
+sound off rather than losing the sticker. Every text field
+(`natizap-ui`'s `TextInput`) selects with the mouse (double click a
+word, triple click a line, dragging past its edge still extends) and
+opens its own right-click Copy/Cut/Paste/Select all/Delete menu; the
+composer's owner menu (corrections, formatting) replaces that one. A double click anywhere in a message's row, the empty space beside the bubble included, replies to it (controls and links keep their own double clicks, and bulk-select marking wins over it), as its
 Reply action does; links keep their own clicks, and a thumbnail's
 single click waits a beat to tell the two apart. `MessageLog`
 also emits `ForwardRequested`, which the binary answers with the chats'
@@ -185,8 +223,12 @@ opens on the contact's notes and tags at its top, ready to edit, and the
 binary tells each pane on every draw what tags its header shows and
 whether anything is kept (`ConversationView::set_header_notes`, from the
 chat list's book; groups, channels and your own chat show no button).
-The panel emits `TileOpened`, `MediaRequested` and `StarredRequested`, which the binary
-answers with `ConversationView::show_tile`, `ConversationView::browse_media`
+Under a contact's name and number the panel offers Copy name, Copy
+number and Copy both (the name over the number; only the name when
+no number shows, and none of them for a group), saying what was
+copied under the buttons. The panel emits `TileOpened`,
+`MediaRequested` and `StarredRequested`, which the binary answers
+with `ConversationView::show_tile`, `ConversationView::browse_media`
 and `ConversationView::browse_starred`. A group's profile runs the group
 for its admins (name, description, picture, members, rules, invite link,
 join requests, and group tools: member list CSV (name, number as
@@ -231,8 +273,8 @@ paused and failed attachments, pausing stops one and resuming restarts
 the file, as WhatsApp serves whole files only) and `StorageSettings`
 (what downloaded attachments take per chat and type, the largest files,
 duplicates and cleaning up old media; every deletion asks first with
-the count, size and what goes, and reports what went and what could
-not; deleting a file clears its recorded path and remembers the
+the count, size and what goes, and reports what went, what was already
+missing and what could not; deleting a file clears its recorded path and remembers the
 message as forgotten, so it can be downloaded again when asked for
 but never downloads again on its own, and locked chats and view-once
 media are counted but never swept), the calls' `CallSettings`, the channels' `ChannelSettings`, the accounts'
@@ -519,9 +561,11 @@ Keep this table current when a crate is added, renamed or removed.
   `patches/gpui` is GPUI itself at that commit, wrapping right-to-left
   text; update all three together when bumping the pin.
 - `whatsapp-rust` comes from upstream's Git repository pinned to one commit
-  of main: the 0.7.0 release drops a phone's voice in video calls. Move to
-  a release once one carries that fix. It is used without its `signal`
-  feature: the GUI owns shutdown.
+  of main: the 0.7.0 release drops a phone's voice in video calls, and the
+  pin carries the audio-sticker unwrap (#2110) a sticker with sound needs
+  to be classified and delivered. Move to a release once one carries
+  those fixes. It is used without its `signal` feature: the GUI owns
+  shutdown.
 - `patches/` holds copies of upstream crates carrying a fix upstream has
   not made, wired through a `[patch]` section and excluded from the
   workspace; `patches/README.md` says what each changes and why. Keep the

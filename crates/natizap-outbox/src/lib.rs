@@ -113,6 +113,7 @@ pub fn prepare(
         view_once: false,
         gif: false,
         round: false,
+        sound: None,
     };
     if kind == ContentKind::Video && is_gif(path) {
         let gif = std::fs::read(path)?;
@@ -214,6 +215,7 @@ pub fn video_note(take: &NoteTake, path: &Path) -> Result<Outgoing, PrepareError
         view_once: false,
         gif: false,
         round: true,
+        sound: None,
     })
 }
 

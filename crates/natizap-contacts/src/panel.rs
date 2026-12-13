@@ -20,6 +20,8 @@ use natizap_ui::{
 };
 use natizap_ui::{PictureSize, pictures};
 
+mod copy;
+
 /// Size of the picture at the top of the panel.
 const PICTURE: f32 = 200.0;
 /// Size of the picture when it overlaps a banner, as on the phone.
@@ -83,6 +85,9 @@ pub struct ProfilePanel {
     pub(crate) crm: crate::crm::CrmState,
     /// Group tools state, for a group's profile.
     pub(crate) tools: crate::group_tools::ToolsState,
+    /// What was last copied from the identity, said under the copy
+    /// buttons so the press is seen to have landed.
+    copied: Option<SharedString>,
 }
 
 impl EventEmitter<ProfileClosed> for ProfilePanel {}
@@ -158,6 +163,7 @@ impl ProfilePanel {
             admin: crate::group_admin::Admin::default(),
             crm: crate::crm::CrmState::default(),
             tools: crate::group_tools::ToolsState::default(),
+            copied: None,
         };
         if panel.chat.is_group() {
             panel.reload_group(cx);
@@ -234,6 +240,7 @@ impl Render for ProfilePanel {
                             .when(self.cover.is_none(), Styled::pt_8)
                             .child(self.picture(cx))
                             .child(self.identity(theme, cx))
+                            .children(self.copy_actions(theme, cx))
                             .children(self.message_button(cx))
                             .children(self.crm.at_top.then(|| self.crm_section(cx)).flatten())
                             .child(div().w_full().py_4().child(separator(theme)))
@@ -325,6 +332,11 @@ impl ProfilePanel {
                     .variant(ButtonVariant::Ghost)
                     .round()
                     .tooltip(cx.tr("Close"))
+                    // On the press, not the release: the panel
+                    // goes at once. The click stays for a click
+                    // without a press here; closing twice is
+                    // already a no-op in the root.
+                    .on_press(cx.listener(|_, _, _, cx| cx.emit(ProfileClosed)))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileClosed))),
             )
             .child(div().font_weight(FontWeight::MEDIUM).child(heading))
@@ -396,12 +408,18 @@ impl ProfilePanel {
         )
     }
 
+    /// The name as shown, without the own-chat suffix: what Copy name
+    /// puts on the clipboard. A business shows the name WhatsApp
+    /// verified, as the phone does.
+    fn shown_name(&self) -> String {
+        self.business()
+            .and_then(|business| business.name.clone())
+            .unwrap_or_else(|| self.title.to_string())
+    }
+
     fn identity(&self, theme: Theme, cx: &App) -> Div {
         let business = self.business();
-        // A business shows the name WhatsApp verified, as the phone does.
-        let mut name: String = business
-            .and_then(|business| business.name.clone())
-            .unwrap_or_else(|| self.title.to_string());
+        let mut name: String = self.shown_name();
         if self.own {
             name = fill(cx.tr("{name} (You)"), &[("name", &name)]);
         }

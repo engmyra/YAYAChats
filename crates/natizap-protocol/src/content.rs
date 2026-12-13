@@ -327,13 +327,32 @@ pub(crate) fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
         .or_else(|| buttons::context_info(message))
 }
 
+/// `message` with its wrappers peeled: the ones `get_base_message`
+/// knows, and the sticker wrappers it may not — a sticker with sound
+/// arrives inside `audio_sticker_message`, a lottie sticker inside
+/// `lottie_sticker_message`, and unpeeled neither shows at all.
+fn unwrapped(message: &wa::Message) -> &wa::Message {
+    let mut message = message.get_base_message();
+    loop {
+        let inner = message
+            .audio_sticker_message
+            .as_option()
+            .or_else(|| message.lottie_sticker_message.as_option())
+            .and_then(|wrapper| wrapper.message.as_option());
+        match inner {
+            Some(inner) => message = inner.get_base_message(),
+            None => return message,
+        }
+    }
+}
+
 impl Content {
     /// Reads the content of `message`, or `None` for messages that are not
     /// shown on their own (reactions, edits, protocol housekeeping).
     #[must_use]
     pub fn of(message: &wa::Message) -> Option<Self> {
         let outer = message;
-        let message = message.get_base_message();
+        let message = unwrapped(message);
         let text = message
             .text_content()
             .or_else(|| message.get_caption())
@@ -426,6 +445,37 @@ mod tests {
         let read = Content::of(&sent);
         assert_eq!(read.as_ref().map(|c| c.kind), Some(ContentKind::Video));
         assert!(read.and_then(|c| c.media).is_some_and(|media| media.round));
+    }
+
+    #[test]
+    fn reads_a_sticker_with_sound_inside_its_wrapper() {
+        let media = Media {
+            mime: Some("image/webp".into()),
+            direct_path: "/v/sticker".into(),
+            media_key: vec![1],
+            file_sha256: vec![2],
+            file_enc_sha256: vec![3],
+            sound: Some(Box::new(Media {
+                mime: Some("audio/ogg; codecs=opus".into()),
+                seconds: Some(3),
+                direct_path: "/v/sound".into(),
+                media_key: vec![4],
+                file_sha256: vec![5],
+                file_enc_sha256: vec![6],
+                ..Media::default()
+            })),
+            ..Media::default()
+        };
+        let sent = crate::outgoing::media_message(ContentKind::Sticker, &media, None, None);
+        assert!(sent.audio_sticker_message.is_set());
+        let read = Content::of(&sent).expect("the wrapped sticker shows");
+        assert_eq!(read.kind, ContentKind::Sticker);
+        let sound = read
+            .media
+            .and_then(|media| media.sound)
+            .expect("its sound is read with it");
+        assert_eq!(sound.direct_path, "/v/sound");
+        assert_eq!(sound.seconds, Some(3));
     }
 
     #[test]

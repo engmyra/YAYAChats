@@ -141,6 +141,25 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
             ));
         }
     }
+    // In a group, and in a status update, the chat is not the
+    // person: their chosen name, and the other address they go
+    // by, belong to the sender. Learned under the chat instead,
+    // a poster known only from their status — or a member known
+    // only from a group — stayed "Unknown contact" although
+    // every message they sent carried their name.
+    if !source.is_from_me && (source.is_group || chat.as_str() == "status@broadcast") {
+        let sender = ChatId::new(&source.sender.to_string());
+        if let Some(alternate) = &source.sender_alt {
+            changes.push(ChatChange::SameChat(
+                sender.clone(),
+                ChatId::new(&alternate.to_string()),
+            ));
+        }
+        let push_name = inbound.info.push_name.trim();
+        if !push_name.is_empty() {
+            changes.push(ChatChange::PushName(sender, push_name.to_owned()));
+        }
+    }
 
     if let Some((kind, text)) = Content::of(&inbound.message).map(|content| preview_of(&content)) {
         let author = (source.is_group && !source.is_from_me)
@@ -201,7 +220,7 @@ fn history_changes(history: &LazyHistorySync) -> Vec<ChatChange> {
     }
     for pushname in &history.pushnames {
         if let (Some(jid), Some(name)) = (&pushname.id, &pushname.pushname)
-            && !name.is_empty()
+            && !name.trim().is_empty()
         {
             changes.push(ChatChange::PushName(ChatId::new(jid), name.clone()));
         }

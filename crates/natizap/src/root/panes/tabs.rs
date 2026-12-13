@@ -65,7 +65,7 @@ impl Root {
 
     /// Opens `row`'s chat in a new tab of the focused pane.
     pub(in crate::root) fn open_in_tab(&mut self, row: &ChatRow, cx: &mut Context<Self>) {
-        self.profile = None;
+        self.drop_profile(cx);
         self.arrangement.drawer = false;
         self.history.visit(row.id.clone());
         let focused = self.panes.tree.focused();
@@ -79,7 +79,7 @@ impl Root {
     pub(in crate::root) fn pick_tab(&mut self, id: PaneId, index: usize, cx: &mut Context<Self>) {
         self.focus_pane(id, cx);
         if self.tabs_mut(id).activate(index) {
-            self.profile = None;
+            self.drop_profile(cx);
             self.show_tab(id, cx);
             self.light_focused(cx);
             cx.notify();
@@ -99,7 +99,7 @@ impl Root {
     /// goes too, its room going to its neighbours; alone, it is left
     /// showing none.
     pub(in crate::root) fn close_tab(&mut self, id: PaneId, index: usize, cx: &mut Context<Self>) {
-        self.profile = None;
+        self.drop_profile(cx);
         let _ = self.tabs_mut(id).take(index);
         let emptied = self.panes.tabs.get(&id).is_none_or(Tabs::is_empty);
         self.show_tab(id, cx);

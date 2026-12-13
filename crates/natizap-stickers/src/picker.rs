@@ -105,8 +105,10 @@ fn cell(index: usize, favorite: Favorite, cx: &mut Context<StickerPicker>) -> St
             .into_any_element()
     });
     let sendable = favorite.sendable();
+    let with_sound = favorite.sticker.media.sound.is_some();
     div()
         .id(("favorite-sticker", index))
+        .relative()
         .size(px(CELL))
         .flex()
         .items_center()
@@ -134,6 +136,29 @@ fn cell(index: usize, favorite: Favorite, cx: &mut Context<StickerPicker>) -> St
             cell.opacity(0.4).tooltip(Tooltip::text(cx.tr(
                 "Only your phone still has this one. Send it once from your phone, in any chat, to have it here.",
             )))
+        })
+        .when(with_sound, |cell| {
+            // The speaker badge the phone puts on a sticker with a
+            // sound, so it is known before it is sent.
+            cell.child(
+                div()
+                    .absolute()
+                    .bottom(px(2.0))
+                    .left(px(2.0))
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(theme.panel))
+                    .tooltip(Tooltip::text(cx.tr("Sticker with sound")))
+                    .child(
+                        svg()
+                            .path(Icon::Volume.path())
+                            .size(px(11.0))
+                            .text_color(rgb(theme.text)),
+                    ),
+            )
         })
         .text_color(rgb(theme.text))
 }

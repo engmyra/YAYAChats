@@ -198,7 +198,7 @@ pub(crate) async fn send_extra(
         // only shows the places others share.
         Extra::Place(_) => {
             return Err(ActionError::Rejected(
-                "natizap does not share locations".into(),
+                "YAYAChats does not share locations".into(),
             ));
         }
         // A call in a chat is natizap's record of it, not a message.

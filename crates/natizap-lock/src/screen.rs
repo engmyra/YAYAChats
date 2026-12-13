@@ -96,7 +96,7 @@ impl LockScreen {
     fn card(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let (heading, detail) = match self.guarding {
             Guarding::App => (
-                cx.tr("natizap is locked"),
+                cx.tr("YAYAChats is locked"),
                 cx.tr("Type your password to open your chats."),
             ),
             Guarding::LockedChats => (

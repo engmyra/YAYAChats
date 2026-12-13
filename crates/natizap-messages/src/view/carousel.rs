@@ -147,8 +147,18 @@ impl ConversationView {
         let file = on_disk(&media).or_else(|| log.saved_file(&media.fetch));
         match file {
             None => {
-                let fetch = media.fetch.clone();
-                self.log.update(cx, |log, cx| log.download(fetch, cx));
+                // Asked once per opening: this runs on every
+                // change in the log, including the failure of
+                // the download it asked for, and asking again
+                // there retried a refused file forever behind a
+                // view that never stopped loading.
+                if carousel
+                    .download_asked
+                    .insert(media.fetch.message_id.clone())
+                {
+                    let fetch = media.fetch.clone();
+                    self.log.update(cx, |log, cx| log.download(fetch, cx));
+                }
             }
             Some(file) if media.fetch.kind == ContentKind::Video => {
                 let id = media.fetch.message_id.clone();
@@ -497,6 +507,12 @@ impl ConversationView {
         let theme = *cx.theme();
         let video = media.fetch.kind == ContentKind::Video;
         let file = on_disk(media).or_else(|| self.log.read(cx).saved_file(&media.fetch));
+        // A download WhatsApp refused stands failed: the view
+        // says so over the preview instead of loading forever.
+        let failure = file
+            .is_none()
+            .then(|| self.log.read(cx).download_failure(&media.fetch.message_id))
+            .flatten();
         let source: Option<ImageSource> = match file {
             Some(file) if !video => Some(file.into()),
             _ => media
@@ -507,7 +523,9 @@ impl ConversationView {
                 .or_else(|| media.preview.clone().map(Into::into)),
         };
         let geometry = zoom::Geometry::of(media, window.viewport_size());
-        if let (Some(source), false) = (&source, video) {
+        if failure.is_none()
+            && let (Some(source), false) = (&source, video)
+        {
             return zoom::photo(source.clone(), carousel.zoom, geometry, cx);
         }
         let frame = div()
@@ -534,21 +552,41 @@ impl ConversationView {
                     .text_color(rgb(theme.muted)),
             ),
         };
-        // A video waits here for its download or its player.
-        frame.when(video, |frame| {
-            frame.child(
+        // A refused file says so, plainly, and waits for nobody:
+        // closing and reopening, or the download button in the
+        // chat, asks again. Anything else is still on its way.
+        match failure {
+            Some(error) => frame.child(
                 div()
                     .absolute()
+                    .left_3()
+                    .right_3()
                     .bottom_3()
                     .px_3()
-                    .py_1()
-                    .rounded_full()
+                    .py_2()
+                    .rounded_lg()
                     .bg(rgb(theme.deep))
                     .text_size(px(12.5))
+                    .text_center()
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr("Loading…")),
-            )
-        })
+                    .child(cx.tr(refusal_message(&error))),
+            ),
+            // A video waits here for its download or its player.
+            None => frame.when(video, |frame| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .bottom_3()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(theme.deep))
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Loading…")),
+                )
+            }),
+        }
     }
 
     /// Copy image and Save as, where a right click on what shows landed.
@@ -625,6 +663,23 @@ impl ConversationView {
     }
 }
 
+/// What the carousel says when `error` stopped a download:
+/// WhatsApp refusing the file is named as such, with the way
+/// out; any other failure is said plainly.
+fn refusal_message(error: &str) -> &'static str {
+    let lower = error.to_lowercase();
+    if lower.contains("refused")
+        || lower.contains("every media host")
+        || lower.contains("expired")
+        || lower.contains("upload it again")
+        || lower.contains("re-upload")
+    {
+        "WhatsApp refused this file. Ask the sender to send it again."
+    } else {
+        "This file could not be downloaded."
+    }
+}
+
 fn close_menu(view: &mut ConversationView) {
     if let Some(carousel) = view.carousel.as_mut() {
         carousel.menu = None;
@@ -670,4 +725,21 @@ fn side_button(carousel: &Carousel, toward: Toward, cx: &mut Context<Conversatio
                 })),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal_message;
+
+    #[test]
+    fn a_refusal_is_named_as_whatsapps() {
+        assert!(
+            refusal_message("every media host refused the file").starts_with("WhatsApp refused")
+        );
+        assert!(refusal_message("the link expired").starts_with("WhatsApp refused"));
+        assert_eq!(
+            refusal_message("the download stalled"),
+            "This file could not be downloaded."
+        );
+    }
 }

@@ -53,7 +53,7 @@ impl ConversationView {
             )
             .description(fill(
                 cx.tr(
-                    "natizap downloads a {size} MB speech model once. Voice notes are then \
+                    "YAYAChats downloads a {size} MB speech model once. Voice notes are then \
                          turned into text here: their sound never leaves your computer.",
                 ),
                 &[("size", &MODEL_MEGABYTES.to_string())],

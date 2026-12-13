@@ -1,0 +1,276 @@
+//! Photo drafts: files staged in the send preview and kept for later,
+//! with their captions and the chat they were meant for. The files are
+//! copied under `drafts/<id>/` in the account's data folder, beside
+//! `messages.db`, whose `photo_drafts` tables index them, so a draft
+//! survives a restart and the originals may move or go away.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// One file of a photo draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DraftFile {
+    /// The name it had when staged, shown in the preview and sent.
+    pub(crate) name: String,
+    /// Its name inside the draft's folder: its place, then `name` made
+    /// safe for every filesystem, so two files sharing a name keep both.
+    pub(crate) stored: String,
+    /// Its caption, empty for none.
+    pub(crate) caption: String,
+}
+
+/// Files kept to send to one chat later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PhotoDraft {
+    pub(crate) id: String,
+    /// The chat they were staged in.
+    pub(crate) chat: String,
+    /// When it was saved, in Unix seconds.
+    pub(crate) created_at: i64,
+    /// Every file goes as a document.
+    pub(crate) as_document: bool,
+    /// The one photo or video may be opened only once.
+    pub(crate) view_once: bool,
+    pub(crate) files: Vec<DraftFile>,
+}
+
+impl PhotoDraft {
+    /// Where its files live, under the drafts folder `root`.
+    pub(crate) fn dir(&self, root: &Path) -> PathBuf {
+        root.join(&self.id)
+    }
+
+    /// Its files on disk, in order, each with its caption and name.
+    pub(crate) fn staged(&self, root: &Path) -> Vec<(PathBuf, String, String)> {
+        let dir = self.dir(root);
+        self.files
+            .iter()
+            .map(|file| {
+                (
+                    dir.join(&file.stored),
+                    file.caption.clone(),
+                    file.name.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether every file is still on disk.
+    pub(crate) fn whole(&self, root: &Path) -> bool {
+        !self.files.is_empty() && self.staged(root).iter().all(|(path, _, _)| path.is_file())
+    }
+}
+
+/// The drafts folder of the account whose store is at `store_path`.
+pub(crate) fn drafts_dir(store_path: &Path) -> PathBuf {
+    store_path
+        .parent()
+        .map_or_else(|| PathBuf::from("drafts"), |dir| dir.join("drafts"))
+}
+
+/// A fresh draft id: when, which process, and a count, so two drafts
+/// saved in the same moment never share a folder.
+pub(crate) fn new_id() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    format!(
+        "{millis}-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Copies `sources` (path and caption each) into `root/<id>/`, returning
+/// what was kept. On any failure the folder goes again: a draft is
+/// whole or it is not kept.
+pub(crate) fn copy_in(
+    root: &Path,
+    id: &str,
+    sources: &[(PathBuf, String)],
+) -> std::io::Result<Vec<DraftFile>> {
+    if sources.is_empty() || !plain_id(id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a photo draft needs files and a plain id",
+        ));
+    }
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir)?;
+    let kept = (|| {
+        let mut files = Vec::with_capacity(sources.len());
+        for (place, (source, caption)) in sources.iter().enumerate() {
+            let name = source.file_name().map_or_else(
+                || "file".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let stored = format!("{place}-{}", safe_name(&name));
+            std::fs::copy(source, dir.join(&stored))?;
+            files.push(DraftFile {
+                name,
+                stored,
+                caption: caption.clone(),
+            });
+        }
+        Ok(files)
+    })();
+    if kept.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    kept
+}
+
+/// Copies a draft's `files` (path and caption each) out to a folder of
+/// their own in the temporary folder, under their own names again, so
+/// the draft itself can be deleted before the copies are read to send.
+pub(crate) fn copy_out(
+    files: &[(PathBuf, Option<String>)],
+) -> std::io::Result<Vec<(PathBuf, Option<String>)>> {
+    let dir = std::env::temp_dir().join(format!("yayachats-draft-send-{}", new_id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut copied = Vec::with_capacity(files.len());
+    for (source, caption) in files {
+        let name = source.file_name().map_or_else(
+            || "file".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        // Back to the name it was staged under: the place copy_in put
+        // in front of it comes off.
+        let name = name
+            .split_once('-')
+            .filter(|(place, _)| place.bytes().all(|byte| byte.is_ascii_digit()))
+            .map_or(name.as_str(), |(_, rest)| rest)
+            .to_owned();
+        let mut target = dir.join(&name);
+        let mut suffix = 2;
+        while target.exists() {
+            target = dir.join(format!("{suffix}-{name}"));
+            suffix += 1;
+        }
+        std::fs::copy(source, &target)?;
+        copied.push((target, caption.clone()));
+    }
+    Ok(copied)
+}
+
+/// Forgets a draft's folder. One already gone is forgotten all the same.
+pub(crate) fn remove(root: &Path, id: &str) {
+    if !plain_id(id) {
+        return;
+    }
+    match std::fs::remove_dir_all(root.join(id)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(%error, "could not delete a photo draft's files"),
+    }
+}
+
+/// Whether `id` is one plain folder name, never a path out of `root`.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// `name` with the characters some filesystem refuses taken out.
+fn safe_name(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|letter| match letter {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            letter if letter.is_control() => '_',
+            letter => letter,
+        })
+        .collect();
+    let safe = safe.trim().trim_end_matches('.');
+    if safe.is_empty() {
+        "file".to_owned()
+    } else {
+        safe.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of its own for one test, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(tag: &str) -> std::io::Result<Self> {
+            let dir = std::env::temp_dir()
+                .join(format!("natizap-photo-drafts-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn copies_files_in_with_captions_and_back_out_under_their_names() -> std::io::Result<()> {
+        let folder = Folder::new("round-trip")?;
+        let root = folder.0.join("drafts");
+        // Two files sharing a name, in different folders.
+        let mut sources = Vec::new();
+        for (place, caption) in ["first", ""].iter().enumerate() {
+            let dir = folder.0.join(format!("from-{place}"));
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join("photo 1.jpg");
+            std::fs::write(&path, format!("jpeg-{place}"))?;
+            sources.push((path, (*caption).to_owned()));
+        }
+        let files = copy_in(&root, "draft-1", &sources)?;
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].caption, "first");
+        assert_ne!(files[0].stored, files[1].stored);
+        let draft = PhotoDraft {
+            id: "draft-1".to_owned(),
+            chat: "a@s.whatsapp.net".to_owned(),
+            created_at: 1,
+            as_document: false,
+            view_once: false,
+            files,
+        };
+        assert!(draft.whole(&root));
+        let staged: Vec<(PathBuf, Option<String>)> = draft
+            .staged(&root)
+            .into_iter()
+            .map(|(path, caption, _)| (path, Some(caption)))
+            .collect();
+        let out = copy_out(&staged)?;
+        assert_eq!(std::fs::read(&out[0].0)?, b"jpeg-0");
+        assert_eq!(std::fs::read(&out[1].0)?, b"jpeg-1");
+        assert_eq!(
+            out[0].0.file_name().unwrap().to_string_lossy(),
+            "photo 1.jpg"
+        );
+        remove(&root, "draft-1");
+        assert!(!draft.whole(&root));
+        // Removing again, or a path out of the folder, does nothing.
+        remove(&root, "draft-1");
+        remove(&root, "../draft-1");
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_source_keeps_nothing() -> std::io::Result<()> {
+        let folder = Folder::new("missing")?;
+        let root = folder.0.join("drafts");
+        let sources = vec![(folder.0.join("gone.jpg"), String::new())];
+        assert!(copy_in(&root, "draft-2", &sources).is_err());
+        assert!(!root.join("draft-2").exists());
+        assert!(copy_in(&root, "../draft-2", &sources).is_err());
+        Ok(())
+    }
+}

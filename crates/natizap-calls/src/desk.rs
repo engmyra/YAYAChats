@@ -363,14 +363,25 @@ impl CallDesk {
                     .peer_on
                     .then(|| video.remote.read(cx).image())
                     .flatten(),
-                camera_picture: video
-                    .preview
-                    .as_ref()
-                    .and_then(|preview| preview.read(cx).image()),
-                screen_picture: video
-                    .shared_preview
-                    .as_ref()
-                    .and_then(|preview| preview.read(cx).image()),
+                // A picture only while its source is on: a preview
+                // left from a stopped camera or share is never shown
+                // again while the next one is being chosen.
+                camera_picture: matches!(video.camera, CameraState::On | CameraState::Opening)
+                    .then(|| {
+                        video
+                            .preview
+                            .as_ref()
+                            .and_then(|preview| preview.read(cx).image())
+                    })
+                    .flatten(),
+                screen_picture: (video.sharing == Sharing::On)
+                    .then(|| {
+                        video
+                            .shared_preview
+                            .as_ref()
+                            .and_then(|preview| preview.read(cx).image())
+                    })
+                    .flatten(),
                 camera: video.camera,
                 sharing: video.sharing,
             }),

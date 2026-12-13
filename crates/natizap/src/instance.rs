@@ -116,7 +116,7 @@ fn hear(mut stream: TcpStream, secret: &str) -> Option<Asked> {
         None if hello == SHOW => Some(Asked::Show),
         Some((MCP, given)) if given == secret => Some(Asked::Mcp(stream)),
         _ => {
-            tracing::warn!("a local program asked natizap something it does not answer");
+            tracing::warn!("a local program asked YAYAChats something it does not answer");
             None
         }
     }

@@ -168,7 +168,7 @@ impl Directory {
         if self.is_hidden(std::slice::from_ref(chat)) {
             return SystemNotification {
                 tag: HIDDEN_TAG.into(),
-                title: "natizap".into(),
+                title: "YAYAChats".into(),
                 body: tr("A message you asked to be reminded of").into(),
                 actions: Vec::new(),
             };
@@ -222,7 +222,7 @@ fn nameless(count: usize, tr: &dyn Fn(&'static str) -> &'static str) -> SystemNo
     };
     SystemNotification {
         tag: HIDDEN_TAG.into(),
-        title: "natizap".into(),
+        title: "YAYAChats".into(),
         body: body.into(),
         actions: Vec::new(),
     }
@@ -234,7 +234,7 @@ fn nameless(count: usize, tr: &dyn Fn(&'static str) -> &'static str) -> SystemNo
 pub(crate) fn away(tr: &dyn Fn(&'static str) -> &'static str) -> SystemNotification {
     SystemNotification {
         tag: AWAY_TAG.into(),
-        title: "natizap".into(),
+        title: "YAYAChats".into(),
         body: tr("New messages arrived while you were offline").into(),
         actions: Vec::new(),
     }
@@ -359,17 +359,17 @@ mod tests {
         let popups = directory.popups(&[&person, &group, &group], true, &english);
         assert_eq!(popups.len(), 2);
         assert_eq!(popups[0].title.as_ref(), "Ana Souza");
-        assert_eq!(popups[1].title.as_ref(), "natizap");
+        assert_eq!(popups[1].title.as_ref(), "YAYAChats");
         assert_eq!(popups[1].body.as_ref(), "2 new messages");
         assert_eq!(popups[1].tag.as_ref(), super::HIDDEN_TAG);
         assert_eq!(popups[1].actions, Vec::new());
 
         directory.private = true;
         let popups = directory.popups(&[&person], true, &english);
-        assert_eq!(popups[0].title.as_ref(), "natizap");
+        assert_eq!(popups[0].title.as_ref(), "YAYAChats");
         assert_eq!(popups[0].body.as_ref(), "New message");
         let reminder = directory.reminder(&ChatId::new(PERSON), "Call", true, &english);
-        assert_eq!(reminder.title.as_ref(), "natizap");
+        assert_eq!(reminder.title.as_ref(), "YAYAChats");
     }
 
     #[test]
@@ -399,6 +399,6 @@ mod tests {
             ..directory()
         };
         let popups = locked.popups(&[&alerted], true, &english);
-        assert_eq!(popups[0].title.as_ref(), "natizap");
+        assert_eq!(popups[0].title.as_ref(), "YAYAChats");
     }
 }

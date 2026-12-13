@@ -5,6 +5,7 @@ use natizap_ui::Catalog;
 /// The translations of this crate's text.
 pub const PT_BR: Catalog = &[
     ("Favorites", "Favoritas"),
+    ("Sticker with sound", "Figurinha com som"),
     (
         "No favorites yet. Click a sticker in a chat and add it to your favorites.",
         "Nenhuma favorita ainda. Clique em uma figurinha em uma conversa e adicione às favoritas.",

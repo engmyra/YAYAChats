@@ -2,7 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, Pixels, SharedString, Window, div, px, rgb, svg,
+    App, ClickEvent, ElementId, FontWeight, MouseDownEvent, Pixels, SharedString, Window, div, px,
+    rgb, svg,
 };
 
 use crate::Icon;
@@ -58,6 +59,7 @@ impl ButtonSize {
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type PressHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
 /// A clickable control. Build with [`Button::new`] and the builder methods.
 #[derive(IntoElement)]
@@ -71,6 +73,7 @@ pub struct Button {
     selected: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
+    on_press: Option<PressHandler>,
 }
 
 impl std::fmt::Debug for Button {
@@ -95,6 +98,7 @@ impl Button {
             selected: false,
             tooltip: None,
             on_click: None,
+            on_press: None,
         }
     }
 
@@ -156,6 +160,20 @@ impl Button {
         self.on_click = Some(Box::new(handler));
         self
     }
+
+    /// What a press does, before the button is let go: for a close
+    /// button, whose panel should go the moment it is pressed
+    /// rather than when the mouse comes up. Keep the click too,
+    /// for the ways a click arrives without a press here; the
+    /// handler must stand being called twice.
+    #[must_use]
+    pub fn on_press(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_press = Some(Box::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for Button {
@@ -211,10 +229,17 @@ impl RenderOnce for Button {
             })
             // A button's double click is its own: it does not reach
             // a parent that replies, drags or closes on one. A
-            // single press still bubbles as it always has.
-            .on_mouse_down(gpui::MouseButton::Left, |event, _, cx| {
+            // single press still bubbles as it always has, unless
+            // the button acts on the press itself: then the press
+            // is its own, so what the press removes cannot hand
+            // the release to whatever was underneath.
+            .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
                 if event.click_count >= 2 {
                     cx.stop_propagation();
+                }
+                if let Some(handler) = &self.on_press {
+                    cx.stop_propagation();
+                    handler(event, window, cx);
                 }
             })
             .when_some(self.on_click, |button, handler| button.on_click(handler))

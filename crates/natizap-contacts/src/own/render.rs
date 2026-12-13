@@ -322,6 +322,7 @@ fn title_bar(cx: &mut Context<OwnProfile>) -> Div {
                 .variant(ButtonVariant::Ghost)
                 .round()
                 .tooltip(cx.tr("Back to chats"))
+                .on_press(cx.listener(|_, _, _, cx| cx.emit(OwnProfileClosed)))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(OwnProfileClosed))),
         )
         .child(

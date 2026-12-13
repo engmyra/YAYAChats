@@ -205,7 +205,7 @@ impl ConversationView {
                     "The selected messages only. Attachments not downloaded yet and \
                      messages that open only once are left out."
                 } else {
-                    "Only what natizap has here is exported: history that never synced \
+                    "Only what YAYAChats has here is exported: history that never synced \
                      to this computer and attachments not downloaded yet are left out."
                 }))
                 .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)

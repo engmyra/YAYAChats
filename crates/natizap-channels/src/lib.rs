@@ -8,6 +8,7 @@
 mod all_media;
 mod book;
 mod feed;
+mod folder;
 mod i18n;
 mod media;
 mod menu;

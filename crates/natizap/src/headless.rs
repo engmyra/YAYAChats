@@ -33,6 +33,7 @@ pub(crate) fn run(data_dir: PathBuf, executable: PathBuf, asked: async_channel::
                     &account.path,
                     &models,
                     archived_hold.clone(),
+                    account.known().name,
                     account.known().phone,
                     cx,
                 )
@@ -52,14 +53,14 @@ pub(crate) fn run(data_dir: PathBuf, executable: PathBuf, asked: async_channel::
             while let Ok(ask) = asked.recv().await {
                 match ask {
                     Asked::Show => {
-                        tracing::info!("asked to show, but natizap runs without a window");
+                        tracing::info!("asked to show, but YAYAChats runs without a window");
                     }
                     Asked::Mcp(stream) => mcp.update(cx, |server, cx| server.serve(stream, cx)),
                 }
             }
         })
         .detach();
-        tracing::info!(data = %data_dir.display(), "natizap runs without a window");
+        tracing::info!(data = %data_dir.display(), "YAYAChats runs without a window");
     });
 }
 
@@ -71,14 +72,14 @@ fn follow_pairing(session: &Entity<Session>, cx: &mut App) {
         let restart = match session.read(cx).state() {
             SessionState::AwaitingPairing(qr) => {
                 print(&format!(
-                    "\nLink natizap: on your phone open WhatsApp, Settings, Linked devices, \
+                    "\nLink YAYAChats: on your phone open WhatsApp, Settings, Linked devices, \
                      Link a device, and scan this code.\n\n{}",
                     qr.text()
                 ));
                 false
             }
             SessionState::Connected => {
-                print("natizap is linked and connected.\n");
+                print("YAYAChats is linked and connected.\n");
                 false
             }
             SessionState::PairingExpired | SessionState::LoggedOut => true,

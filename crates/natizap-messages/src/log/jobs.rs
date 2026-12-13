@@ -93,6 +93,10 @@ pub(super) struct Jobs {
     samples: HashMap<String, Sample>,
     /// Whether the speed tick is already running.
     ticking: bool,
+    /// Presses waiting for a free press slot, in the order they were
+    /// pressed. They wait apart from the automatic queue, so neither cap
+    /// can hold the other up.
+    pub(super) manual_waiting: VecDeque<(Fetch, Then)>,
 }
 
 impl MessageLog {
@@ -134,6 +138,24 @@ impl MessageLog {
             .collect()
     }
 
+    /// Why message `id`'s attachment could not be downloaded,
+    /// while it stands failed and nothing is trying again: what
+    /// the view shows instead of loading forever. A download
+    /// under way again is not a failure yet.
+    pub(crate) fn download_failure(&self, id: &str) -> Option<String> {
+        if self.running.contains_key(id) || !self.failed.fetches.contains(id) {
+            return None;
+        }
+        Some(
+            self.jobs
+                .records
+                .get(id)
+                .filter(|job| job.state == DownloadState::Failed)
+                .and_then(|job| job.error.clone())
+                .unwrap_or_else(|| "the download failed".to_owned()),
+        )
+    }
+
     /// Pauses job `id`: a running download stops, a queued one leaves
     /// the queue, and either keeps its job for resuming. It does not
     /// download on its own meanwhile.
@@ -154,6 +176,9 @@ impl MessageLog {
         self.background
             .waiting
             .retain(|waiting| waiting.message_id != id);
+        self.jobs
+            .manual_waiting
+            .retain(|(waiting, _)| waiting.message_id != id);
         self.receiving.remove(id);
         self.jobs.samples.remove(id);
         self.stopped.insert(id.to_owned());
@@ -162,6 +187,8 @@ impl MessageLog {
             if running.background {
                 self.background.running = self.background.running.saturating_sub(1);
                 self.next_background(cx);
+            } else {
+                self.next_manual(cx);
             }
         }
         cx.notify();
@@ -213,6 +240,9 @@ impl MessageLog {
             self.background
                 .waiting
                 .retain(|waiting| waiting.message_id != id);
+            self.jobs
+                .manual_waiting
+                .retain(|(waiting, _)| waiting.message_id != id);
             self.receiving.remove(id);
             self.fetching.remove(id);
             self.stopped.insert(id.to_owned());
@@ -221,6 +251,8 @@ impl MessageLog {
                 if running.background {
                     self.background.running = self.background.running.saturating_sub(1);
                     self.next_background(cx);
+                } else {
+                    self.next_manual(cx);
                 }
             }
             cx.notify();
@@ -270,6 +302,25 @@ impl MessageLog {
                     .records
                     .get(*id)
                     .is_some_and(|job| job.state == DownloadState::Paused)
+            })
+            .cloned()
+            .collect();
+        for id in &ids {
+            self.resume_download(id, cx);
+        }
+    }
+
+    /// Retries every failed job, in the order they failed.
+    pub(crate) fn retry_all_downloads(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .jobs
+            .order
+            .iter()
+            .filter(|id| {
+                self.jobs
+                    .records
+                    .get(*id)
+                    .is_some_and(|job| job.state == DownloadState::Failed)
             })
             .cloned()
             .collect();
@@ -349,14 +400,17 @@ impl MessageLog {
     /// A queued job whose link expired while it waited cannot go on
     /// its own; it pauses, for a manual resume to ask the phone again.
     pub(super) fn note_expired(&mut self, id: &str) {
-        if self
-            .jobs
-            .records
-            .get(id)
-            .is_some_and(|job| job.state == DownloadState::Queued)
-        {
-            self.set_job_state(id, DownloadState::Paused);
-            self.stopped.insert(id.to_owned());
+        if let Some(job) = self.jobs.records.get_mut(id) {
+            if job.state == DownloadState::Queued {
+                job.state = DownloadState::Paused;
+                // It stopped for a reason of its own: the page says
+                // which, rather than showing a pause nobody asked for.
+                job.error = Some(
+                    "its link expired while it waited; ask for it again so the sender's phone uploads it"
+                        .to_owned(),
+                );
+                self.stopped.insert(id.to_owned());
+            }
         }
     }
 

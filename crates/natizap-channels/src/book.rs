@@ -33,8 +33,11 @@ pub struct ChannelBook {
     pub(crate) dir: PathBuf,
     /// The open channel's downloaded attachments.
     pub(crate) downloads: Downloads,
-    /// This account's phone address, once known, for its download folder.
-    pub(crate) me_phone: Option<String>,
+    /// This account's folders in a download root, the one downloads
+    /// go into first (its account name, or its phone number while no
+    /// name is known) and the ones they may already be in after it;
+    /// empty until a name or number is known.
+    pub(crate) account_folders: Vec<String>,
     /// Download every channel's media on sight. Off unless the user
     /// turned it on in the settings; a press always downloads.
     pub(crate) auto_global: bool,
@@ -64,8 +67,16 @@ impl std::fmt::Debug for ChannelBook {
 
 impl ChannelBook {
     /// Follows the account's channels through `protocol`, keeping them
-    /// in `channels.db` in the account's folder `dir`.
-    pub fn new(protocol: Entity<Protocol>, dir: &Path, cx: &mut Context<Self>) -> Self {
+    /// in `channels.db` in the account's folder `dir`. `own_name` and
+    /// `own_phone` are what the account was last known as, naming its
+    /// download folder before the connection does.
+    pub fn new(
+        protocol: Entity<Protocol>,
+        dir: &Path,
+        own_name: Option<String>,
+        own_phone: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let store = Store::open(&dir.join("channels.db")).or_else(|error| {
             tracing::error!(%error, "could not open the channels; keeping them in memory");
             Store::in_memory()
@@ -98,7 +109,10 @@ impl ChannelBook {
             protocol,
             dir: dir.to_owned(),
             downloads: Downloads::default(),
-            me_phone: None,
+            account_folders: crate::folder::account_folders(
+                own_name.as_deref(),
+                own_phone.as_deref(),
+            ),
             auto_global,
             auto_rules,
             store,
@@ -128,10 +142,15 @@ impl ChannelBook {
         &self.posts
     }
 
-    /// Learns this account's phone number from the connection.
+    /// Learns this account's name and phone number from the
+    /// connection, for its download folder.
     pub(crate) fn refresh_me(&mut self, cx: &gpui::App) {
         if let Some(me) = self.protocol.read(cx).me() {
-            self.me_phone = Some(me.phone.as_str().to_owned());
+            self.account_folders = crate::folder::updated_account_folders(
+                &self.account_folders,
+                me.name.as_deref(),
+                Some(me.phone.as_str()),
+            );
         }
     }
 

@@ -309,6 +309,11 @@ jobs:
             $env:CMAKE_C_FLAGS = "--target=aarch64-pc-windows-msvc /DWIN32 /D_WINDOWS"
             $env:CMAKE_CXX_FLAGS = "--target=aarch64-pc-windows-msvc /DWIN32 /D_WINDOWS /EHsc"
           }
+          # The brand icon first: build.rs embeds yayachats.ico in the
+          # executable (taskbar, Start, Alt-Tab), so it must be the
+          # current brand icon before Cargo runs, not made after.
+          python -m pip install --quiet --only-binary :all: pillow==13.0.0
+          python -c "from PIL import Image; Image.open('brand/yayachats-icon.png').save('packaging/windows/yayachats.ico', sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])"
           cargo build --release --locked -p natizap
 
       - name: Show why FFmpeg's configure failed
@@ -323,8 +328,6 @@ jobs:
         run: |
           $version = "${{ steps.version.outputs.version }}"
           New-Item -ItemType Directory -Force dist | Out-Null
-          python -m pip install --quiet --only-binary :all: pillow==13.0.0
-          python -c "from PIL import Image; Image.open('brand/yayachats-icon.png').save('packaging/windows/yayachats.ico', sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])"
           & "C:\Program Files (x86)\Inno Setup 6\iscc.exe" "/DVersion=$version" "/DArch=${{ matrix.arch }}" packaging\windows\natizap.iss
           # The zip carries the executable under its installed name, as
           # the installer lays it down; Cargo builds it as natizap.exe.

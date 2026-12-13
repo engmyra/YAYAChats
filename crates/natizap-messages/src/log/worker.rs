@@ -35,6 +35,10 @@ struct Seat {
     opened: bool,
     /// Something in it changed: its rows are read again.
     refresh: bool,
+    /// The phone was asked on its own for this chat's newest messages,
+    /// the chat having nothing kept here: asked once, not on every
+    /// refresh.
+    asked_recent: bool,
 }
 
 impl Seat {
@@ -52,6 +56,7 @@ impl Seat {
             },
             opened: true,
             refresh: false,
+            asked_recent: false,
         }
     }
 }
@@ -78,6 +83,7 @@ pub(super) async fn sync(
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
         let mut next = Some(input);
+        let mut drained = 0usize;
         while let Some(input) = next.take() {
             match input {
                 Input::Close(pane) => {
@@ -121,6 +127,13 @@ pub(super) async fn sync(
                 Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
                     // Whoever links next may be a different account.
                     log_error(store.clear(), "could not clear the message store");
+                    // The photo drafts' files go with their index.
+                    let drafts = crate::photo_drafts::drafts_dir(&store_path);
+                    if let Err(error) = std::fs::remove_dir_all(&drafts)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(%error, "could not delete the photo drafts");
+                    }
                     for seat in seats.values_mut() {
                         seat.refresh = true;
                     }
@@ -145,7 +158,16 @@ pub(super) async fn sync(
                     log_error(store.apply(&[*change]), "could not store a message");
                 }
             }
-            next = inputs.try_recv().ok();
+            drained += 1;
+            // Bounded: a link's first sync arrives as thousands of
+            // changes at once, and filed in one unbounded pass they
+            // would keep the rows on screen from being read and drawn
+            // until the last of them was written.
+            next = if drained < DRAIN_MAX {
+                inputs.try_recv().ok()
+            } else {
+                None
+            };
         }
 
         for seat in seats.values_mut() {
@@ -191,12 +213,21 @@ fn show(
     }
     if seat.opened || seat.refresh {
         let (rows, resend, oldest) = thread(store, chat, &seat.members, seat.reach, seat.extra);
+        let blank = matches!(&rows, Output::Thread { items, .. } if items.is_empty());
         if let Output::Thread { older, .. } = &rows {
             seat.older = *older;
         }
         seat.oldest = oldest;
         shown.push(rows);
         shown.extend(resend.filter(|_| asked.insert(chat.id.clone())));
+        // Nothing kept here and the phone has more: ask it for the
+        // newest messages once, rather than leave the chat blank until
+        // someone presses for older ones. `go_back` counts back from now
+        // when there is no oldest message to count from.
+        if blank && seat.older == Older::OnPhone && !seat.asked_recent {
+            seat.asked_recent = true;
+            shown.extend(go_back(seat));
+        }
     }
     seat.opened = false;
     seat.refresh = false;
@@ -210,6 +241,12 @@ const REACH_CONTEXT: usize = 20;
 /// The messages the phone sends back at a time.
 const PHONE_PAGE: u8 = 50;
 
+/// How many queued changes one pass files before the rows on screen are
+/// read again and sent out. A link's first sync arrives as thousands of
+/// changes at once: unbounded, the window would not draw until the last
+/// of them was written, and a live message would wait behind all of it.
+const DRAIN_MAX: usize = 64;
+
 /// Shows `seat` the messages before those it shows: the next ones kept
 /// here, or else asks the phone for some, which arrive as a history sync.
 fn go_back(seat: &mut Seat) -> Option<Output> {
@@ -220,7 +257,21 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
             None
         }
         Older::OnPhone => {
-            let (chat, before) = seat.oldest.clone()?;
+            // Nothing shown yet: there is no oldest message to count back
+            // from, so ask for the newest ones there are, counting back
+            // from now. Without this a chat with nothing kept on this
+            // computer could never be filled from the phone at all.
+            let (chat, before) = seat.oldest.clone().unwrap_or_else(|| {
+                let now = Local::now().timestamp();
+                (
+                    seat.chat.id.clone(),
+                    Anchor {
+                        id: String::new(),
+                        from_me: false,
+                        sent_at: now,
+                    },
+                )
+            });
             seat.extra += usize::from(PHONE_PAGE);
             Some(Output::Resend {
                 chat,

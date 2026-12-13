@@ -15,10 +15,14 @@ pub(crate) struct Fetch {
     /// When its message was sent, in Unix seconds: the automatic
     /// download age window reads it.
     pub(crate) sent_at: i64,
-    /// Whether it opens only once: it never lands in the chosen
-    /// download folder, and its file goes when it is closed.
+    /// Whether it opens only once: it never lands in the download
+    /// folder, and its file goes when it is closed.
     pub(crate) view_once: bool,
     pub(crate) media: Media,
+    /// Where it was saved when it downloaded before, as recorded:
+    /// a document in the download folder is found by this,
+    /// since its own name can belong to another document too.
+    pub(crate) saved: Option<PathBuf>,
     /// The message it came in, to ask for it again once its link expired.
     pub(crate) origin: MediaOrigin,
 }
@@ -32,6 +36,7 @@ impl Fetch {
             sent_at: message.sent_at,
             view_once: message.view_once.is_some(),
             media: message.media.clone()?,
+            saved: message.media_file.clone(),
             origin: MediaOrigin {
                 chat: message.chat.clone(),
                 message_id: message.id.clone(),
@@ -232,6 +237,7 @@ mod tests {
                 file_name: name.map(str::to_owned),
                 ..Media::default()
             },
+            saved: None,
             origin: MediaOrigin {
                 chat: natizap_protocol::ChatId::new("1@lid"),
                 message_id: "3EB0:ab/c".into(),

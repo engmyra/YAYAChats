@@ -39,6 +39,9 @@ pub struct Outgoing {
     pub gif: bool,
     /// A video note: a short round video, played inside a circle.
     pub round: bool,
+    /// A sticker's sound, already on WhatsApp's servers, to send beside
+    /// the sticker image being uploaded. Only stickers carry one.
+    pub sound: Option<Box<Media>>,
 }
 
 /// A file WhatsApp accepted.
@@ -73,10 +76,23 @@ pub(crate) async fn forward(
     context.is_forwarded = Some(true);
     context.forwarding_score = Some(1);
     let mut message = match forward.media {
-        Some(media) => media_message(forward.kind, &media, forward.text, None),
+        Some(mut media) => {
+            // A sticker forwarded after its sound's link expired goes
+            // silent rather than pointing at a dropped file and losing
+            // the whole sticker; no local copy reaches this path to put
+            // the sound up again from.
+            if media
+                .sound
+                .as_deref()
+                .is_some_and(|sound| sound.link_expired())
+            {
+                media.sound = None;
+            }
+            media_message(forward.kind, &media, forward.text, None)
+        }
         None => wa::Message::text(forward.text.unwrap_or_default()),
     };
-    message.set_context_info(context);
+    attach_context(&mut message, context);
     let sent = client
         .send_message(to, message)
         .await
@@ -95,7 +111,7 @@ pub(crate) async fn send(
     let (media, fresh) = upload(&client, outgoing).await?;
     let mut message = media_message(kind, &media, caption, Some(fresh));
     if let Some(reply) = reply {
-        message.set_context_info(reply_context(&client, reply)?);
+        attach_context(&mut message, reply_context(&client, reply)?);
     }
     if view_once {
         message = seal_once(message);
@@ -119,9 +135,18 @@ pub(crate) async fn send_again(
     client: Arc<Client>,
     to: Jid,
     kind: ContentKind,
-    media: Media,
+    mut media: Media,
     file: Option<std::path::PathBuf>,
 ) -> Result<SentMedia, ActionError> {
+    // A sticker's sound has a link of its own, expiring on its own day:
+    // a dead one goes up again from the copy beside the sticker file, or
+    // is left off rather than sent pointing at a file WhatsApp dropped,
+    // which loses the whole sticker.
+    if kind == ContentKind::Sticker
+        && let Some(sound) = media.sound.take()
+    {
+        media.sound = fresh_sound(&client, *sound, file.as_deref()).await;
+    }
     if !media.link_expired() {
         let message = media_message(kind, &media, None, None);
         return client
@@ -160,8 +185,73 @@ pub(crate) async fn send_again(
         view_once: false,
         gif: media.gif,
         round: media.round,
+        sound: media.sound.clone(),
     };
     send(client, to, outgoing, None).await
+}
+
+/// A sticker's sound ready to send: itself while its link works, a fresh
+/// upload of the copy kept beside the sticker `file` once it expired, and
+/// nothing when neither is there.
+async fn fresh_sound(
+    client: &Client,
+    sound: Media,
+    file: Option<&std::path::Path>,
+) -> Option<Box<Media>> {
+    if !sound.link_expired() {
+        return Some(Box::new(sound));
+    }
+    let beside = sound_beside(file?)?;
+    let bytes = tokio::fs::read(&beside).await.ok()?;
+    // The name the copy was kept under says what it is when the sound
+    // itself does not; an ogg named without its codec plays silent.
+    let mime = match sound.mime.as_deref() {
+        Some("audio/ogg") => "audio/ogg; codecs=opus".to_owned(),
+        Some(mime) => mime.to_owned(),
+        None => match beside.extension().and_then(|ext| ext.to_str()) {
+            Some("ogg") => "audio/ogg; codecs=opus",
+            Some("mp3") => "audio/mpeg",
+            _ => "audio/mp4",
+        }
+        .to_owned(),
+    };
+    let outgoing = Outgoing {
+        kind: ContentKind::Audio,
+        bytes,
+        mime,
+        file_name: None,
+        caption: None,
+        thumbnail: None,
+        width: None,
+        height: None,
+        seconds: sound.seconds,
+        waveform: sound.waveform.clone(),
+        view_once: false,
+        gif: false,
+        round: false,
+        sound: None,
+    };
+    match upload(client, outgoing).await {
+        Ok((mut uploaded, _)) => {
+            uploaded.seconds = sound.seconds;
+            uploaded.waveform = sound.waveform;
+            Some(Box::new(uploaded))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "a sticker's sound could not go up again; sending it silent");
+            None
+        }
+    }
+}
+
+/// Where a sticker's sound file sits beside the sticker `file`: its name
+/// with `-sound` before the sound's extension, as the shelf keeps it.
+fn sound_beside(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let stem = file.file_stem()?.to_str()?;
+    ["m4a", "ogg", "mp3", "bin"]
+        .into_iter()
+        .map(|extension| file.with_file_name(format!("{stem}-sound.{extension}")))
+        .find(|path| path.is_file())
 }
 
 /// Why a file whose link expired cannot be sent without its copy here.
@@ -200,7 +290,7 @@ pub(crate) async fn upload(
         pages: None,
         gif: outgoing.gif,
         round: outgoing.round,
-        sound: None,
+        sound: outgoing.sound.take(),
         direct_path: upload.direct_path.clone(),
         media_key: upload.media_key.to_vec(),
         file_sha256: upload.file_sha256.to_vec(),
@@ -233,6 +323,21 @@ fn seal_once(mut message: wa::Message) -> wa::Message {
         wrapper
     });
     sealed
+}
+
+/// Puts `context` on `message`, descending into the wrapper a sticker
+/// with sound travels in: `set_context_info` only looks at the outer
+/// message, so a forward mark or reply quote put there would be lost.
+fn attach_context(message: &mut wa::Message, context: wa::ContextInfo) {
+    if let Some(inner) = message
+        .audio_sticker_message
+        .as_option_mut()
+        .and_then(|wrapper| wrapper.message.as_option_mut())
+    {
+        inner.set_context_info(context);
+    } else {
+        message.set_context_info(context);
+    }
 }
 
 /// What only a fresh upload knows; a forwarded file goes without.
@@ -305,22 +410,35 @@ pub(crate) fn media_message(
             });
         }
         ContentKind::Sticker => {
-            // A sticker sent again keeps its sound, which travels as its
-            // own audio file beside the image.
+            // A sticker with sound travels as the phone sends it: the
+            // sticker, its sound a separate audio file beside the image,
+            // wrapped in `audio_sticker_message`. Sent bare, the other
+            // side never receives it; the wrapper is what tells it the
+            // sound belongs to the sticker.
             let sound = m.sound.as_deref().map(|sound| {
                 use wa::__buffa::oneof::message::sticker_message::Audio;
 
                 let mut audio = wa::message::AudioMessage::default();
-                audio.mimetype.clone_from(&sound.mime);
+                // Plain `audio/ogg` renders the sticker silent; the
+                // phone names the codec.
+                audio.mimetype = sound.mime.as_deref().map(|mime| {
+                    if mime == "audio/ogg" {
+                        "audio/ogg; codecs=opus".to_owned()
+                    } else {
+                        mime.to_owned()
+                    }
+                });
                 audio.file_sha256 = Some(sound.file_sha256.clone());
                 audio.file_length = sound.size;
                 audio.seconds = sound.seconds;
+                audio.ptt = Some(false);
                 audio.media_key = Some(sound.media_key.clone());
                 audio.file_enc_sha256 = Some(sound.file_enc_sha256.clone());
                 audio.direct_path = Some(sound.direct_path.clone());
                 audio.waveform.clone_from(&sound.waveform);
                 Audio::AudioMessage(Box::new(audio))
             });
+            let with_sound = sound.is_some();
             message.sticker_message = MessageField::some({
                 let mut proto = wa::message::StickerMessage::default();
                 proto.audio = sound;
@@ -334,8 +452,26 @@ pub(crate) fn media_message(
                 proto.direct_path = Some(m.direct_path);
                 proto.file_length = m.size;
                 proto.media_key_timestamp = timestamp;
+                proto.png_thumbnail = m.thumbnail;
+                if with_sound {
+                    // The fields the phone sets on a sticker with sound:
+                    // animated even when it has one frame, not premium,
+                    // and the speaker as its emoji.
+                    proto.is_animated = Some(true);
+                    proto.premium = Some(0);
+                    proto.emojis = Some("🔊".to_owned());
+                }
                 proto
             });
+            if with_sound {
+                let mut wrapped = wa::Message::default();
+                wrapped.audio_sticker_message = MessageField::some({
+                    let mut wrapper = wa::message::FutureProofMessage::default();
+                    wrapper.message = MessageField::some(message);
+                    wrapper
+                });
+                return wrapped;
+            }
         }
         // Anything else goes as a document, which takes any file.
         _ => {
@@ -384,4 +520,71 @@ fn video_proto(
     proto.streaming_sidecar = sidecar;
     proto.gif_playback = m.gif.then_some(true);
     proto
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{media_message, sound_beside};
+    use crate::{ContentKind, Media};
+
+    #[test]
+    fn a_sticker_sent_again_carries_its_sound() {
+        let media = Media {
+            mime: Some("image/webp".into()),
+            direct_path: "/v/sticker".into(),
+            sound: Some(Box::new(Media {
+                mime: Some("audio/mp4".into()),
+                seconds: Some(3),
+                direct_path: "/v/sound".into(),
+                ..Media::default()
+            })),
+            ..Media::default()
+        };
+        let message = media_message(ContentKind::Sticker, &media, None, None);
+        // Wrapped as the phone wraps it; bare, the other side never
+        // receives a sticker with sound.
+        assert!(!message.sticker_message.is_set());
+        let inner = message
+            .audio_sticker_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .expect("the audio-sticker wrapper");
+        let sticker = inner
+            .sticker_message
+            .as_option()
+            .expect("a sticker message");
+        use whatsapp_rust::prelude::wa::__buffa::oneof::message::sticker_message::Audio;
+        let Some(Audio::AudioMessage(audio)) = &sticker.audio else {
+            panic!("the sticker's sound rides beside it");
+        };
+        assert_eq!(audio.direct_path.as_deref(), Some("/v/sound"));
+        assert_eq!(audio.seconds, Some(3));
+        assert_eq!(audio.ptt, Some(false));
+        assert_eq!(sticker.is_animated, Some(true));
+        assert_eq!(sticker.premium, Some(0));
+    }
+
+    #[test]
+    fn a_plain_sticker_goes_unwrapped() {
+        let media = Media {
+            mime: Some("image/webp".into()),
+            direct_path: "/v/sticker".into(),
+            ..Media::default()
+        };
+        let message = media_message(ContentKind::Sticker, &media, None, None);
+        assert!(message.sticker_message.is_set());
+        assert!(!message.audio_sticker_message.is_set());
+    }
+
+    #[test]
+    fn a_stickers_sound_sits_beside_its_file() {
+        let dir = std::env::temp_dir().join(format!("natizap-sound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let sticker = dir.join("abc.webp");
+        let sound = dir.join("abc-sound.m4a");
+        std::fs::write(&sound, b"sound").expect("the sound file");
+        assert_eq!(sound_beside(&sticker), Some(sound));
+        assert_eq!(sound_beside(&dir.join("missing.webp")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -56,7 +56,7 @@ fn live(inbound: &InboundMessage) -> Option<Change> {
         return None;
     }
     let poster = ChatId::new(&source.sender.to_non_ad().to_string());
-    let author = Some(inbound.info.push_name.to_string()).filter(|name| !name.is_empty());
+    let author = author_name(Some(inbound.info.push_name.to_string()));
     change(
         &inbound.message,
         poster,
@@ -83,11 +83,19 @@ fn from_history(info: &wa::WebMessageInfo) -> Option<Change> {
         info.message_timestamp
             .and_then(|at| i64::try_from(at).ok())
             .unwrap_or(0),
-        info.push_name.clone(),
+        author_name(info.push_name.clone()),
         mine,
         // The phone says which it watched, so they arrive seen.
         mine || seen_on_phone(info),
     )
+}
+
+/// A post's author as a name to show: trimmed, and nothing
+/// when blank — history carries empty push names, which must
+/// not stand in for a name.
+fn author_name(name: Option<String>) -> Option<String> {
+    name.map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
 }
 
 fn seen_on_phone(info: &wa::WebMessageInfo) -> bool {

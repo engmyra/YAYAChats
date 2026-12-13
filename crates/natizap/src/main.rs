@@ -77,11 +77,11 @@ fn main() -> anyhow::Result<()> {
     let instance = match Instance::claim(&data_dir).context("could not claim the data folder")? {
         Claim::First(instance) => instance,
         Claim::Running if headless => {
-            anyhow::bail!("natizap runs already from {}", data_dir.display())
+            anyhow::bail!("YAYAChats runs already from {}", data_dir.display())
         }
         Claim::Running => {
             if let Err(error) = ask_to_show(&data_dir) {
-                tracing::warn!(%error, "natizap runs already but did not answer");
+                tracing::warn!(%error, "YAYAChats runs already but did not answer");
             }
             return Ok(());
         }
@@ -95,7 +95,7 @@ fn main() -> anyhow::Result<()> {
     let asked = instance.listen();
     // Read now: a rebuild replaces the file, and the path the running
     // process reports for it afterwards no longer opens.
-    let executable = std::env::current_exe().context("could not find natizap's executable")?;
+    let executable = std::env::current_exe().context("could not find YAYAChats's executable")?;
     if headless {
         headless::run(data_dir, executable, asked);
         return Ok(());
@@ -114,10 +114,12 @@ fn main() -> anyhow::Result<()> {
         startup::watch_ui(cx);
         gpui_tokio::init(cx);
         // The identifier first, the display name second: the Windows
-        // AppUserModelID stays "natizap", matching the installer's
-        // shortcuts so taskbar pinning and grouping survive, while
-        // notifications and the system name it YAYAChats.
-        cx.set_app_identity("natizap", "YAYAChats");
+        // AppUserModelID is "YAYAChats", matching the installer's
+        // shortcuts, so the taskbar, Start and notifications group
+        // under the brand name and icon. A pin made under the old
+        // "natizap" identity keeps the old icon until it is unpinned
+        // and pinned again once.
+        cx.set_app_identity("YAYAChats", "YAYAChats");
         bind_text_input_keys(cx);
         cx.set_restart_path(executable.clone());
         cx.on_action(|_: &Restart, cx| cx.restart());
@@ -171,8 +173,9 @@ fn main() -> anyhow::Result<()> {
 /// `natizap mcp`: an MCP server over standard input and output for AI
 /// agents, served by the natizap already running from `data_dir`.
 fn serve_mcp(data_dir: &Path) -> anyhow::Result<()> {
-    let natizap = reach_mcp(data_dir).context("natizap is not running; open it, then try again")?;
-    natizap_mcp::relay(&natizap).context("lost natizap")
+    let natizap =
+        reach_mcp(data_dir).context("YAYAChats is not running; open it, then try again")?;
+    natizap_mcp::relay(&natizap).context("lost YAYAChats")
 }
 
 /// A natizap window: drawn frame, transparent corners, centered.

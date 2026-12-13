@@ -16,21 +16,21 @@ install_dir="$home_dir/.local/lib/natizap"
 unit_dir="${XDG_CONFIG_HOME:-$home_dir/.config}/systemd/user"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
-fail() { printf 'natizap: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'YAYAChats: %s\n' "$*" >&2; exit 1; }
 
 case "$(uname -m)" in
     x86_64 | amd64) arch=x86_64 ;;
     aarch64 | arm64) arch=aarch64 ;;
-    *) fail "no natizap builds for $(uname -m)" ;;
+    *) fail "no YAYAChats builds for $(uname -m)" ;;
 esac
-[ "$(id -u)" -ne 0 ] || fail "run this as the user natizap should run as, not as root"
+[ "$(id -u)" -ne 0 ] || fail "run this as the user YAYAChats should run as, not as root"
 command -v curl > /dev/null || fail "curl is needed"
 command -v systemctl > /dev/null || fail "systemd is needed"
 
 # Libraries the binary links, without a desktop: the names changed in
 # Ubuntu 24.04 (t64), so the older ones are tried after.
 if command -v apt-get > /dev/null; then
-    say "Installing the libraries natizap needs (asks for your password)"
+    say "Installing the libraries YAYAChats needs (asks for your password)"
     sudo apt-get update -qq
     sudo apt-get install -y -qq libasound2t64 libpipewire-0.3-0t64 libxcb1 libxkbcommon0 libxkbcommon-x11-0 2> /dev/null \
         || sudo apt-get install -y -qq libasound2 libpipewire-0.3-0 libxcb1 libxkbcommon0 libxkbcommon-x11-0
@@ -55,7 +55,7 @@ curl -fsSL -o "$work/SHA256SUMS" "$sums_url"
 systemctl --user stop natizap.service 2> /dev/null || true
 mkdir -p "$install_dir"
 tar -xzf "$work/$archive_name" -C "$install_dir" --strip-components=1
-[ -x "$install_dir/natizap" ] || fail "the archive holds no natizap"
+[ -x "$install_dir/natizap" ] || fail "the archive holds no YAYAChats"
 
 mkdir -p "$unit_dir"
 cat > "$unit_dir/natizap.service" << EOF
@@ -80,7 +80,7 @@ sudo loginctl enable-linger "$(id -un)"
 systemctl --user daemon-reload
 systemctl --user enable --now natizap.service
 
-say "natizap is running."
+say "YAYAChats is running."
 cat << EOF
 
 Link it to your phone: watch its log and scan the code it prints
@@ -99,5 +99,5 @@ through ssh from another:
     $install_dir/natizap mcp
     ssh $(id -un)@$(hostname) $install_dir/natizap mcp
 
-natizap updates itself; see what it does with the journalctl line above.
+YAYAChats updates itself; see what it does with the journalctl line above.
 EOF

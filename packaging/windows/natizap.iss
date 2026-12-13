@@ -34,7 +34,7 @@ OutputDir=..\..\dist
 OutputBaseFilename=YAYAChats-{#Version}-{#Arch}-setup
 SetupIconFile=yayachats.ico
 UninstallDisplayName=YAYAChats
-UninstallDisplayIcon={app}\yayachats.ico
+UninstallDisplayIcon={app}\YAYAChats.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -44,21 +44,29 @@ RestartApplications=no
 
 [InstallDelete]
 ; An upgrade over a pre-rename install, in the folder Inno reuses for it,
-; must not leave the old executable and icon beside the new ones.
+; must not leave the old executable, loose icons or old shortcuts beside
+; the new ones: a leftover natizap shortcut in Start or on the desktop
+; keeps showing the old icon (and points at an executable that is gone).
+; Shortcuts take their icon from YAYAChats.exe itself, where the brand
+; icon is embedded, so no loose .ico is installed any more.
 Type: files; Name: "{app}\natizap.exe"
 Type: files; Name: "{app}\natizap.ico"
+Type: files; Name: "{app}\yayachats.ico"
+Type: files; Name: "{autoprograms}\natizap.lnk"
+Type: files; Name: "{autodesktop}\natizap.lnk"
 
 [Files]
-; Cargo still builds natizap.exe; it is installed under the brand name.
-; The data folder, config files and AppUserModelID stay natizap, so
-; existing logins, settings and taskbar pinning survive the rename.
+; Cargo still builds natizap.exe; it is installed under the brand name,
+; with the brand icon embedded in it. The data folder and config files
+; stay natizap, so existing logins and settings survive the rename; the
+; AppUserModelID is YAYAChats, matching the running app, so Start, the
+; desktop, the taskbar and notifications all group under the brand.
 Source: "..\..\target\release\natizap.exe"; DestDir: "{app}"; DestName: "YAYAChats.exe"; Flags: ignoreversion
-Source: "yayachats.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 
 [Icons]
-Name: "{autoprograms}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\yayachats.ico"; AppUserModelID: "natizap"
-Name: "{autodesktop}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\yayachats.ico"; AppUserModelID: "natizap"; Tasks: desktopicon
+Name: "{autoprograms}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\YAYAChats.exe"; AppUserModelID: "YAYAChats"
+Name: "{autodesktop}\YAYAChats"; Filename: "{app}\YAYAChats.exe"; IconFilename: "{app}\YAYAChats.exe"; AppUserModelID: "YAYAChats"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

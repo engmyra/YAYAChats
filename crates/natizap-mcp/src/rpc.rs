@@ -90,7 +90,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "natizap", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "The user's WhatsApp, through natizap. Chats are named by the \
+        "instructions": "The user's WhatsApp, through YAYAChats. Chats are named by the \
             `chat` id list_chats gives; a name or phone number works too when it is \
             unambiguous. Ask the user before sending a message they did not dictate.",
     })

@@ -70,7 +70,7 @@ impl ConversationView {
         AlertDialog::new(cx.tr("Translate on this computer?"), close.clone())
             .description(fill(
                 cx.tr(
-                    "natizap downloads {size} MB of translation models once. Messages are \
+                    "YAYAChats downloads {size} MB of translation models once. Messages are \
                      then translated here: they never leave your computer.",
                 ),
                 &[("size", &megabytes.to_string())],

@@ -19,7 +19,7 @@ actions!(
 #[must_use]
 pub fn hotkeys() -> Vec<Hotkey> {
     vec![
-        Hotkey::new(Shortcut::new("secondary-alt-l"), "Lock natizap", LockNow),
+        Hotkey::new(Shortcut::new("secondary-alt-l"), "Lock YAYAChats", LockNow),
         Hotkey::new(
             Shortcut::new("secondary-shift-h"),
             "Blur chats; hang up in a call",

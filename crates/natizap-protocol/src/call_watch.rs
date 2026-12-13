@@ -136,7 +136,9 @@ impl Watch {
                         self.fail("the connection to the call was lost".to_owned());
                     }
                     CallEvent::AudioFormatMismatch { .. } => {
-                        self.fail("the other end's sound is in a format natizap lacks".to_owned());
+                        self.fail(
+                            "the other end's sound is in a format YAYAChats lacks".to_owned(),
+                        );
                     }
                     CallEvent::MediaSetupFailed(why) => {
                         self.fail(format!("the call's media could not start: {why}"));

@@ -27,6 +27,7 @@ mod input_handler;
 mod input_keys;
 mod input_layout;
 mod input_marks;
+mod input_menu;
 mod log_file;
 pub mod motion;
 mod photo_edit;

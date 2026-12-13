@@ -60,7 +60,7 @@ impl ConversationView {
             "Pick a day and time, or write one like 2026-12-31 09:00, then pick Custom."
         };
         let mut dialog = AlertDialog::new(cx.tr("Remind me of this message"), close.clone())
-            .description(cx.tr("natizap tells you, even with the window closed."))
+            .description(cx.tr("YAYAChats tells you, even with the window closed."))
             .body(
                 div()
                     .flex()

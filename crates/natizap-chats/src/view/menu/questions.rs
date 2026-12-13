@@ -77,7 +77,7 @@ pub(super) fn lock_password(cx: &mut Context<ChatListView>) -> AlertDialog {
     };
     AlertDialog::new(cx.tr("Set a password first"), close.clone())
         .description(cx.tr(
-            "Locked chats are guarded by natizap's password. Set one in Settings, under              Privacy, then lock this chat.",
+            "Locked chats are guarded by YAYAChats's password. Set one in Settings, under Privacy, then lock this chat.",
         ))
         .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)
         .action(cx.tr("Open Settings"), ButtonVariant::Primary, move |_, cx| {

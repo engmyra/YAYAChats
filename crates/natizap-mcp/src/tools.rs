@@ -88,9 +88,9 @@ impl Tool {
     /// Why `access` does not let this tool run, if it does not.
     pub(crate) fn refused(&self, access: Access) -> Option<&'static str> {
         if !access.agents {
-            Some("AI agents are turned off in natizap: turn them on in Settings → Agents")
+            Some("AI agents are turned off in YAYAChats: turn them on in Settings → Agents")
         } else if matches!(self, Self::SendMessage(_)) && !access.sending {
-            Some("natizap lets agents read but not send: allow sending in Settings → Agents")
+            Some("YAYAChats lets agents read but not send: allow sending in Settings → Agents")
         } else {
             None
         }
@@ -345,7 +345,7 @@ pub(crate) fn catalog() -> Value {
             "title": "Read messages",
             "description": "A chat's messages, oldest first, ending with the newest. \
                 To read further back, call again with `before` set to the \
-                `older_before` the previous page gave. Attachments natizap \
+                `older_before` the previous page gave. Attachments YAYAChats \
                 downloaded name their `file`.",
             "inputSchema": {
                 "type": "object",

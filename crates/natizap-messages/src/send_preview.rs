@@ -45,6 +45,15 @@ pub(crate) struct PreviewSent {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreviewClosed;
 
+/// The user kept the files as a draft for later: each with its caption,
+/// and how they were to go out.
+#[derive(Debug, Clone)]
+pub(crate) struct PreviewDrafted {
+    pub(crate) files: Vec<(PathBuf, String)>,
+    pub(crate) as_document: bool,
+    pub(crate) view_once: bool,
+}
+
 /// One file about to be sent.
 #[derive(Debug, Clone)]
 struct Staged {
@@ -73,6 +82,7 @@ pub(crate) struct SendPreview {
 
 impl EventEmitter<PreviewSent> for SendPreview {}
 impl EventEmitter<PreviewClosed> for SendPreview {}
+impl EventEmitter<PreviewDrafted> for SendPreview {}
 
 impl SendPreview {
     /// Shows `paths` before sending them, as documents when `as_document`,
@@ -107,6 +117,29 @@ impl SendPreview {
         preview
     }
 
+    /// Shows a kept photo draft again: `files` are path, caption and
+    /// the name each was staged under, and how they were to go out.
+    pub(crate) fn draft(
+        files: Vec<(PathBuf, String, String)>,
+        as_document: bool,
+        view_once: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let caption = files
+            .first()
+            .map_or_else(String::new, |(_, caption, _)| caption.clone());
+        let paths = files.iter().map(|(path, _, _)| path.clone()).collect();
+        let mut preview = Self::new(paths, as_document, caption, window, cx);
+        for (file, (_, caption, name)) in preview.files.iter_mut().zip(files) {
+            file.caption = caption;
+            file.name = name.into();
+        }
+        preview.view_once = view_once && preview.can_view_once();
+        preview.show_caption(window, cx);
+        preview
+    }
+
     /// The caption field, which takes the keyboard while the preview shows,
     /// or the editor while a photo is edited.
     pub(crate) fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
@@ -129,7 +162,16 @@ impl SendPreview {
         let editor = cx.new(|cx| ImageEditor::new(path, cx));
         cx.subscribe_in(&editor, window, |this, _, done: &EditDone, window, cx| {
             if let Some(file) = this.files.get_mut(this.selected) {
+                // The edited copy is what shows and what sends: name,
+                // kind and picture all follow the new file, nothing of
+                // the original left mixed in.
                 file.path.clone_from(&done.0);
+                file.name = done
+                    .0
+                    .file_name()
+                    .map_or_default(|name| name.to_string_lossy().into_owned().into());
+                file.kind = ContentKind::Photo;
+                file.still = None;
                 file.size = std::fs::metadata(&done.0)
                     .ok()
                     .map(|metadata| metadata.len());
@@ -287,6 +329,23 @@ impl SendPreview {
             SendAs::Media
         };
         cx.emit(PreviewSent { files, send_as });
+    }
+
+    /// Keeps every file, captions and all, as a draft for later.
+    fn save_draft(&mut self, cx: &mut Context<Self>) {
+        self.keep_caption(cx);
+        if self.files.is_empty() {
+            return;
+        }
+        cx.emit(PreviewDrafted {
+            files: self
+                .files
+                .iter()
+                .map(|file| (file.path.clone(), file.caption.clone()))
+                .collect(),
+            as_document: self.as_document,
+            view_once: self.view_once && self.can_view_once(),
+        });
     }
 
     /// Whether what is about to go can be sent to be opened only once: a

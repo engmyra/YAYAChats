@@ -107,6 +107,7 @@ impl ConversationView {
                     div()
                         .w(viewport.width)
                         .h(viewport.height)
+                        .overflow_hidden()
                         .occlude()
                         .child(editor),
                 ),

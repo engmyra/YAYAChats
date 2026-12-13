@@ -127,7 +127,7 @@ impl BackupSettings {
                 .child(
                     Alert::new(AlertTone::Warning, cx.tr("Keep this key somewhere safe"))
                         .description(cx.tr(
-                            "natizap does not keep it. Without it, no one can open your \
+                            "YAYAChats does not keep it. Without it, no one can open your \
                              backups, not even you.",
                         )),
                 )
@@ -196,7 +196,7 @@ impl BackupSettings {
             row(
                 cx.tr("Turn on backups"),
                 cx.tr(
-                    "natizap makes a key only you keep; backups are sealed with it, so a \
+                    "YAYAChats makes a key only you keep; backups are sealed with it, so a \
                      copy of the folder reveals nothing.",
                 ),
                 theme,
@@ -301,7 +301,7 @@ impl BackupSettings {
             return section.child(
                 row(
                     cx.tr("The backup is ready"),
-                    cx.tr("natizap puts it in place when it starts again."),
+                    cx.tr("YAYAChats puts it in place when it starts again."),
                     theme,
                 )
                 .child(

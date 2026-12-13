@@ -312,6 +312,16 @@ impl ConversationView {
         menu = Self::menu_entry(
             menu,
             &view,
+            Icon::Trash,
+            cx.tr("Delete").into(),
+            |this, window, cx| {
+                this.composer
+                    .update(cx, |composer, cx| composer.delete_selection(window, cx));
+            },
+        );
+        menu = Self::menu_entry(
+            menu,
+            &view,
             Icon::Grid,
             cx.tr("Select all").into(),
             |this, window, cx| {

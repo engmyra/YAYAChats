@@ -308,11 +308,11 @@ impl Asker {
         let (reply, answer) = async_channel::bounded(1);
         self.server
             .update(cx, |_, cx| cx.emit(AgentAsked(ask(Reply(reply)))))
-            .map_err(|_| "natizap is closing".to_owned())?;
+            .map_err(|_| "YAYAChats is closing".to_owned())?;
         answer
             .recv()
             .await
-            .map_err(|_| "natizap could not answer".to_owned())
+            .map_err(|_| "YAYAChats could not answer".to_owned())
     }
 
     pub(crate) async fn chats(&self, cx: &mut AsyncApp) -> Result<Vec<Chat>, String> {

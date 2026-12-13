@@ -183,11 +183,11 @@ impl Setting {
         match self {
             Self::OtherChats => (
                 "Sounds for other chats",
-                "While natizap is in use, chime for chats other than the one open.",
+                "While YAYAChats is in use, chime for chats other than the one open.",
             ),
             Self::Popups => (
                 "System notifications",
-                "While natizap is in the background, show new messages in the \
+                "While YAYAChats is in the background, show new messages in the \
                  system's notifications.",
             ),
             Self::Previews => (

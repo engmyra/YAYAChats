@@ -25,10 +25,12 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "482e7652
 gpui_tokio = { git = "https://github.com/zed-industries/zed", rev = "482e76524bd33d8cbdfc352f1fef3eefbf2fad92" }
 gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "482e76524bd33d8cbdfc352f1fef3eefbf2fad92" }
 # Pinned to a commit of main: the 0.7.0 release drops a phone's voice in a
-# video call, which it sends inside its video packets (upstream #1720).
+# video call, which it sends inside its video packets (upstream #1720), and
+# this pin also carries the audio-sticker unwrap (upstream #2110), without
+# which a sticker with sound is sent with no mediatype and dropped.
 # Default features minus `signal` (the GUI owns shutdown), plus calls with
 # the pure-Rust MLOW voice codec over the native relay.
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "3f6982dc025ccc3e6e64843f85976d5e89b467ee", default-features = false, features = [
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd", default-features = false, features = [
     "sqlite-storage",
     "tokio-native",
     "tokio-runtime",
