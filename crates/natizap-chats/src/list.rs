@@ -95,7 +95,13 @@ impl ChatRow {
         query.is_empty() || self.title.to_lowercase().contains(&query) || by_number
     }
 
-    fn new(book: &ChatBook, chat: &Chat, aliases: &[&ChatId], now: i64) -> Self {
+    fn new(
+        book: &ChatBook,
+        chat: &Chat,
+        aliases: &[&ChatId],
+        names: &HashMap<ChatId, PersonName>,
+        now: i64,
+    ) -> Self {
         let said = chat.preview.as_ref().map(|preview| Said {
             by: match (&preview.author, preview.from_me) {
                 (_, true) => Some(By::Me),
@@ -104,8 +110,9 @@ impl ChatRow {
             },
             // Media without a caption reads as what it is.
             text: (!preview.text.is_empty()).then(|| {
-                let text = Marked::parse(&preview.text).text;
-                first_line(&text).to_owned().into()
+                first_line(&named_preview(&preview.text, names))
+                    .to_owned()
+                    .into()
             }),
             kind: preview.kind,
         });
@@ -186,6 +193,21 @@ impl Said {
             None => text,
         }
     }
+}
+
+/// The preview's text with mentions named, as their bubble names them:
+/// WhatsApp writes `@` and the person's number (or their LID's digits),
+/// and the row shows the name known for either address, keeping the
+/// digits only when nobody is known by them.
+fn named_preview(text: &str, names: &HashMap<ChatId, PersonName>) -> String {
+    let mut marked = Marked::parse(text);
+    marked.name_mentions(|digits| {
+        [format!("{digits}@lid"), format!("{digits}@s.whatsapp.net")]
+            .iter()
+            .find_map(|address| names.get(&ChatId::new(address)))
+            .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
+    });
+    marked.text
 }
 
 fn first_line(text: &str) -> &str {
@@ -649,7 +671,7 @@ async fn sync(
         if let Err(error) = store.save(&book, &dirty) {
             tracing::error!(%error, "could not update the chat cache");
         }
-        if !dirty.people.is_empty() {
+        if !dirty.people.is_empty() || !dirty.aliases.is_empty() {
             names = Arc::new(book.names());
         }
         if snapshots.send(snapshot(&book, &names)).await.is_err() {
@@ -698,7 +720,7 @@ fn snapshot(book: &ChatBook, names: &Arc<HashMap<ChatId, PersonName>>) -> Snapsh
             .into_iter()
             .map(|chat| {
                 let aliases = addresses.get(&chat.id).map_or(&[][..], Vec::as_slice);
-                ChatRow::new(book, chat, aliases, now)
+                ChatRow::new(book, chat, aliases, names, now)
             })
             .collect()
     };
@@ -745,6 +767,30 @@ mod tests {
         assert!(!said(Some(By::Me), Some("Hello")).is_rtl());
         assert!(!said(Some(By::Author("أحمد".into())), Some("Hello")).is_rtl());
         assert!(!said(None, Some("Hello مرحبا")).is_rtl());
+    }
+
+    #[test]
+    fn a_preview_names_mentions_by_number_and_lid_and_keeps_unknown_digits() {
+        let names = HashMap::from([
+            (
+                ChatId::new("260977000001@s.whatsapp.net"),
+                PersonName {
+                    saved: Some("Christopher Rollout LTS".to_owned()),
+                    chosen: None,
+                },
+            ),
+            (
+                ChatId::new("75595853598825@lid"),
+                PersonName {
+                    saved: None,
+                    chosen: Some("Gift TL".to_owned()),
+                },
+            ),
+        ]);
+        assert_eq!(
+            named_preview("@260977000001 @75595853598825 @123456789 please go", &names),
+            "@Christopher Rollout LTS @Gift TL @123456789 please go"
+        );
     }
 
     #[test]
