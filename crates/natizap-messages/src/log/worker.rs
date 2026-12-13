@@ -15,7 +15,7 @@ use crate::items::{Members, Summary, items};
 use crate::media::{fetch_on_sight, posters_on_sight};
 use crate::message::{Message, MessageChange};
 use crate::poll::Addons;
-use crate::store::MessageStore;
+use crate::store::{MessageStore, OwnerClaim};
 use crate::sync::Sync;
 
 /// One chat on screen, as the worker keeps it.
@@ -67,6 +67,15 @@ impl Seat {
 struct Worker {
     store: MessageStore,
     store_path: PathBuf,
+    /// Previous account's rows kept untouched (failed backup/clear):
+    /// nothing shown or filed as the paired account's while blocked.
+    blocked: bool,
+    /// Disk store would not open; in-memory this run, ownership
+    /// settling waits for a run that can open the real store.
+    fell_back: bool,
+    /// Number this account was last known by: proof a relink is the
+    /// same account even while owner was never seeded.
+    known_phone: Option<String>,
     seats: HashMap<Pane, Seat>,
     names: Arc<HashMap<ChatId, PersonName>>,
     /// Chats whose missing media was asked for, once per launch.
@@ -101,14 +110,37 @@ pub(super) async fn sync(
     lanes: Lanes,
     outputs: async_channel::Sender<Output>,
     account: Account,
+    known_phone: Option<String>,
     ringing: Ringing,
 ) {
-    let Some(store) = open_store(&store_path) else {
+    let Some((mut store, fell_back)) = open_store(&store_path) else {
         return;
     };
+    let mut blocked = !fell_back && matches!(store.blocked_jid(), Ok(Some(_)));
+    if blocked {
+        crate::health::set_exposure_blocked(&store_path, true);
+    }
+    if !fell_back && let Ok(Some(jid)) = store.owner_jid() {
+        tracing::info!("store owner: {jid}");
+    }
+    // Settle before showing/filing: seed legacy owner or retry a
+    // blocked claim when the phone JID is already known.
+    if !fell_back && let Some(linked) = own_phone_jid(&account) {
+        settle_owner(
+            &mut store,
+            &linked,
+            false,
+            &store_path,
+            &known_phone,
+            &mut blocked,
+        );
+    }
     let mut worker = Worker {
         store,
         store_path,
+        blocked,
+        fell_back,
+        known_phone,
         seats: HashMap::new(),
         names: Arc::default(),
         asked: HashSet::new(),
@@ -167,6 +199,21 @@ pub(super) async fn sync(
         }
 
         for seat in worker.seats.values_mut() {
+            if worker.blocked {
+                if seat.opened || seat.refresh {
+                    shown.push(Output::Thread {
+                        chat: seat.chat.id.clone(),
+                        items: std::sync::Arc::from([]),
+                        fetch: Vec::new(),
+                        posters: Vec::new(),
+                        pinned: None,
+                        older: Older::Stored,
+                    });
+                    seat.opened = false;
+                    seat.refresh = false;
+                }
+                continue;
+            }
             shown.extend(show(&worker.store, seat, &mut arrived, &mut worker.asked));
         }
         for output in shown {
@@ -238,21 +285,68 @@ impl Worker {
                     seat.refresh = true;
                 }
             }
-            Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-                // Whoever links next may be a different account.
-                log_error(self.store.clear(), "could not clear the message store");
-                // The photo drafts' files go with their index.
-                let drafts = crate::photo_drafts::drafts_dir(&self.store_path);
-                if let Err(error) = std::fs::remove_dir_all(&drafts)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    tracing::warn!(%error, "could not delete the photo drafts");
+            Input::Event(event) if matches!(*event, Event::PairSuccess(_)) => {
+                // The one clear there is: pairing whose phone JID
+                // differs from the owner's (backup first, in
+                // claim_owner). A LID id names no owner: settling
+                // waits for Connected, where the phone JID is known.
+                if !self.fell_back {
+                    let linked = match &*event {
+                        Event::PairSuccess(success) => {
+                            phone_jid(&success.id.to_non_ad().to_string())
+                                .or_else(|| own_phone_jid(&self.account))
+                        }
+                        _ => None,
+                    };
+                    if let Some(linked) = linked {
+                        settle_owner(
+                            &mut self.store,
+                            &linked,
+                            true,
+                            &self.store_path.clone(),
+                            &self.known_phone.clone(),
+                            &mut self.blocked,
+                        );
+                    }
                 }
                 for seat in self.seats.values_mut() {
                     seat.refresh = true;
                 }
             }
+            Input::Event(event) if matches!(*event, Event::Connected(_)) => {
+                if !self.fell_back
+                    && let Some(linked) = own_phone_jid(&self.account)
+                {
+                    settle_owner(
+                        &mut self.store,
+                        &linked,
+                        false,
+                        &self.store_path.clone(),
+                        &self.known_phone.clone(),
+                        &mut self.blocked,
+                    );
+                }
+                for seat in self.seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
+            Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
+                // Never wipe on LoggedOut alone: phone unlink/session
+                // drop also fire it, history cannot be re-synced.
+                // Clearing waits for a different account's pairing.
+                crate::health::note(
+                    &self.store_path,
+                    "logged out event: message store kept, not cleared".into(),
+                );
+                tracing::warn!("logged out; keeping the message store");
+                for seat in self.seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
             Input::Event(event) => {
+                if self.blocked {
+                    return;
+                }
                 let history = matches!(*event, Event::HistorySync(_));
                 let changes = self.translating.changes(&event);
                 let changes = self.store.open_votes(changes, || self.account.addresses());
@@ -279,8 +373,15 @@ impl Worker {
                     log_error(self.store.apply(&changes), "could not store messages");
                 }
             }
-            Input::Aside(aside) => keep_aside(&self.store, &aside),
+            Input::Aside(aside) => {
+                if !self.blocked {
+                    keep_aside(&self.store, &aside);
+                }
+            }
             Input::Apply(change) => {
+                if self.blocked {
+                    return;
+                }
                 for seat in self.seats.values_mut() {
                     seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
                 }
@@ -572,15 +673,237 @@ fn touches(open: &OpenChat, changes: &[MessageChange]) -> bool {
     })
 }
 
-fn open_store(path: &Path) -> Option<MessageStore> {
-    MessageStore::open(path)
-        .or_else(|error| {
-            // Conversations still work for this session without the file.
-            tracing::error!(%error, path = %path.display(), "could not open the message store");
-            MessageStore::in_memory()
-        })
+/// Phone JID (no device part) from a JID string, `None` for a LID
+/// or anything else: the owner is named by phone, never by LID.
+fn phone_jid(jid: &str) -> Option<String> {
+    let (user, server) = jid.split_once('@')?;
+    (server == "s.whatsapp.net")
+        .then(|| format!("{}@{server}", user.split(':').next().unwrap_or(user)))
+}
+
+/// This account's phone JID from its addresses (phone + LID).
+fn own_phone_jid(account: &Account) -> Option<String> {
+    account
+        .addresses()
+        .iter()
+        .find_map(|id| phone_jid(id.as_str()))
+}
+
+/// Whether `phone` (as last known, with/without `+`) is `linked`'s number.
+fn same_number(phone: &str, linked: &str) -> bool {
+    let digits = |t: &str| -> String { t.chars().filter(char::is_ascii_digit).collect() };
+    let (phone, linked) = (
+        digits(phone),
+        digits(linked.split('@').next().unwrap_or(linked)),
+    );
+    !phone.is_empty() && phone == linked
+}
+
+fn backup_before_clear(store: &MessageStore, path: &Path) -> rusqlite::Result<PathBuf> {
+    let stamp = Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let backup = path.with_extension(format!("db.bak-{stamp}-{}", std::process::id()));
+    store.backup_to(&backup)?;
+    Ok(backup)
+}
+
+/// Settles whose history the store holds for `linked`: pairing claims;
+/// start/Connected seeds legacy owner or retries a blocked/differing
+/// claim. Notice only after a real clear; failed backup/clear keeps
+/// rows+old owner, marks blocked, nothing shown/filed meanwhile.
+fn settle_owner(
+    store: &mut MessageStore,
+    linked: &str,
+    pairing: bool,
+    store_path: &Path,
+    known_phone: &Option<String>,
+    blocked: &mut bool,
+) {
+    let unblock = |blocked: &mut bool| {
+        *blocked = false;
+        crate::health::set_exposure_blocked(store_path, false);
+    };
+    // Same account relinking before owner was seeded: last-known
+    // number proves history is its own; name it, clear nothing.
+    if pairing
+        && matches!(store.owner_jid(), Ok(None))
+        && matches!(store.blocked_jid(), Ok(None))
+        && known_phone
+            .as_deref()
+            .is_some_and(|p| same_number(p, linked))
+    {
+        match store.seed_owner(linked) {
+            Ok(_) => {
+                tracing::info!("store owner: {linked}");
+                unblock(blocked);
+            }
+            Err(error) => tracing::error!(%error, "could not name the store owner"),
+        }
+        return;
+    }
+    let claim = if pairing {
+        true
+    } else {
+        match (store.owner_jid(), store.blocked_jid()) {
+            (Ok(Some(current)), Ok(marker)) => current != linked || marker.is_some(),
+            (Ok(None), Ok(Some(_))) => true,
+            (Ok(None), Ok(None)) => {
+                match store.seed_owner(linked) {
+                    Ok(_) => {
+                        tracing::info!("store owner: {linked}");
+                        unblock(blocked);
+                    }
+                    Err(error) => tracing::error!(%error, "could not name the store owner"),
+                }
+                return;
+            }
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::error!(%error, "could not read the store owner");
+                *blocked = true;
+                crate::health::set_exposure_blocked(store_path, true);
+                crate::health::set_notice(
+                    store_path,
+                    format!(
+                        "The message store's owner could not be read ({error}), so its messages are kept untouched and not shown until that is resolved. Copy diagnostics and send the report."
+                    ),
+                );
+                return;
+            }
+        }
+    };
+    if !claim {
+        tracing::info!("store owner: {linked}");
+        unblock(blocked);
+        return;
+    }
+    match store.claim_owner(linked, |s| backup_before_clear(s, store_path)) {
+        Ok(OwnerClaim::Claimed { cleared: None }) => {
+            tracing::info!("store owner: {linked}");
+            unblock(blocked);
+        }
+        Ok(OwnerClaim::Claimed {
+            cleared: Some(backup),
+        }) => {
+            tracing::info!("store owner: {linked}");
+            crate::health::set_notice(
+                store_path,
+                format!(
+                    "A different account is paired, so the previous account's messages were backed up whole to {} and cleared from the store. Copy diagnostics and send the report if that was not intended.",
+                    backup.display()
+                ),
+            );
+            crate::health::note(
+                store_path,
+                format!(
+                    "paired as {linked}: backed up to {}, cleared the previous account's messages",
+                    backup.display()
+                ),
+            );
+            // Photo-draft files go with their cleared index, only now.
+            let drafts = crate::photo_drafts::drafts_dir(store_path);
+            if let Err(error) = std::fs::remove_dir_all(&drafts)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "could not delete the photo drafts");
+            }
+            unblock(blocked);
+        }
+        Ok(OwnerClaim::ClearedUnnamed { backup, error }) => {
+            crate::health::set_notice(
+                store_path,
+                format!(
+                    "A different account is paired, so the previous account's messages were backed up whole to {} and cleared from the store, but naming the new owner failed ({error}); it retries on reconnect. Copy diagnostics and send the report.",
+                    backup.display()
+                ),
+            );
+            unblock(blocked);
+        }
+        Ok(OwnerClaim::Kept {
+            owner: previous,
+            backup,
+            error,
+        }) => {
+            let previous = previous.as_deref().unwrap_or("a previous account");
+            let kept = match &backup {
+                Some(b) => format!(
+                    "were backed up whole to {} but could not be cleared ({error})",
+                    b.display()
+                ),
+                None => format!("could not be backed up ({error})"),
+            };
+            crate::health::set_notice(
+                store_path,
+                format!(
+                    "A different account is paired, but the previous account's messages {kept}, so they were kept, untouched, in {} under {previous}, and are not shown or filed into as the new account's. Restart to retry; copy diagnostics and send the report.",
+                    store_path.display()
+                ),
+            );
+            *blocked = true;
+            crate::health::set_exposure_blocked(store_path, true);
+        }
+        Err(error) => {
+            *blocked = true;
+            crate::health::set_exposure_blocked(store_path, true);
+            crate::health::set_notice(
+                store_path,
+                format!(
+                    "The message store could not be claimed for the paired account ({error}), so the previous account's messages are kept untouched and not shown. Copy diagnostics and send the report."
+                ),
+            );
+        }
+    }
+}
+
+fn open_store(path: &Path) -> Option<(MessageStore, bool)> {
+    // Busy/locked (another copy still closing) retried; any other
+    // error will not heal by waiting. File never moved/deleted/
+    // replaced: it holds history WhatsApp will not send again.
+    let mut attempt = 0;
+    let mut busy = false;
+    let error = loop {
+        attempt += 1;
+        match MessageStore::open(path) {
+            Ok(store) => {
+                crate::health::clear_fallback(path);
+                crate::health::note(
+                    path,
+                    format!(
+                        "opened the message store {} (attempt {attempt})",
+                        path.display()
+                    ),
+                );
+                return Some((store, false));
+            }
+            Err(error) => {
+                busy = matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                );
+                tracing::warn!(%error, path = %path.display(), attempt, busy, "could not open the message store");
+                if !busy || attempt >= 6 {
+                    break error;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+    };
+    crate::health::set_fallback(
+        path,
+        if busy {
+            format!(
+                "The message store {} could not be opened ({error}), so this run keeps messages in memory only and chats look empty. The file itself is untouched; quit any other copy of the app and restart. Copy diagnostics and send the report.",
+                path.display()
+            )
+        } else {
+            format!(
+                "The message store {} could not be opened ({error}), so this run keeps messages in memory only and chats look empty. The file itself is untouched and was not moved; this build may need updating to open it. Copy diagnostics and send the report.",
+                path.display()
+            )
+        },
+    );
+    MessageStore::in_memory()
         .inspect_err(|error| tracing::error!(%error, "could not create an in-memory store"))
         .ok()
+        .map(|store| (store, true))
 }
 
 fn log_error(result: rusqlite::Result<()>, context: &str) {

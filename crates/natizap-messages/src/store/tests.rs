@@ -714,3 +714,70 @@ fn keeps_a_video_note_round() -> rusqlite::Result<()> {
     assert!(kept[0].media.as_ref().is_some_and(|media| media.round));
     Ok(())
 }
+
+#[test]
+fn owner_migrations_append_and_claim_guards_history() -> rusqlite::Result<()> {
+    // No batch6 translations table / reserved `into` column, ever.
+    assert!(!MIGRATIONS.iter().any(|m| m.contains("translations")));
+    let mut store = MessageStore::in_memory()?;
+    let chat = ChatId::new("1@lid");
+    store.apply(&[MessageChange::Received(message("1@lid", "a", 10, "hi"))])?;
+    // Legacy unnamed non-empty store: pairing claims only via backup+clear.
+    let claim = store.claim_owner("111@s.whatsapp.net", |s| {
+        let dir = std::env::temp_dir().join(format!("natizap-p1a-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let backup = dir.join("backup.db");
+        let _ = std::fs::remove_file(&backup);
+        s.backup_to(&backup)?;
+        // Backup holds the row before clear.
+        let kept = MessageStore::open_readonly(&backup)?;
+        assert_eq!(kept.latest(std::slice::from_ref(&chat), 10)?.len(), 1);
+        Ok(backup)
+    })?;
+    assert!(matches!(
+        claim,
+        super::OwnerClaim::Claimed { cleared: Some(_) }
+    ));
+    assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 0);
+    assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
+    // Same-account relink keeps everything, no backup taken.
+    store.apply(&[MessageChange::Received(message("1@lid", "b", 20, "again"))])?;
+    let claim = store.claim_owner("111@s.whatsapp.net", |_| {
+        panic!("same account must not back up or clear")
+    })?;
+    assert!(matches!(
+        claim,
+        super::OwnerClaim::Claimed { cleared: None }
+    ));
+    assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 1);
+    // Failed backup: rows + old owner kept, claim blocked for retry.
+    let claim = store.claim_owner("222@s.whatsapp.net", |_| Err(rusqlite::Error::InvalidQuery))?;
+    assert!(matches!(claim, super::OwnerClaim::Kept { .. }));
+    assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 1);
+    assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
+    assert_eq!(store.blocked_jid()?.as_deref(), Some("222@s.whatsapp.net"));
+    // Seeding never names over a blocked claim.
+    assert!(!store.seed_owner("222@s.whatsapp.net")?);
+    Ok(())
+}
+
+#[test]
+fn old_store_migrates_forward_keeping_rows() -> rusqlite::Result<()> {
+    // Store at version before owner migrations, with a row: init
+    // appends owner tables and keeps the row (never rebuilt).
+    let connection = Connection::open_in_memory()?;
+    let upto = MIGRATIONS.len() - 2;
+    for migration in &MIGRATIONS[..upto] {
+        connection.execute_batch(migration)?;
+    }
+    connection.execute_batch(&format!("PRAGMA user_version = {upto};"))?;
+    connection.execute_batch(
+        "INSERT INTO messages (chat, id, from_me, sent_at, kind, edited, deleted, delivery, text)
+         VALUES ('1@lid', 'old', 0, 10, 'Text', 0, 0, 'sent', 'kept');",
+    )?;
+    let store = MessageStore::init(connection)?;
+    assert_eq!(store.latest(&[ChatId::new("1@lid")], 10)?.len(), 1);
+    assert_eq!(store.owner_jid()?, None);
+    Ok(())
+}

@@ -6,6 +6,7 @@ use natizap_ui::Catalog;
 pub const PT_BR: Catalog = &[
     // The list.
     ("Chats", "Conversas"),
+    ("Chat list cache", "Cache da lista de conversas"),
     ("Search", "Pesquisar"),
     ("Hide chat list", "Ocultar lista de conversas"),
     ("Show chat list", "Mostrar lista de conversas"),

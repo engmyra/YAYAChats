@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use natizap_protocol::{ChatId, Forwarding, Media, Unread};
 use rusqlite::types::Value;
-use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, params_from_iter};
 
 use crate::message::{Delivery, Message, MessageChange, Reaction, ViewOnce};
 
@@ -225,7 +225,55 @@ const MIGRATIONS: &[&str] = &[
         text TEXT NOT NULL,
         PRIMARY KEY (message_id, into_lang)
     );",
+    // Whose history this store holds: linked account's phone JID,
+    // no device part. LoggedOut never clears; only a pairing whose
+    // JID differs from the owner's does (after backup), so a relink
+    // of the same account keeps everything.
+    "CREATE TABLE owner (jid TEXT PRIMARY KEY);",
+    // Different account whose history could not be backed up and
+    // cleared: kept so a later start/reconnect retries the claim
+    // instead of seeding over the previous account's rows.
+    "CREATE TABLE owner_blocked (jid TEXT PRIMARY KEY);",
 ];
+
+/// Every table holding one account's data: what a different
+/// account's pairing clears and what counts as non-empty. The
+/// `owner`/`owner_blocked` tables name whose data it is.
+const ACCOUNT_TABLES: &[&str] = &[
+    "messages",
+    "reactions",
+    "votes",
+    "stars",
+    "drafts",
+    "scheduled",
+    "receipts",
+    "quick_replies",
+    "transcripts",
+    "reminders",
+    "photo_text",
+    "gif_favorites",
+    "photo_draft_files",
+    "photo_drafts",
+    "translations",
+];
+
+/// How claiming the store for a paired account went.
+#[derive(Debug)]
+pub(crate) enum OwnerClaim {
+    /// Paired account owns it; `cleared` is the backup of the
+    /// previous history, when there was any to clear.
+    Claimed { cleared: Option<PathBuf> },
+    /// Previous rows still in store under old owner: backup/clear
+    /// failed, nothing may be shown/filed as the paired account's.
+    Kept {
+        owner: Option<String>,
+        backup: Option<PathBuf>,
+        error: String,
+    },
+    /// Rows backed up and cleared but naming new owner failed;
+    /// store empty/safe, naming retries next claim.
+    ClearedUnnamed { backup: PathBuf, error: String },
+}
 
 /// Every message natizap has seen, on disk.
 #[derive(Debug)]
@@ -237,6 +285,171 @@ impl MessageStore {
     /// Opens the store at `path`, creating it if needed.
     pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
         Self::init(Connection::open(path)?)
+    }
+
+    /// Opens read-only, without migrating (WAL allows reading while
+    /// the worker writes).
+    pub(crate) fn open_readonly(path: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self { connection })
+    }
+
+    /// For pure readers: read-only when the file is there, creating
+    /// it when not; a previous account's kept rows (failed backup/
+    /// clear) read as an error, never as the new account's.
+    pub(crate) fn open_reading(path: &Path) -> rusqlite::Result<Self> {
+        if crate::health::exposure_blocked(path) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the store holds a previous account's messages, kept untouched after a failed backup or clear",
+                ),
+            )));
+        }
+        if path.exists() {
+            Self::open_readonly(path)
+        } else {
+            Self::open(path)
+        }
+    }
+
+    /// JID of the account whose history this holds, when named.
+    pub(crate) fn owner_jid(&self) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row("SELECT jid FROM owner LIMIT 1", [], |r| r.get(0))
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+    }
+
+    /// Names `jid` owner, one transaction (never ownerless midway).
+    pub(crate) fn set_owner_jid(&mut self, jid: &str) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute_batch("DELETE FROM owner;")?;
+        tx.execute("INSERT INTO owner (jid) VALUES (?1)", [jid])?;
+        tx.commit()
+    }
+
+    /// JID whose claim is blocked waiting to retry, when any.
+    pub(crate) fn blocked_jid(&self) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row("SELECT jid FROM owner_blocked LIMIT 1", [], |r| r.get(0))
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+    }
+
+    fn set_blocked_jid(&mut self, jid: Option<&str>) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute_batch("DELETE FROM owner_blocked;")?;
+        if let Some(jid) = jid {
+            tx.execute("INSERT INTO owner_blocked (jid) VALUES (?1)", [jid])?;
+        }
+        tx.commit()
+    }
+
+    /// Whether any account table holds a row.
+    pub(crate) fn has_account_data(&self) -> rusqlite::Result<bool> {
+        let checks = ACCOUNT_TABLES
+            .iter()
+            .map(|t| format!("EXISTS (SELECT 1 FROM {t})"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        self.connection
+            .query_row(&format!("SELECT {checks}"), [], |r| r.get(0))
+    }
+
+    /// Seeds owner from already-linked account (pre-owner installs):
+    /// only while unnamed and no blocked claim waits. True if seeded.
+    pub(crate) fn seed_owner(&mut self, linked: &str) -> rusqlite::Result<bool> {
+        if self.owner_jid()?.is_some() || self.blocked_jid()?.is_some() {
+            return Ok(false);
+        }
+        self.set_owner_jid(linked)?;
+        Ok(true)
+    }
+
+    /// Claims store for paired `linked` (phone JID, no device part):
+    /// same account keeps everything; different account — or any
+    /// over a non-empty unnamed store — is named only after previous
+    /// rows are backed up whole and cleared. On backup/clear failure
+    /// rows and old owner stay, claim remembered blocked for retry.
+    pub(crate) fn claim_owner(
+        &mut self,
+        linked: &str,
+        backup: impl FnOnce(&Self) -> rusqlite::Result<PathBuf>,
+    ) -> rusqlite::Result<OwnerClaim> {
+        let owner = self.owner_jid()?;
+        if owner.as_deref() == Some(linked) {
+            self.set_blocked_jid(None)?;
+            return Ok(OwnerClaim::Claimed { cleared: None });
+        }
+        if !self.has_account_data()? {
+            return match self.set_owner_jid(linked) {
+                Ok(()) => {
+                    self.set_blocked_jid(None)?;
+                    Ok(OwnerClaim::Claimed { cleared: None })
+                }
+                Err(error) => {
+                    let _ = self.set_blocked_jid(Some(linked));
+                    Ok(OwnerClaim::Kept {
+                        owner,
+                        backup: None,
+                        error: error.to_string(),
+                    })
+                }
+            };
+        }
+        let backup = match backup(self) {
+            Ok(b) => b,
+            Err(error) => {
+                let _ = self.set_blocked_jid(Some(linked));
+                return Ok(OwnerClaim::Kept {
+                    owner,
+                    backup: None,
+                    error: error.to_string(),
+                });
+            }
+        };
+        if let Err(error) = self.clear() {
+            let _ = self.set_blocked_jid(Some(linked));
+            return Ok(OwnerClaim::Kept {
+                owner,
+                backup: Some(backup),
+                error: error.to_string(),
+            });
+        }
+        match self.set_owner_jid(linked) {
+            Ok(()) => {
+                self.set_blocked_jid(None)?;
+                Ok(OwnerClaim::Claimed {
+                    cleared: Some(backup),
+                })
+            }
+            Err(error) => {
+                let _ = self.set_blocked_jid(Some(linked));
+                Ok(OwnerClaim::ClearedUnnamed {
+                    backup,
+                    error: error.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Consistent whole-store snapshot to `path` (must not exist):
+    /// backup before a different account's pairing clears.
+    pub(crate) fn backup_to(&self, path: &Path) -> rusqlite::Result<()> {
+        self.connection
+            .execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])
+            .map(drop)
     }
 
     /// A store that lives only as long as the process.
@@ -513,15 +726,16 @@ impl MessageStore {
             .collect()
     }
 
-    /// Forgets every message.
+    /// Forgets everything the account kept here — every account
+    /// table — in one transaction, so failure leaves previous rows
+    /// whole. Only a different account's pairing asks (after
+    /// backup); LoggedOut alone never does.
     pub(crate) fn clear(&mut self) -> rusqlite::Result<()> {
-        self.connection.execute_batch(
-            "DELETE FROM messages; DELETE FROM reactions; DELETE FROM votes;
-                 DELETE FROM drafts; DELETE FROM scheduled; DELETE FROM receipts;
-                 DELETE FROM reminders; DELETE FROM photo_text;
-                 DELETE FROM photo_draft_files; DELETE FROM photo_drafts;
-                 DELETE FROM translations;",
-        )
+        let tx = self.connection.transaction()?;
+        for table in ACCOUNT_TABLES {
+            tx.execute_batch(&format!("DELETE FROM {table};"))?;
+        }
+        tx.commit()
     }
 }
 

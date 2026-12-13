@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use gpui::{AppContext as _, ClipboardItem, Context, Image, ImageFormat};
 use natizap_protocol::{Channel, ChatId, ContentKind, Media};
 
-use crate::book::{ChannelBook, lock};
+use crate::book::{ChannelBook, apply_rules, lock, queue_rule};
 use crate::folder::{candidate_paths, download_path, download_roots, folder_name};
 use crate::store::Post;
 
@@ -119,15 +119,15 @@ impl ChannelBook {
         rule: AutoRule,
         cx: &mut Context<Self>,
     ) {
-        match rule {
-            AutoRule::Default => {
-                self.auto_rules.remove(channel);
-            }
-            rule => {
-                self.auto_rules.insert(channel.clone(), rule);
-            }
-        }
-        if let Some(mut store) = lock(self.store.as_ref())
+        apply_rules(&mut self.auto_rules, &[(channel.clone(), rule)]);
+        // While the store is still opening (or its queued rules
+        // are still replaying) the choice queues, `Default`
+        // tombstone included, and replays when the store lands:
+        // writing to the missing store would lose it, and the
+        // store's older rule would then win on merge.
+        if let Some(pending) = &mut self.pending_auto_rules {
+            queue_rule(pending, channel, rule);
+        } else if let Some(mut store) = lock(self.store.as_ref())
             && let Err(error) = store.set_auto_rule(channel, rule.key())
         {
             tracing::error!(%error, "could not keep a channel's download rule");

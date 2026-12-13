@@ -36,6 +36,10 @@ impl Store {
     }
 
     fn init(connection: Connection) -> rusqlite::Result<Self> {
+        // Short lock wait: another copy holding the file must fail
+        // fast into the in-memory fallback, never freeze startup
+        // for SQLite's default wait.
+        connection.busy_timeout(std::time::Duration::from_millis(500))?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let applied = usize::try_from(version).unwrap_or(0);
         for (from, migration) in MIGRATIONS.iter().enumerate().skip(applied) {
@@ -111,6 +115,18 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_migration_runs() -> rusqlite::Result<()> {
+        // A fresh store applies every migration: a broken one fails
+        // here instead of silently dropping the feature to memory.
+        let store = Store::in_memory()?;
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        Ok(())
+    }
+
     fn community(id: &str, name: &str, groups: &[(&str, bool)]) -> Community {
         Community {
             id: ChatId::new(id),
@@ -137,5 +153,31 @@ mod tests {
         store.keep(std::slice::from_ref(&block))?;
         assert_eq!(store.communities()?, [block]);
         Ok(())
+    }
+    #[test]
+    fn a_locked_store_fails_fast_instead_of_freezing_startup() {
+        // Another copy holding the file: opening must give up in
+        // well under SQLite's default wait, so the caller falls
+        // back to memory instead of freezing.
+        let path = std::env::temp_dir().join(format!(
+            "yayachats-locked-{}-{}.db",
+            std::process::id(),
+            "communities"
+        ));
+        let _ = std::fs::remove_file(&path);
+        let holder = Connection::open(&path).expect("holder opens");
+        holder
+            .execute_batch("BEGIN EXCLUSIVE; CREATE TABLE held (x);")
+            .expect("holder locks");
+        let started = std::time::Instant::now();
+        let opened = Store::open(&path);
+        assert!(opened.is_err(), "a locked store must not open");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "opening a locked store took {:?}",
+            started.elapsed()
+        );
+        drop(holder);
+        let _ = std::fs::remove_file(&path);
     }
 }

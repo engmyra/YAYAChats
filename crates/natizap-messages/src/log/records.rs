@@ -83,7 +83,7 @@ impl MessageLog {
     ) -> Task<Vec<MessageRecord>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
-            MessageStore::open(&path)
+            MessageStore::open_reading(&path)
                 .and_then(|store| store.history(&chats, before, limit))
                 .map_or_else(
                     |error| {
@@ -141,7 +141,7 @@ impl MessageLog {
         cx.background_spawn(async move {
             // SQLite reads its limit as a signed number.
             let every = usize::MAX >> 1;
-            let mut messages = MessageStore::open(&path)
+            let mut messages = MessageStore::open_reading(&path)
                 .and_then(|store| store.history(&addresses, None, every))
                 .map_err(std::io::Error::other)?;
             if let Some(only) = &only {

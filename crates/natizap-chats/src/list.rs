@@ -8,12 +8,12 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString, Task};
 use natizap_protocol::Protocol;
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 
-use natizap_protocol::{ChatId, ContentKind, Disappearing, Marked, PersonName, Typing};
+use natizap_protocol::{Account, ChatId, ContentKind, Disappearing, Marked, PersonName, Typing};
 use natizap_ui::{Tr as _, fill, is_right_to_left};
 
 use crate::book::{Chat, ChatBook, ChatChange, Mute, Preview};
 use crate::crm::CrmBook;
-use crate::store::ChatStore;
+use crate::store::{ChatStore, OwnerClaim};
 use crate::sync::{CHAT_EVENTS, changes};
 
 /// Time left between background business lookups, so they stay under
@@ -226,6 +226,9 @@ struct Snapshot {
     snoozed: Arc<[ChatRow]>,
     locked: Arc<[ChatRow]>,
     names: Arc<HashMap<ChatId, PersonName>>,
+    /// Banner text about the chat cache (fallback, blocked or
+    /// cleared claim); `None` when healthy.
+    notice: Option<SharedString>,
 }
 
 /// Requests to the sync worker, alongside protocol events.
@@ -317,7 +320,8 @@ impl ChatList {
             }
         });
         let (snapshots_tx, snapshots) = async_channel::unbounded();
-        let sync = cx.background_spawn(sync(cache_path, inputs, snapshots_tx));
+        let account = protocol.read(cx).account();
+        let sync = cx.background_spawn(sync(cache_path, account, inputs, snapshots_tx));
         let apply = cx.spawn(async move |this, cx| {
             while let Ok(mut snapshot) = snapshots.recv().await {
                 // Only the newest list matters if several queued up.
@@ -382,6 +386,15 @@ impl ChatList {
     #[must_use]
     pub fn rows(&self) -> &Arc<[ChatRow]> {
         &self.snapshot.rows
+    }
+
+    /// Banner text about this account's chat cache, when it fell
+    /// back to memory, a different account's claim is blocked, or
+    /// it was backed up and cleared. `None` when healthy. The
+    /// chat list view draws it; the shell may too.
+    #[must_use]
+    pub fn store_notice(&self) -> Option<SharedString> {
+        self.snapshot.notice.clone()
     }
 
     /// What every chat is called, archived and locked ones included, by
@@ -655,76 +668,354 @@ impl ChatList {
     }
 }
 
+/// Cache ownership/health state for the sync worker.
+#[derive(Default)]
+struct OwnerState {
+    /// Previous account's chats kept untouched; snapshot blanks
+    /// and nothing files/saves as the new account's.
+    blocked: bool,
+    notice: Option<SharedString>,
+    /// Book was reset by a claim; names recompute.
+    reset: bool,
+    /// On-disk cache unusable this run; in-memory only, file
+    /// untouched, ownership settling waits for a healthy run.
+    fell_back: bool,
+    /// Chat on screen, carried across a claim reset/reload.
+    open: Option<ChatId>,
+    /// `notice` is a save-failure notice (clears on next save).
+    save_notice: bool,
+}
+
 /// Folds protocol events and requests into the book and the cache, off the
 /// UI thread, and sends a fresh snapshot after each burst.
 async fn sync(
     cache_path: PathBuf,
+    account: Account,
     inputs: async_channel::Receiver<Input>,
     snapshots: async_channel::Sender<Snapshot>,
 ) {
-    let Some(mut store) = open_store(&cache_path) else {
+    let Some((mut store, mut owner)) = open_store(&cache_path) else {
         return;
     };
-    let mut book = store.load().unwrap_or_else(|error| {
-        tracing::error!(%error, "could not read the chat cache; starting empty");
-        ChatBook::default()
-    });
+    let mut book = match store.load() {
+        Ok(book) => book,
+        Err(error) => {
+            // Read-only safety: never file into a cache that could
+            // not be read (it may hold a previous account's chats
+            // under rows we cannot see). Fall back to memory, file
+            // untouched, banner says so.
+            tracing::error!(%error, "could not read the chat cache; keeping it untouched, in memory this run");
+            match ChatStore::in_memory() {
+                Ok(memory) => {
+                    store = memory;
+                    owner.fell_back = true;
+                    owner.blocked = false;
+                    owner.notice = Some(format!(
+                        "The chat cache {} could not be read ({error}), so this run keeps the chat list in memory only. The file itself is untouched; restart to retry.",
+                        cache_path.display()
+                    ).into());
+                    ChatBook::default()
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not create an in-memory chat cache");
+                    return;
+                }
+            }
+        }
+    };
+    if !owner.fell_back {
+        owner.blocked = matches!(store.blocked_jid(), Ok(Some(_)));
+        if let Some(linked) = account.own_jid() {
+            settle_owner(
+                &mut store,
+                &mut book,
+                &linked,
+                false,
+                &cache_path,
+                &mut owner,
+            );
+        }
+    }
     let mut names = Arc::new(book.names());
-    if snapshots.send(snapshot(&book, &names)).await.is_err() {
+    if snapshots
+        .send(snapshot_for(&book, &names, &owner))
+        .await
+        .is_err()
+    {
         return;
     }
-
     while let Ok(input) = inputs.recv().await {
-        handle(&mut book, &mut store, input);
+        handle(
+            &mut book,
+            &mut store,
+            &cache_path,
+            &account,
+            &mut owner,
+            input,
+        );
         while let Ok(input) = inputs.try_recv() {
-            handle(&mut book, &mut store, input);
+            handle(
+                &mut book,
+                &mut store,
+                &cache_path,
+                &account,
+                &mut owner,
+                input,
+            );
         }
-        let dirty = book.take_dirty();
-        if let Err(error) = store.save(&book, &dirty) {
-            tracing::error!(%error, "could not update the chat cache");
+        if owner.blocked {
+            let _ = book.take_dirty();
+            names = Arc::default();
+        } else {
+            let dirty = book.take_dirty();
+            match store.save(&book, &dirty) {
+                Ok(()) => {
+                    if owner.save_notice {
+                        owner.save_notice = false;
+                        owner.notice = None;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not update the chat cache");
+                    owner.save_notice = true;
+                    owner.notice = Some(format!(
+                        "The chat cache could not be updated ({error}); chats keep showing but may not survive a restart. Copy diagnostics and send the report."
+                    ).into());
+                }
+            }
+            if !dirty.people.is_empty() || !dirty.aliases.is_empty() || owner.reset {
+                names = Arc::new(book.names());
+            }
+            owner.reset = false;
         }
-        if !dirty.people.is_empty() || !dirty.aliases.is_empty() {
-            names = Arc::new(book.names());
-        }
-        if snapshots.send(snapshot(&book, &names)).await.is_err() {
+        if snapshots
+            .send(snapshot_for(&book, &names, &owner))
+            .await
+            .is_err()
+        {
             return;
         }
     }
 }
 
-fn handle(book: &mut ChatBook, store: &mut ChatStore, input: Input) {
-    match input {
-        Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-            // Whoever links next may be a different account.
-            *book = ChatBook::default();
-            if let Err(error) = store.clear() {
-                tracing::error!(%error, "could not clear the chat cache");
+/// Blank snapshot while blocked, so no reader (rows, titles,
+/// names, locked/snoozed/archived) sees the previous account's
+/// chats as the new account's.
+fn snapshot_for(
+    book: &ChatBook,
+    names: &Arc<HashMap<ChatId, PersonName>>,
+    owner: &OwnerState,
+) -> Snapshot {
+    if owner.blocked {
+        Snapshot {
+            notice: owner.notice.clone(),
+            ..Snapshot::default()
+        }
+    } else {
+        snapshot(book, names, owner.notice.clone())
+    }
+}
+
+/// Settles ownership for `linked` (phone JID). Pairing claims;
+/// startup/Connected seeds a legacy owner or retries a blocked /
+/// differing claim. Cleared notice only after backup+clear+naming
+/// really happened; failure keeps old owner+rows, blocks, blanks.
+fn settle_owner(
+    store: &mut ChatStore,
+    book: &mut ChatBook,
+    linked: &str,
+    pairing: bool,
+    cache_path: &Path,
+    owner: &mut OwnerState,
+) {
+    if owner.fell_back || !linked.ends_with("@s.whatsapp.net") {
+        return;
+    }
+    let claim = if pairing {
+        true
+    } else {
+        match (store.owner_jid(), store.blocked_jid()) {
+            (Ok(Some(current)), Ok(marker)) => current != linked || marker.is_some(),
+            (Ok(None), Ok(Some(_))) => true,
+            (Ok(None), Ok(None)) => {
+                match store.seed_owner(linked) {
+                    Ok(_) => owner.blocked = false,
+                    Err(error) => {
+                        tracing::error!(%error, "could not name the chat cache owner");
+                    }
+                }
+                return;
+            }
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::error!(%error, "could not read the chat cache owner");
+                owner.blocked = true;
+                owner.notice = Some(format!(
+                    "The chat cache's owner could not be read ({error}), so its chats are kept untouched and not shown until that is resolved. Copy diagnostics and send the report."
+                ).into());
+                return;
             }
         }
+    };
+    if !claim {
+        owner.blocked = false;
+        return;
+    }
+    let backup_path = cache_path.to_path_buf();
+    match store.claim_owner(linked, |store| {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+        let backup = backup_path.with_extension(format!("db.bak-{stamp}-{}", std::process::id()));
+        store.backup_to(&backup)?;
+        Ok(backup)
+    }) {
+        Ok(OwnerClaim::Claimed { cleared: None }) => owner.blocked = false,
+        Ok(OwnerClaim::Claimed {
+            cleared: Some(backup),
+        }) => {
+            *book = ChatBook::default();
+            book.set_open(owner.open.as_ref());
+            owner.blocked = false;
+            owner.reset = true;
+            owner.notice = Some(format!(
+                "A different account is paired, so the previous account's chat list was backed up whole to {} and cleared. Copy diagnostics and send the report if that was not intended.",
+                backup.display()
+            ).into());
+            tracing::warn!(%linked, backup = %backup.display(),
+                "paired as a different account; backed up and cleared the chat cache");
+        }
+        Ok(OwnerClaim::ClearedUnnamed { backup, error }) => {
+            *book = ChatBook::default();
+            book.set_open(owner.open.as_ref());
+            owner.blocked = false;
+            owner.reset = true;
+            owner.notice = Some(format!(
+                "A different account is paired, so the previous account's chat list was backed up whole to {} and cleared, but naming the new owner failed ({error}); it retries on reconnect.",
+                backup.display()
+            ).into());
+        }
+        Ok(OwnerClaim::Kept {
+            owner: previous,
+            backup,
+            error,
+        }) => {
+            let previous = previous.as_deref().unwrap_or("a previous account");
+            let kept = match &backup {
+                Some(backup) => format!(
+                    "was backed up whole to {} but could not be cleared ({error})",
+                    backup.display()
+                ),
+                None => format!("could not be backed up ({error})"),
+            };
+            owner.notice = Some(format!(
+                "A different account is paired, but the previous account's chat list {kept}, so it was kept, untouched, in {} under {previous}, and is not shown or filed into as the new account's. Restart to retry; copy diagnostics and send the report.",
+                cache_path.display()
+            ).into());
+            tracing::error!(%error,
+                "could not claim the chat cache; previous chats kept blocked");
+            *book = store.load().unwrap_or_default();
+            book.set_open(owner.open.as_ref());
+            owner.blocked = true;
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not claim the chat cache");
+            owner.blocked = true;
+            owner.notice = Some(format!(
+                "The chat cache could not be claimed for the paired account ({error}), so the previous account's chats are kept untouched and not shown. Copy diagnostics and send the report."
+            ).into());
+        }
+    }
+}
+
+fn handle(
+    book: &mut ChatBook,
+    store: &mut ChatStore,
+    cache_path: &Path,
+    account: &Account,
+    owner: &mut OwnerState,
+    input: Input,
+) {
+    match input {
+        Input::Event(event) if matches!(*event, Event::PairSuccess(_)) => {
+            if let Event::PairSuccess(success) = &*event {
+                let linked = success.id.to_non_ad().to_string();
+                // Phone JID only: a LID owner would make a same-
+                // account relink look like a different account.
+                if linked.ends_with("@s.whatsapp.net") {
+                    settle_owner(store, book, &linked, true, cache_path, owner);
+                } else {
+                    tracing::warn!(%linked,
+                        "paired JID is not a phone JID; chat cache owner unchanged");
+                }
+            }
+        }
+        Input::Event(event) if matches!(*event, Event::Connected(_)) => {
+            if let Some(linked) = account.own_jid() {
+                settle_owner(store, book, &linked, false, cache_path, owner);
+            }
+        }
+        Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
+            // Never wipe on LoggedOut alone (phone unlink, dropped
+            // session): history is sent once. Clearing waits for a
+            // different account's pairing; explicit log out deletes
+            // the account folder at next start, by user's choice.
+            tracing::warn!("logged out; keeping the chat cache");
+        }
         Input::Event(event) => {
-            for change in changes(&event) {
+            if !owner.blocked {
+                for change in changes(&event) {
+                    book.apply(change);
+                }
+            }
+        }
+        Input::Open(id) => {
+            owner.open.clone_from(&id);
+            book.set_open(id.as_ref());
+        }
+        Input::Change(change) => {
+            if !owner.blocked {
                 book.apply(change);
             }
         }
-        Input::Open(id) => book.set_open(id.as_ref()),
-        Input::Change(change) => book.apply(change),
         Input::Tick => {}
     }
 }
 
-fn open_store(path: &Path) -> Option<ChatStore> {
-    ChatStore::open(path)
-        .or_else(|error| {
-            // The list still works without a cache; it just starts empty
-            // next time.
+/// Opens the cache; on failure falls back to memory with a banner
+/// notice. The file is never deleted or truncated here.
+fn open_store(path: &Path) -> Option<(ChatStore, OwnerState)> {
+    match ChatStore::open(path) {
+        Ok(store) => Some((store, OwnerState::default())),
+        Err(error) => {
             tracing::error!(%error, path = %path.display(), "could not open the chat cache");
             ChatStore::in_memory()
-        })
-        .inspect_err(|error| tracing::error!(%error, "could not create an in-memory chat cache"))
-        .ok()
+                .inspect_err(|error| {
+                    tracing::error!(%error, "could not create an in-memory chat cache");
+                })
+                .ok()
+                .map(|store| {
+                    (
+                        store,
+                        OwnerState {
+                            fell_back: true,
+                            notice: Some(
+                                format!(
+                                    "The chat cache {} could not be opened, so this run keeps the chat list in memory only. The file itself is untouched; restart to retry.",
+                                    path.display()
+                                )
+                                .into(),
+                            ),
+                            ..OwnerState::default()
+                        },
+                    )
+                })
+        }
+    }
 }
 
-fn snapshot(book: &ChatBook, names: &Arc<HashMap<ChatId, PersonName>>) -> Snapshot {
+fn snapshot(
+    book: &ChatBook,
+    names: &Arc<HashMap<ChatId, PersonName>>,
+    notice: Option<SharedString>,
+) -> Snapshot {
     let now = unix_now();
     let addresses = book.addresses();
     let rows = |chats: Vec<&Chat>| -> Arc<[ChatRow]> {
@@ -742,6 +1033,7 @@ fn snapshot(book: &ChatBook, names: &Arc<HashMap<ChatId, PersonName>>) -> Snapsh
         snoozed: rows(book.snoozed(now)),
         locked: rows(book.locked()),
         names: names.clone(),
+        notice,
     }
 }
 

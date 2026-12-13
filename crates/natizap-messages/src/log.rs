@@ -180,7 +180,10 @@ impl Input {
         match self {
             Input::Event(event) => match &**event {
                 Event::HistorySync(_) => Lane::History,
-                Event::Messages(_) | Event::LoggedOut(_) => Lane::Control,
+                Event::Messages(_)
+                | Event::LoggedOut(_)
+                | Event::PairSuccess(_)
+                | Event::Connected(_) => Lane::Control,
                 _ => Lane::Bulk,
             },
             _ => Lane::Control,
@@ -474,6 +477,7 @@ impl MessageLog {
             inputs,
             outputs_tx,
             account,
+            own_phone.clone(),
             ringing,
         ));
         let presence = protocol.read(cx).subscribe(&[
@@ -646,7 +650,7 @@ impl MessageLog {
     ) -> Task<Vec<Message>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
-            let found = MessageStore::open(&path)
+            let found = MessageStore::open_reading(&path)
                 .and_then(|store| store.search(chats.as_deref(), &query, case, kind, limit));
             found.unwrap_or_else(|error| {
                 tracing::warn!(%error, "could not search the messages");

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use gpui::{AppContext as _, Context, Entity, Task};
+use gpui::{AppContext as _, Context, Entity, SharedString, Task};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
 use natizap_protocol::{ChatId, Community, Protocol};
 
@@ -15,12 +15,13 @@ use crate::store::Store;
 pub struct CommunityBook {
     protocol: Entity<Protocol>,
     store: Option<Arc<Mutex<Store>>>,
+    notice: Option<SharedString>,
     communities: Vec<Community>,
     /// Every group chat the account is in, told by the app.
     member_of: HashSet<ChatId>,
     /// Groups being joined.
     joining: HashSet<ChatId>,
-    _follow: Option<Task<()>>,
+    _tasks: Vec<Task<()>>,
 }
 
 impl std::fmt::Debug for CommunityBook {
@@ -35,17 +36,46 @@ impl CommunityBook {
     /// Follows the account's communities through `protocol`, keeping them
     /// in the store at `path`.
     pub fn new(protocol: Entity<Protocol>, path: &Path, cx: &mut Context<Self>) -> Self {
-        let store = Store::open(path)
-            .or_else(|error| {
-                tracing::error!(%error, "could not open the communities; keeping them in memory");
-                Store::in_memory()
-            })
-            .map_err(|error| tracing::error!(%error, "no community store at all"))
-            .ok()
-            .map(|store| Arc::new(Mutex::new(store)));
-        let communities = lock(store.as_ref())
-            .and_then(|store| store.communities().ok())
-            .unwrap_or_default();
+        // The store opens in the background, never on the UI thread:
+        // a leftover copy holding `communities.db` would otherwise
+        // freeze startup for SQLite's whole lock wait, per account.
+        // Until it lands the book is empty; the connection's refresh
+        // fills it from WhatsApp meanwhile.
+        let path = path.to_owned();
+        let loading = cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move {
+                    let mut notice = None;
+                    let store = Store::open(&path)
+                        .or_else(|error| {
+                            tracing::error!(
+                                %error,
+                                "could not open the communities; keeping them in memory"
+                            );
+                            notice = Some(SharedString::from(
+                                "Communities could not be opened, so they are kept in memory only and will be lost when the app closes.",
+                            ));
+                            Store::in_memory()
+                        })
+                        .map_err(|error| tracing::error!(%error, "no community store at all"))
+                        .ok()
+                        .map(|store| Arc::new(Mutex::new(store)));
+                    let communities = lock(store.as_ref())
+                        .and_then(|store| store.communities().ok())
+                        .unwrap_or_default();
+                    (store, notice, communities)
+                })
+                .await;
+            let (store, notice, communities) = opened;
+            let _ = this.update(cx, |book, cx| {
+                book.store = store;
+                book.notice = notice;
+                if book.communities.is_empty() {
+                    book.communities = communities;
+                }
+                cx.notify();
+            });
+        });
         let connected = protocol.read(cx).subscribe(&[EventKind::Connected]);
         let follow = cx.spawn(async move |this, cx| {
             while connected.recv().await.is_ok() {
@@ -56,12 +86,19 @@ impl CommunityBook {
         });
         Self {
             protocol,
-            store,
-            communities,
+            store: None,
+            notice: None,
+            communities: Vec::new(),
             member_of: HashSet::new(),
             joining: HashSet::new(),
-            _follow: Some(follow),
+            _tasks: vec![follow, loading],
         }
+    }
+
+    /// Why communities are not on disk, when they are not.
+    #[must_use]
+    pub fn store_notice(&self) -> Option<SharedString> {
+        self.notice.clone()
     }
 
     /// The communities, by name.

@@ -375,6 +375,18 @@ fn post_from_row(row: &Row<'_>) -> rusqlite::Result<Post> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_migration_runs() -> rusqlite::Result<()> {
+        // A fresh store applies every migration: a broken one fails
+        // here instead of silently dropping the feature to memory.
+        let store = StatusStore::in_memory()?;
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        Ok(())
+    }
+
     fn post(id: &str, sent_at: i64) -> Post {
         Post {
             poster: ChatId::new("1@lid"),

@@ -34,6 +34,8 @@ enum Input {
 struct Snapshot {
     events: Vec<Planned>,
     suggestions: Vec<Suggestion>,
+    /// Set when the store fell back to memory: shown in the shell.
+    notice: Option<SharedString>,
 }
 
 /// The user's calendar: events from today on, and plans agreed in chats
@@ -43,6 +45,7 @@ pub struct Calendar {
     suggestions: Vec<Suggestion>,
     /// What people and chats are called, by every address they go by.
     names: HashMap<ChatId, SharedString>,
+    notice: Option<SharedString>,
     inputs: async_channel::Sender<Input>,
     _tasks: [Task<()>; 3],
 }
@@ -72,8 +75,12 @@ impl Calendar {
         });
         let (snapshots_tx, snapshots) = async_channel::unbounded();
         let work = cx.background_spawn(async move {
+            let mut notice = None;
             let opened = Store::open(&path).or_else(|error| {
                 tracing::error!(%error, "could not open the calendar; keeping it in memory");
+                notice = Some(SharedString::from(
+                    "The calendar could not be opened, so it is kept in memory only and will be lost when the app closes.",
+                ));
                 Store::in_memory()
             });
             let mut store = match opened {
@@ -102,6 +109,7 @@ impl Calendar {
                             Vec::new()
                         }),
                     suggestions: worker.suggestions.clone(),
+                    notice: notice.clone(),
                 };
                 if snapshots_tx.send(snapshot).await.is_err() {
                     return;
@@ -122,6 +130,7 @@ impl Calendar {
                 let applied = this.update(cx, |calendar, cx| {
                     calendar.events = snapshot.events;
                     calendar.suggestions = snapshot.suggestions;
+                    calendar.notice = snapshot.notice;
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -133,9 +142,17 @@ impl Calendar {
             events: Vec::new(),
             suggestions: Vec::new(),
             names: HashMap::new(),
+            notice: None,
             inputs: inputs_tx,
             _tasks: [forward, work, apply],
         }
+    }
+
+    /// Why the calendar is not on disk, when it is not: the shell
+    /// shows it, so a broken store never fails silently.
+    #[must_use]
+    pub fn store_notice(&self) -> Option<SharedString> {
+        self.notice.clone()
     }
 
     /// Learns what people and chats are called, to show them by name.

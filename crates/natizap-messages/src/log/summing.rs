@@ -39,7 +39,7 @@ impl MessageLog {
         let path = self.store_path.clone();
         let unread = usize::try_from(unread).unwrap_or(usize::MAX);
         Some(cx.background_spawn(async move {
-            let read = MessageStore::open(&path).and_then(|store| {
+            let read = MessageStore::open_reading(&path).and_then(|store| {
                 let messages = store.latest(&addresses, reading(unread))?;
                 let reactions = store.reactions(&messages)?;
                 Ok((messages, reactions))

@@ -148,7 +148,14 @@ again. Each store keeps an append-only `MIGRATIONS` list. The messages
 store runs WAL with `synchronous = NORMAL`: a deliberate durability
 tradeoff — an OS crash or power loss can lose the last committed
 transactions (the file itself stays consistent), in exchange for sync
-writes not stalling on an fsync per batch.
+writes not stalling on an fsync per batch. No store opens
+on the UI thread at startup: channels and communities, like chats,
+messages, status, calls, calendar and stickers, open in the background
+behind an empty placeholder, with a short SQLite busy timeout so a
+leftover copy holding the file fails fast into the in-memory fallback
+instead of freezing the window per account. A store that falls back to
+memory says so through its `store_notice`, so the shell can show it
+instead of the feature failing silently.
 
 Features talk to each other only through the binary: the chat list emits
 `ChatSelected`, the binary opens that chat in `MessageLog` and tells

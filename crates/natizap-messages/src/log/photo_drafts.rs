@@ -33,7 +33,7 @@ impl MessageLog {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
             let root = photo_drafts::drafts_dir(&path);
-            let Ok(store) = MessageStore::open(&path) else {
+            let Ok(store) = MessageStore::open_reading(&path) else {
                 return Vec::new();
             };
             let addresses: Vec<&str> = chats.iter().map(String::as_str).collect();

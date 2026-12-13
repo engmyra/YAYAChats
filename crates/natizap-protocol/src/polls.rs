@@ -165,6 +165,16 @@ impl Protocol {
 pub struct Account(Connection);
 
 impl Account {
+    /// The linked account's own phone JID, device part stripped,
+    /// once linked. The phone address is picked explicitly: if it
+    /// is not known yet, `addresses().first()` could be the LID,
+    /// and a store owner saved as the LID would make the next
+    /// pairing of the same account look like a different one.
+    #[must_use]
+    pub fn own_jid(&self) -> Option<String> {
+        phone_jid(&self.addresses())
+    }
+
     /// Its phone number and LID, once the device is linked.
     #[must_use]
     pub fn addresses(&self) -> Vec<ChatId> {
@@ -174,9 +184,37 @@ impl Account {
     }
 }
 
+/// The phone JID among `addresses`, device part stripped; `None`
+/// when only a LID (or nothing) is known.
+fn phone_jid(addresses: &[ChatId]) -> Option<String> {
+    addresses
+        .iter()
+        .find(|id| id.as_str().ends_with("@s.whatsapp.net"))
+        .map(|id| {
+            let text = id.as_str();
+            match text.split_once('@') {
+                Some((user, server)) => {
+                    format!("{}@{server}", user.split(':').next().unwrap_or(user))
+                }
+                None => text.to_owned(),
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_jid_is_the_phone_jid_never_the_lid() {
+        let lid_first = [ChatId::new("123@lid"), ChatId::new("5511:4@s.whatsapp.net")];
+        assert_eq!(
+            phone_jid(&lid_first).as_deref(),
+            Some("5511@s.whatsapp.net")
+        );
+        assert_eq!(phone_jid(&[ChatId::new("123@lid")]), None);
+        assert_eq!(phone_jid(&[]), None);
+    }
 
     #[test]
     fn a_vote_names_options_by_their_hashes() {

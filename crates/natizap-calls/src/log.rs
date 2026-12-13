@@ -26,6 +26,7 @@ pub struct CallLog {
     inputs: async_channel::Sender<Input>,
     /// What people and groups are called, by every address they go by.
     titles: HashMap<ChatId, SharedString>,
+    notice: Option<SharedString>,
     _tasks: [Task<()>; 3],
 }
 
@@ -61,8 +62,12 @@ impl CallLog {
         });
         let (lists_tx, lists) = async_channel::unbounded();
         let work = cx.background_spawn(async move {
+            let mut notice = None;
             let opened = CallStore::open(&path).or_else(|error| {
                 tracing::error!(%error, "could not open the call history; keeping it in memory");
+                notice = Some(SharedString::from(
+                    "The call history could not be opened, so it is kept in memory only and will be lost when the app closes.",
+                ));
                 CallStore::in_memory()
             });
             let mut store = match opened {
@@ -80,7 +85,7 @@ impl CallLog {
                 match store.recent() {
                     Ok(calls) => {
                         let filed = filed.take().unwrap_or_else(|| calls.clone());
-                        if lists_tx.send((calls, filed)).await.is_err() {
+                        if lists_tx.send((calls, filed, notice.clone())).await.is_err() {
                             return;
                         }
                     }
@@ -111,10 +116,11 @@ impl CallLog {
             }
         });
         let apply = cx.spawn(async move |this, cx| {
-            while let Ok((calls, filed)) = lists.recv().await {
+            while let Ok((calls, filed, notice)) = lists.recv().await {
                 if this
                     .update(cx, |log, cx| {
                         log.calls = calls;
+                        log.notice = notice;
                         if !filed.is_empty() {
                             cx.emit(CallsFiled(filed));
                         }
@@ -130,8 +136,15 @@ impl CallLog {
             calls: Vec::new(),
             inputs: inputs_tx,
             titles: HashMap::new(),
+            notice: None,
             _tasks: [forward, work, apply],
         }
+    }
+
+    /// Why the call history is not on disk, when it is not.
+    #[must_use]
+    pub fn store_notice(&self) -> Option<SharedString> {
+        self.notice.clone()
     }
 
     /// Takes `calls` kept elsewhere before the history had them, such as the

@@ -241,6 +241,18 @@ fn split(people: &str) -> Vec<ChatId> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_migration_runs() -> rusqlite::Result<()> {
+        // A fresh store applies every migration: a broken one fails
+        // here instead of silently dropping the feature to memory.
+        let store = Store::in_memory()?;
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        Ok(())
+    }
+
     fn day(text: &str) -> NaiveDate {
         text.parse().unwrap_or_default()
     }

@@ -240,7 +240,7 @@ pub(crate) fn scan(
     // One file can be recorded for several messages (a forward
     // shares it); it is counted once and deleting it clears every
     // recorded path to it.
-    match MessageStore::open(store_path).and_then(|store| store.stored_media()) {
+    match MessageStore::open_reading(store_path).and_then(|store| store.stored_media()) {
         Ok(recorded) => {
             for record in recorded {
                 let Ok(meta) = fs::metadata(&record.file) else {

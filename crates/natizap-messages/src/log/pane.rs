@@ -60,6 +60,12 @@ impl MessageLog {
 
     /// The chat on screen in `pane`, if any.
     #[must_use]
+    /// Store fallback/notice banners for this log's store.
+    #[must_use]
+    pub(crate) fn store_banners(&self) -> Vec<String> {
+        crate::health::banners(&self.store_path)
+    }
+
     pub fn open_chat(&self, pane: Pane) -> Option<&OpenChat> {
         self.thread(pane).map(|thread| &thread.open)
     }

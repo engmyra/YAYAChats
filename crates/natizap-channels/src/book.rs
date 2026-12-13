@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui::{AppContext as _, Context, Entity, Task};
+use gpui::{AppContext as _, Context, Entity, SharedString, Task};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
 use natizap_protocol::{Channel, ChatId, Protocol, channel_invite};
 
@@ -43,8 +43,17 @@ pub struct ChannelBook {
     pub(crate) auto_global: bool,
     /// Per-channel rules over the account setting.
     pub(crate) auto_rules: HashMap<ChatId, AutoRule>,
+    /// Rules set while the store is still opening (or its replay is
+    /// still running), in the order set, `Default` included as a
+    /// tombstone: the store's older rule must not resurrect over a
+    /// change made before it landed. `None` once the store has
+    /// landed and every queued rule has been replayed into it;
+    /// until then a set rule queues here instead of writing to a
+    /// store that is not here yet and being lost.
+    pub(crate) pending_auto_rules: Option<Vec<(ChatId, AutoRule)>>,
     /// `None` only when not even an in-memory store opens.
     pub(crate) store: Option<Arc<Mutex<Store>>>,
+    notice: Option<SharedString>,
     channels: Vec<Channel>,
     pub(crate) open: Option<ChatId>,
     /// The open channel's posts, newest first.
@@ -77,23 +86,130 @@ impl ChannelBook {
         own_phone: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let store = Store::open(&dir.join("channels.db")).or_else(|error| {
-            tracing::error!(%error, "could not open the channels; keeping them in memory");
-            Store::in_memory()
+        // The store opens in the background, never on the UI thread:
+        // a leftover copy holding `channels.db` would otherwise
+        // freeze startup for SQLite's whole lock wait, per account.
+        // Until it lands the book is empty and store writes are
+        // skipped, except download rules, which queue in
+        // `pending_auto_rules` and replay when it lands; the
+        // connection's refresh fills it from WhatsApp meanwhile.
+        let path = dir.join("channels.db");
+        let loading = cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move {
+                    let mut notice = None;
+                    let store = Store::open(&path).or_else(|error| {
+                        tracing::error!(
+                            %error,
+                            "could not open the channels; keeping them in memory"
+                        );
+                        notice = Some(SharedString::from(
+                            "Channels could not be opened, so they are kept in memory only and will be lost when the app closes.",
+                        ));
+                        Store::in_memory()
+                    });
+                    let store = store
+                        .map_err(|error| tracing::error!(%error, "no channel store at all"))
+                        .ok()
+                        .map(|store| Arc::new(Mutex::new(store)));
+                    let channels = lock(store.as_ref())
+                        .and_then(|store| store.channels().ok())
+                        .unwrap_or_default();
+                    let auto_rules: HashMap<ChatId, AutoRule> = lock(store.as_ref())
+                        .and_then(|store| store.auto_rules().ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(id, key)| (id, AutoRule::of(&key)))
+                        .collect();
+                    (store, notice, channels, auto_rules)
+                })
+                .await;
+            let (store, notice, channels, auto_rules) = opened;
+            let _ = this.update(cx, |book, cx| {
+                book.store = store;
+                book.notice = notice;
+                // A refresh that landed first is fresher than the
+                // store; only an untouched book takes its list. A
+                // refresh-first list was never kept (there was no
+                // store to keep it in), so it is kept now, before
+                // queued rules replay onto its rows.
+                let refreshed_first = !book.channels.is_empty();
+                if !refreshed_first {
+                    book.channels = channels;
+                }
+                for (id, rule) in auto_rules {
+                    book.auto_rules.entry(id).or_insert(rule);
+                }
+                // Rules set before the store landed win over the
+                // store's, `Default` tombstones included: without
+                // this a rule cleared to Default would resurrect
+                // from the store's older row.
+                let queued = book
+                    .pending_auto_rules
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_vec();
+                apply_rules(&mut book.auto_rules, &queued);
+                // Replay the queue into the store in the
+                // background, draining rules set while the replay
+                // runs; only an empty queue ends the queueing, so
+                // no set rule is ever written to a missing store
+                // or overwritten by an older queued one.
+                let mut batch = book
+                    .pending_auto_rules
+                    .replace(Vec::new())
+                    .unwrap_or_default();
+                let mut follow = refreshed_first.then(|| book.channels.clone());
+                let store = book.store.clone();
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let store = store.clone();
+                        let replay = std::mem::take(&mut batch);
+                        let keeping = follow.take();
+                        cx.background_spawn(async move {
+                            if let Some(mut store) = lock(store.as_ref()) {
+                                if let Some(channels) = &keeping
+                                    && let Err(error) = store.follow(channels)
+                                {
+                                    tracing::error!(
+                                        %error,
+                                        "could not keep the channels followed"
+                                    );
+                                }
+                                for (channel, rule) in &replay {
+                                    if let Err(error) =
+                                        store.set_auto_rule(channel, rule.key())
+                                    {
+                                        tracing::error!(
+                                            %error,
+                                            "could not keep a channel's download rule"
+                                        );
+                                    }
+                                }
+                            }
+                        })
+                        .await;
+                        let next = this.update(cx, |book, _| {
+                            match book.pending_auto_rules.as_mut() {
+                                Some(pending) if !pending.is_empty() => {
+                                    Some(std::mem::take(pending))
+                                }
+                                _ => {
+                                    book.pending_auto_rules = None;
+                                    None
+                                }
+                            }
+                        });
+                        match next {
+                            Ok(Some(pending)) => batch = pending,
+                            _ => return,
+                        }
+                    }
+                })
+                .detach();
+                cx.notify();
+            });
         });
-        let store = store
-            .map_err(|error| tracing::error!(%error, "no channel store at all"))
-            .ok()
-            .map(|store| Arc::new(Mutex::new(store)));
-        let channels = lock(store.as_ref())
-            .and_then(|store| store.channels().ok())
-            .unwrap_or_default();
-        let auto_rules = lock(store.as_ref())
-            .and_then(|store| store.auto_rules().ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, key)| (id, AutoRule::of(&key)))
-            .collect();
         let auto_global = std::fs::read_to_string(dir.join("channels.conf"))
             .is_ok_and(|text| text.lines().any(|line| line.trim() == "autodownload=on"));
         // Each connection may bring channels followed on the phone meanwhile.
@@ -114,15 +230,23 @@ impl ChannelBook {
                 own_phone.as_deref(),
             ),
             auto_global,
-            auto_rules,
-            store,
-            channels,
+            auto_rules: HashMap::new(),
+            pending_auto_rules: Some(Vec::new()),
+            store: None,
+            notice: None,
+            channels: Vec::new(),
             open: None,
             posts: Vec::new(),
             fetching: false,
             reached_start: false,
-            _tasks: vec![follow],
+            _tasks: vec![follow, loading],
         }
+    }
+
+    /// Why channels are not on disk, when they are not.
+    #[must_use]
+    pub fn store_notice(&self) -> Option<SharedString> {
+        self.notice.clone()
     }
 
     /// The channels followed, by name.
@@ -443,5 +567,58 @@ mod tests {
             .filter_map(|post| post.text.as_deref())
             .collect();
         assert_eq!(shown, ["six", "new five", "three", "one"]);
+    }
+}
+
+/// Applies `rules` to `auto_rules` in order: `Default` clears a
+/// channel's rule back to the account setting, anything else sets it.
+pub(crate) fn apply_rules(
+    auto_rules: &mut HashMap<ChatId, AutoRule>,
+    rules: &[(ChatId, AutoRule)],
+) {
+    for (channel, rule) in rules {
+        match rule {
+            AutoRule::Default => {
+                auto_rules.remove(channel);
+            }
+            rule => {
+                auto_rules.insert(channel.clone(), *rule);
+            }
+        }
+    }
+}
+
+/// Queues a rule set before the store landed, replacing any earlier
+/// queued rule for the same channel: only the latest choice replays.
+pub(crate) fn queue_rule(pending: &mut Vec<(ChatId, AutoRule)>, channel: &ChatId, rule: AutoRule) {
+    pending.retain(|(queued, _)| queued != channel);
+    pending.push((channel.clone(), rule));
+}
+
+#[cfg(test)]
+mod pending_rule_tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_cleared_before_the_store_lands_does_not_resurrect() {
+        let channel = ChatId::new("1@newsletter");
+        // The store's older rule merges in first, then the queued
+        // Default tombstone clears it again.
+        let mut auto_rules = HashMap::from([(channel.clone(), AutoRule::Always)]);
+        let mut pending = Vec::new();
+        queue_rule(&mut pending, &channel, AutoRule::Never);
+        queue_rule(&mut pending, &channel, AutoRule::Default);
+        assert_eq!(pending, [(channel.clone(), AutoRule::Default)]);
+        apply_rules(&mut auto_rules, &pending);
+        assert!(auto_rules.is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_queued_rule_replays() {
+        let channel = ChatId::new("1@newsletter");
+        let mut pending = Vec::new();
+        queue_rule(&mut pending, &channel, AutoRule::Default);
+        queue_rule(&mut pending, &channel, AutoRule::Always);
+        assert_eq!(pending, [(channel, AutoRule::Always)]);
     }
 }

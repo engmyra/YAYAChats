@@ -31,6 +31,8 @@ struct Snapshot {
     favourites: Arc<[ChatId]>,
     auto_save: bool,
     saved: Arc<[SavedStatus]>,
+    /// Set when the store fell back to memory: shown in the shell.
+    notice: Option<SharedString>,
 }
 
 /// Why a status could not be posted.
@@ -163,6 +165,12 @@ impl StatusBook {
             audience: Vec::new(),
             _tasks: [forward, work, apply],
         }
+    }
+
+    /// Why status updates are not on disk, when they are not.
+    #[must_use]
+    pub fn store_notice(&self) -> Option<SharedString> {
+        self.snapshot.notice.clone()
     }
 
     /// This account's own posts of the last day, if any.
@@ -528,8 +536,12 @@ async fn work(
     inputs: async_channel::Receiver<Input>,
     snapshots: async_channel::Sender<Snapshot>,
 ) {
+    let mut notice = None;
     let opened = StatusStore::open(&path).or_else(|error| {
         tracing::error!(%error, "could not open the status store; keeping it in memory");
+        notice = Some(SharedString::from(
+            "Status updates could not be opened, so they are kept in memory only and will be lost when the app closes.",
+        ));
         StatusStore::in_memory()
     });
     let mut store = match opened {
@@ -540,7 +552,8 @@ async fn work(
         }
     };
     loop {
-        let read = read(&mut store);
+        let mut read = read(&mut store);
+        read.notice = notice.clone();
         if snapshots.send(read).await.is_err() {
             return;
         }
@@ -594,6 +607,7 @@ fn read(store: &mut StatusStore) -> Snapshot {
         favourites: Arc::from(favourites),
         auto_save,
         saved: Arc::from(saved),
+        notice: None,
     }
 }
 

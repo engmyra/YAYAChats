@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, Row, params};
 
@@ -61,7 +61,44 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE chats ADD COLUMN blurred INTEGER NOT NULL DEFAULT 0;",
     // The preview message's id, for exact history anchors.
     "ALTER TABLE chats ADD COLUMN preview_id TEXT;",
+    // Whose chats this cache holds: the linked account's own phone
+    // JID, without its device part. A LoggedOut event never clears
+    // the cache; only a pairing whose JID differs from the owner's
+    // does, after a whole-file backup, and a relink of the same
+    // account keeps everything.
+    "CREATE TABLE owner (
+        jid TEXT PRIMARY KEY
+    );",
+    // A different account whose pairing could not back up and clear
+    // this cache: kept so a later start/reconnect retries instead
+    // of seeding that account over the previous account's chats.
+    "CREATE TABLE owner_blocked (
+        jid TEXT PRIMARY KEY
+    );",
 ];
+
+/// Every table holding one account's chats: what a different
+/// account's pairing clears and what counts as non-empty. The
+/// `owner`/`owner_blocked` tables are not account data.
+const ACCOUNT_TABLES: &[&str] = &["chats", "aliases", "people"];
+
+/// How claiming the cache for a paired account went.
+#[derive(Debug)]
+pub(crate) enum OwnerClaim {
+    /// The paired account owns the cache; `cleared` is the backup
+    /// of the previous account's cache, when there was any to clear.
+    Claimed { cleared: Option<PathBuf> },
+    /// Previous chats remain under the old owner: backup or clear
+    /// failed, so nothing may show/file as the paired account's.
+    Kept {
+        owner: Option<String>,
+        backup: Option<PathBuf>,
+        error: String,
+    },
+    /// Previous chats backed up and cleared, but naming the new
+    /// owner failed; the empty cache is safe and naming retries.
+    ClearedUnnamed { backup: PathBuf, error: String },
+}
 
 /// `muted_until` value for [`Mute::Forever`].
 const MUTED_FOREVER: i64 = -1;
@@ -84,7 +121,17 @@ impl ChatStore {
     }
 
     fn init(connection: Connection) -> rusqlite::Result<Self> {
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&connection)?;
+        // Version-skew guard: a cache written by a build whose
+        // migration list numbered differently (e.g. with an extra
+        // column migration before `owner`) can carry a
+        // user_version past these tables without having them.
+        // Creating them if missing never touches chat data.
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS owner (jid TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
+        )?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { connection })
     }
@@ -127,10 +174,151 @@ impl ChatStore {
         Ok(ChatBook::restore(chats, aliases, people))
     }
 
-    /// Forgets every chat.
-    pub(crate) fn clear(&mut self) -> rusqlite::Result<()> {
+    /// The phone JID of the account whose chats this holds.
+    pub(crate) fn owner_jid(&self) -> rusqlite::Result<Option<String>> {
+        Self::one_jid(&self.connection, "owner")
+    }
+
+    /// The JID whose claim is blocked, waiting to retry.
+    pub(crate) fn blocked_jid(&self) -> rusqlite::Result<Option<String>> {
+        Self::one_jid(&self.connection, "owner_blocked")
+    }
+
+    fn one_jid(connection: &Connection, table: &str) -> rusqlite::Result<Option<String>> {
+        connection
+            .query_row(&format!("SELECT jid FROM {table} LIMIT 1"), [], |row| {
+                row.get(0)
+            })
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                error => Err(error),
+            })
+    }
+
+    fn set_jid(&mut self, table: &str, jid: Option<&str>) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute_batch(&format!("DELETE FROM {table};"))?;
+        if let Some(jid) = jid {
+            tx.execute(&format!("INSERT INTO {table} (jid) VALUES (?1)"), [jid])?;
+        }
+        tx.commit()
+    }
+
+    /// Names `jid` the owner, atomically.
+    pub(crate) fn set_owner_jid(&mut self, jid: &str) -> rusqlite::Result<()> {
+        self.set_jid("owner", Some(jid))
+    }
+
+    /// Whether any account table holds a row.
+    pub(crate) fn has_account_data(&self) -> rusqlite::Result<bool> {
+        let checks = ACCOUNT_TABLES
+            .iter()
+            .map(|table| format!("EXISTS (SELECT 1 FROM {table})"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
         self.connection
-            .execute_batch("DELETE FROM chats; DELETE FROM aliases; DELETE FROM people;")
+            .query_row(&format!("SELECT {checks}"), [], |row| row.get(0))
+    }
+
+    /// Seeds the owner from the already-linked account (legacy
+    /// caches): only while unnamed and no claim is blocked, since
+    /// seeding a blocked account would name it over the previous
+    /// account's chats. Clears nothing. True when it seeded.
+    pub(crate) fn seed_owner(&mut self, linked: &str) -> rusqlite::Result<bool> {
+        if self.owner_jid()?.is_some() || self.blocked_jid()?.is_some() {
+            return Ok(false);
+        }
+        self.set_owner_jid(linked)?;
+        Ok(true)
+    }
+
+    /// Claims the cache for `linked`: same account keeps
+    /// everything; a different account (or any account over a
+    /// non-empty unnamed cache) is named only after the previous
+    /// rows are backed up whole by `backup` and cleared. On
+    /// failure rows and old owner stay untouched and the claim is
+    /// remembered blocked. The cache file itself is never deleted.
+    pub(crate) fn claim_owner(
+        &mut self,
+        linked: &str,
+        backup: impl FnOnce(&Self) -> rusqlite::Result<PathBuf>,
+    ) -> rusqlite::Result<OwnerClaim> {
+        let owner = self.owner_jid()?;
+        if owner.as_deref() == Some(linked) {
+            self.set_jid("owner_blocked", None)?;
+            return Ok(OwnerClaim::Claimed { cleared: None });
+        }
+        if !self.has_account_data()? {
+            return Ok(match self.set_owner_jid(linked) {
+                Ok(()) => {
+                    self.set_jid("owner_blocked", None)?;
+                    OwnerClaim::Claimed { cleared: None }
+                }
+                Err(error) => {
+                    let _ = self.set_jid("owner_blocked", Some(linked));
+                    OwnerClaim::Kept {
+                        owner,
+                        backup: None,
+                        error: error.to_string(),
+                    }
+                }
+            });
+        }
+        let backup = match backup(self) {
+            Ok(backup) => backup,
+            Err(error) => {
+                let _ = self.set_jid("owner_blocked", Some(linked));
+                return Ok(OwnerClaim::Kept {
+                    owner,
+                    backup: None,
+                    error: error.to_string(),
+                });
+            }
+        };
+        if let Err(error) = self.clear() {
+            let _ = self.set_jid("owner_blocked", Some(linked));
+            return Ok(OwnerClaim::Kept {
+                owner,
+                backup: Some(backup),
+                error: error.to_string(),
+            });
+        }
+        Ok(match self.set_owner_jid(linked) {
+            Ok(()) => {
+                self.set_jid("owner_blocked", None)?;
+                OwnerClaim::Claimed {
+                    cleared: Some(backup),
+                }
+            }
+            Err(error) => {
+                let _ = self.set_jid("owner_blocked", Some(linked));
+                OwnerClaim::ClearedUnnamed {
+                    backup,
+                    error: error.to_string(),
+                }
+            }
+        })
+    }
+
+    /// Copies the whole cache to `path` (must not exist) as a
+    /// consistent snapshot: the backup before a different
+    /// account's pairing clears the previous account's chats.
+    pub(crate) fn backup_to(&self, path: &Path) -> rusqlite::Result<()> {
+        self.connection
+            .execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])
+            .map(drop)
+    }
+
+    /// Forgets every chat (every account table, one transaction).
+    /// Only a different account's pairing, after backup, asks for
+    /// this; LoggedOut alone never does, and the file stays.
+    pub(crate) fn clear(&mut self) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        for table in ACCOUNT_TABLES {
+            tx.execute_batch(&format!("DELETE FROM {table};"))?;
+        }
+        tx.commit()
     }
 
     /// Writes what changed in `book`, in one transaction.
@@ -363,6 +551,151 @@ mod tests {
 
         store.clear()?;
         assert_eq!(store.load()?.listed(0).len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn every_migration_runs() -> rusqlite::Result<()> {
+        let store = ChatStore::in_memory()?;
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        Ok(())
+    }
+
+    #[test]
+    fn owner_tables_survive_version_skew() -> rusqlite::Result<()> {
+        // A cache from a build with differently numbered
+        // migrations: user_version past ours, owner tables absent.
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(&format!(
+            "{} PRAGMA user_version = 99;",
+            MIGRATIONS[..MIGRATIONS.len() - 2].join(" ")
+        ))?;
+        let mut store = ChatStore::init(connection)?;
+        assert!(store.seed_owner("1@s.whatsapp.net")?);
+        assert_eq!(store.owner_jid()?.as_deref(), Some("1@s.whatsapp.net"));
+        Ok(())
+    }
+
+    fn cache_with_everything(owner: Option<&str>) -> rusqlite::Result<ChatStore> {
+        let mut store = ChatStore::in_memory()?;
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Message(
+            ChatId::new("1@lid"),
+            Preview {
+                kind: ContentKind::Text,
+                text: "hi".into(),
+                sent_at: 7,
+                from_me: false,
+                author: None,
+            },
+        ));
+        book.apply(ChatChange::SameChat(
+            ChatId::new("1@lid"),
+            ChatId::new("1@s.whatsapp.net"),
+        ));
+        let dirty = book.take_dirty();
+        store.save(&book, &dirty)?;
+        store
+            .connection
+            .execute_batch("INSERT INTO people VALUES ('1@lid', 'Ana', NULL, NULL, 0, 0);")?;
+        if let Some(owner) = owner {
+            store.set_owner_jid(owner)?;
+        }
+        Ok(store)
+    }
+
+    #[test]
+    fn claiming_for_the_same_account_keeps_everything() -> rusqlite::Result<()> {
+        let mut store = cache_with_everything(Some("1@s.whatsapp.net"))?;
+        let claim = store.claim_owner("1@s.whatsapp.net", |_| {
+            panic!("the same account is never backed up or cleared")
+        })?;
+        assert!(matches!(claim, OwnerClaim::Claimed { cleared: None }));
+        assert!(store.has_account_data()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_backup_keeps_old_owner_chats_and_blocked_marker() -> rusqlite::Result<()> {
+        let mut store = cache_with_everything(Some("1@s.whatsapp.net"))?;
+        let claim = store.claim_owner("2@s.whatsapp.net", |_| {
+            Err(rusqlite::Error::InvalidPath("nowhere".into()))
+        })?;
+        assert!(matches!(
+            claim,
+            OwnerClaim::Kept {
+                owner: Some(_),
+                backup: None,
+                ..
+            }
+        ));
+        assert!(store.has_account_data()?);
+        assert_eq!(store.owner_jid()?.as_deref(), Some("1@s.whatsapp.net"));
+        assert_eq!(store.blocked_jid()?.as_deref(), Some("2@s.whatsapp.net"));
+        assert!(!store.seed_owner("2@s.whatsapp.net")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_clear_keeps_everything_after_backup() -> rusqlite::Result<()> {
+        let mut store = cache_with_everything(Some("1@s.whatsapp.net"))?;
+        store.connection.execute_batch(
+            "CREATE TRIGGER refuse BEFORE DELETE ON chats
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )?;
+        let backup = std::env::temp_dir().join(format!(
+            "yayachats-chats-clear-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&backup);
+        let claim = store.claim_owner("2@s.whatsapp.net", |store| {
+            store.backup_to(&backup)?;
+            Ok(backup.clone())
+        })?;
+        assert!(matches!(
+            claim,
+            OwnerClaim::Kept {
+                backup: Some(_),
+                ..
+            }
+        ));
+        assert!(store.has_account_data()?, "clear rolled back whole");
+        assert_eq!(store.owner_jid()?.as_deref(), Some("1@s.whatsapp.net"));
+        let _ = std::fs::remove_file(&backup);
+        Ok(())
+    }
+
+    #[test]
+    fn pairing_over_unnamed_non_empty_cache_backs_up_and_clears() -> rusqlite::Result<()> {
+        let mut store = cache_with_everything(None)?;
+        let backup = std::env::temp_dir().join(format!(
+            "yayachats-chats-owner-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&backup);
+        let claim = store.claim_owner("2@s.whatsapp.net", |store| {
+            store.backup_to(&backup)?;
+            Ok(backup.clone())
+        })?;
+        assert!(matches!(claim, OwnerClaim::Claimed { cleared: Some(_) }));
+        assert!(!store.has_account_data()?);
+        assert_eq!(store.owner_jid()?.as_deref(), Some("2@s.whatsapp.net"));
+        // The backup is a readable copy of what was cleared.
+        let backed = ChatStore::open(&backup)?;
+        assert!(backed.has_account_data()?);
+        let _ = std::fs::remove_file(&backup);
+        Ok(())
+    }
+
+    #[test]
+    fn seeding_names_linked_account_over_its_legacy_cache() -> rusqlite::Result<()> {
+        let mut store = cache_with_everything(None)?;
+        assert!(store.seed_owner("1@s.whatsapp.net")?);
+        assert!(store.has_account_data()?, "seeding clears nothing");
+        assert!(!store.seed_owner("2@s.whatsapp.net")?);
         Ok(())
     }
 }

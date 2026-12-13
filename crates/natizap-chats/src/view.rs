@@ -7,8 +7,8 @@ use gpui::{
 };
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{
-    BlurMode, Button, ButtonVariant, Icon, TextInput, Tr as _, avatar, blur_disc, scrollbar,
-    skeleton, status_ring,
+    Alert, AlertTone, BlurMode, Button, ButtonVariant, Icon, TextInput, Tr as _, avatar, blur_disc,
+    scrollbar, skeleton, status_ring,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -286,6 +286,7 @@ impl Render for ChatListView {
             .iter()
             .filter(|row| row.unread > 0 || row.marked_unread)
             .count();
+        let store_notice = list.store_notice();
         let narrowing =
             !query.trim().is_empty() || self.filter != Filter::All || self.active_label.is_some();
 
@@ -341,6 +342,11 @@ impl Render for ChatListView {
                 ),
             })
             .child(self.search_row(theme, cx))
+            .children(store_notice.map(|notice| {
+                div().px_4().pt_2().child(
+                    Alert::new(AlertTone::Warning, cx.tr("Chat list cache")).description(notice),
+                )
+            }))
             .when(self.folder == Folder::Chats, |panel| {
                 panel.child(div().pt_2p5().child(chips(
                     // A chosen label is the selection: no filter

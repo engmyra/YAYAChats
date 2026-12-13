@@ -163,7 +163,19 @@ fn sound_from_row(row: &Row<'_>) -> rusqlite::Result<Option<Box<Media>>> {
 mod tests {
     use natizap_protocol::{Media, Sticker};
 
-    use super::StickerStore;
+    use super::{MIGRATIONS, StickerStore};
+
+    #[test]
+    fn every_migration_runs() -> rusqlite::Result<()> {
+        // A fresh store applies every migration: a broken one fails
+        // here instead of silently dropping the feature to memory.
+        let store = StickerStore::in_memory()?;
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        Ok(())
+    }
 
     fn sticker(byte: u8) -> Sticker {
         Sticker::of(Media {

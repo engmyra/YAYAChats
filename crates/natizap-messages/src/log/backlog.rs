@@ -149,7 +149,7 @@ pub(super) fn read<T>(
     path: &Path,
     query: impl FnOnce(&MessageStore) -> rusqlite::Result<Vec<T>>,
 ) -> Vec<T> {
-    MessageStore::open(path)
+    MessageStore::open_reading(path)
         .and_then(|store| query(&store))
         .unwrap_or_else(|error| {
             tracing::warn!(%error, "could not read what the message store kept");

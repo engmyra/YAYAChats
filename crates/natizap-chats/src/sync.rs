@@ -19,6 +19,12 @@ pub(crate) const CHAT_EVENTS: &[EventKind] = &[
     EventKind::ContactUpdate,
     EventKind::FavoritesUpdate,
     EventKind::LoggedOut,
+    // Pairing claims the cache for the paired account (same
+    // account keeps it; a different one backs up then clears).
+    EventKind::PairSuccess,
+    // Connection up is when the own phone JID is known even if it
+    // was not at worker start: seed/retry the cache owner then.
+    EventKind::Connected,
 ];
 
 /// WhatsApp's mute timestamp for "until unmuted".

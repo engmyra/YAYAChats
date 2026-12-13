@@ -16,6 +16,7 @@ mod export;
 mod extra_view;
 mod first_page;
 mod gifs;
+mod health;
 mod hold;
 mod i18n;
 mod items;
@@ -65,6 +66,19 @@ pub use log::{
     ChatDownloadRule, ForwardRequested, MessageLog, MessageRecord, MessageSent, OpenChat, Pane,
     ReminderDue, StoredStatus, TypingLook,
 };
+/// Store fallback/notice banners for the store at `path`, for the
+/// shell to show even with no chat open.
+#[must_use]
+pub fn store_banners(path: &std::path::Path) -> Vec<String> {
+    health::banners(path)
+}
+
+/// Recent store-health notes for Copy diagnostics.
+#[must_use]
+pub fn store_notes(path: &std::path::Path) -> Vec<String> {
+    health::recent_notes(path)
+}
+
 pub use overview::{ChatOverview, MediaTile, TileImage};
 pub use search_view::{MessageSearch, SearchHitOpened};
 pub use settings_view::ChatSettings;

@@ -678,6 +678,7 @@ impl Render for ConversationView {
             return div().size_full().bg(rgb(theme.pane)).into_any_element();
         };
         let pinned = log.pinned(self.pane).cloned();
+        let banners = log.store_banners();
         let agent = chat
             .addresses
             .iter()
@@ -772,6 +773,18 @@ impl Render for ConversationView {
                     pane.child(self.under_glass(header, messages, pinned, cx))
                 }
             })
+            .children(banners.into_iter().map(|reason| {
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(theme.raised))
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .text_sm()
+                    .text_color(rgb(theme.text))
+                    .child(reason)
+            }))
             .children(self.typing_note(cx))
             .child(match self.marking_bar(cx) {
                 Some(bar) => bar.into_any_element(),

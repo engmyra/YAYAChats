@@ -131,6 +131,18 @@ impl CallStore {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_migration_runs() -> rusqlite::Result<()> {
+        // A fresh store applies every migration: a broken one fails
+        // here instead of silently dropping the feature to memory.
+        let store = CallStore::in_memory()?;
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        Ok(())
+    }
+
     fn call(id: &str, at: i64, outcome: CallOutcome) -> CallRecord {
         CallRecord {
             id: id.into(),

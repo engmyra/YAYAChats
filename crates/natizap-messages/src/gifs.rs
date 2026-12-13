@@ -40,8 +40,8 @@ impl GifShelf {
     ///
     /// Blocks on the store; run it off the UI thread.
     pub(crate) fn read(path: &Path, names: &HashMap<ChatId, PersonName>) -> Self {
-        let read =
-            MessageStore::open(path).and_then(|store| Ok((store.gifs()?, store.gif_favorites()?)));
+        let read = MessageStore::open_reading(path)
+            .and_then(|store| Ok((store.gifs()?, store.gif_favorites()?)));
         match read {
             Ok((messages, favorites)) => Self {
                 gifs: messages

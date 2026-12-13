@@ -18,6 +18,8 @@ const MESSAGE_EVENTS: &[EventKind] = &[
     EventKind::Messages,
     EventKind::Receipt,
     EventKind::LoggedOut,
+    EventKind::PairSuccess,
+    EventKind::Connected,
     EventKind::StarUpdate,
     EventKind::UndecryptableMessage,
 ];
