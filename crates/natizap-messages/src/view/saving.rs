@@ -1,7 +1,7 @@
 //! Saving an attachment where the user picks, copying a picture, and
 //! stopping a download.
 
-use gpui::{Context, PathPromptOptions};
+use gpui::{AppContext as _, Context, PathPromptOptions};
 use natizap_ui::Tr as _;
 
 use super::ConversationView;

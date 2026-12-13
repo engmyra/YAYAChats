@@ -489,7 +489,7 @@ impl ConversationView {
             let left = std::mem::replace(&mut self.shown_chat, open);
             let opened = self.shown_chat.clone();
             self.swap_drafts(left.clone(), opened.as_ref(), window, cx);
-            self.swap_places(left, opened.as_ref());
+            self.swap_places(left.clone(), opened.as_ref());
             self.unread.opened(unread);
             self.header_notes = None;
             self.summing = None;
