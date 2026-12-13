@@ -65,10 +65,12 @@ mod replying;
 mod saving;
 mod scheduling;
 mod scrolling;
+mod smart;
 mod spelling;
 mod stickers;
 mod summing;
 mod text;
+mod thread;
 mod tiling;
 mod transcribing;
 mod translating;
@@ -134,6 +136,8 @@ pub struct ConversationView {
     messages: ListState,
     shown_chat: Option<SharedString>,
     replying: Option<Replying>,
+    /// The replies thread panel, while it shows.
+    thread: Option<thread::Thread>,
     /// The message being edited in the composer, if one is.
     editing: EditState,
     /// What was being written in the chats not on screen.
@@ -400,6 +404,7 @@ impl ConversationView {
             messages,
             shown_chat: None,
             replying: None,
+            thread: None,
             editing: EditState::Idle,
             drafts: Drafts::default(),
             marking: None,
@@ -496,6 +501,7 @@ impl ConversationView {
             self.marking = None;
             self.info = None;
             self.replying = None;
+            self.thread = None;
             self.reacting = None;
             self.tray.close();
             // The files and the media window were for the chat left
@@ -517,6 +523,7 @@ impl ConversationView {
             window.focus(&focus, cx);
         }
         self.refill(items, same_chat);
+        self.auto_translate_open(cx);
         self.keep_going(cx);
         cx.notify();
     }
@@ -609,6 +616,8 @@ impl ConversationView {
             self.sending = None;
             self.photo_draft_open = None;
             self.auto_draft_saved = None;
+            cx.notify();
+        } else if self.thread.take().is_some() {
             cx.notify();
         } else if self.info.take().is_some() {
             cx.notify();
@@ -785,6 +794,7 @@ impl Render for ConversationView {
             .children(self.picture_viewer(window, cx))
             .children(self.carousel_view(window, cx))
             .children(self.photo_editor_view(window, cx))
+            .children(self.thread_panel(cx))
             .children(self.chat_menu(cx))
             .children(self.export_dialog(cx))
             .into_any_element()

@@ -11,7 +11,10 @@ use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon, Menu, Tr as _, avatar, separator};
 
 use super::field::Field;
-use super::{COVER, COVERED_PICTURE, Loaded, OwnProfile, OwnProfileClosed, PICTURE};
+use super::{
+    COVER, COVERED_PICTURE, Loaded, OwnProfile, OwnProfileAddAccount, OwnProfileClosed,
+    OwnProfileLogOut, PICTURE,
+};
 use crate::business_view::business_info;
 
 impl Render for OwnProfile {
@@ -63,6 +66,10 @@ impl Render for OwnProfile {
                             .child(self.line(Field::Name, cx))
                             .child(self.line(Field::About, cx))
                             .child(phone_line(&self.me, theme, cx))
+                            // Under Phone, in the body itself: a
+                            // footer pinned under the scroll did
+                            // not show on his build.
+                            .child(div().w_full().pt_4().child(self.log_out_button(cx)))
                             .children(
                                 match &self.business {
                                     Loaded::Ready(business) => business.as_ref(),
@@ -93,7 +100,9 @@ impl Render for OwnProfile {
                                                 ),
                                         )
                                 }),
-                            ),
+                            )
+                            .child(div().w_full().py_4().child(separator(theme)))
+                            .child(self.log_out_button(cx)),
                     ),
             )
             .children(self.picture_menu(cx))
@@ -101,6 +110,57 @@ impl Render for OwnProfile {
 }
 
 impl OwnProfile {
+    /// Log out at the foot of the profile, red, asking with a second
+    /// click first, as Settings -> Accounts does.
+    fn log_out_button(&self, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let confirming = self.confirming_log_out;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("own-profile-add-account")
+                    .icon(Icon::Plus)
+                    .label(cx.tr("Add account"))
+                    .variant(ButtonVariant::Secondary)
+                    .tooltip(cx.tr("Link another WhatsApp number"))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(OwnProfileAddAccount);
+                    })),
+            )
+            .child(
+                Button::new("own-profile-log-out")
+                    .label(cx.tr(if confirming {
+                        "Log out for good"
+                    } else {
+                        "Log out"
+                    }))
+                    .variant(ButtonVariant::Danger)
+                    .tooltip(cx.tr("Unlink this device from your phone"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.confirming_log_out {
+                            this.confirming_log_out = false;
+                            cx.emit(OwnProfileLogOut);
+                        } else {
+                            this.confirming_log_out = true;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(confirming, |slot| {
+                slot.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Your phone stops listing this device; linking \
+                             again is needed to come back.")),
+                )
+            })
+    }
+
     /// The picture, or your initials; a click on it offers to change it.
     fn picture_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = *cx.theme();

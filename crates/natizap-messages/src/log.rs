@@ -69,7 +69,10 @@ use jobs::Jobs;
 pub(crate) use jobs::{DownloadJob, DownloadState};
 pub(crate) use members::Mentionable;
 use prefs::ChatPrefs;
-pub(crate) use prefs::{AUTO_SIZE_LIMIT, AutoAge, AutoDownload, Backdrop, SpeechLanguage};
+pub(crate) use prefs::{
+    AUTO_SIZE_LIMIT, AutoAge, AutoDownload, Backdrop, SmartTemplate, SpeechLanguage,
+    TranslateTarget,
+};
 pub use records::MessageRecord;
 pub(crate) use typing::Typer;
 pub use typing::TypingLook;
@@ -100,6 +103,9 @@ pub struct OpenChat {
     /// chat list knows it: the anchor a chat with nothing kept here is
     /// filled back from, just after that message, not from now.
     pub last_at: Option<i64>,
+    /// The latest message's id and direction, for the exact anchor.
+    pub last_id: Option<String>,
+    pub last_from_me: bool,
 }
 
 /// This computer sent a message, so other views can reflect it right away.
@@ -147,6 +153,9 @@ enum Aside {
     QuickReply(String, Option<String>),
     /// What a voice note says, by its message id.
     Transcript(String, String),
+    /// A message translated: its id, the language translated into, the
+    /// language it was in when told, and the translation.
+    Translation(String, String, Option<String>, String),
     /// A message to be reminded of, kept until it rings.
     Remind(Reminder),
     /// A reminder rung or given up, by its message's id.
@@ -334,7 +343,7 @@ pub struct MessageLog {
     photos: Photos,
     /// Messages translated, and the models translating them.
     translating: Translating,
-    _tasks: [Task<()>; 8],
+    _tasks: [Task<()>; 9],
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
@@ -503,6 +512,7 @@ impl MessageLog {
         let scheduler = Self::run_schedule(store_path.clone(), cx);
         let quick = Self::load_quick_replies(store_path.clone(), cx);
         let transcribed = Self::load_transcripts(store_path.clone(), cx);
+        let translated = Self::load_translations(store_path.clone(), cx);
         let mut log = Self {
             protocol,
             inputs: inputs_tx,
@@ -547,6 +557,7 @@ impl MessageLog {
                 scheduler,
                 quick,
                 transcribed,
+                translated,
             ],
         };
         log.resume_reading_photos(cx);
@@ -602,6 +613,24 @@ impl MessageLog {
     pub(crate) fn library(&self, addresses: Vec<ChatId>, cx: &App) -> Task<Library> {
         let (path, media_dir) = (self.store_path.clone(), self.media_dir.clone());
         cx.background_spawn(async move { Library::read(&path, &media_dir, &addresses) })
+    }
+
+    /// Every chat's downloaded media, docs and links, the locked
+    /// chats filed under `excluded` left out, read off the UI
+    /// thread: the all-chats browser.
+    pub(crate) fn library_all(&self, excluded: Vec<ChatId>, cx: &App) -> Task<Library> {
+        /// How many messages the first read takes, newest first:
+        /// enough for years of media, capped so a long history does
+        /// not hold the window.
+        const CAP: usize = 6_000;
+        let (path, media_dir, titles) = (
+            self.store_path.clone(),
+            self.media_dir.clone(),
+            self.titles.clone(),
+        );
+        cx.background_spawn(
+            async move { Library::read_all(&path, &media_dir, &excluded, CAP, &titles) },
+        )
     }
 
     /// The messages holding `query`, newest first, at most `limit`: in
@@ -731,6 +760,67 @@ impl MessageLog {
                         }
                     }
                     cx.notify();
+                    // Preview newer than newest shown: ask phone
+                    // once for the recent page, exact anchor.
+                    let newest = items.iter().rev().find_map(|item| match item {
+                        Item::Bubble(bubble) => Some(bubble.sent_at),
+                        Item::Day(_) => None,
+                    });
+                    if let Some(newest) = newest {
+                        let mut ask = None;
+                        for thread in self.threads_of(&chat) {
+                            // Preview id wins as the exact anchor;
+                            // without it fall back to `last_at + 1`
+                            // with an empty id, never both anchors.
+                            if thread.auto_asked == 0
+                                && thread.open.last_at.is_some_and(|at| at > newest)
+                            {
+                                thread.auto_asked = 1;
+                                ask = Some((
+                                    thread
+                                        .open
+                                        .addresses
+                                        .iter()
+                                        .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
+                                        .cloned()
+                                        .unwrap_or_else(|| thread.open.id.clone()),
+                                    Anchor {
+                                        id: thread
+                                            .open
+                                            .last_id
+                                            .clone()
+                                            .filter(|id| !id.is_empty())
+                                            .unwrap_or_default(),
+                                        from_me: thread.open.last_from_me,
+                                        sent_at: thread.open.last_at.map_or(newest, |at| {
+                                            if thread
+                                                .open
+                                                .last_id
+                                                .as_deref()
+                                                .is_some_and(|id| !id.is_empty())
+                                            {
+                                                at
+                                            } else {
+                                                at + 1
+                                            }
+                                        }),
+                                    },
+                                ));
+                            }
+                        }
+                        if let Some((address, anchor)) = ask {
+                            let asking = self
+                                .protocol
+                                .read(cx)
+                                .resend_history(&address, &anchor, 50, cx);
+                            cx.spawn(async move |_, _| {
+                                if let Err(error) = asking.await {
+                                    tracing::warn!(%error, "recent history ask failed");
+                                }
+                            })
+                            .detach();
+                        }
+                    }
                 }
             }
             Output::Resend {

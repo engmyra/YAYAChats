@@ -27,6 +27,12 @@ pub(crate) struct Arrival {
     /// The alert word it holds, as the user wrote it: it then notifies
     /// even in a muted or archived chat.
     pub(crate) alert: Option<String>,
+    /// It mentions the user or replies to one of their messages, set
+    /// once the notifier knows the account's own addresses.
+    pub(crate) mentions_me: bool,
+    /// Everyone it mentions, and who wrote the message it replies to.
+    pub(crate) mentioned: Vec<ChatId>,
+    pub(crate) quoted_sender: Option<ChatId>,
 }
 
 /// The messages in `event` that may deserve a chime: shown messages other
@@ -63,6 +69,9 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
         summary: content.summary(),
         offline: inbound.info.is_offline,
         alert: None,
+        mentions_me: false,
+        mentioned: content.mentions.clone(),
+        quoted_sender: content.quote.as_ref().and_then(|q| q.sender.clone()),
     })
 }
 
@@ -71,9 +80,16 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
 pub(crate) struct Quiet {
     pub(crate) focused: bool,
     pub(crate) open: HashSet<ChatId>,
-    /// Every address of the chats muted or archived: an archived chat
-    /// stays out of sight, as the phone keeps it.
-    pub(crate) silent: HashSet<ChatId>,
+    /// Every address of the muted chats: silent, unless
+    /// the message holds an alert word, which notifies even there.
+    pub(crate) muted: HashSet<ChatId>,
+    /// Every address of the snoozed chats: always silent until they
+    /// wake, alert words included. Snoozing is the user saying "not
+    /// now", so nothing gets through it.
+    pub(crate) snoozed: HashSet<ChatId>,
+    /// Every address of the archived chats: silent, unless the user
+    /// asked to hear mentions there and this message is one.
+    pub(crate) archived: HashSet<ChatId>,
     /// While Do Not Disturb holds, the chats that get through it.
     pub(crate) hush: Option<HashSet<ChatId>>,
     /// Messages with an alert word get through Do Not Disturb too.
@@ -93,7 +109,7 @@ impl Quiet {
         };
         let alerted = arrival.alert.is_some();
         let silenced = !(alert.sound || alerted)
-            || self.is_silent(arrival)
+            || self.is_silent(arrival, preferences.archived_mentions)
             || self.focused && (self.is_open(arrival) || !(preferences.other_chats || alerted));
         (!silenced).then_some(alert.tone)
     }
@@ -101,13 +117,20 @@ impl Quiet {
     /// Whether `arrival` shows in the system's notifications: only while
     /// natizap is in the background, never for silent chats.
     pub(crate) fn shows(&self, arrival: &Arrival, preferences: Preferences) -> bool {
-        preferences.popups && !self.focused && !self.is_silent(arrival)
+        preferences.popups
+            && !self.focused
+            && !self.is_silent(arrival, preferences.archived_mentions)
     }
 
-    /// Whether `arrival`'s chat is muted or archived, or kept quiet by Do
-    /// Not Disturb. A message with an alert word gets through muting and
-    /// archiving, and through Do Not Disturb only when the user asked.
-    pub(crate) fn is_silent(&self, arrival: &Arrival) -> bool {
+    /// Whether `arrival`'s chat is muted, snoozed or archived, or kept
+    /// quiet by Do Not Disturb. A message with an alert word gets
+    /// through muting and archiving — that is what the settings promise
+    /// — and through Do Not Disturb only when the user asked. A snoozed
+    /// chat stays silent either way.
+    pub(crate) fn is_silent(&self, arrival: &Arrival, archived_mentions: bool) -> bool {
+        if arrival.chat.iter().any(|id| self.snoozed.contains(id)) {
+            return true;
+        }
         let hushed = self
             .hush
             .as_ref()
@@ -115,7 +138,14 @@ impl Quiet {
         if arrival.alert.is_some() {
             return hushed && !self.alerts_through_focus;
         }
-        hushed || arrival.chat.iter().any(|id| self.silent.contains(id))
+        if hushed || arrival.chat.iter().any(|id| self.muted.contains(id)) {
+            return true;
+        }
+        // An archived chat stays silent; with the setting on, a group
+        // message that mentions the user or replies to them gets
+        // through. Archived one-to-one chats stay silent either way.
+        arrival.chat.iter().any(|id| self.archived.contains(id))
+            && !(archived_mentions && arrival.group && arrival.mentions_me)
     }
 
     pub(crate) fn is_open(&self, arrival: &Arrival) -> bool {
@@ -145,18 +175,23 @@ pub(crate) mod tests {
             summary: "Hi".into(),
             offline: false,
             alert: None,
+            mentions_me: false,
+            mentioned: Vec::new(),
+            quoted_sender: None,
         }
     }
 
-    fn quiet(focused: bool, open: &[&str], silent: &[&str]) -> Quiet {
+    fn quiet(focused: bool, open: &[&str], muted: &[&str]) -> Quiet {
         Quiet {
             focused,
             open: open.iter().copied().map(ChatId::new).collect(),
-            silent: silent
+            muted: muted
                 .iter()
                 .copied()
                 .map(ChatId::new)
                 .collect::<HashSet<_>>(),
+            snoozed: HashSet::new(),
+            archived: HashSet::new(),
             hush: None,
             alerts_through_focus: false,
         }
@@ -292,6 +327,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn alert_words_do_not_get_through_a_snooze() {
+        // Snoozed is "not now": unlike muting, an alert word does not
+        // wake the chat, however it is set to treat Do Not Disturb.
+        let mut quiet = quiet(false, &[], &[]);
+        quiet.snoozed = [ChatId::new(GROUP)].into();
+        quiet.alerts_through_focus = true;
+        assert!(
+            quiet
+                .tone_for(&alerted(&[GROUP]), Preferences::default())
+                .is_none()
+        );
+        assert!(!quiet.shows(&alerted(&[GROUP]), Preferences::default()));
+        // And a snoozed chat that is also muted stays silent.
+        let mut both = quiet;
+        both.muted = [ChatId::new(GROUP)].into();
+        assert!(!both.shows(&alerted(&[GROUP]), Preferences::default()));
+    }
+
+    #[test]
     fn alert_words_get_through_do_not_disturb_only_when_asked() {
         let mut quiet = Quiet {
             hush: Some(HashSet::new()),
@@ -310,5 +364,30 @@ pub(crate) mod tests {
                 .tone_for(&alerted(&[GROUP]), Preferences::default())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn archived_group_mentions_notify_only_when_asked() {
+        let mut quiet = quiet(false, &[], &[]);
+        quiet.archived = [ChatId::new(GROUP)].into();
+        let mention = Arrival {
+            mentions_me: true,
+            ..arrival(&[GROUP])
+        };
+        let on = Preferences {
+            archived_mentions: true,
+            ..Preferences::default()
+        };
+        // Off by default: archived stays silent, mention or not.
+        assert!(!quiet.shows(&mention, Preferences::default()));
+        // On: the mention chimes and shows, other messages do not.
+        assert!(quiet.tone_for(&mention, on).is_some());
+        assert!(quiet.shows(&mention, on));
+        assert!(!quiet.shows(&arrival(&[GROUP]), on));
+        // A muted chat stays silent even for a mention.
+        let muted = quiet(false, &[], &[GROUP]);
+        let mut muted = muted;
+        muted.archived = [ChatId::new(GROUP)].into();
+        assert!(!muted.shows(&mention, on));
     }
 }

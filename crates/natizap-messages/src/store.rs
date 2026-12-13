@@ -214,6 +214,17 @@ const MIGRATIONS: &[&str] = &[
         caption TEXT NOT NULL,
         PRIMARY KEY (draft_id, place)
      );",
+    // Messages translated on this computer, by the language translated
+    // into, so each is translated once. The column is `into_lang`, not
+    // `into`: INTO is reserved in SQLite and a table using it fails to
+    // create, which broke opening the whole store in batch 6.
+    "CREATE TABLE translations (
+        message_id TEXT NOT NULL,
+        into_lang TEXT NOT NULL,
+        from_lang TEXT,
+        text TEXT NOT NULL,
+        PRIMARY KEY (message_id, into_lang)
+    );",
 ];
 
 /// Every message natizap has seen, on disk.
@@ -247,6 +258,8 @@ impl MessageStore {
         }
         migrating.commit()?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
+        // WAL + NORMAL: a sync flood does not fsync every slice.
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(Self { connection })
     }
 
@@ -506,7 +519,8 @@ impl MessageStore {
             "DELETE FROM messages; DELETE FROM reactions; DELETE FROM votes;
                  DELETE FROM drafts; DELETE FROM scheduled; DELETE FROM receipts;
                  DELETE FROM reminders; DELETE FROM photo_text;
-                 DELETE FROM photo_draft_files; DELETE FROM photo_drafts;",
+                 DELETE FROM photo_draft_files; DELETE FROM photo_drafts;
+                 DELETE FROM translations;",
         )
     }
 }
@@ -704,6 +718,7 @@ mod photo_drafts;
 mod photo_text;
 mod quick;
 mod transcripts;
+mod translations;
 pub(crate) use quick::QuickReply;
 mod receipts;
 mod reminders;

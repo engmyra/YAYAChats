@@ -33,6 +33,10 @@ pub const PT_BR: Catalog = &[
     ),
     ("Show message preview", "Mostrar prévia da mensagem"),
     (
+        "Archived chats: notify only when mentioned",
+        "Conversas arquivadas: notificar só quando mencionado",
+    ),
+    (
         "Show what the message says in the notification, not just who sent it.",
         "Mostrar o conteúdo da mensagem na notificação, não só quem a enviou.",
     ),
@@ -40,8 +44,8 @@ pub const PT_BR: Catalog = &[
     ("Alert: {word} · {chat}", "Alerta: {word} · {chat}"),
     ("Alert words", "Palavras de alerta"),
     (
-        "A message with one of these words or phrases chimes and notifies even in a muted or archived chat. Case and accents do not matter.",
-        "Uma mensagem com uma destas palavras ou frases toca e notifica mesmo numa conversa silenciada ou arquivada. Maiúsculas e acentos não importam.",
+        "A message with one of these words or phrases chimes and notifies even in a muted or archived chat. Snoozed and locked chats stay silent. Case and accents do not matter.",
+        "Uma mensagem com uma destas palavras ou frases toca e notifica mesmo numa conversa silenciada ou arquivada. Conversas adiadas e trancadas continuam silenciosas. Maiúsculas e acentos não importam.",
     ),
     ("Add a word or phrase", "Adicionar uma palavra ou frase"),
     ("Get through Do Not Disturb", "Passar pelo Não perturbe"),

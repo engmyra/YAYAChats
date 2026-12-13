@@ -61,21 +61,18 @@ impl FocusSettings {
                 }),
             ))
             .when(!on, |section| {
-                section.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .children([Lasting::Hour, Lasting::Morning].map(|lasting| {
-                            Button::new(SharedString::from(format!("focus-{}", lasting.label())))
-                                .label(cx.tr(lasting.label()))
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Small)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.focus
-                                        .update(cx, |focus, cx| focus.turn_on(lasting, cx));
-                                }))
-                        })),
-                )
+                section.child(div().flex().flex_wrap().gap_2().children(
+                    [Lasting::Hour, Lasting::Morning].map(|lasting| {
+                        Button::new(SharedString::from(format!("focus-{}", lasting.label())))
+                            .label(cx.tr(lasting.label()))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.focus
+                                    .update(cx, |focus, cx| focus.turn_on(lasting, cx));
+                            }))
+                    }),
+                ))
             })
     }
 

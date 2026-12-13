@@ -31,6 +31,14 @@ const COVER: f32 = 150.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnProfileClosed;
 
+/// The user confirmed logging this account out from their profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnProfileLogOut;
+
+/// The user asked to add another account from their profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnProfileAddAccount;
+
 /// A line being written.
 struct Editing {
     field: Field,
@@ -69,6 +77,8 @@ pub struct OwnProfile {
     uploading: bool,
     /// Where the picture's menu is open.
     picture_menu: Option<Point<Pixels>>,
+    /// Logging out waits for a second click to confirm.
+    confirming_log_out: bool,
     focus: FocusHandle,
 }
 
@@ -81,6 +91,8 @@ impl std::fmt::Debug for OwnProfile {
 }
 
 impl EventEmitter<OwnProfileClosed> for OwnProfile {}
+impl EventEmitter<OwnProfileLogOut> for OwnProfile {}
+impl EventEmitter<OwnProfileAddAccount> for OwnProfile {}
 
 impl Focusable for OwnProfile {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -110,6 +122,7 @@ impl OwnProfile {
             error: None,
             uploading: false,
             picture_menu: None,
+            confirming_log_out: false,
             focus: cx.focus_handle(),
         };
         profile.fetch_picture(cx);

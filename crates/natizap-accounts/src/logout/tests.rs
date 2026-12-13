@@ -1,0 +1,580 @@
+use super::*;
+use crate::{AccountId, accounts, add_account};
+
+fn write(path: &Path, text: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("make folder");
+    }
+    fs::write(path, text).expect("write file");
+}
+
+/// An account's folder as a linked account leaves it: stores and
+/// their sidecars and backups, settings, avatar and media cache,
+/// and the downloaded files among them.
+fn fill_account(dir: &Path) {
+    for name in ALWAYS_DELETED {
+        if *name == "avatars" || *name == "drafts" {
+            write(&dir.join(name).join("me.jpg"), "avatar");
+        } else {
+            write(&dir.join(name), "data");
+        }
+    }
+    for name in [
+        "messages.db-wal",
+        "messages.db-shm",
+        "messages.db-journal",
+        "messages.db.bak",
+        "messages.db.bak-20260101-120000",
+        "messages.db.restore-aside",
+        "chats.db.bak-20260101-120000",
+        "session.db-wal",
+    ] {
+        write(&dir.join(name), "sidecar");
+    }
+    // Downloads in the account's own folder, and the cache among
+    // them.
+    write(&dir.join("media").join("3EB0-photo.jpg"), "download");
+    write(
+        &dir.join("media")
+            .join("channels")
+            .join("News")
+            .join("post.jpg"),
+        "channel download",
+    );
+    write(
+        &dir.join("media")
+            .join("status-saved")
+            .join("Ana")
+            .join("Status")
+            .join("kept.jpg"),
+        "saved status",
+    );
+    write(&dir.join("recordings").join("Ana").join("call.wav"), "call");
+    write(&dir.join("media").join("thumbs").join("small.jpg"), "thumb");
+    write(&dir.join("media").join("maps").join("tile.png"), "tile");
+    write(
+        &dir.join("media").join("status").join("today.jpg"),
+        "status",
+    );
+    write(&dir.join("media").join("3EB0-poster.jpg"), "poster");
+    write(&dir.join("media").join("half.jpg.part"), "partial");
+}
+
+/// What the first account shares the data folder with, and must
+/// never take with it.
+fn fill_shared(root: &Path) {
+    for name in [
+        "themes.conf",
+        "lock.conf",
+        "focus.conf",
+        "layout.conf",
+        "tray.conf",
+        "autodownload.conf",
+        "backup.conf",
+        "mcp.conf",
+        "spelling.txt",
+        "natizap.lock",
+        "natizap.port",
+        "yayachats.log",
+        "yayachats.log.1",
+    ] {
+        write(&root.join(name), "shared");
+    }
+    for name in ["themes", "models", "dictionaries", "icons", "updates"] {
+        write(&root.join(name).join("kept"), "shared");
+    }
+}
+
+fn assert_shared(root: &Path) {
+    for name in [
+        "themes.conf",
+        "lock.conf",
+        "models",
+        "themes",
+        "yayachats.log",
+        "accounts",
+    ] {
+        assert!(root.join(name).exists(), "{name} stays");
+    }
+}
+
+fn assert_account_data_gone(dir: &Path) {
+    for name in [
+        "session.db",
+        "messages.db",
+        "messages.db-wal",
+        "messages.db.bak",
+        "messages.db.bak-20260101-120000",
+        "chats.db",
+        "chats.db.bak-20260101-120000",
+        "labels.conf",
+        "conversation.conf",
+        "account.conf",
+        "avatars",
+        "drafts",
+        "messages.db.restore-aside",
+        "logged-out",
+    ] {
+        assert!(!dir.join(name).exists(), "{name} is deleted");
+    }
+    for cache in ["thumbs", "maps", "status"] {
+        assert!(
+            !dir.join("media").join(cache).exists(),
+            "media/{cache} is deleted"
+        );
+    }
+    assert!(!dir.join("media").join("3EB0-poster.jpg").exists());
+}
+
+fn assert_downloads_kept(dir: &Path) {
+    assert!(dir.join("media").join("3EB0-photo.jpg").exists());
+    assert!(
+        dir.join("media")
+            .join("channels")
+            .join("News")
+            .join("post.jpg")
+            .exists()
+    );
+    assert!(
+        dir.join("media")
+            .join("status-saved")
+            .join("Ana")
+            .join("Status")
+            .join("kept.jpg")
+            .exists()
+    );
+    assert!(dir.join("recordings").join("Ana").join("call.wav").exists());
+}
+
+fn root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("natizap-accounts-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("make root");
+    root
+}
+
+#[test]
+fn keeping_downloads_is_the_default_and_spares_them_everywhere() -> Result<(), AccountError> {
+    let root = root("logout-keep");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("Ana").join("photo.jpg"), "mine");
+    write(&chosen.join("+222").join("Ana").join("photo.jpg"), "other");
+    let first = accounts(&root).remove(0);
+    let second = add_account(&root, std::slice::from_ref(&first))?;
+    fill_account(&first.path);
+    fill_account(&second.path);
+    fill_shared(&root);
+
+    // No mark, no deletion: a phone unlink alone (which leaves no
+    // mark) keeps every store for a same-account relink.
+    assert_eq!(accounts(&root).len(), 2);
+    assert!(first.path.join("messages.db").exists());
+
+    // Explicit log out, downloads kept (the default), then linking
+    // again in the same run calls the whole deletion off.
+    let keep = LogOutChoice {
+        delete_downloads: false,
+        download_folders: vec![chosen.clone()],
+        account_folders: vec!["+111".into()],
+    };
+    mark_logged_out(&first, &keep)?;
+    clear_logged_out(&first);
+    assert_eq!(accounts(&root).len(), 2);
+    assert!(first.path.join("messages.db").exists());
+    assert_downloads_kept(&first.path);
+
+    // The same log out, not called off: at the next start the
+    // account's data and cache go, the downloads stay in the
+    // account's folder and in the chosen folder, and the shared
+    // files and the other account stay whole.
+    mark_logged_out(&first, &keep)?;
+    let left = accounts(&root);
+    assert_eq!(left.len(), 2);
+    assert_account_data_gone(&first.path);
+    assert_downloads_kept(&first.path);
+    assert!(chosen.join("+111").join("Ana").join("photo.jpg").exists());
+    assert!(second.path.join("messages.db").exists());
+    assert_shared(&root);
+
+    // An account added after the first, logged out keeping its
+    // downloads: its folder stays as a fresh slot holding them.
+    mark_logged_out(
+        &second,
+        &LogOutChoice {
+            download_folders: vec![chosen.clone()],
+            account_folders: vec!["+222".into()],
+            ..LogOutChoice::default()
+        },
+    )?;
+    let left = accounts(&root);
+    assert_eq!(left.len(), 2);
+    assert_account_data_gone(&second.path);
+    assert_downloads_kept(&second.path);
+    assert!(chosen.join("+222").join("Ana").join("photo.jpg").exists());
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn deleting_downloads_takes_only_this_accounts() -> Result<(), AccountError> {
+    let root = root("logout-delete");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("Ana").join("photo.jpg"), "mine");
+    write(
+        &chosen.join("+111").join("Ana").join("call.wav"),
+        "recording",
+    );
+    write(&chosen.join("+222").join("Ana").join("photo.jpg"), "other");
+    // The same account under its name, and in the default root.
+    write(
+        &chosen.join("Mahmoud").join("Ana").join("photo.jpg"),
+        "named",
+    );
+    let default_root = root.join("Downloads").join("YAYAChats");
+    write(
+        &default_root.join("Mahmoud").join("Ana").join("photo.jpg"),
+        "default",
+    );
+    write(
+        &default_root.join("+222").join("Ana").join("photo.jpg"),
+        "other default",
+    );
+    write(&chosen.join("Ana").join("old.jpg"), "before accounts");
+    write(&chosen.join("keep.txt"), "the user's own");
+    let first = accounts(&root).remove(0);
+    let second = add_account(&root, std::slice::from_ref(&first))?;
+    fill_account(&first.path);
+    fill_account(&second.path);
+    fill_shared(&root);
+
+    // The choice is written in the marker, so it survives the
+    // restart it is honoured at.
+    let delete = LogOutChoice {
+        delete_downloads: true,
+        download_folders: vec![chosen.clone(), default_root.clone()],
+        account_folders: vec!["Mahmoud".into(), "+111".into()],
+    };
+    mark_logged_out(&first, &delete)?;
+    let marker = fs::read_to_string(first.path.join(LOGGED_OUT)).expect("read marker");
+    assert!(marker.contains("delete_downloads=yes"), "{marker}");
+    assert_eq!(LogOutChoice::parse(&marker), delete);
+
+    let left = accounts(&root);
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[0].id, AccountId::FIRST);
+    assert_account_data_gone(&first.path);
+    assert!(!first.path.join("media").exists());
+    assert!(!first.path.join("recordings").exists());
+    assert!(!chosen.join("+111").exists(), "its downloads go");
+    assert!(!chosen.join("Mahmoud").exists(), "its named folder goes");
+    assert!(
+        !default_root.join("Mahmoud").exists(),
+        "its default-root folder goes"
+    );
+    assert!(
+        default_root
+            .join("+222")
+            .join("Ana")
+            .join("photo.jpg")
+            .exists(),
+        "the other account's default-root downloads stay"
+    );
+    assert!(chosen.join("+222").join("Ana").join("photo.jpg").exists());
+    assert!(chosen.join("Ana").join("old.jpg").exists());
+    assert!(chosen.join("keep.txt").exists());
+    assert!(second.path.join("messages.db").exists());
+    assert_shared(&root);
+
+    // The second account, downloads and all: its folder goes
+    // whole, and only its folder in the chosen folder with it.
+    mark_logged_out(
+        &second,
+        &LogOutChoice {
+            delete_downloads: true,
+            download_folders: vec![chosen.clone()],
+            account_folders: vec!["+222".into()],
+        },
+    )?;
+    let left = accounts(&root);
+    assert_eq!(left.len(), 1);
+    assert!(!second.path.exists());
+    assert!(!chosen.join("+222").exists());
+    assert!(chosen.join("keep.txt").exists());
+    assert_shared(&root);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn an_empty_marker_and_an_unknown_number_keep_the_external_downloads() -> Result<(), AccountError> {
+    let root = root("logout-legacy");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("photo.jpg"), "mine");
+    let first = accounts(&root).remove(0);
+    fill_account(&first.path);
+    // The chosen folder is in the chat settings, as a marker from
+    // before the choice existed would leave it to be found.
+    write(
+        &first.path.join("conversation.conf"),
+        &format!("media_copies={}\n", chosen.display()),
+    );
+    write(&first.path.join(LOGGED_OUT), "");
+    accounts(&root);
+    assert_account_data_gone(&first.path);
+    assert_downloads_kept(&first.path);
+    assert!(chosen.join("+111").join("photo.jpg").exists());
+
+    // Asked to delete, but the number was never known: the
+    // internal downloads go, the external folder is not guessed
+    // at, and the marker does not stay to try again forever.
+    fill_account(&first.path);
+    write(
+        &first.path.join("conversation.conf"),
+        &format!("media_copies={}\n", chosen.display()),
+    );
+    mark_logged_out(
+        &first,
+        &LogOutChoice {
+            delete_downloads: true,
+            download_folders: vec![chosen.clone()],
+            account_folders: Vec::new(),
+        },
+    )?;
+    accounts(&root);
+    assert!(!first.path.join("media").exists());
+    assert!(!first.path.join(LOGGED_OUT).exists());
+    assert!(chosen.join("+111").join("photo.jpg").exists());
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn sidecars_and_backups_go_with_their_database_and_nothing_else_does() {
+    for name in [
+        "messages.db",
+        "messages.db-wal",
+        "messages.db-shm",
+        "messages.db-journal",
+        "messages.db.bak",
+        "messages.db.bak-20260101-120000",
+        "messages.db.restore-aside",
+        "session.db-wal",
+        "avatars",
+        "drafts",
+    ] {
+        assert!(account_owns(name, false), "{name}");
+    }
+    for name in [
+        "themes.conf",
+        "models",
+        "accounts",
+        "yayachats.log",
+        "messages2.db",
+        "messages.db.bakery",
+        "messages.db.restore-aside2",
+        "media",
+        "recordings",
+    ] {
+        assert!(!account_owns(name, false), "{name} kept");
+    }
+    assert!(account_owns("media", true));
+    assert!(account_owns("recordings", true));
+}
+
+/// Every store, settings file and folder name in the codebase is
+/// classified: the account's own (deleted on log out, downloads
+/// following the choice), the app's shared own (kept), a folder
+/// inside one of those, or no part of the data folder at all. A
+/// new account-owned file added anywhere fails here until it is
+/// put in `ALWAYS_DELETED` or `DOWNLOADS`, so it cannot survive a
+/// log out unnoticed.
+#[test]
+fn every_store_conf_and_folder_in_the_codebase_is_classified() {
+    // The app's own, shared by every account: kept on log out.
+    const SHARED: &[&str] = &[
+        "themes.conf",
+        "themes",
+        "models",
+        "dictionaries",
+        "spelling.txt",
+        "icons",
+        "updates",
+        "lock.conf",
+        "focus.conf",
+        "layout.conf",
+        "tray.conf",
+        "autodownload.conf",
+        "backup.conf",
+        "mcp.conf",
+        "natizap.lock",
+        "natizap.port",
+        "yayachats.log",
+        "accounts",
+        "restore.partial",
+        "restore.pending",
+        "natizap-backup",
+    ];
+    // Inside a folder already classified: the media cache and
+    // downloads' own folders, and the translation models'.
+    const INSIDE: &[&str] = &[
+        "thumbs",
+        "maps",
+        "tiles",
+        "status",
+        "status-saved",
+        "channels",
+        "stickers",
+        "translation",
+    ];
+    // No part of the data folder: tests, exports, the system, and
+    // names inside folders the user chose.
+    const ELSEWHERE: &[&str] = &[
+        ".natizap.desktop.part",
+        "2",
+        "abc-sound.m4a",
+        "abc.webp",
+        "already-gone.jpg",
+        "backup.db",
+        "draft-2",
+        "draft-3",
+        "missing.db",
+        "missing.webp",
+        "one.jpg",
+        "photo-poster.jpg",
+        "photo.jpg",
+        "restored.db",
+        // A database's restore-aside copy: deleted with its
+        // database by `account_owns`, not a name of its own.
+        "messages.db.restore-aside",
+        "two.jpg",
+        "yayachats.log.1",
+        "a",
+        "b",
+        "old",
+        "new",
+        "applications",
+        "index",
+        "name",
+        "natizap",
+        "install-kind",
+        "natizap-outbox",
+        "natizap-poster-test",
+        "natizap-posters-on-sight",
+        "natizap-profile-files",
+        "a.jpg",
+        "bad.zip",
+        "chat.html",
+        "chat.txt",
+        "clip-poster.jpg",
+        "clip.mp4",
+        "gone.jpg",
+        "mine.toml",
+        "missing.jpg",
+        "missing.mp4",
+        "model.safetensors",
+        "natizap-crm-test.conf",
+        "natizap-record-test.ogg",
+        "natizap.desktop",
+        "natizap.part",
+        "natizap.tar.gz",
+        "one.natizap-backup",
+        "pytorch_model.bin",
+        "scan.png",
+        "settings.zip",
+        "shot.png",
+        "square.jpg",
+        "square.pdf",
+        "tall.png",
+        "unins000.exe",
+        "wave.gif",
+        "yayachats.png",
+        "messages.db-wal",
+    ];
+    let classified = |name: &str| {
+        ALWAYS_DELETED.contains(&name)
+            || DOWNLOADS.contains(&name)
+            || SHARED.contains(&name)
+            || INSIDE.contains(&name)
+            || ELSEWHERE.contains(&name)
+    };
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut sources = Vec::new();
+    collect_sources(&crates, &mut sources);
+    assert!(!sources.is_empty(), "the guard found no sources to scan");
+    let mut seen = std::collections::BTreeSet::new();
+    let mut unclassified = Vec::new();
+    for source in &sources {
+        let Ok(text) = fs::read_to_string(source) else {
+            continue;
+        };
+        for name in literal_names(&text) {
+            if seen.insert(name.clone()) && !classified(&name) {
+                unclassified.push(name);
+            }
+        }
+    }
+    // The scan is not vacuous: it finds the stores it guards.
+    for name in ["messages.db", "session.db", "media", "themes.conf"] {
+        assert!(seen.contains(name), "the guard never saw {name}");
+    }
+    assert!(
+        unclassified.is_empty(),
+        "unclassified data-folder names {unclassified:?}: put each in \
+         ALWAYS_DELETED or DOWNLOADS in logout.rs if an account owns it, \
+         or in this test's SHARED, INSIDE or ELSEWHERE list if it does not"
+    );
+}
+
+fn collect_sources(dir: &Path, into: &mut Vec<PathBuf>) {
+    for entry in read_entries(dir) {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_sources(&path, into);
+        } else if path.extension().is_some_and(|kind| kind == "rs")
+            // This file's own fixtures are not data-folder names.
+            && !(path.file_name().is_some_and(|name| name == "tests.rs")
+                && path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name == "logout"))
+        {
+            into.push(path);
+        }
+    }
+}
+
+/// The names a source file gives folders and files: every
+/// `join("…")` and `with_file_name("…")`, and every plain
+/// `"….db"` or `"….conf"` literal, wherever a store or settings
+/// file is named.
+fn literal_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for marker in ["join(\"", "with_file_name(\""] {
+        for rest in text.split(marker).skip(1) {
+            if let Some(end) = rest.find('"') {
+                let name = &rest[..end];
+                if !name.is_empty()
+                    && name.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
+                    })
+                {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    for literal in text.split('"').skip(1).step_by(2) {
+        let stem = literal
+            .strip_suffix(".db")
+            .or_else(|| literal.strip_suffix(".conf"));
+        if let Some(stem) = stem
+            && !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+        {
+            names.push(literal.to_owned());
+        }
+    }
+    names
+}

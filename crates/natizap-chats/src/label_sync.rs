@@ -2,9 +2,12 @@
 //!
 //! [`ChatList`] owns the labels (not the view, which is rebuilt when
 //! the window reopens) so phone changes land even with no window.
-//! A local change is kept first and sent after: if sending fails it
-//! is logged and the label stays as the user left it, to go out with
-//! the next change or from the settings' send button. Incoming
+//! A local change is kept first and sent after: if sending fails the
+//! label stays as the user left it, the failure is kept on the list
+//! for the settings to show (with the send button as the retry), and
+//! the change goes out with the next change or that button. A label
+//! counts as on the phone only once a send succeeded or the phone
+//! sent it back. Incoming
 //! changes are stamped and last-write-wins (see `labels`).
 
 use gpui::Context;
@@ -38,10 +41,18 @@ impl ChatList {
         self.labels.sync()
     }
 
-    /// How many labels there are, and how many the phone knows.
+    /// How many labels there are, and how many the phone is known
+    /// to hold.
     #[must_use]
     pub fn label_counts(&self) -> (usize, usize) {
         (self.labels.all.len(), self.labels.synced_count())
+    }
+
+    /// Why the last label change did not reach the phone, while one
+    /// is still waiting: the settings show it beside the send button.
+    #[must_use]
+    pub fn label_sync_error(&self) -> Option<&str> {
+        self.label_sync_error.as_deref()
     }
 
     /// Turns sync with the phone on or off. Turning it on sends
@@ -275,14 +286,19 @@ impl ChatList {
     }
 
     /// Sends `pushes` to the phone in order, one at a time. A
-    /// failure is logged and the rest still go; the local labels
-    /// already say what the user chose either way.
+    /// failure is logged, kept for the settings to show, and the
+    /// rest still go; the local labels already say what the user
+    /// chose either way. A send that goes through whole clears the
+    /// kept failure, and a label definition that lands marks its
+    /// label as held by the phone.
     fn push(&self, pushes: Vec<Push>, cx: &mut Context<Self>) {
         if pushes.is_empty() || !self.labels.sync() {
             return;
         }
         let protocol = self.protocol.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
+            let mut failure: Option<String> = None;
+            let mut landed: Vec<String> = Vec::new();
             for push in pushes {
                 let sent = match &push {
                     Push::Edit(label) => protocol.read_with(cx, |protocol, cx| {
@@ -299,16 +315,35 @@ impl ChatList {
                         protocol.set_phone_chat_label(remote_id.clone(), chat, *on, cx)
                     }),
                 };
-                if let Err(error) = sent.await {
-                    // No name or chat in the log: both are the user's.
-                    let what = match push {
-                        Push::Edit(_) => "label definition",
-                        Push::Delete(_) => "label deletion",
-                        Push::Assign { .. } => "label association",
-                    };
-                    tracing::warn!(%error, what, "a label change did not reach the phone");
+                match sent.await {
+                    Ok(()) => {
+                        if let Push::Edit(label) = &push {
+                            landed.push(label.id.clone());
+                        }
+                    }
+                    Err(error) => {
+                        // No name or chat in the log: both are the user's.
+                        let what = match push {
+                            Push::Edit(_) => "label definition",
+                            Push::Delete(_) => "label deletion",
+                            Push::Assign { .. } => "label association",
+                        };
+                        tracing::warn!(%error, what, "a label change did not reach the phone");
+                        failure = Some(error.to_string());
+                    }
                 }
             }
+            let _ = this.update(cx, |list, cx| {
+                let mut changed = list.label_sync_error != failure;
+                list.label_sync_error = failure;
+                for id in &landed {
+                    changed |= list.labels.confirm_remote(id);
+                }
+                if changed {
+                    list.keep_labels();
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

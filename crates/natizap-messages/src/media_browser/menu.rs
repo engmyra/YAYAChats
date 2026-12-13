@@ -104,14 +104,21 @@ impl MediaBrowser {
                         (
                             SharedString::from(item.media.fetch.message_id.clone()),
                             item.sent_at,
+                            item.chat.clone(),
                         )
                     })
-                    .or_else(|| link.map(|link| (link.message_id.clone(), link.sent_at)));
-                if let Some((id, sent_at)) = wanted {
+                    .or_else(|| {
+                        link.map(|link| (link.message_id.clone(), link.sent_at, link.chat.clone()))
+                    });
+                if let Some((id, sent_at, chat)) = wanted {
                     cx.emit(MessageWanted {
                         id,
                         sent_at,
-                        chats: self.chats.clone(),
+                        chats: if self.global {
+                            vec![chat]
+                        } else {
+                            self.chats.clone()
+                        },
                     });
                 }
             }

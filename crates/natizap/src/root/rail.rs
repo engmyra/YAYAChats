@@ -2,24 +2,26 @@
 //! own avatar, which opens your profile in place of the chat list.
 
 use gpui::prelude::*;
-use gpui::{Context, Window, px};
+use gpui::{Context, Window, div, px};
 use natizap_accounts::AccountSettings;
 use natizap_backup::BackupSettings;
 use natizap_calls::CallSettings;
 use natizap_channels::ChannelSettings;
 use natizap_chats::LabelSettings;
-use natizap_contacts::{OwnProfile, OwnProfileClosed};
+use natizap_contacts::{OwnProfile, OwnProfileAddAccount, OwnProfileClosed, OwnProfileLogOut};
+use natizap_layout::StartupSettings;
 use natizap_lock::LockSettings;
 use natizap_mcp::AgentSettings;
 use natizap_messages::{ChatSettings, DownloadSettings, StorageSettings};
 use natizap_notifications::FocusSettings;
 use natizap_notifications::NotificationSettings;
+use natizap_status::StatusSettings;
 use natizap_themes::ThemeSettings;
 use natizap_tray::TraySettings;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{
-    Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed, SettingsPage, SettingsWindow,
-    avatar, rail_avatar,
+    BadgeTone, Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed, SettingsPage,
+    SettingsWindow, avatar, badge, count_label, rail_avatar,
 };
 
 use super::brand::mark;
@@ -111,6 +113,21 @@ impl Root {
                     root.chat_list.update(cx, |list, cx| list.show_archive(cx));
                 })),
         );
+        rail = rail.top(
+            Button::new("rail-media")
+                .icon(Icon::Camera)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .tooltip("Media, links and docs")
+                .on_click(cx.listener(|root, _, _, cx| {
+                    // Locked chats stay out: nothing of theirs shows.
+                    let excluded: Vec<_> =
+                        root.chats.read(cx).locked_addresses().into_iter().collect();
+                    root.focused_view().update(cx, |conversation, cx| {
+                        conversation.browse_all_media(excluded, cx);
+                    });
+                })),
+        );
         rail = self.other_accounts(rail, cx);
         rail = rail.bottom(
             Button::new("rail-settings")
@@ -126,15 +143,48 @@ impl Root {
                 .pictures
                 .update(cx, |pictures, cx| pictures.picture(&me.phone, cx));
             let name = me.name.clone().unwrap_or_default();
+            // The shown account's own badge and tooltip, as the other
+            // accounts on the rail carry theirs.
+            let (place, unread) = self
+                .shared
+                .accounts
+                .read(cx)
+                .cards()
+                .iter()
+                .enumerate()
+                .find(|(_, card)| card.id == self.shared.accounts.read(cx).active())
+                .map_or((1, 0), |(place, card)| (place + 1, card.unread));
+            let mut tooltip = if name.is_empty() {
+                format!("Profile · {}", me.phone.as_str())
+            } else {
+                format!("Profile · {name} · {}", me.phone.as_str())
+            };
+            if unread > 0 {
+                tooltip.push_str(&format!(" · {} unread", count_label(unread)));
+            }
+            if place <= 9 && self.shared.accounts.read(cx).cards().len() > 1 {
+                tooltip.push_str(&format!(" · Ctrl+{place}"));
+            }
             rail = rail.bottom(
-                rail_avatar(
-                    "rail-me",
-                    avatar(me.phone.as_str(), &name, picture, px(RAIL_AVATAR)),
-                    on_profile,
-                    theme,
-                )
-                .tooltip(natizap_ui::Tooltip::text("Profile"))
-                .on_click(cx.listener(|root, _, _, cx| root.toggle_own_profile(cx))),
+                div()
+                    .relative()
+                    .child(
+                        rail_avatar(
+                            "rail-me",
+                            avatar(me.phone.as_str(), &name, picture, px(RAIL_AVATAR)),
+                            on_profile,
+                            theme,
+                        )
+                        .tooltip(natizap_ui::Tooltip::text(tooltip))
+                        .on_click(cx.listener(|root, _, _, cx| root.toggle_own_profile(cx))),
+                    )
+                    .when(unread > 0, |slot| {
+                        slot.child(div().absolute().top(px(-4.0)).right(px(-6.0)).child(badge(
+                            count_label(unread),
+                            BadgeTone::Accent,
+                            theme,
+                        )))
+                    }),
             );
         }
         rail
@@ -155,6 +205,7 @@ impl Root {
         let archived_hold = self.shared.archived_hold.clone();
         let chats = self.chats.clone();
         let channels = self.channels.clone();
+        let status = self.status.clone();
         let (notifier, messages, themes, desk, mcp, backups) = (
             self.notifier.clone(),
             self.messages.clone(),
@@ -217,6 +268,15 @@ impl Root {
                 ("Scheduled and reminders", "scheduled messages reminders"),
             ]),
             SettingsPage::new(
+                Icon::Chats,
+                "Startup",
+                cx.new(|cx| StartupSettings::new(self.shared.layout.clone(), cx)),
+            )
+            .searchable(&[(
+                "Open last chat on start",
+                "startup restore tabs no chat open",
+            )]),
+            SettingsPage::new(
                 Icon::Star,
                 "Labels",
                 cx.new(|cx| LabelSettings::new(chats, cx)),
@@ -250,6 +310,11 @@ impl Root {
                 "Download channel media automatically",
                 "channel download rule",
             )]),
+            SettingsPage::new(
+                Icon::Status,
+                "Status",
+                cx.new(|cx| StatusSettings::new(status, cx)),
+            ),
             SettingsPage::new(
                 Icon::Call,
                 "Calls",
@@ -358,6 +423,19 @@ impl Root {
         let profile = cx.new(|cx| OwnProfile::new(&protocol, &pictures, me, cx));
         cx.subscribe(&profile, |root, _, _: &OwnProfileClosed, cx| {
             root.close_own_profile(cx);
+        })
+        .detach();
+        cx.subscribe(&profile, |root, _, _: &OwnProfileAddAccount, cx| {
+            root.close_own_profile(cx);
+            let accounts = root.shared.accounts.clone();
+            accounts.update(cx, |book, cx| book.add(cx));
+        })
+        .detach();
+        cx.subscribe(&profile, |root, _, _: &OwnProfileLogOut, cx| {
+            root.close_own_profile(cx);
+            let accounts = root.shared.accounts.clone();
+            let active = accounts.read(cx).active();
+            accounts.update(cx, |book, cx| book.log_out(active, cx));
         })
         .detach();
         self.own_profile = Some(profile);

@@ -1,0 +1,399 @@
+//! Explicit log out: what the user chose, kept in a marker in the
+//! account's folder, and the deletion that choice asks for at the
+//! next start. The first account shares natizap's data folder with
+//! the app and the other accounts, so only what it owns there goes;
+//! an account added after it keeps its folder while its downloaded
+//! files are kept, and loses the whole folder when they are not.
+//!
+//! Downloaded files are the exception the user is asked about, and
+//! keeping them is the default: the files in `media/` (where
+//! downloads lived before a download root, and where older ones
+//! stayed), `recordings/`, and the account's own folders inside
+//! the download roots (the folder the user chose and the default
+//! `Downloads/YAYAChats`, named by the account's name and number).
+//! The media cache inside
+//! `media/` (`thumbs/`, `maps/`, `status/`, video posters, partial
+//! files) and `avatars/` are cache, not downloads, and always go.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::{AccountDir, AccountError};
+
+/// Left in an account's folder when the user explicitly logs it out:
+/// its data here goes at the next start, as the log-out wording
+/// says, honouring the choice written in the marker. Kept apart
+/// from the removal mark so linking the account again in the same
+/// run can call the deletion off — a relink must never lose the
+/// history — while a removal cannot be called off. A marker with
+/// nothing in it (written before the choice existed) keeps the
+/// downloaded files, as the default does.
+pub(crate) const LOGGED_OUT: &str = "logged-out";
+
+/// What an account owns in its folder and logging out always
+/// deletes: its stores, its settings and its avatar cache. The
+/// shared files beside the first account — themes, models, the
+/// lock, backups, `accounts/` (the other accounts), the log — are
+/// not in this list and stay. Database sidecars (`-wal`, `-shm`,
+/// `-journal`, `.db.bak…`) go with their database. The guard test
+/// below scans the codebase for store, settings and folder names
+/// and fails on any this list and its shared counterpart do not
+/// classify, so a new account-owned file cannot survive a log out
+/// unnoticed.
+const ALWAYS_DELETED: &[&str] = &[
+    "session.db",
+    "chats.db",
+    "messages.db",
+    "labels.conf",
+    "crm.conf",
+    "notifications.conf",
+    "calls.conf",
+    "conversation.conf",
+    "stickers.db",
+    "status.db",
+    "calls.db",
+    "calendar.db",
+    "channels.db",
+    "channels.conf",
+    "communities.db",
+    "account.conf",
+    "avatars",
+    // Photo drafts staged to send later, indexed by `messages.db`.
+    "drafts",
+];
+
+/// Where an account's downloaded files live in its own folder:
+/// deleted only when the user asked for the downloads to go too.
+const DOWNLOADS: &[&str] = &["media", "recordings"];
+
+/// The cache inside `media/`, always deleted: small copies, map
+/// tiles and the last day's status files. The rest of `media/` —
+/// the downloaded attachments themselves, `channels/`,
+/// `status-saved/` and the favourite stickers' files — is
+/// downloads, and follows the user's choice.
+const MEDIA_CACHE: &[&str] = &["thumbs", "maps", "status"];
+
+/// What the user chose when logging an account out, kept in the
+/// marker so the next start honours it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogOutChoice {
+    /// Delete the downloaded files too. Off by default: they stay.
+    pub delete_downloads: bool,
+    /// The download roots as they were when the user logged out:
+    /// the folder they chose, if one is, and the default
+    /// `Downloads/YAYAChats`. Downloads there live in a folder
+    /// named by the account (see `account_folders`); only those
+    /// folders are ever deleted, and only when
+    /// `delete_downloads` holds.
+    pub download_folders: Vec<PathBuf>,
+    /// The account's folders inside each download root, named by
+    /// its account name and its number (`+` and digits), and any
+    /// earlier name it went by, if they were known.
+    pub account_folders: Vec<String>,
+}
+
+impl LogOutChoice {
+    /// The marker's text. A download folder whose path holds a
+    /// newline cannot be kept on one line and is left out; its
+    /// downloads then stay, as keeping is the safe side.
+    fn marker(&self) -> String {
+        let mut text = format!(
+            "delete_downloads={}\n",
+            if self.delete_downloads { "yes" } else { "no" }
+        );
+        for folder in &self.download_folders {
+            let folder = folder.to_string_lossy();
+            if !folder.contains(['\n', '\r']) {
+                text.push_str(&format!("download_folder={folder}\n"));
+            }
+        }
+        for account in &self.account_folders {
+            if account_folder_name(account) {
+                text.push_str(&format!("account_folder={account}\n"));
+            }
+        }
+        text
+    }
+
+    /// The choice a marker's text holds; anything unreadable keeps
+    /// the downloaded files.
+    fn parse(text: &str) -> Self {
+        let values = |key: &str| {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            delete_downloads: values("delete_downloads").next() == Some("yes"),
+            download_folders: values("download_folder").map(PathBuf::from).collect(),
+            account_folders: values("account_folder")
+                .filter(|account| account_folder_name(account))
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
+
+/// Whether `name` can be an account's folder in a download root:
+/// one plain folder name — the account's name as the download
+/// layout made it safe, or `+` and the number's digits — never a
+/// path, so a marker can never point the deletion outside the
+/// root, at the root itself, or at a folder of another shape.
+fn account_folder_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\n', '\r', '\0'])
+}
+
+/// Marks `dir` as explicitly logged out by the user, with the
+/// `choice` they made about the downloaded files: its data here
+/// is deleted when natizap next starts. The first account is
+/// marked the same way; only what it owns in the shared data
+/// folder goes.
+///
+/// # Errors
+///
+/// When the mark cannot be written.
+pub fn mark_logged_out(dir: &AccountDir, choice: &LogOutChoice) -> Result<(), AccountError> {
+    let mark = dir.path.join(LOGGED_OUT);
+    fs::write(&mark, choice.marker()).map_err(|source| AccountError::Io { path: mark, source })
+}
+
+/// Calls off a logged-out mark, choice and all: the account linked
+/// again in the same run, so its data stays. A removal mark is
+/// never called off.
+pub fn clear_logged_out(dir: &AccountDir) {
+    let mark = dir.path.join(LOGGED_OUT);
+    if let Err(error) = fs::remove_file(&mark)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %mark.display(), "could not call off a log-out deletion");
+    }
+}
+
+/// Whether the entry `name` in an account's folder is the
+/// account's to delete on log out, downloads following
+/// `delete_downloads`. A database's sidecars and backups are its
+/// own: `messages.db-wal`, `messages.db.bak-20260101`,
+/// `messages.db.restore-aside`, and the like go with
+/// `messages.db`.
+fn account_owns(name: &str, delete_downloads: bool) -> bool {
+    if ALWAYS_DELETED.contains(&name) || (delete_downloads && DOWNLOADS.contains(&name)) {
+        return true;
+    }
+    ALWAYS_DELETED
+        .iter()
+        .filter(|owned| owned.ends_with(".db"))
+        .any(|owned| {
+            name.strip_prefix(owned).is_some_and(|rest| {
+                matches!(rest, "-wal" | "-shm" | "-journal")
+                    || rest == ".bak"
+                    || rest.starts_with(".bak-")
+                    || rest.starts_with(".bak.")
+                    || rest == ".restore-aside"
+                    || rest.starts_with(".restore-aside.")
+            })
+        })
+}
+
+/// Deletes what the logged-out account in `dir` owns, honouring
+/// the choice in its marker, and the marker once everything went;
+/// a failure keeps the marker so the next start tries again, and
+/// is logged either way. Returns whether the folder stays: the
+/// first account's folder is natizap's own and always stays, and
+/// another account's stays while its downloaded files are kept in
+/// it, as a fresh slot to link again.
+pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
+    let mark = dir.join(LOGGED_OUT);
+    let mut choice = LogOutChoice::parse(&fs::read_to_string(&mark).unwrap_or_default());
+    // A marker written before the choice was kept, or one whose
+    // folder or number could not be kept, still finds them where
+    // they live until this deletion takes them: the chosen folder
+    // in `conversation.conf`, the number in `account.conf`.
+    if choice.download_folders.is_empty() {
+        choice.download_folders = chosen_folder(dir).into_iter().collect();
+    }
+    if choice.account_folders.is_empty() {
+        choice.account_folders = known_account_folder(dir).into_iter().collect();
+    }
+    // A download root is never deleted as a whole, and while one
+    // sits inside this account's folder its other accounts'
+    // downloads are not this account's to take either: spare that
+    // subtree here, and delete only this account's folders inside
+    // it below, when asked. A root that is the account's folder
+    // or holds it spares nothing here; the account's own entries
+    // are still its own.
+    let protected: Vec<PathBuf> = choice
+        .download_folders
+        .iter()
+        .filter(|folder| folder.as_path() != dir && folder.starts_with(dir))
+        .cloned()
+        .collect();
+    let protected = protected.as_slice();
+    let mut failed = false;
+    if first || !choice.delete_downloads {
+        for entry in read_entries(dir) {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let path = entry.path();
+            let gone = if name == "media" {
+                delete_media(&path, choice.delete_downloads, protected)
+            } else if account_owns(name, choice.delete_downloads) {
+                remove_tree_except(&path, protected)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = gone {
+                failed = true;
+                tracing::warn!(%error, path = %path.display(), "could not delete a logged-out account's data");
+            }
+        }
+    }
+    if choice.delete_downloads {
+        failed |= !delete_external_downloads(&choice);
+    }
+    if !first && choice.delete_downloads {
+        // The whole folder goes, downloads and all; what the
+        // chosen download folder held for other accounts was
+        // spared above by deleting only this account's folder in
+        // it, unless that folder sat inside this one, where the
+        // folder going takes it as asked.
+        match remove_tree(dir) {
+            Ok(()) => {}
+            Err(error) => {
+                failed = true;
+                tracing::warn!(%error, path = %dir.display(), "could not delete a logged-out account");
+            }
+        }
+    }
+    if !failed && let Err(error) = fs::remove_file(&mark) {
+        // The folder of an account whose downloads went is already
+        // gone, marker and all; that is the deletion done.
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, "could not clear a log-out mark");
+        }
+    }
+    first || !choice.delete_downloads || failed
+}
+
+/// The download folder chosen in `dir`'s chat settings, if one is.
+fn chosen_folder(dir: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(dir.join("conversation.conf")).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("media_copies="))
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The account's folder in the download folder, from the number
+/// `dir` was last known by, if it was known.
+fn known_account_folder(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("account.conf")).ok()?;
+    let phone = text
+        .lines()
+        .find_map(|line| line.strip_prefix("phone="))?
+        .trim();
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then(|| format!("+{digits}"))
+}
+
+/// Deletes this account's folders inside the download roots, and
+/// nothing else there: never a root itself, never another
+/// account's folder, never the downloads that predate account
+/// folders and sit in chat folders straight in a chosen folder,
+/// which no account can be told from another. Returns whether it
+/// is done; an account whose name and number were never known
+/// leaves the external downloads where they are, said in the log,
+/// rather than guessing at a folder.
+fn delete_external_downloads(choice: &LogOutChoice) -> bool {
+    if choice.download_folders.is_empty() {
+        return true;
+    }
+    if choice.account_folders.is_empty() {
+        tracing::warn!(
+            "the logged-out account's name and number are not known, so its downloads in the download folders stay"
+        );
+        return true;
+    }
+    let mut done = true;
+    for folder in &choice.download_folders {
+        for account in &choice.account_folders {
+            let target = folder.join(account);
+            if let Err(error) = remove_tree(&target) {
+                done = false;
+                tracing::warn!(%error, path = %target.display(), "could not delete a logged-out account's downloads");
+            }
+        }
+    }
+    done
+}
+
+/// Deletes `media`'s cache, and the downloads in it too when
+/// `delete_downloads` holds; `protected` is spared either way.
+fn delete_media(
+    media: &Path,
+    delete_downloads: bool,
+    protected: &[PathBuf],
+) -> std::io::Result<()> {
+    if delete_downloads {
+        return remove_tree_except(media, protected);
+    }
+    let mut failed = None;
+    for entry in read_entries(media) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let cache =
+            MEDIA_CACHE.contains(&name) || name.ends_with("-poster.jpg") || name.ends_with(".part");
+        if cache && let Err(error) = remove_tree_except(&entry.path(), protected) {
+            failed = Some(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+fn read_entries(dir: &Path) -> Vec<fs::DirEntry> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .collect()
+}
+
+/// Removes `path` and what it holds, sparing each `protected` and the
+/// way down to it. A link is removed as a link, never followed
+/// into what it points at.
+fn remove_tree_except(path: &Path, protected: &[PathBuf]) -> std::io::Result<()> {
+    if protected.iter().any(|keep| path == keep) {
+        return Ok(());
+    }
+    if protected.iter().any(|keep| keep.starts_with(path)) && path.is_dir() && !is_link(path) {
+        let mut failed = None;
+        for entry in read_entries(path) {
+            if let Err(error) = remove_tree_except(&entry.path(), protected) {
+                failed = Some(error);
+            }
+        }
+        return failed.map_or(Ok(()), Err);
+    }
+    remove_tree(path)
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Removes `path` and what it holds; already gone is done.
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    let gone = if is_link(path) || !path.is_dir() {
+        fs::remove_file(path)
+    } else {
+        fs::remove_dir_all(path)
+    };
+    match gone {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        gone => gone,
+    }
+}
+
+#[cfg(test)]
+mod tests;

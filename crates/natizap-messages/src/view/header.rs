@@ -435,8 +435,16 @@ impl ConversationView {
         let position = self.chat_menu?;
         let chat = self.log.read(cx).open_chat(self.pane)?;
         let (muted, group) = (chat.muted, chat.id.is_group());
+        let chat_id = chat.id.clone();
+        let (auto_translate, smart_replies) = {
+            let log = self.log.read(cx);
+            (
+                log.auto_translates(&chat_id),
+                !log.smart_replies_hidden_in(&chat_id),
+            )
+        };
         let view = cx.weak_entity();
-        let act = move |action: fn(&mut ConversationView, &mut Context<ConversationView>)| {
+        let act = |action: fn(&mut ConversationView, &mut Context<ConversationView>)| {
             let view = view.clone();
             move |_: &mut Window, cx: &mut App| {
                 let _ = view.update(cx, |this, cx| {
@@ -470,6 +478,49 @@ impl ConversationView {
                     Icon::Summary,
                     cx.tr("Sum up what I missed"),
                     act(ConversationView::sum_up),
+                )
+                .action(
+                    Icon::Translate,
+                    cx.tr(if auto_translate {
+                        "Stop auto-translating"
+                    } else {
+                        "Auto-translate this chat"
+                    }),
+                    {
+                        let (view, chat_id) = (view.clone(), chat_id.clone());
+                        move |_: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.chat_menu = None;
+                                this.log.update(cx, |log, cx| {
+                                    log.set_auto_translate(&chat_id, !auto_translate, cx);
+                                });
+                                if !auto_translate {
+                                    this.auto_translate_open(cx);
+                                }
+                                cx.notify();
+                            });
+                        }
+                    },
+                )
+                .action(
+                    Icon::Compose,
+                    cx.tr(if smart_replies {
+                        "Hide smart replies here"
+                    } else {
+                        "Show smart replies here"
+                    }),
+                    {
+                        let (view, chat_id) = (view.clone(), chat_id.clone());
+                        move |_: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.chat_menu = None;
+                                this.log.update(cx, |log, cx| {
+                                    log.set_smart_replies_in(&chat_id, !smart_replies, cx);
+                                });
+                                cx.notify();
+                            });
+                        }
+                    },
                 )
                 .action(
                     Icon::Check,

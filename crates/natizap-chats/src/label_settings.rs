@@ -30,9 +30,13 @@ impl LabelSettings {
 impl Render for LabelSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme: Theme = *cx.theme();
-        let (on, (total, synced)) = {
+        let (on, (total, synced), sync_error) = {
             let list = self.list.read(cx);
-            (list.label_sync(), list.label_counts())
+            (
+                list.label_sync(),
+                list.label_counts(),
+                list.label_sync_error().map(str::to_owned),
+            )
         };
         let counts: gpui::SharedString = fill(
             cx.tr("{synced} of {total} labels are on the phone"),
@@ -82,6 +86,24 @@ impl Render for LabelSettings {
                         toggling.update(cx, |list, cx| list.set_label_sync(on, cx));
                     })),
             )
+            .when(on && sync_error.is_some(), |page| {
+                let why: gpui::SharedString = fill(
+                    cx.tr(
+                        "A label change did not reach the phone: {error}. It is kept \
+                         here; send the labels again to retry.",
+                    ),
+                    &[("error", sync_error.as_deref().unwrap_or_default())],
+                )
+                .into();
+                page.child(
+                    div()
+                        .px_5()
+                        .pb_2()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.alert))
+                        .child(why),
+                )
+            })
             .when(on, |page| {
                 page.child(
                     div().px_5().pb_3().child(

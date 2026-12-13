@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::AccountError;
+use crate::logout::{LOGGED_OUT, delete_logged_out};
 
 /// The folder holding the accounts added after the first.
 const ACCOUNTS: &str = "accounts";
@@ -79,9 +80,16 @@ impl AccountDir {
 }
 
 /// Every account in natizap's data folder `root`, the first one first.
-/// Folders of accounts removed in an earlier run are deleted.
+/// Folders of accounts removed in an earlier run are deleted, and so
+/// is what an account explicitly logged out in an earlier run owned,
+/// honouring the choice it left about its downloaded files (see
+/// `logout`). Nothing here runs on a phone unlink alone: only the
+/// marks the user's own Remove or Log out left behind.
 #[must_use]
 pub fn accounts(root: &Path) -> Vec<AccountDir> {
+    if root.join(LOGGED_OUT).exists() {
+        delete_logged_out(root, true);
+    }
     let mut found = vec![AccountDir {
         id: AccountId::FIRST,
         path: root.to_owned(),
@@ -99,13 +107,15 @@ pub fn accounts(root: &Path) -> Vec<AccountDir> {
             })
         })
         .filter(|dir| {
-            if !dir.path.join(FORGOTTEN).exists() {
-                return true;
+            if dir.path.join(FORGOTTEN).exists() {
+                if let Err(error) = fs::remove_dir_all(&dir.path) {
+                    tracing::warn!(%error, path = %dir.path.display(), "could not delete a removed account");
+                }
+                return false;
             }
-            if let Err(error) = fs::remove_dir_all(&dir.path) {
-                tracing::warn!(%error, path = %dir.path.display(), "could not delete a removed account");
-            }
-            false
+            // A logged-out account whose downloaded files are kept
+            // keeps its folder, holding them, as a fresh slot.
+            !dir.path.join(LOGGED_OUT).exists() || delete_logged_out(&dir.path, false)
         })
         .collect();
     others.sort_by_key(|dir| dir.id);

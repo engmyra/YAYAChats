@@ -26,6 +26,8 @@ pub(crate) struct Preview {
     pub(crate) from_me: bool,
     /// Who sent it, for group chats.
     pub(crate) author: Option<String>,
+    /// Its message id: the exact anchor a history ask counts back from.
+    pub(crate) id: Option<String>,
 }
 
 /// How long a chat stays muted.
@@ -608,6 +610,7 @@ mod tests {
             sent_at,
             from_me,
             author: None,
+            id: None,
         }
     }
 

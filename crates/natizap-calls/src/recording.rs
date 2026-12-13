@@ -1,0 +1,373 @@
+//! Recording a call: both sides of its sound mixed into one WAV file
+//! on a thread of its own, and where recordings live and are listed.
+//!
+//! The microphone's frames and the other end's arrive at the call's
+//! rate but not in step, so each side queues and the writer mixes
+//! what both have, padding the side that is behind with silence once
+//! the other is well ahead rather than letting the file drift or the
+//! queues grow. WAV because it needs no encoder: mono 16-bit PCM at
+//! the call's rate, about two megabytes a minute. The header's sizes
+//! are rewritten as it grows, so the file plays even if natizap dies
+//! mid-call.
+
+use std::collections::VecDeque;
+use std::io::{Seek as _, SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use chrono::Local;
+
+mod view;
+
+pub(crate) use view::{record_button, recording_badge, recording_dialog};
+
+/// Frames waiting on each side before new ones are lost: at the
+/// call's 60 ms frames, about twelve seconds of a writer behind.
+pub(crate) const BACKLOG: usize = 200;
+/// How far one side may run ahead of the other, in samples, before
+/// the behind side is padded with silence: about a quarter second.
+const AHEAD: usize = 4_000;
+/// Most samples queued on a side; past it the oldest go, so a side
+/// that stops (the other end silent for good) cannot grow forever.
+/// About five seconds at the call's rate.
+const MOST_QUEUED: usize = 80_000;
+
+/// A recording under way: where it goes and since when. The writer
+/// thread ends once the call's sound stops feeding it.
+pub(crate) struct Recording {
+    pub(crate) path: PathBuf,
+    pub(crate) since: Instant,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl Recording {
+    /// Starts writing `microphone` and `speaker`, mono at `rate`,
+    /// mixed into the WAV file at `path`, making its folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the folder or file cannot be made, or the writer
+    /// thread cannot start; nothing is recorded then.
+    pub(crate) fn start(
+        path: PathBuf,
+        rate: u32,
+        microphone: async_channel::Receiver<Vec<i16>>,
+        speaker: async_channel::Receiver<Vec<i16>>,
+    ) -> std::io::Result<Self> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut file = std::fs::File::create(&path)?;
+        file.write_all(&header(rate, 0))?;
+        let writer = std::thread::Builder::new()
+            .name("natizap-call-recording".into())
+            .spawn(move || {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    write(file, rate, &microphone, &speaker);
+                }))
+                .is_err()
+                {
+                    tracing::warn!("the recording writer panicked and stopped");
+                }
+            })?;
+        Ok(Self {
+            path,
+            since: Instant::now(),
+            writer,
+        })
+    }
+
+    /// Waits for the writer to finish the file. Call only once the
+    /// call's sound has stopped feeding it, and off the UI thread.
+    pub(crate) fn finish(self) {
+        if self.writer.join().is_err() {
+            tracing::warn!(path = %self.path.display(), "the recording writer died");
+        }
+    }
+}
+
+/// Mixes both sides into `file` until both ends close, then writes
+/// what is left and the header's true sizes.
+fn write(
+    mut file: std::fs::File,
+    rate: u32,
+    microphone: &async_channel::Receiver<Vec<i16>>,
+    speaker: &async_channel::Receiver<Vec<i16>>,
+) {
+    let mut sides = [VecDeque::new(), VecDeque::new()];
+    let mut written: u64 = 0;
+    let mut since_header: u64 = 0;
+    loop {
+        let mut heard = false;
+        for (queue, frames) in sides.iter_mut().zip([microphone, speaker]) {
+            while let Ok(frame) = frames.try_recv() {
+                heard = true;
+                queue.extend(frame);
+            }
+            if queue.len() > MOST_QUEUED {
+                let late = queue.len() - MOST_QUEUED;
+                queue.drain(..late);
+                tracing::warn!(late, "a recording dropped sound it could not keep up with");
+            }
+        }
+        let closed = microphone.is_closed() && speaker.is_closed();
+        // Mix what both sides have; a side well ahead, or the end,
+        // pads the other with silence.
+        let ready = if closed
+            || sides[0].len() > sides[1].len() + AHEAD
+            || sides[1].len() > sides[0].len() + AHEAD
+        {
+            sides[0].len().max(sides[1].len())
+        } else {
+            sides[0].len().min(sides[1].len())
+        };
+        if ready > 0 {
+            let mut mixed = Vec::with_capacity(ready * 2);
+            for _ in 0..ready {
+                let own = i32::from(sides[0].pop_front().unwrap_or(0));
+                let theirs = i32::from(sides[1].pop_front().unwrap_or(0));
+                // Halved, so both talking at once cannot clip.
+                let sample = i16::try_from((own + theirs) / 2).unwrap_or(0);
+                mixed.extend_from_slice(&sample.to_le_bytes());
+            }
+            if let Err(error) = file.write_all(&mixed) {
+                tracing::warn!(%error, "could not write the recording");
+                return;
+            }
+            written += u64::try_from(ready).unwrap_or(0);
+            since_header += u64::try_from(ready).unwrap_or(0);
+            // Keep the header true as it grows: a crash or a copy
+            // taken mid-call still leaves a file that plays.
+            if since_header >= u64::from(rate) * 5 {
+                since_header = 0;
+                keep_header(&mut file, rate, written);
+            }
+        }
+        if closed && sides.iter().all(VecDeque::is_empty) {
+            break;
+        }
+        if !heard && ready == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    keep_header(&mut file, rate, written);
+    if let Err(error) = file.flush() {
+        tracing::warn!(%error, "could not finish the recording");
+    }
+    tracing::info!(samples = written, "call recording written");
+}
+
+/// Rewrites the header with `samples` of sound, leaving the file
+/// ready to append again.
+fn keep_header(file: &mut std::fs::File, rate: u32, samples: u64) {
+    let end = file.seek(SeekFrom::End(0)).unwrap_or(0);
+    if file.seek(SeekFrom::Start(0)).is_ok()
+        && file.write_all(&header(rate, samples)).is_ok()
+        && file.seek(SeekFrom::Start(end)).is_err()
+    {
+        tracing::warn!("could not keep the recording's header true");
+    }
+}
+
+/// A WAV header for mono 16-bit PCM at `rate` with `samples` in it.
+fn header(rate: u32, samples: u64) -> [u8; 44] {
+    let data = u32::try_from(samples.saturating_mul(2)).unwrap_or(u32::MAX);
+    let mut header = [0_u8; 44];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&36_u32.saturating_add(data).to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVEfmt ");
+    header[16..20].copy_from_slice(&16_u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1_u16.to_le_bytes());
+    header[22..24].copy_from_slice(&1_u16.to_le_bytes());
+    header[24..28].copy_from_slice(&rate.to_le_bytes());
+    header[28..32].copy_from_slice(&rate.saturating_mul(2).to_le_bytes());
+    header[32..34].copy_from_slice(&2_u16.to_le_bytes());
+    header[34..36].copy_from_slice(&16_u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data.to_le_bytes());
+    header
+}
+
+/// Where recordings go: the folder chosen for them, else the
+/// download folder under the account's number, else `fallback`
+/// (natizap's own data folder). In each, one folder per contact and
+/// in it one per date, as downloads are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordingHome {
+    /// The folder recordings live under.
+    pub(crate) root: PathBuf,
+    /// The account's number folder inside `root`, when the root is
+    /// the download folder shared between accounts.
+    account: Option<String>,
+}
+
+impl RecordingHome {
+    /// The home the choices make: `chosen` for recordings, else
+    /// `download` (the folder and the account's number), else
+    /// `fallback`.
+    pub(crate) fn of(
+        chosen: Option<&Path>,
+        download: Option<(&Path, &str)>,
+        fallback: &Path,
+    ) -> Self {
+        match (chosen, download) {
+            (Some(folder), _) => Self {
+                root: folder.to_owned(),
+                account: None,
+            },
+            (None, Some((folder, number))) => Self {
+                root: folder.to_owned(),
+                account: Some(number.to_owned()),
+            },
+            (None, None) => Self {
+                root: fallback.join("recordings"),
+                account: None,
+            },
+        }
+    }
+
+    /// The folder this home's recordings are listed from and opened:
+    /// the account's own inside the download folder, else the root.
+    pub(crate) fn folder(&self) -> PathBuf {
+        match &self.account {
+            Some(number) => self.root.join(number),
+            None => self.root.clone(),
+        }
+    }
+
+    /// The file a recording of `contact` starting now goes into:
+    /// the contact's folder, today's date inside it, named for the
+    /// moment, never replacing a file already there.
+    pub(crate) fn target(&self, contact: &str) -> PathBuf {
+        let now = Local::now();
+        let folder = self
+            .folder()
+            .join(folder_name(contact))
+            .join(now.format("%Y-%m-%d").to_string());
+        let name = format!(
+            "call-{}-{}.wav",
+            now.format("%Y-%m-%d-%H%M%S"),
+            folder_name(contact)
+        );
+        free_name(&folder, &name)
+    }
+}
+
+/// `folder`/`name`, or the next free name beside it.
+fn free_name(folder: &Path, name: &str) -> PathBuf {
+    let stem = name.strip_suffix(".wav").unwrap_or(name);
+    let mut target = folder.join(name);
+    let mut copy = 1;
+    while target.exists() {
+        copy += 1;
+        target = folder.join(format!("{stem} ({copy}).wav"));
+    }
+    target
+}
+
+/// A contact's name as a folder or file name can hold it.
+fn folder_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|letter| {
+            if letter.is_control() || "\\/:*?\"<>|".contains(letter) {
+                '_'
+            } else {
+                letter
+            }
+        })
+        .take(80)
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    if cleaned.is_empty() {
+        "call".to_owned()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
+/// A recording found in the home, for the settings list.
+#[derive(Debug, Clone)]
+pub(crate) struct RecordingFound {
+    pub(crate) path: PathBuf,
+    /// When it was last written, for newest first.
+    pub(crate) at: SystemTime,
+    pub(crate) bytes: u64,
+}
+
+/// The recordings under `folder`, newest first, at most fifty:
+/// contact and date folders deep, and no deeper.
+pub(crate) fn list(folder: &Path) -> Vec<RecordingFound> {
+    let mut found = Vec::new();
+    let mut walk = vec![(folder.to_owned(), 0_u8)];
+    while let Some((at, depth)) = walk.pop() {
+        let Ok(entries) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 2 {
+                    walk.push((path, depth + 1));
+                }
+            } else if path.extension().is_some_and(|kind| kind == "wav")
+                && let Ok(meta) = entry.metadata()
+            {
+                found.push(RecordingFound {
+                    path,
+                    at: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    bytes: meta.len(),
+                });
+            }
+        }
+    }
+    found.sort_by_key(|recording| std::cmp::Reverse(recording.at));
+    found.truncate(50);
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Recording, folder_name, header};
+
+    #[test]
+    fn the_header_says_what_the_file_holds() {
+        let header = header(16_000, 16_000);
+        assert_eq!(&header[0..4], b"RIFF");
+        assert_eq!(
+            u32::from_le_bytes(header[24..28].try_into().unwrap()),
+            16_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(header[40..44].try_into().unwrap()),
+            32_000
+        );
+    }
+
+    #[test]
+    fn a_contact_name_becomes_a_folder_name() {
+        assert_eq!(folder_name("Ana / work: \"plans\""), "Ana _ work_ _plans_");
+        assert_eq!(folder_name("  ..  "), "call");
+    }
+
+    #[test]
+    fn both_sides_are_mixed_and_the_short_one_padded() -> std::io::Result<()> {
+        let path = std::env::temp_dir().join(format!("natizap-rec-{}.wav", std::process::id()));
+        let (microphone, own) = async_channel::unbounded();
+        let (speaker, theirs) = async_channel::unbounded();
+        let recording = Recording::start(path.clone(), 16_000, own, theirs)?;
+        microphone.try_send(vec![1_000; 960]).ok();
+        speaker.try_send(vec![3_000; 480]).ok();
+        drop(microphone);
+        drop(speaker);
+        recording.finish();
+        let bytes = std::fs::read(&path)?;
+        std::fs::remove_file(&path)?;
+        assert_eq!(bytes.len(), 44 + 960 * 2);
+        let sample =
+            |at: usize| i16::from_le_bytes(bytes[44 + at * 2..46 + at * 2].try_into().unwrap());
+        assert_eq!(sample(0), 2_000);
+        assert_eq!(sample(959), 500);
+        Ok(())
+    }
+}

@@ -125,8 +125,12 @@ enum Line {
 /// The window showing a chat's media, docs and links.
 pub(crate) struct MediaBrowser {
     title: SharedString,
-    /// Every address of the chat whose things these are.
+    /// Every address of the chat whose things these are; empty in
+    /// the all-chats browser, where each thing names its own chat.
     chats: Vec<ChatId>,
+    /// Whether this is every chat's downloaded media, docs and
+    /// links, rather than one chat's everything.
+    global: bool,
     /// Where a right click opened a menu, and on what.
     menu: Option<(Point<Pixels>, Pick)>,
     /// Whether clicks choose items instead of opening them.
@@ -177,6 +181,27 @@ impl MediaBrowser {
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::showing(title, chats, false, library, tab, cx)
+    }
+
+    /// Opens the all-chats browser: every chat's downloaded media,
+    /// docs and links in one window, each naming its chat.
+    pub(crate) fn new_global(
+        title: SharedString,
+        library: Task<Library>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::showing(title, Vec::new(), true, library, Tab::Media, cx)
+    }
+
+    fn showing(
+        title: SharedString,
+        chats: Vec<ChatId>,
+        global: bool,
+        library: Task<Library>,
+        tab: Tab,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| TextInput::new("Search", cx));
         cx.observe(&search, |this, _, cx| this.arrange(cx)).detach();
         let reading = cx.spawn(async move |this, cx| {
@@ -191,6 +216,7 @@ impl MediaBrowser {
         Self {
             title,
             chats,
+            global,
             menu: None,
             selecting: false,
             selected: HashSet::new(),
@@ -270,12 +296,23 @@ impl MediaBrowser {
             ),
             Tab::Links => lay_out(
                 &library.links,
-                |link| matches(&format!("{} {}", link.shown, link.message)),
+                |link| {
+                    matches(&format!(
+                        "{} {} {}",
+                        link.shown, link.message, link.chat_title
+                    ))
+                },
                 |items| items.iter().map(|&index| Line::Link(index)).collect(),
             ),
             Tab::Starred => lay_out(
                 &library.starred,
-                |starred| matches(&starred.summary.read(|text| cx.tr(text))),
+                |starred| {
+                    matches(&format!(
+                        "{} {}",
+                        starred.summary.read(|text| cx.tr(text)),
+                        starred.chat_title
+                    ))
+                },
                 |items| items.iter().map(|&index| Line::Starred(index)).collect(),
             ),
         };

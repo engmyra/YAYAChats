@@ -48,6 +48,8 @@ fn chat_of(count: usize) -> rusqlite::Result<(MessageStore, Seat)> {
         muted: false,
         locked: false,
         last_at: None,
+        last_id: None,
+        last_from_me: false,
     };
     Ok((store, Seat::new(chat, &Arc::default())))
 }
@@ -120,7 +122,7 @@ fn a_blank_chat_is_filled_back_from_just_after_its_latest_message() {
     seat.older = Older::OnPhone;
     match go_back(&mut seat) {
         Some(Output::Resend { before, count, .. }) => {
-            assert_eq!(before.sent_at, 1_700_000_001, "just after the latest");
+            assert_eq!(before.sent_at, 1_700_000_000, "exact latest, no +1");
             assert_eq!(count, PHONE_PAGE);
         }
         _ => panic!("the phone should be asked"),

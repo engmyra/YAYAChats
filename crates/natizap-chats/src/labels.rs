@@ -48,6 +48,13 @@ pub(crate) struct Label {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Remote {
     pub(crate) id: String,
+    /// The phone is known to hold this label: it arrived from the
+    /// phone, or a send of its definition succeeded. A label made
+    /// here carries an id from the moment it is first sent, so the
+    /// id alone never proved the phone accepted it — a created label
+    /// whose send failed used to count as synced and silently never
+    /// reach the phone.
+    pub(crate) confirmed: bool,
     /// WhatsApp's color index, kept as sent so a color natizap's
     /// smaller palette only approximates round-trips unchanged.
     pub(crate) color: i32,
@@ -176,9 +183,13 @@ impl Labels {
                     )
                 },
             );
+            let confirmed = label.remote.as_ref().is_some_and(|remote| remote.confirmed);
             text.push_str(&format!(
-                "label\t{}\t{}\t{remote}\t{}\n",
-                label.name, label.color, label.updated_ms
+                "label\t{}\t{}\t{remote}\t{}\t{}\n",
+                label.name,
+                label.color,
+                label.updated_ms,
+                if confirmed { "on" } else { "off" }
             ));
         }
         let mut assigned: Vec<_> = self.assigned.iter().collect();
@@ -222,12 +233,30 @@ impl Labels {
         self.sync = on;
     }
 
-    /// How many labels the phone knows.
+    /// How many labels the phone is known to hold. A label made here
+    /// counts only once a send of it succeeded or the phone sent it
+    /// back; an id given out locally is not proof.
     pub(crate) fn synced_count(&self) -> usize {
         self.all
             .iter()
-            .filter(|label| label.remote.is_some())
+            .filter(|label| label.remote.as_ref().is_some_and(|remote| remote.confirmed))
             .count()
+    }
+
+    /// Marks the label with phone id `id` as held by the phone, once
+    /// sending its definition succeeded. Returns whether it changed.
+    pub(crate) fn confirm_remote(&mut self, id: &str) -> bool {
+        let Some(remote) = self
+            .all
+            .iter_mut()
+            .filter_map(|label| label.remote.as_mut())
+            .find(|remote| remote.id == id)
+        else {
+            return false;
+        };
+        let changed = !remote.confirmed;
+        remote.confirmed = true;
+        changed
     }
 
     /// The label called `name`, when there is one.
@@ -378,6 +407,7 @@ impl Labels {
             let id = (highest + 1).max(now_ms());
             self.all[at].remote = Some(Remote {
                 id: id.to_string(),
+                confirmed: false,
                 color: color_index(self.all[at].color),
                 kind: Some(CUSTOM),
                 order: i32::try_from(at).ok(),
@@ -458,7 +488,8 @@ fn shown(number: Option<i32>) -> String {
 }
 
 /// The phone side kept after a label line's name and color, when the
-/// line carries one (five fields and a stamp; older lines have none).
+/// line carries one (five fields, a stamp and whether the phone is
+/// known to hold it; older lines have fewer).
 fn remote_of(rest: &[&str]) -> Option<Remote> {
     let [id, color, kind, order, predefined, ..] = rest else {
         return None;
@@ -469,6 +500,10 @@ fn remote_of(rest: &[&str]) -> Option<Remote> {
     let optional = |text: &str| text.parse::<i32>().ok();
     Some(Remote {
         id: (*id).to_owned(),
+        // Lines written before this was kept have no such field: not
+        // confirmed until the phone replays the label or a send of it
+        // succeeds, rather than claimed on the phone unproven.
+        confirmed: rest.get(6) == Some(&"on"),
         color: color.parse().unwrap_or(0),
         kind: optional(kind),
         order: optional(order),
@@ -631,6 +666,46 @@ mod tests {
             ),
             PhoneEdit::RepushDelete(_)
         ));
+    }
+
+    #[test]
+    fn a_created_label_counts_as_synced_only_once_confirmed() {
+        let mut labels = Labels::default();
+        assert!(labels.add("VIP", LABEL_COLORS[0].0));
+        // An id given out locally for the first send is not proof the
+        // phone accepted the label.
+        let remote = labels.ensure_remote("VIP").expect("a phone id");
+        assert!(!remote.confirmed);
+        assert_eq!(labels.synced_count(), 0);
+        // A send that lands confirms it; confirming again is no change.
+        assert!(labels.confirm_remote(&remote.id));
+        assert!(!labels.confirm_remote(&remote.id));
+        assert_eq!(labels.synced_count(), 1);
+        assert!(!labels.confirm_remote("no such id"));
+    }
+
+    #[test]
+    fn confirmation_survives_the_file_and_old_lines_stay_unproven() {
+        let path = std::env::temp_dir().join(format!(
+            "natizap-labels-confirmed-{}.conf",
+            std::process::id()
+        ));
+        let mut labels = Labels::default();
+        assert!(labels.add("VIP", LABEL_COLORS[0].0));
+        assert!(labels.add("Work", LABEL_COLORS[1].0));
+        let vip = labels.ensure_remote("VIP").expect("a phone id");
+        labels.ensure_remote("Work");
+        labels.confirm_remote(&vip.id);
+        labels.save(&path);
+        let read = Labels::load(&path);
+        assert_eq!(read.synced_count(), 1);
+        // A line from before confirmation was kept claims nothing.
+        std::fs::write(&path, "sync\ton\nlabel\tOld\tred\t7\t0\t5\t-\t-\t100\n")
+            .expect("write old labels");
+        let read = Labels::load(&path);
+        assert_eq!(read.all.len(), 1);
+        assert_eq!(read.synced_count(), 0);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

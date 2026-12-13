@@ -378,6 +378,7 @@ fn missed_call_stub(info: &wa::WebMessageInfo) -> Option<Content> {
         kind,
         text: None,
         quote: None,
+        mentions: Vec::new(),
         media: None,
         extra: None,
         forwarding: None,

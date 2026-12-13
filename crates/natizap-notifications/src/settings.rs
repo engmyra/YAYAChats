@@ -88,7 +88,7 @@ impl NotificationSettings {
             )
             .when(alert.sound, |section| {
                 section.child(
-                    div().flex().gap_2().children(
+                    div().flex().flex_wrap().gap_2().children(
                         Tone::ALL.map(|tone| Self::tone_chip(kind, tone, alert.tone, cx)),
                     ),
                 )
@@ -175,6 +175,7 @@ enum Setting {
     OtherChats,
     Popups,
     Previews,
+    ArchivedMentions,
 }
 
 impl Setting {
@@ -194,6 +195,10 @@ impl Setting {
                 "Show message preview",
                 "Show what the message says in the notification, not just who sent it.",
             ),
+            Self::ArchivedMentions => (
+                "Archived chats: notify only when mentioned",
+                "Archived chats stay silent, except an archived group that                  mentions you or replies to your message. Archived                  one-to-one chats stay silent.",
+            ),
         }
     }
 
@@ -202,6 +207,7 @@ impl Setting {
             Self::OtherChats => &mut preferences.other_chats,
             Self::Popups => &mut preferences.popups,
             Self::Previews => &mut preferences.previews,
+            Self::ArchivedMentions => &mut preferences.archived_mentions,
         }
     }
 }
@@ -262,6 +268,12 @@ impl Render for NotificationSettings {
                     cx,
                 ))
             })
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(Self::switch_row(
+                Setting::ArchivedMentions,
+                preferences.archived_mentions,
+                cx,
+            ))
             .child(div().px_5().py_1().child(separator(theme)))
             .child(Self::alert_words(&words, &self.new_word, cx))
     }

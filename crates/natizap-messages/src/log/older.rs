@@ -74,6 +74,11 @@ impl MessageLog {
         })
     }
 
+    /// Word on the last history ask for `pane`'s blank chat.
+    pub(crate) fn ask_diag(&self, pane: Pane) -> Option<SharedString> {
+        self.threads.get(&pane).and_then(|t| t.ask_diag.clone())
+    }
+
     /// Shows `pane`'s chat further back: the next messages kept here, or
     /// else those the phone sends when asked. Asking again while the last
     /// request is under way does nothing.
@@ -89,6 +94,15 @@ impl MessageLog {
             oldest: oldest_shown(&thread.items),
         };
         thread.going_back = Some(going.clone());
+        if going.asked == Older::OnPhone && thread.items.is_empty() {
+            thread.ask_diag = Some(
+                format!(
+                    "History request {} sent to your phone; waiting for its answer.",
+                    thread.auto_asked.max(1)
+                )
+                .into(),
+            );
+        }
         self.send_input(Input::Older(pane));
         if going.asked == Older::OnPhone {
             cx.spawn(async move |log, cx| {
@@ -99,7 +113,33 @@ impl MessageLog {
                     };
                     if thread.going_back.as_ref() == Some(&going) {
                         thread.going_back = None;
-                        cx.notify();
+                        // Still empty and unanswered: ask again, a
+                        // few times, instead of standing blank
+                        // forever. The phone may have been busy
+                        // with the initial sync when first asked.
+                        if thread.items.is_empty() && thread.auto_asked < 3 {
+                            thread.auto_asked += 1;
+                            thread.ask_diag = Some(
+                                format!(
+                                    "No answer yet; asking again (attempt {}).",
+                                    thread.auto_asked
+                                )
+                                .into(),
+                            );
+                            log.go_back(pane, cx);
+                        } else if thread.items.is_empty() {
+                            thread.ask_diag = Some(
+                                "Your phone has not sent this chat's history. \
+                                 Keep WhatsApp open on the phone, then press \
+                                 Load earlier history."
+                                    .into(),
+                            );
+                            cx.notify();
+                        } else {
+                            thread.ask_diag = None;
+                            thread.auto_asked = 0;
+                            cx.notify();
+                        }
                     }
                 });
             })
@@ -131,6 +171,11 @@ impl MessageLog {
                 .is_some_and(|going| going.asked == Older::OnPhone);
             if asked_phone && thread.open.addresses.contains(chat) {
                 thread.going_back = None;
+                thread.ask_diag = Some(
+                    "The history request could not be sent. Check the connection, \
+                     then press Load earlier history."
+                        .into(),
+                );
                 cx.notify();
             }
         }

@@ -314,7 +314,15 @@ impl CallDesk {
         }
         video.inset.set_lending(true);
         let preview = cx.new(|cx| Screen::new(share.preview(), cx));
-        cx.observe(&preview, |_, _, cx| cx.notify()).detach();
+        // On means there is a picture: the share shows from the first
+        // frame, so the tile never paints a share with nothing in it.
+        cx.observe(&preview, move |desk, preview: &mut Screen, cx| {
+            if preview.image().is_some() {
+                desk.share_showing(serial, attempt, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         video.shared_preview = Some(preview);
         let sent = video.sent.clone();
         let ending = live.clone();
@@ -343,6 +351,29 @@ impl CallDesk {
         }));
         video.shared = Some(share);
         video.share_told = told_sharing;
+        // The first frame may have come while the other end was told, so
+        // the share shows now if it has one; otherwise the preview's own
+        // observe promotes it the moment it does.
+        let ready = video
+            .shared_preview
+            .as_ref()
+            .is_some_and(|preview| preview.read(cx).image().is_some());
+        if ready {
+            video.sharing = Sharing::On;
+        }
+        cx.notify();
+    }
+
+    /// The share has its first picture: it shows, and the call draws it.
+    /// Until then the share is still being chosen, so the sharer keeps the
+    /// picture they had rather than a share with nothing in it.
+    fn share_showing(&mut self, serial: u64, attempt: u64, cx: &mut Context<Self>) {
+        let Some(video) = self.current(serial).and_then(|call| call.video.as_mut()) else {
+            return;
+        };
+        if video.sharing != Sharing::Choosing || video.share_attempt != attempt {
+            return;
+        }
         video.sharing = Sharing::On;
         cx.notify();
     }
@@ -417,6 +448,10 @@ impl CallDesk {
         // into nothing.
         video.share_attempt += 1;
         let was_on = video.sharing == Sharing::On;
+        // The other end hears about a share as soon as pictures may flow,
+        // before the first frame shows here, so it is told the share
+        // stopped even when it never got as far as showing.
+        let told_sharing = was_on || video.share_told;
         video.sharing = Sharing::Off;
         video.choices = None;
         video.inset.set_lending(false);
@@ -427,8 +462,8 @@ impl CallDesk {
         let camera_on = matches!(video.camera, CameraState::On | CameraState::Opening);
         let stop_pictures = !camera_on && video.sending.stop();
         cx.notify();
-        if was_on || stop_pictures {
-            self.tell_stopped(serial, live, was_on, stop_pictures, cx);
+        if told_sharing || stop_pictures {
+            self.tell_stopped(serial, live, told_sharing, stop_pictures, cx);
         }
     }
 

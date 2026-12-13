@@ -28,6 +28,8 @@ pub(in crate::root) fn open_chat(row: &ChatRow) -> OpenChat {
         muted: row.muted,
         locked: row.locked,
         last_at: row.sent_at,
+        last_id: row.preview_id.clone(),
+        last_from_me: row.preview_from_me,
     }
 }
 

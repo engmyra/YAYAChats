@@ -47,6 +47,10 @@ pub(super) struct Thread {
     pub(super) older: super::Older,
     /// The older messages asked for and not shown yet.
     pub(super) going_back: Option<super::older::GoingBack>,
+    /// Automatic re-asks for a blank chat's history so far.
+    pub(super) auto_asked: u8,
+    /// Word on the last history ask, shown over a blank chat.
+    pub(super) ask_diag: Option<gpui::SharedString>,
 }
 
 impl MessageLog {
@@ -120,6 +124,8 @@ impl MessageLog {
                 seen: Presence::default(),
                 older: super::Older::default(),
                 going_back: None,
+                auto_asked: 0,
+                ask_diag: None,
             },
         );
         self.send_input(Input::Open(pane, chat));

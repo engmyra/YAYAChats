@@ -15,7 +15,7 @@ use crate::reply::ReplyLine;
 pub(crate) const AWAY_TAG: &str = "natizap:away";
 
 /// The tag of a notification that names no chat, for a locked one or
-/// while natizap is locked; it opens no chat either.
+/// while YAYAChats is locked; it opens no chat either.
 pub(crate) const HIDDEN_TAG: &str = "natizap:hidden";
 
 /// The id of the button marking a chat's messages read.
@@ -33,8 +33,11 @@ pub(crate) struct Directory {
     /// Every address of the locked chats, whose notifications say only
     /// that a message arrived.
     pub(crate) hidden: HashSet<ChatId>,
-    /// natizap is locked: no notification says who or what.
+    /// YAYAChats is locked: no notification says who or what.
     pub(crate) private: bool,
+    /// The account these notifications are for, named when more
+    /// than one account runs, so a popup says which one spoke.
+    pub(crate) account: Option<SharedString>,
 }
 
 impl Directory {
@@ -110,6 +113,10 @@ impl Directory {
                 tr("Alert: {word} · {chat}"),
                 &[("word", word), ("chat", &title)],
             ),
+            None => title,
+        };
+        let title = match &self.account {
+            Some(account) => format!("{title} · {account}"),
             None => title,
         };
         let body = if !previews {
@@ -213,7 +220,7 @@ impl Directory {
 }
 
 /// The notification about `count` messages in locked chats, or while
-/// natizap is locked: that they arrived, and nothing more.
+/// YAYAChats is locked: that they arrived, and nothing more.
 fn nameless(count: usize, tr: &dyn Fn(&'static str) -> &'static str) -> SystemNotification {
     let body = if count == 1 {
         tr("New message").to_owned()
@@ -228,7 +235,7 @@ fn nameless(count: usize, tr: &dyn Fn(&'static str) -> &'static str) -> SystemNo
     }
 }
 
-/// The notification about messages that queued up while natizap was
+/// The notification about messages that queued up while YAYAChats was
 /// offline: one for all of them, instead of a flood. `tr` reads its text
 /// in the interface's language.
 pub(crate) fn away(tr: &dyn Fn(&'static str) -> &'static str) -> SystemNotification {
@@ -352,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_chat_or_a_locked_natizap_names_no_one() {
+    fn a_locked_chat_or_a_locked_app_names_no_one() {
         let mut directory = directory();
         directory.hidden = HashSet::from([ChatId::new(GROUP)]);
         let (person, group) = (arrival(&[PERSON]), arrival(&[GROUP]));
@@ -385,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn names_the_alert_word_but_not_while_natizap_is_locked() {
+    fn names_the_alert_word_but_not_while_the_app_is_locked() {
         let plain = arrival(&[GROUP]);
         let mut alerted = arrival(&[GROUP]);
         alerted.alert = Some("urgente".into());

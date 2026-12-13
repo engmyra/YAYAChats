@@ -90,9 +90,16 @@ Each feature crate owns its GPUI views, logic and local cache together
 (colocation); `natizap-ui` holds only components that several features
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
-list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings and the alert words that notify even in muted chats, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings, `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
-day's status updates and `media/status/` for their files, `calls.db` for
+list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
+settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+day's status updates, the status saver's favourites, its auto-save
+switch and the copies it kept, and `media/status/` for their files
+(a saved copy is copied into the chosen download folder under the
+account's number, the poster's name, `Status` and the post's date,
+else `media/status-saved/` in the same shape; it stays after the
+status expires or is deleted, and saving never marks a status seen
+— status media already downloads in the background for everyone, so
+saving only copies the file), `calls.db` for
 the call history, `calendar.db` for the calendar's events and the plans
 waiting to be added, `channels.db` for the channels followed, their
 latest posts, the account's own reactions and each channel's
@@ -124,13 +131,24 @@ drawn from them,
 drawn in the theme in use and `updates/` for downloaded update packages).
 The first account keeps its files there; each account added after it
 keeps its own, laid out the same, in `accounts/<n>/`, beside an
-`account.conf` naming it while it is offline. Themes, the speech,
+`account.conf` naming it while it is offline. Ctrl+1 to Ctrl+9
+switches to the account at that place at once (with one account, or
+past the last, it still picks that chat in the list); every account
+on the rail, the shown one included, carries its unread-chats badge
+and a tooltip naming it, its number and its shortcut, and with more
+than one account each notification's title names its account. Themes, the speech,
 reading and translation models, the dictionaries, updates, agents, the lock, the window's layout, Do Not Disturb and backups stay natizap's own, in the
 data folder.
 
+Explicit Log out (Settings, Accounts) deletes that account's data at the next start, stores and backups included; downloaded files stay unless the dialog's switch, off by default, is turned on. A phone unlink alone never deletes anything, and linking again in the same run calls the deletion off.
+
 Local stores are migrated, never dropped and rebuilt: WhatsApp sends the
 history only once, right after linking, so lost data cannot be synced
-again. Each store keeps an append-only `MIGRATIONS` list.
+again. Each store keeps an append-only `MIGRATIONS` list. The messages
+store runs WAL with `synchronous = NORMAL`: a deliberate durability
+tradeoff — an OS crash or power loss can lose the last committed
+transactions (the file itself stays consistent), in exchange for sync
+writes not stalling on an fsync per batch.
 
 Features talk to each other only through the binary: the chat list emits
 `ChatSelected`, the binary opens that chat in `MessageLog` and tells
@@ -220,7 +238,7 @@ sound off rather than losing the sticker. Every text field
 word, triple click a line, dragging past its edge still extends) and
 opens its own right-click Copy/Cut/Paste/Select all/Delete menu; the
 composer's owner menu (corrections, formatting) replaces that one. A double click anywhere in a message's row, the empty space beside the bubble included, replies to it (controls and links keep their own double clicks, and bulk-select marking wins over it), as its
-Reply action does; links keep their own clicks, and a thumbnail's
+Reply action does. A message with replies carries a replies-count chip under it and a View replies menu action, opening a local thread panel that gathers the message and every loaded message quoting it, directly or through another reply; replying from the panel quotes the thread's message as an ordinary WhatsApp reply, so the phone sees a normal reply and no thread exists outside this computer. Links keep their own clicks, and a thumbnail's
 single click waits a beat to tell the two apart. `MessageLog`
 also emits `ForwardRequested`, which the binary answers with the chats'
 `ChatPicker`, handing the chosen chats back to `MessageLog::forward`. The
@@ -243,7 +261,12 @@ items across tabs, Shift-click for a range; Download selected
 fetches the files into the download folder, Save selected to…
 copies them (downloading first what is missing, names numbered
 never replaced) and the chosen links as `links.txt` into a folder
-the user picks, and Copy links copies the chosen addresses. A group's profile runs the group
+the user picks, and Copy links copies the chosen addresses. The
+rail's media button opens the same window over every chat of the
+account shown, downloaded files only (links and starred messages
+all show; locked chats are left out altogether), each thing
+naming its chat and searchable by it, with the same Select,
+Download selected and Save selected to…. A group's profile runs the group
 for its admins (name, description, picture, members, rules, invite link,
 join requests, and group tools: member list CSV (name, number as
 `+` and digits, admin, saved contact, joined blank; all, saved-only
@@ -302,7 +325,12 @@ the count, size and what goes, and reports what went, what was already
 missing and what could not; deleting a file clears its recorded path and remembers the
 message as forgotten, so it can be downloaded again when asked for
 but never downloads again on its own, and locked chats and view-once
-media are counted but never swept), the calls' `CallSettings`, the channels' `ChannelSettings`, the accounts'
+media are counted but never swept), the calls' `CallSettings`, the channels' `ChannelSettings`, the
+status saver's `StatusSettings` (auto-save favourite contacts'
+statuses and who they are; favourites are also set from a status
+row's right click, a post is saved from the viewer's save button,
+and the kept copies show in the status pane's Saved statuses
+gallery, opening in its own viewer with show-in-folder and delete), the accounts'
 `AccountSettings`, the agents' `AgentSettings`, the backups'
 `BackupSettings` and the lock's `LockSettings`, and
 your avatar opens the contacts' `OwnProfile` in place of the chat list,
@@ -477,7 +505,9 @@ draw (`Root::tell_blur`); tab titles hide with the names.
 A chat snoozed from its menu (`ChatList::set_snoozed`, on this computer
 only) leaves the list for the Snoozed folder and stays silent until it
 wakes on its own; the lock outranks a snooze and an archived chat stays
-archived. Exporting a chat asks its format (text, page, both, or one
+archived. Archived chats stay silent unless the archived-mentions
+setting is on, when a group message mentioning or replying to the user
+notifies; alert words still notify there, never through a snooze. Exporting a chat asks its format (text, page, both, or one
 zip with the attachments), whether attachments go too and how far back;
 only what is on this computer goes, and a locked chat cannot be
 exported.

@@ -3,16 +3,17 @@
 //! under the message, which a click puts back as written.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, SharedString, WeakEntity, div, px, rgb};
-use natizap_translate::Tongue;
+use gpui::{AnyElement, App, ClipboardItem, Context, Div, SharedString, WeakEntity, div, px, rgb};
+use natizap_translate::{Tongue, looks_arabic};
 use natizap_ui::i18n::Language;
 use natizap_ui::theme::Theme;
 use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, Tr as _, fill};
 
 use super::ConversationView;
 use super::message_menu::MessagePopup;
+use crate::items::Item;
 use crate::items::{Body, Bubble};
-use crate::log::Translation;
+use crate::log::{TranslateTarget, Translation};
 
 impl ConversationView {
     /// Translate, or Show original once translated, for a message with
@@ -20,7 +21,7 @@ impl ConversationView {
     pub(super) fn with_translation(
         menu: Menu,
         bubble: &Bubble,
-        shown: bool,
+        shown: Option<&Translation>,
         view: &WeakEntity<Self>,
         cx: &App,
     ) -> Menu {
@@ -28,7 +29,17 @@ impl ConversationView {
             return menu;
         };
         let (view, id) = (view.clone(), bubble.id.clone());
-        if shown {
+        if let Some(shown) = shown.filter(|shown| **shown != Translation::Failed) {
+            let menu = match shown {
+                Translation::Done { text, .. } => {
+                    let (view, text) = (view.clone(), text.clone());
+                    menu.action(Icon::Copy, cx.tr("Copy translation"), move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        let _ = view.update(cx, ConversationView::close_message_popup);
+                    })
+                }
+                _ => menu,
+            };
             return menu.action(Icon::Translate, cx.tr("Show original"), move |_, cx| {
                 let _ = view.update(cx, |view, cx| {
                     view.close_message_popup(cx);
@@ -38,7 +49,7 @@ impl ConversationView {
         }
         menu.action(Icon::Translate, cx.tr("Translate"), move |_, cx| {
             let _ = view.update(cx, |view, cx| {
-                let into = tongue(cx);
+                let into = view.tongue_for(&text, cx);
                 if view.log.read(cx).translation_megabytes(into) == 0 {
                     view.close_message_popup(cx);
                     view.translate(id.to_string(), text.clone(), cx);
@@ -50,8 +61,60 @@ impl ConversationView {
         })
     }
 
+    /// The language `text` translates into, by the setting: Auto reads
+    /// the script, Arabic to English and the rest to Arabic.
+    pub(super) fn tongue_for(&self, text: &str, cx: &App) -> Tongue {
+        match self.log.read(cx).translate_target() {
+            TranslateTarget::Auto => {
+                if looks_arabic(text) {
+                    Tongue::English
+                } else {
+                    Tongue::Arabic
+                }
+            }
+            TranslateTarget::English => Tongue::English,
+            TranslateTarget::Arabic => Tongue::Arabic,
+            TranslateTarget::Interface => tongue(cx),
+        }
+    }
+
+    /// Auto-translates the open chat's incoming messages when the chat
+    /// is set to it; the log leaves ones already done or attempted, so
+    /// this is cheap on every redraw.
+    pub(super) fn auto_translate_open(&mut self, cx: &mut Context<Self>) {
+        let messages = {
+            let log = self.log.read(cx);
+            let Some(chat) = log.open_chat(self.pane) else {
+                return;
+            };
+            if !log.auto_translates(&chat.id) {
+                return;
+            }
+            let messages = log
+                .items(self.pane)
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Bubble(bubble) if !bubble.from_me => {
+                        text_of(bubble).map(|text| (bubble.id.to_string(), text))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            messages
+        };
+        let messages = messages
+            .into_iter()
+            .map(|(id, text)| {
+                let into = self.tongue_for(&text, cx);
+                (id, text, into)
+            })
+            .collect();
+        self.log
+            .update(cx, |log, cx| log.auto_translate(messages, cx));
+    }
+
     fn translate(&mut self, id: String, text: String, cx: &mut Context<Self>) {
-        let into = tongue(cx);
+        let into = self.tongue_for(&text, cx);
         self.log
             .update(cx, |log, cx| log.translate(id, text, into, cx));
     }
@@ -65,7 +128,10 @@ impl ConversationView {
                 let _ = view.update(cx, ConversationView::close_message_popup);
             }
         };
-        let megabytes = self.log.read(cx).translation_megabytes(tongue(cx));
+        let megabytes = self
+            .log
+            .read(cx)
+            .translation_megabytes(self.tongue_for(&text_of(bubble).unwrap_or_default(), cx));
         let (id, text) = (bubble.id.to_string(), text_of(bubble).unwrap_or_default());
         AlertDialog::new(cx.tr("Translate on this computer?"), close.clone())
             .description(fill(
@@ -93,7 +159,7 @@ fn tongue(cx: &App) -> Tongue {
     }
 }
 
-fn text_of(bubble: &Bubble) -> Option<String> {
+pub(super) fn text_of(bubble: &Bubble) -> Option<String> {
     match &bubble.body {
         Body::Content {
             text: Some(text), ..
@@ -124,7 +190,7 @@ pub(crate) fn translation_line(
         Translation::Same => note(cx.tr("Already in your language").into()),
         Translation::Failed => note(cx.tr("Could not translate this message").into()),
         Translation::Done { from, text } => {
-            let (view, id) = (view.clone(), id.clone());
+            let (view, id, copying) = (view.clone(), id.clone(), text.clone());
             let source = from.as_ref().map_or_else(
                 || cx.tr("Translated").to_owned(),
                 |from| fill(cx.tr("Translated from {language}"), &[("language", from)]),
@@ -135,16 +201,33 @@ pub(crate) fn translation_line(
                 .gap_0p5()
                 .child(div().text_color(rgb(theme.text)).child(text.clone()))
                 .child(
-                    note(format!("{source} · {}", cx.tr("Show original")).into())
-                        .id(SharedString::from(format!("original-{id}")))
-                        .cursor_pointer()
-                        .hover(|note| note.text_color(rgb(theme.link)))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = view.update(cx, |view, cx| {
-                                view.log.update(cx, |log, cx| log.show_original(&id, cx));
-                            });
-                        }),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            note(cx.tr("Copy translation").into())
+                                .id(SharedString::from(format!("copy-translation-{id}")))
+                                .cursor_pointer()
+                                .hover(|note| note.text_color(rgb(theme.link)))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copying.clone(),
+                                    ));
+                                }),
+                        )
+                        .child(
+                            note(format!("{source} · {}", cx.tr("Show original")).into())
+                                .id(SharedString::from(format!("original-{id}")))
+                                .cursor_pointer()
+                                .hover(|note| note.text_color(rgb(theme.link)))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = view.update(cx, |view, cx| {
+                                        view.log.update(cx, |log, cx| log.show_original(&id, cx));
+                                    });
+                                }),
+                        ),
                 )
         }
     };

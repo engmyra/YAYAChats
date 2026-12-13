@@ -108,6 +108,10 @@ pub const PT_BR: Catalog = &[
         "{synced} de {total} etiquetas estão no celular",
     ),
     (
+        "A label change did not reach the phone: {error}. It is kept here; send the labels again to retry.",
+        "Uma alteração de etiqueta não chegou ao celular: {error}. Ela fica guardada aqui; envie as etiquetas de novo para tentar outra vez.",
+    ),
+    (
         "Send labels to phone now",
         "Enviar etiquetas ao celular agora",
     ),

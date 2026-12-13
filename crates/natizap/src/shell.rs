@@ -11,7 +11,10 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, WindowHandle, WindowId};
-use natizap_accounts::{AccountAsked, AccountId, add_account, forget_account};
+use natizap_accounts::{
+    AccountAsked, AccountId, LogOutChoice, add_account, clear_logged_out, forget_account,
+    mark_logged_out,
+};
 use natizap_calls::{CallDesk, CallRang};
 use natizap_chats::ChatList;
 use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
@@ -48,6 +51,11 @@ pub(crate) struct Shell {
     mini: Option<mini_call::MiniCall>,
     /// The floating call was closed by hand for the call under way.
     mini_dismissed: bool,
+    /// Accounts the user explicitly logged out in this run and that
+    /// have not finished unlinking: their logged-out mark (data
+    /// deleted at the next start) must not be called off by the
+    /// still-linked session, only by linking again afterwards.
+    logging_out: HashSet<AccountId>,
 }
 
 /// An account and what the shell hears from it, which goes with it.
@@ -70,7 +78,10 @@ impl Shell {
                 AccountAsked::Chosen(id) => shell.switch_to(id, cx),
                 AccountAsked::Added => shell.add(cx),
                 AccountAsked::Removed(id) => shell.remove(id, cx),
-                AccountAsked::LoggedOut(id) => shell.log_out(id, cx),
+                AccountAsked::LoggedOut {
+                    id,
+                    delete_downloads,
+                } => shell.log_out(id, delete_downloads, cx),
             },
         )
         .detach();
@@ -95,6 +106,7 @@ impl Shell {
             main_visibility_watch: None,
             mini: None,
             mini_dismissed: false,
+            logging_out: HashSet::new(),
         };
         shell.refresh_cards(cx);
         shell
@@ -107,6 +119,7 @@ impl Shell {
         let id = account.dir.id;
         let features = &account.features;
         let reading = features.chats.clone();
+        tell_download_home(&features.messages, &features.protocol, &features.desk, cx);
         let heard = vec![
             cx.subscribe(
                 &features.notifier,
@@ -138,9 +151,46 @@ impl Shell {
             // The floating call follows the call: answered while the
             // window is away it floats, ended it goes.
             cx.observe(&features.desk, |shell, _, cx| shell.reconcile_mini(cx)),
+            // Recordings land beside the downloads: the desk is told the
+            // download folder and the account's number whenever either
+            // changes.
+            cx.observe(&features.messages, {
+                let (messages, protocol, desk) = (
+                    features.messages.clone(),
+                    features.protocol.clone(),
+                    features.desk.clone(),
+                );
+                move |_, _, cx| tell_download_home(&messages, &protocol, &desk, cx)
+            }),
+            cx.observe(&features.protocol, {
+                let (messages, protocol, desk) = (
+                    features.messages.clone(),
+                    features.protocol.clone(),
+                    features.desk.clone(),
+                );
+                move |_, _, cx| tell_download_home(&messages, &protocol, &desk, cx)
+            }),
             cx.observe(&features.chats, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.protocol, |shell, _, cx| shell.refresh_cards(cx)),
-            cx.observe(&features.session, |shell, _, cx| shell.refresh_cards(cx)),
+            cx.observe(&features.session, {
+                let (dir, session) = (account.dir.clone(), features.session.clone());
+                move |shell, _, cx| {
+                    // Linking again after an explicit log out calls
+                    // its next-start deletion off, so a relink never
+                    // loses the history. While the log out is still
+                    // unlinking the session is linked, and the mark
+                    // must stand. A phone unlink alone leaves no
+                    // mark to call off.
+                    if session.read(cx).is_linked() {
+                        if !shell.logging_out.contains(&id) {
+                            clear_logged_out(&dir);
+                        }
+                    } else {
+                        shell.logging_out.remove(&id);
+                    }
+                    shell.refresh_cards(cx);
+                }
+            }),
             cx.observe(&features.pictures, |shell, _, cx| shell.refresh_cards(cx)),
         ];
         Running {
@@ -180,11 +230,22 @@ impl Shell {
     }
 
     fn refresh_cards(&mut self, cx: &mut App) {
-        let cards = self
+        let cards: Vec<_> = self
             .accounts
             .iter_mut()
             .map(|running| running.account.card(cx))
             .collect();
+        // With more than one account, each one's notifications say
+        // which account they are for.
+        let many = cards.len() > 1;
+        for (running, card) in self.accounts.iter().zip(&cards) {
+            let label = many.then(|| card.title("Account"));
+            running
+                .account
+                .features
+                .notifier
+                .update(cx, |notifier, _| notifier.set_account(label));
+        }
         self.shared
             .accounts
             .update(cx, |book, cx| book.set_cards(cards, cx));
@@ -271,10 +332,18 @@ impl Shell {
         .detach();
     }
 
-    /// Logs account `id` out: the phone stops listing this device, the
-    /// pairing screen comes back, and the data here stays for the next
-    /// link.
-    fn log_out(&mut self, id: AccountId, cx: &mut Context<Self>) {
+    /// Logs account `id` out at the user's explicit choice: the phone
+    /// stops listing this device, the pairing screen comes back, and
+    /// the account's data here is marked for deletion at the next
+    /// start, as the log-out wording says, its downloaded files
+    /// going too only when `delete_downloads` holds. The download
+    /// roots and the account's folders in them are kept in the mark
+    /// as they are now, so the next start deletes only those
+    /// folders there and never has to guess. Linking again in this
+    /// run calls the deletion off. A phone unlink on its own never
+    /// marks anything, so relinking the same account keeps its
+    /// history.
+    fn log_out(&mut self, id: AccountId, delete_downloads: bool, cx: &mut Context<Self>) {
         let Some(account) = self
             .accounts
             .iter()
@@ -282,6 +351,34 @@ impl Shell {
         else {
             return;
         };
+        self.logging_out.insert(id);
+        let features = &account.account.features;
+        let messages = features.messages.read(cx);
+        let mut account_folders = messages.account_download_folders();
+        if account_folders.is_empty() {
+            // Nothing learned from the connection yet: the number
+            // it was last known by still names its folder.
+            let phone = features
+                .protocol
+                .read(cx)
+                .me()
+                .map(|me| me.phone.as_str().to_owned())
+                .or_else(|| account.account.dir.known().phone);
+            if let Some(phone) = phone {
+                let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+                if !digits.is_empty() {
+                    account_folders.push(format!("+{digits}"));
+                }
+            }
+        }
+        let choice = LogOutChoice {
+            delete_downloads,
+            download_folders: messages.download_roots(),
+            account_folders,
+        };
+        if let Err(error) = mark_logged_out(&account.account.dir, &choice) {
+            tracing::error!(%error, "could not mark the account logged out");
+        }
         let unlinking = account.account.features.protocol.read(cx).log_out(cx);
         cx.background_spawn(async move {
             if let Err(error) = unlinking.await {
@@ -441,4 +538,26 @@ impl Shell {
         // Closed to the tray during a call: the call floats.
         self.reconcile_mini(cx);
     }
+}
+
+/// Tells `desk` where `messages` downloads go and the account's number, as
+/// its folder there is named, or nothing while either is not known.
+fn tell_download_home(
+    messages: &Entity<natizap_messages::MessageLog>,
+    protocol: &Entity<natizap_protocol::Protocol>,
+    desk: &Entity<CallDesk>,
+    cx: &mut App,
+) {
+    let folder = messages.read(cx).download_folder().map(PathBuf::from);
+    let number = protocol.read(cx).me().and_then(|me| {
+        let digits: String = me
+            .phone
+            .as_str()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        (!digits.is_empty()).then(|| format!("+{digits}"))
+    });
+    let home = folder.zip(number);
+    desk.update(cx, |desk, cx| desk.set_download_home(home, cx));
 }

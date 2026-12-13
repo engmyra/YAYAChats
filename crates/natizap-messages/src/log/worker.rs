@@ -144,6 +144,15 @@ pub(super) async fn sync(
         drain(&lanes.control, CONTROL_PASS, &mut control);
         drain(&lanes.history, HISTORY_PASS, &mut history);
         drain(&lanes.bulk, BULK_PASS, &mut bulk);
+        let waiting = lanes.history.len() + lanes.bulk.len();
+        if waiting > 100 {
+            tracing::info!(
+                waiting,
+                history = lanes.history.len(),
+                bulk = lanes.bulk.len(),
+                "message store backlog"
+            );
+        }
 
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
@@ -362,15 +371,40 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
             // nothing kept on this computer could never be filled from
             // the phone at all.
             let (chat, before) = seat.oldest.clone().unwrap_or_else(|| {
-                let sent_at = seat
+                let now = Local::now().timestamp();
+                // The preview id, when known, is the exact anchor and
+                // wins: count back from that message itself. Without
+                // it, fall back to just after the latest message
+                // (`last_at + 1`) so the page neither repeats the
+                // last message nor skips the one before it.
+                let exact = seat
                     .chat
-                    .last_at
-                    .map_or_else(|| Local::now().timestamp(), |last_at| last_at + 1);
+                    .last_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty());
+                let sent_at = seat.chat.last_at.map_or(now, |at| {
+                    if exact {
+                        at.min(now)
+                    } else {
+                        (at + 1).min(now + 1)
+                    }
+                });
+                let address = seat
+                    .chat
+                    .addresses
+                    .iter()
+                    .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
+                    .cloned()
+                    .unwrap_or_else(|| seat.chat.id.clone());
                 (
-                    seat.chat.id.clone(),
+                    address,
                     Anchor {
-                        id: String::new(),
-                        from_me: false,
+                        id: if exact {
+                            seat.chat.last_id.clone().unwrap_or_default()
+                        } else {
+                            String::new()
+                        },
+                        from_me: seat.chat.last_from_me,
                         sent_at,
                     },
                 )
@@ -564,6 +598,9 @@ fn keep_aside(store: &MessageStore, aside: &Aside) {
         Aside::Unschedule(id) => store.unschedule(id),
         Aside::QuickReply(word, text) => store.keep_quick_reply(word, text.as_deref()),
         Aside::Transcript(id, text) => store.keep_transcript(id, text),
+        Aside::Translation(id, into, from, text) => {
+            store.keep_translation(id, into, from.as_deref(), text)
+        }
         Aside::Remind(reminder) => store.remind(reminder),
         Aside::Unremind(id) => store.forget_reminder(id),
     };

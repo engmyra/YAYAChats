@@ -19,15 +19,21 @@ use crate::log::{
     AutoAge, AutoDownload, Backdrop, MessageLog, PhotoReading, SpeechLanguage, TypingLook,
 };
 
+mod smart;
+
 /// Shows and changes how `log`'s conversation shows who is typing.
 pub struct ChatSettings {
-    log: Entity<MessageLog>,
+    pub(super) log: Entity<MessageLog>,
     /// The app-wide hold on automatic downloads in archived chats.
     hold: Entity<ArchivedHold>,
     /// The word of the quick reply being added.
     word: Entity<TextInput>,
     /// Its text.
     text: Entity<TextInput>,
+    /// The word a smart-reply template listens for, being added.
+    pub(super) trigger: Entity<TextInput>,
+    /// The reply it offers.
+    pub(super) reply: Entity<TextInput>,
     /// Where the auto-download age menu opened, while open.
     age_menu: Option<Point<Pixels>>,
     /// Every scheduled message and reminder, to edit or cancel.
@@ -52,11 +58,15 @@ impl ChatSettings {
         let manager = cx.new(|cx| crate::manager::Manager::new(log.clone(), cx));
         let word = cx.new(|cx| TextInput::new("word", cx));
         let text = cx.new(|cx| TextInput::new("What it sends", cx));
+        let trigger = cx.new(|cx| TextInput::new("When it says", cx));
+        let reply = cx.new(|cx| TextInput::new("Offer this reply", cx));
         Self {
             log,
             hold,
             word,
             text,
+            trigger,
+            reply,
             age_menu: None,
             manager,
         }
@@ -316,7 +326,12 @@ impl ChatSettings {
         setting(
             cx.tr("Download folder"),
             detail,
-            div().flex().gap_2().children(stop).child(choose),
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(stop)
+                .child(choose),
             theme,
         )
     }
@@ -325,6 +340,7 @@ impl ChatSettings {
         let chosen = self.log.read(cx).speech_language();
         div()
             .flex()
+            .flex_wrap()
             .gap_1()
             .children(SpeechLanguage::ALL.into_iter().map(|language| {
                 let log = self.log.clone();
@@ -483,7 +499,7 @@ impl Render for ChatSettings {
             .child(self.auto_download(theme, cx))
             .child(self.download_folder(theme, cx))
             .child(heading(cx.tr("Voice notes"), theme))
-            .child(setting(
+            .child(setting_stacked(
                 cx.tr("Language"),
                 cx.tr("Auto can miss on short notes"),
                 self.speech_languages(cx),
@@ -495,6 +511,26 @@ impl Render for ChatSettings {
             .child(self.manager.clone())
             .child(heading(cx.tr("Quick replies"), theme))
             .child(self.quick_replies(cx))
+            .child(heading(cx.tr("Translation"), theme))
+            .child(setting_stacked(
+                cx.tr("Translate into"),
+                cx.tr(
+                    "On this computer, after a one-time model download.                      Auto-translate a chat from its menu.",
+                ),
+                self.translate_targets(cx),
+                theme,
+            ))
+            .child(heading(cx.tr("Smart replies"), theme))
+            .child(setting(
+                cx.tr("Reply suggestions"),
+                cx.tr("Three chips over the composer; a tap only fills it in"),
+                Switch::new("smart-replies", self.log.read(cx).smart_replies()).on_toggle({
+                    let log = self.log.clone();
+                    move |on, _, cx| log.update(cx, |log, cx| log.set_smart_replies(on, cx))
+                }),
+                theme,
+            ))
+            .child(self.smart_templates(cx))
             .child(heading(cx.tr("Background"), theme))
             .child(setting(
                 cx.tr("Dotted background"),
@@ -534,7 +570,7 @@ fn setting(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(220.0))
                 .flex()
                 .flex_col()
                 .gap_0p5()
@@ -546,5 +582,34 @@ fn setting(
                         .child(detail.into()),
                 ),
         )
-        .child(control)
+        // The control may shrink and wrap (a row of language
+        // buttons) instead of claiming its one-line width and
+        // squeezing the label to a letter a line.
+        .child(div().min_w_0().max_w(px(360.0)).child(control))
+}
+
+/// A setting whose control is a row of choices too wide to sit
+/// beside its label: label and detail full width, choices wrapping
+/// underneath. Beside the label, the choices claimed their one-line
+/// width and the detail wrapped a letter at a time.
+fn setting_stacked(
+    title: &'static str,
+    detail: impl Into<SharedString>,
+    control: impl IntoElement,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_5()
+        .py_3()
+        .child(title)
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(theme.muted))
+                .child(detail.into()),
+        )
+        .child(div().w_full().min_w_0().child(control))
 }

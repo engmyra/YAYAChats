@@ -17,6 +17,10 @@ pub struct Preferences {
     pub popups: bool,
     /// Whether those notifications show what the message says.
     pub previews: bool,
+    /// Whether an archived group still notifies when it mentions the
+    /// user or replies to one of their messages. Off keeps archived
+    /// chats silent, as before.
+    pub archived_mentions: bool,
 }
 
 impl Default for Preferences {
@@ -27,6 +31,7 @@ impl Default for Preferences {
             other_chats: true,
             popups: true,
             previews: true,
+            archived_mentions: false,
         }
     }
 }
@@ -70,6 +75,7 @@ impl Preferences {
                 ("other_chats", Some(on)) => preferences.other_chats = on,
                 ("popups", Some(on)) => preferences.popups = on,
                 ("previews", Some(on)) => preferences.previews = on,
+                ("archived_mentions", Some(on)) => preferences.archived_mentions = on,
                 ("messages_tone", _) => {
                     if let Some(tone) = Tone::from_key(value) {
                         preferences.messages.tone = tone;
@@ -91,7 +97,7 @@ impl Preferences {
         let on = |on: bool| if on { "on" } else { "off" };
         format!(
             "messages={}\nmessages_tone={}\ngroups={}\ngroups_tone={}\nother_chats={}\n\
-             popups={}\npreviews={}\n",
+             popups={}\npreviews={}\narchived_mentions={}\n",
             on(self.messages.sound),
             self.messages.tone.key(),
             on(self.groups.sound),
@@ -99,6 +105,7 @@ impl Preferences {
             on(self.other_chats),
             on(self.popups),
             on(self.previews),
+            on(self.archived_mentions),
         )
     }
 }
@@ -122,6 +129,7 @@ mod tests {
             other_chats: false,
             popups: true,
             previews: false,
+            archived_mentions: true,
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
     }

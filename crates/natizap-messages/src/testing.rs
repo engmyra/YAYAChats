@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use natizap_protocol::{ChatId, ContentKind};
+use natizap_protocol::{ChatId, ContentKind, Quote};
 
 use crate::authors::Members;
 use crate::items::{Item, items};
@@ -34,6 +34,24 @@ pub(crate) fn text_message(id: &str, sent_at: i64, from_me: bool, text: &str) ->
         link: None,
         secret: None,
         view_once: None,
+    }
+}
+
+/// A text message quoting message `quoted`.
+pub(crate) fn quoted_message(
+    id: &str,
+    sent_at: i64,
+    from_me: bool,
+    text: &str,
+    quoted: &str,
+) -> Message {
+    Message {
+        quote: Some(Quote {
+            id: quoted.to_owned(),
+            sender: None,
+            summary: None,
+        }),
+        ..text_message(id, sent_at, from_me, text)
     }
 }
 

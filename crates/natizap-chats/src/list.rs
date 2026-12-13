@@ -43,6 +43,9 @@ pub struct ChatRow {
     pub preview_kind: Option<ContentKind>,
     /// When the latest message was sent, in Unix seconds.
     pub sent_at: Option<i64>,
+    /// The latest message's id and direction: exact history anchor.
+    pub preview_id: Option<String>,
+    pub preview_from_me: bool,
     /// Unread messages.
     pub unread: u32,
     /// Marked as unread by hand.
@@ -132,6 +135,8 @@ impl ChatRow {
                 .map(|preview| preview.kind)
                 .filter(|kind| *kind != ContentKind::Text),
             sent_at: chat.preview.as_ref().map(|preview| preview.sent_at),
+            preview_id: chat.preview.as_ref().and_then(|p| p.id.clone()),
+            preview_from_me: chat.preview.as_ref().is_some_and(|p| p.from_me),
             unread: chat.unread,
             marked_unread: chat.marked_unread,
             pinned: chat.pinned_at.is_some(),
@@ -249,6 +254,11 @@ pub struct ChatList {
     pub(crate) labels: crate::labels::Labels,
     /// Where the chat labels are kept, beside the cache.
     pub(crate) labels_path: PathBuf,
+    /// Why the last label change did not reach the phone, while one
+    /// is still waiting to go out: shown in the labels settings with
+    /// the send-again button, instead of failing silently. Cleared
+    /// when a send goes through whole.
+    pub(crate) label_sync_error: Option<String>,
     /// Contact notes and follow-ups, kept on this computer only.
     pub(crate) crm: RefCell<CrmBook>,
     /// Where they are kept, beside the cache.
@@ -348,6 +358,7 @@ impl ChatList {
             snapshot: Snapshot::default(),
             labels,
             labels_path,
+            label_sync_error: None,
             crm,
             crm_path,
             typing: Typing::default(),
@@ -505,6 +516,7 @@ impl ChatList {
             sent_at,
             from_me: true,
             author: None,
+            id: None,
         };
         self.send(Input::Change(ChatChange::Message(chat, preview)));
     }

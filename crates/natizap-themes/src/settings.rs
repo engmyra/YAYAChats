@@ -191,6 +191,7 @@ impl Render for ThemeSettings {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .children(Language::ALL.iter().map(|&choice| {
                         Button::new(SharedString::from(format!("language-{}", choice.code())))
@@ -265,11 +266,12 @@ impl ThemeSettings {
             .flex()
             .flex_col()
             .gap_3()
-            .child(setting(
+            .child(setting_stacked(
                 cx.tr("Glass thickness"),
                 cx.tr("How much of what passes under it shows"),
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
                     .children(Thickness::ALL.into_iter().map(|choice| {
                         Button::new(SharedString::from(format!("glass-{}", choice.label())))
@@ -316,7 +318,7 @@ fn setting(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(220.0))
                 .flex()
                 .flex_col()
                 .gap_0p5()
@@ -328,5 +330,30 @@ fn setting(
                         .child(detail),
                 ),
         )
-        .child(control)
+        // The control may shrink and wrap instead of claiming its
+        // one-line width and squeezing the label to a letter a line.
+        .child(div().min_w_0().max_w(px(360.0)).child(control))
+}
+
+/// A setting whose control is a row of choices too wide to sit
+/// beside its label: label and detail full width, choices wrapping
+/// underneath, as in the chat settings.
+fn setting_stacked(
+    title: &'static str,
+    detail: &'static str,
+    control: impl IntoElement,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(title)
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(theme.muted))
+                .child(detail),
+        )
+        .child(div().w_full().min_w_0().child(control))
 }

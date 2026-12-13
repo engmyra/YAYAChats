@@ -394,6 +394,7 @@ impl ConversationView {
             .when(self.noting(), |composer| {
                 composer.child(rise_in("noting-in", self.note_bar(cx), 8.0))
             })
+            .children(self.smart_chips(cx))
             .when(!self.recording() && !self.noting(), |composer| {
                 composer.child(self.writing_bar(window, cx))
             })

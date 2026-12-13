@@ -3,7 +3,7 @@
 //! over the first message asks the phone for more.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, WeakEntity, div};
+use gpui::{AnyElement, App, Context, SharedString, WeakEntity, div};
 use natizap_ui::{Button, ButtonVariant, Tr as _};
 
 use super::ConversationView;
@@ -26,6 +26,7 @@ impl ConversationView {
 pub(super) fn above_first(
     first: AnyElement,
     earlier: Option<Earlier>,
+    diag: Option<SharedString>,
     view: &WeakEntity<ConversationView>,
     cx: &App,
 ) -> AnyElement {
@@ -59,6 +60,7 @@ pub(super) fn above_first(
         .flex_col()
         .items_center()
         .child(div().pt_2().pb_1().child(control))
+        .children(diag.map(|diag| div().pb_1().text_xs().child(diag)))
         .child(first)
         .into_any_element()
 }

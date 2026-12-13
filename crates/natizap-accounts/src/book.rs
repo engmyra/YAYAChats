@@ -45,9 +45,17 @@ pub enum AccountAsked {
     Added,
     /// Unlink this account and delete its data.
     Removed(AccountId),
-    /// Log this account out: unlink this device, keeping its data here
-    /// so linking again brings the chats back.
-    LoggedOut(AccountId),
+    /// Log this account out at the user's explicit choice: unlink
+    /// this device and delete its data here at the next start,
+    /// unless it links again in the same run. Its downloaded
+    /// files go too only when `delete_downloads` holds; keeping
+    /// them is the default the user was offered.
+    LoggedOut {
+        /// The account.
+        id: AccountId,
+        /// Delete its downloaded files too.
+        delete_downloads: bool,
+    },
 }
 
 /// Every account natizap runs, the one the window shows, and what the user
@@ -110,9 +118,13 @@ impl AccountBook {
         cx.emit(AccountAsked::Added);
     }
 
-    /// Asks to log `id` out.
-    pub fn log_out(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        cx.emit(AccountAsked::LoggedOut(id));
+    /// Asks to log `id` out, deleting its downloaded files too
+    /// only when `delete_downloads` holds.
+    pub fn log_out(&mut self, id: AccountId, delete_downloads: bool, cx: &mut Context<Self>) {
+        cx.emit(AccountAsked::LoggedOut {
+            id,
+            delete_downloads,
+        });
     }
 
     /// Asks to remove `id`; the first account stays.

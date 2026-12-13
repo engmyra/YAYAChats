@@ -4,12 +4,14 @@
 //! is split into.
 
 mod panes;
+mod settings;
 mod tabs;
 
 pub use panes::{
     Axis, Edge, GUTTER, Gutter, GutterId, LEAST_PANE, Landing, NotATree, PaneId, PaneTree, Rect,
     Tile,
 };
+pub use settings::StartupSettings;
 pub use tabs::Tabs;
 
 use std::fmt::Write as _;
@@ -56,6 +58,8 @@ const OLD_PANE_CHAT: &str = "pane_chat.";
 const SPACE_SHOWN: &str = "space_shown";
 /// The line saying the user hid the chat list.
 const CHAT_LIST_HIDDEN: &str = "chat_list_hidden";
+/// The line saying the last run's chats reopen on start.
+const OPEN_LAST_CHAT: &str = "open_last_chat";
 
 /// The narrowest the side column opens: the chat list's filter chips
 /// fit side by side, in English and in Portuguese.
@@ -91,6 +95,9 @@ pub struct Layout {
     /// side column's room; its kept size is untouched, so showing it
     /// again restores it as it was.
     chat_list_hidden: bool,
+    /// Whether the chats open last run reopen on start; off, the app
+    /// starts with no chat open.
+    open_last_chat: bool,
     /// The part whose edge is being dragged, if one is.
     resizing: Option<Part>,
     spaces: Option<KeptSpaces>,
@@ -115,6 +122,7 @@ impl Layout {
             side: Part::Side.first(),
             profile: Part::Profile.first(),
             chat_list_hidden: false,
+            open_last_chat: false,
             resizing: None,
             spaces: None,
         };
@@ -185,6 +193,20 @@ impl Layout {
         }
     }
 
+    /// Whether the chats open last run reopen on start.
+    #[must_use]
+    pub fn open_last_chat(&self) -> bool {
+        self.open_last_chat
+    }
+
+    /// Chooses whether the last run's chats reopen on start.
+    pub fn set_open_last_chat(&mut self, open: bool, cx: &App) {
+        if self.open_last_chat != open {
+            self.open_last_chat = open;
+            self.keep(cx);
+        }
+    }
+
     /// The spaces the last run left, if it left any.
     #[must_use]
     pub fn spaces(&self) -> Option<&KeptSpaces> {
@@ -236,6 +258,7 @@ impl Layout {
             }
         }
         self.chat_list_hidden = value(CHAT_LIST_HIDDEN) == Some("true");
+        self.open_last_chat = value(OPEN_LAST_CHAT) == Some("true");
         self.spaces = read_spaces(&value).or_else(|| read_old_space(&value));
     }
 
@@ -251,6 +274,9 @@ impl Layout {
         }
         if self.chat_list_hidden {
             let _ = writeln!(text, "{CHAT_LIST_HIDDEN}=true");
+        }
+        if self.open_last_chat {
+            let _ = writeln!(text, "{OPEN_LAST_CHAT}=true");
         }
         if let Some(spaces) = &self.spaces {
             write_spaces(&mut text, spaces);

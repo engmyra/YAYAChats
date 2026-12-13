@@ -173,6 +173,71 @@ pub const PT_BR: Catalog = &[
          ser traduzidas aqui: elas nunca saem do seu computador.",
     ),
     ("Download and translate", "Baixar e traduzir"),
+    // Recording a call.
+    ("Record this call", "Gravar esta chamada"),
+    ("Stop recording", "Parar a gravação"),
+    ("Record this call?", "Gravar esta chamada?"),
+    ("Record", "Gravar"),
+    ("Cancel", "Cancelar"),
+    (
+        "Both sides are recorded to a WAV file on this computer, with a red dot \
+         and a clock on screen while it goes. Recording someone may need their \
+         consent where you or they are: ask first if you are not sure.",
+        "Os dois lados são gravados em um arquivo WAV neste computador, com um ponto \
+         vermelho e um relógio na tela enquanto grava. Gravar alguém pode exigir o \
+         consentimento da pessoa onde você ou ela estiver: pergunte antes se não tiver certeza.",
+    ),
+    (
+        "Send them a message saying so",
+        "Enviar uma mensagem avisando",
+    ),
+    ("Don't show this again", "Não mostrar de novo"),
+    (
+        "This call is being recorded.",
+        "Esta chamada está sendo gravada.",
+    ),
+    ("Call recording", "Gravação de chamadas"),
+    (
+        "Recording is off until you press Record in a call (or turn it on \
+         below), and a red dot with a clock shows while it goes. Both sides \
+         are mixed into a WAV file, about 2 MB a minute; your microphone is \
+         recorded as heard here, even while muted. Recording someone may \
+         need their consent where you or they are.",
+        "A gravação fica desligada até você tocar em Gravar numa chamada (ou ligar \
+         abaixo), e um ponto vermelho com um relógio aparece enquanto grava. Os dois \
+         lados são misturados num arquivo WAV, cerca de 2 MB por minuto; seu microfone \
+         é gravado como ouvido aqui, mesmo silenciado. Gravar alguém pode exigir o \
+         consentimento da pessoa onde você ou ela estiver.",
+    ),
+    ("Record every call", "Gravar todas as chamadas"),
+    (
+        "Starts by itself once a call is under way",
+        "Começa sozinha quando a chamada está em andamento",
+    ),
+    ("Tell the other end", "Avisar a outra pessoa"),
+    (
+        "Sends them a message: \u{201c}{text}\u{201d}",
+        "Envia uma mensagem: \u{201c}{text}\u{201d}",
+    ),
+    ("Show the consent note", "Mostrar o aviso de consentimento"),
+    (
+        "Asked before a recording starts",
+        "Perguntado antes de uma gravação começar",
+    ),
+    ("Recording folder", "Pasta das gravações"),
+    (
+        "Beside your downloads, in {folder}, a folder per contact and date",
+        "Ao lado dos seus downloads, em {folder}, uma pasta por contato e data",
+    ),
+    ("Record into this folder", "Gravar nesta pasta"),
+    ("Choose folder…", "Escolher pasta…"),
+    ("Stop", "Parar"),
+    ("Recordings", "Gravações"),
+    ("Refresh", "Atualizar"),
+    ("Open folder", "Abrir pasta"),
+    ("Looking for recordings…", "Procurando gravações…"),
+    ("No recordings yet.", "Nenhuma gravação ainda."),
+    ("Show in folder", "Mostrar na pasta"),
 ];
 
 #[cfg(test)]

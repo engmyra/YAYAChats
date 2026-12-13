@@ -51,8 +51,8 @@ impl NotificationSettings {
                     .text_color(rgb(theme.muted))
                     .child(
                         cx.tr("A message with one of these words or phrases chimes and \
-                         notifies even in a muted or archived chat. Case and accents \
-                         do not matter."),
+                         notifies even in a muted or archived chat. Snoozed and \
+                         locked chats stay silent. Case and accents do not matter."),
                     ),
             )
             .when(!words.words().is_empty(), |section| {

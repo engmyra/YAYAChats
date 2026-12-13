@@ -246,22 +246,28 @@ impl BackupSettings {
                         })),
                 ),
             )
-            .child(div().flex().gap_2().children(Schedule::ALL.map(|schedule| {
-                let backups = backups_entity.clone();
-                Button::new(SharedString::from(format!(
-                    "backup-every-{}",
-                    schedule.name()
-                )))
-                .label(cx.tr(schedule.name()))
-                .variant(if schedule == preferences.schedule {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .on_click(move |_, _, cx| {
-                    backups.update(cx, |backups, cx| backups.set_schedule(schedule, cx));
-                })
-            })))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(Schedule::ALL.map(|schedule| {
+                        let backups = backups_entity.clone();
+                        Button::new(SharedString::from(format!(
+                            "backup-every-{}",
+                            schedule.name()
+                        )))
+                        .label(cx.tr(schedule.name()))
+                        .variant(if schedule == preferences.schedule {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .on_click(move |_, _, cx| {
+                            backups.update(cx, |backups, cx| backups.set_schedule(schedule, cx));
+                        })
+                    })),
+            )
             .child(
                 row(
                     cx.tr("Include photos, videos and documents"),

@@ -36,7 +36,14 @@ impl Root {
         // A window opened again finds the list loaded, with nothing new
         // to tell.
         cx.defer_in(window, |root, _, cx| root.open_kept_chats(cx));
-        let Some(kept) = layout.read(cx).spaces().cloned() else {
+        // Off (the default), the app starts with no chat open: the
+        // kept tabs stay in the file, untouched, for if it is turned on.
+        let kept = layout
+            .read(cx)
+            .open_last_chat()
+            .then(|| layout.read(cx).spaces().cloned())
+            .flatten();
+        let Some(kept) = kept else {
             let first = Self::pane_view(Pane::FIRST, wiring, spelling.clone(), window, cx);
             return (Panes::new(first), Spaces::default());
         };
@@ -126,6 +133,14 @@ impl Root {
             .chain(self.spaces.parked.iter().flatten())
             .any(|panes| !panes.waiting.is_empty());
         if self.panes.dragging.is_some() || waiting {
+            return;
+        }
+        // Starting with no chat open must not erase the kept tabs:
+        // only a run that opened a chat replaces them.
+        let any_tabs = std::iter::once(&self.panes)
+            .chain(self.spaces.parked.iter().flatten())
+            .any(|panes| panes.tabs.values().any(|tabs| !tabs.is_empty()));
+        if !any_tabs && !self.shared.layout.read(cx).open_last_chat() {
             return;
         }
         let spaces = if self.spaces.parked.is_empty() {

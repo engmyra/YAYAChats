@@ -4,12 +4,13 @@
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FontWeight, SharedString, Window, div, px, rgb,
+    AnyView, App, Context, Div, Entity, EventEmitter, FontWeight, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Window, div, px, rgb,
 };
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, Tr as _, avatar, fill, status_ring};
+use natizap_ui::{Button, ButtonVariant, Icon, Menu, Tr as _, avatar, fill, status_ring};
 
 use crate::book::StatusBook;
 use crate::post::Poster;
@@ -25,12 +26,33 @@ pub struct StatusOpened(pub ChatId);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostRequested;
 
+/// A saved video is open in the gallery; the app answers with a
+/// player through [`StatusPane::show_saved_player`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedPlayRequested {
+    /// The saved post, to hand the player back with.
+    pub id: SharedString,
+    pub file: std::path::PathBuf,
+}
+
 /// The list of status updates, in place of the chat list.
 pub struct StatusPane {
-    book: Entity<StatusBook>,
+    pub(crate) book: Entity<StatusBook>,
     pictures: Entity<ProfilePictures>,
     /// This account's address and name, for its own row.
     me: Option<(ChatId, SharedString)>,
+    /// The row menu open: whose row, and where it was right-clicked.
+    pub(crate) menu: Option<(ChatId, Point<Pixels>)>,
+    /// The saved statuses gallery shows instead of the list.
+    pub(crate) gallery: bool,
+    /// The saved copy open in the gallery's viewer, by poster and id.
+    pub(crate) viewing: Option<(ChatId, String)>,
+    /// The player for the saved video open, by post id.
+    pub(crate) saved_player: Option<(String, AnyView)>,
+    /// The saved copy a player was asked for, so it is asked once.
+    pub(crate) asked_saved: Option<String>,
+    /// The tile menu open: which copy, and where it was right-clicked.
+    pub(crate) tile_menu: Option<(crate::saver::SavedStatus, Point<Pixels>)>,
 }
 
 impl std::fmt::Debug for StatusPane {
@@ -41,6 +63,7 @@ impl std::fmt::Debug for StatusPane {
 
 impl EventEmitter<StatusOpened> for StatusPane {}
 impl EventEmitter<PostRequested> for StatusPane {}
+impl EventEmitter<SavedPlayRequested> for StatusPane {}
 
 impl StatusPane {
     /// Lists `book`'s status updates; `me` is this account's address and
@@ -53,7 +76,17 @@ impl StatusPane {
     ) -> Self {
         cx.observe(&book, |_, _, cx| cx.notify()).detach();
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
-        Self { book, pictures, me }
+        Self {
+            book,
+            pictures,
+            me,
+            menu: None,
+            gallery: false,
+            viewing: None,
+            saved_player: None,
+            asked_saved: None,
+            tile_menu: None,
+        }
     }
 
     fn row(
@@ -68,6 +101,8 @@ impl StatusPane {
             .pictures
             .update(cx, |pictures, cx| pictures.picture(&poster.poster, cx));
         let chat = poster.poster.clone();
+        let menu_chat = poster.poster.clone();
+        let favourite = self.book.read(cx).is_favourite(&poster.poster);
         let count = poster.posts.len();
         let detail = if count > 1 {
             fill(
@@ -95,6 +130,13 @@ impl StatusPane {
             .cursor_pointer()
             .hover(|row| row.bg(theme.hover))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(StatusOpened(chat.clone()))))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |pane, event: &MouseDownEvent, _, cx| {
+                    pane.menu = Some((menu_chat.clone(), event.position));
+                    cx.notify();
+                }),
+            )
             .child(status_ring(
                 avatar(poster.poster.as_str(), &title, picture, px(AVATAR)),
                 Some(unseen),
@@ -118,6 +160,70 @@ impl StatusPane {
                             .child(detail),
                     ),
             )
+            .when(favourite, |row| {
+                row.child(
+                    gpui::svg()
+                        .path(Icon::Star.path())
+                        .size(px(16.0))
+                        .text_color(rgb(theme.accent)),
+                )
+            })
+    }
+
+    /// The menu a right click on a poster's row opens: favourite
+    /// them for the saver, or keep copies of their statuses now.
+    fn row_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (chat, at) = self.menu.clone()?;
+        let book = self.book.read(cx);
+        let favourite = book.is_favourite(&chat);
+        let posts: Vec<_> = book
+            .others()
+            .into_iter()
+            .find(|poster| poster.poster == chat)
+            .map(|poster| poster.posts)
+            .unwrap_or_default();
+        let view = cx.weak_entity();
+        let menu = Menu::new()
+            .on_dismiss({
+                let view = view.clone();
+                move |_, cx| {
+                    let _ = view.update(cx, |pane, cx| {
+                        pane.menu = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .action(
+                Icon::Star,
+                if favourite {
+                    cx.tr("Remove from status saver favourites")
+                } else {
+                    cx.tr("Add to status saver favourites")
+                },
+                {
+                    let view = view.clone();
+                    let chat = chat.clone();
+                    move |_, cx| {
+                        let _ = view.update(cx, |pane, cx| {
+                            pane.menu = None;
+                            pane.book
+                                .update(cx, |book, cx| book.set_favourite(&chat, !favourite, cx));
+                            cx.notify();
+                        });
+                    }
+                },
+            )
+            .action(Icon::Download, cx.tr("Save their statuses now"), {
+                let view = view.clone();
+                move |_, cx| {
+                    let _ = view.update(cx, |pane, cx| {
+                        pane.menu = None;
+                        pane.book.update(cx, |book, cx| book.save_posts(&posts, cx));
+                        cx.notify();
+                    });
+                }
+            });
+        Some(menu.at(at))
     }
 
     fn mine(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -183,7 +289,7 @@ impl StatusPane {
 }
 
 impl Render for StatusPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let others = self.book.read(cx).others();
         let (unseen, seen): (Vec<Poster>, Vec<Poster>) =
@@ -200,6 +306,9 @@ impl Render for StatusPane {
         let recent = rows(&unseen, true, self, cx);
         let viewed = rows(&seen, false, self, cx);
         let empty = recent.is_empty() && viewed.is_empty();
+        if self.gallery {
+            return self.gallery_view(window, cx).into_any_element();
+        }
         div()
             .size_full()
             .flex()
@@ -219,6 +328,21 @@ impl Render for StatusPane {
                             .text_size(px(24.0))
                             .font_weight(FontWeight::BOLD)
                             .child(cx.tr("Status")),
+                    )
+                    .child(
+                        Button::new("saved-statuses")
+                            .icon(Icon::Archive)
+                            .variant(ButtonVariant::Ghost)
+                            .round()
+                            .selected(self.gallery)
+                            .tooltip(cx.tr("Saved statuses"))
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.gallery = !pane.gallery;
+                                pane.viewing = None;
+                                pane.saved_player = None;
+                                pane.asked_saved = None;
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("post-status")
@@ -258,6 +382,8 @@ impl Render for StatusPane {
                         )
                     }),
             )
+            .children(self.row_menu(cx))
+            .into_any_element()
     }
 }
 

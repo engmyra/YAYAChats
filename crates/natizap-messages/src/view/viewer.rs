@@ -129,6 +129,16 @@ impl ConversationView {
         self.browse(chats, title, Tab::Starred, cx);
     }
 
+    /// Opens the all-chats window: every chat's downloaded media,
+    /// docs and links, the locked chats filed under `excluded` left
+    /// out. Select, Download selected and Save selected to… work as
+    /// in a chat's own window.
+    pub fn browse_all_media(&mut self, excluded: Vec<ChatId>, cx: &mut Context<Self>) {
+        let library = self.log.read(cx).library_all(excluded, cx);
+        let browser = cx.new(|cx| MediaBrowser::new_global("All chats".into(), library, cx));
+        self.open_browser(browser, cx);
+    }
+
     fn browse(
         &mut self,
         chats: Vec<ChatId>,
@@ -138,6 +148,12 @@ impl ConversationView {
     ) {
         let library = self.log.read(cx).library(chats.clone(), cx);
         let browser = cx.new(|cx| MediaBrowser::new(title, chats, library, tab, cx));
+        self.open_browser(browser, cx);
+    }
+
+    /// Shows `browser` over the conversation, answering what is
+    /// chosen in it.
+    fn open_browser(&mut self, browser: gpui::Entity<MediaBrowser>, cx: &mut Context<Self>) {
         cx.subscribe(&browser, |this, _, MediaChosen(media, how), cx| match how {
             MediaUse::Open => this.show_media(media, cx),
             MediaUse::SaveAs => Self::save_media_as(media, cx),

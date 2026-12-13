@@ -97,6 +97,8 @@ pub struct Content {
     pub text: Option<String>,
     /// The message this one replies to.
     pub quote: Option<Quote>,
+    /// Everyone the message mentions by address, as WhatsApp lists them.
+    pub mentions: Vec<ChatId>,
     /// The attached photo, video, audio, document or sticker.
     pub media: Option<Media>,
     /// Shared contacts, or a poll.
@@ -397,6 +399,15 @@ impl Content {
             kind,
             text,
             quote: Quote::of(message),
+            mentions: context_info(message)
+                .map(|context| {
+                    context
+                        .mentioned_jid
+                        .iter()
+                        .map(|jid| ChatId::new(jid))
+                        .collect()
+                })
+                .unwrap_or_default(),
             media: Media::of(attached),
             extra: Extra::of(message),
             forwarding: Forwarding::of(message),

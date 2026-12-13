@@ -14,12 +14,13 @@ use gpui::{
 };
 use natizap_protocol::ChatId;
 use natizap_ui::motion::rise_in;
-use natizap_ui::scrollbar;
+use natizap_ui::{Icon, Tr as _, scrollbar};
 
 use super::backdrop::dot_grid;
 use super::earlier::above_first;
 use super::marking::Marking;
 use super::summing::sum_up_button;
+use super::thread::{replies_label, reply_counts};
 use super::unread::{UnreadBand, unread_band};
 use super::{ARRIVAL_RISE, CENTERED_WIDTH, ConversationView};
 use crate::bubble::{Attachments, LIT_FOR, render_item};
@@ -127,6 +128,7 @@ impl ConversationView {
         let (reacting, marking) = (self.reacting.clone(), self.marking.clone());
         let unread = self.unread.clone();
         let earlier = log.earlier(self.pane);
+        let ask_diag = log.ask_diag(self.pane);
         // Downloads move on between draws; their bars follow.
         if !shown.downloads.is_empty() {
             window.request_animation_frame();
@@ -138,6 +140,7 @@ impl ConversationView {
             .clone()
             .filter(|(_, at)| now.duration_since(*at) < LIT_FOR);
         let arrivals = self.arriving(&items, now);
+        let replies = reply_counts(&items);
         let focus = self.text_focus(&items, cx);
 
         let scrollbar = scrollbar("messages-scrollbar", &self.messages, window, cx);
@@ -165,6 +168,12 @@ impl ConversationView {
                 this.clear_stale_link(event.position, cx);
             }))
             .when(dotted, |pane| pane.child(dot_grid(theme)))
+            .children(
+                ask_diag
+                    .clone()
+                    .filter(|_| items.is_empty())
+                    .map(|diag| div().pt_4().text_xs().child(diag)),
+            )
             // Clicking the conversation closes the emoji and stickers tray;
             // the quick reactions close themselves.
             .on_mouse_down(MouseButton::Left, cx.listener(Self::close_tray))
@@ -192,8 +201,23 @@ impl ConversationView {
                         lit,
                         cx,
                     );
-                    let shown = decorate(shown, item, &unread, marking.as_ref(), &view, theme, cx);
-                    let shown = above_first(shown, earlier.filter(|_| index == 0), &view, cx);
+                    let shown = decorate(
+                        shown,
+                        item,
+                        &unread,
+                        marking.as_ref(),
+                        &replies,
+                        &view,
+                        theme,
+                        cx,
+                    );
+                    let shown = above_first(
+                        shown,
+                        earlier.filter(|_| index == 0),
+                        ask_diag.clone().filter(|_| index == 0),
+                        &view,
+                        cx,
+                    );
                     match item {
                         Item::Bubble(bubble) if arrivals.contains(&bubble.id) => rise_in(
                             SharedString::from(format!("arrive-{}", bubble.id)),
@@ -276,6 +300,7 @@ fn decorate(
     item: &Item,
     unread: &UnreadBand,
     marking: Option<&Marking>,
+    replies: &HashMap<SharedString, usize>,
     view: &WeakEntity<ConversationView>,
     theme: Theme,
     cx: &App,
@@ -299,10 +324,67 @@ fn decorate(
             .into_any_element(),
         None => shown,
     };
-    match marking {
+    let shown = match marking {
         Some(marking) => {
             ConversationView::markable(shown, &bubble.id, marking.holds(&bubble.id), view, theme)
         }
         None => shown,
+    };
+    // A message with replies carries their count under it, as in
+    // Telegram; the chip opens the replies thread.
+    match replies.get(&bubble.id) {
+        Some(&count) if marking.is_none() => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(shown)
+            .child(replies_chip(bubble, count, view, theme, cx))
+            .into_any_element(),
+        _ => shown,
     }
+}
+
+/// The "{count} replies" chip under a message that has replies.
+fn replies_chip(
+    bubble: &crate::items::Bubble,
+    count: usize,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let (threading, id) = (view.clone(), bubble.id.clone());
+    div()
+        .id(SharedString::from(format!("replies-{id}")))
+        .flex()
+        .when(bubble.from_me, Styled::justify_end)
+        .px_1()
+        .pt_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_full()
+                .bg(rgb(theme.raised))
+                .text_size(px(12.0))
+                .text_color(rgb(theme.accent))
+                .cursor_pointer()
+                .hover(|chip| chip.bg(rgb(theme.line)))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = threading.update(cx, |view, cx| {
+                        view.open_thread(id.clone(), cx);
+                    });
+                })
+                .child(
+                    gpui::svg()
+                        .path(Icon::Reply.path())
+                        .size(px(12.0))
+                        .flex_none()
+                        .text_color(rgb(theme.accent)),
+                )
+                .child(replies_label(count, cx)),
+        )
+        .into_any_element()
 }

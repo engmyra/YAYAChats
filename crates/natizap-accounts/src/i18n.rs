@@ -24,7 +24,15 @@ pub const PT_BR: Catalog = &[
     ("Log out", "Sair"),
     ("Log out for good", "Sair de vez"),
     (
-        "Unlink this device from your phone",
-        "Desconectar este aparelho do seu celular",
+        "Unlink this device and delete this account's data here at the next start; downloaded files are kept unless you choose to delete them",
+        "Desconectar este aparelho e apagar os dados desta conta aqui na próxima abertura; os arquivos baixados são mantidos, salvo se você escolher apagá-los",
+    ),
+    (
+        "Delete downloaded files too",
+        "Apagar também os arquivos baixados",
+    ),
+    (
+        "Downloaded files are kept unless you turn this on.",
+        "Os arquivos baixados são mantidos, salvo se você ativar isto.",
     ),
 ];

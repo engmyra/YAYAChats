@@ -5,7 +5,7 @@
 //!
 //! [`Notifier`] hears new messages itself; the binary tells it what is on
 //! screen ([`Notifier::set_focused`], [`Notifier::set_open`]), which chats
-//! stay silent ([`Notifier::set_silent`]) and what chats and people are
+//! stay silent ([`Notifier::set_muted`], [`Notifier::set_snoozed`]) and what chats and people are
 //! called ([`Notifier::set_titles`], [`Notifier::set_names`]).
 //! [`NotificationSettings`] is the settings page that changes its
 //! [`Preferences`] and its [`AlertWords`]. [`Focus`] is Do Not Disturb, shared by every account's
@@ -74,6 +74,8 @@ pub struct NotificationOpened {
 /// background. Notifies observers when its preferences change, and emits
 /// [`NotificationOpened`] and [`NotificationMarkedRead`].
 pub struct Notifier {
+    /// The account, for its own addresses when a message mentions it.
+    protocol: Entity<Protocol>,
     preferences: Preferences,
     /// Words that make a message notify even in a muted chat.
     alert_words: AlertWords,
@@ -151,6 +153,7 @@ impl Notifier {
         });
         let number = responses::register(cx.weak_entity(), cx);
         Self {
+            protocol: protocol.clone(),
             preferences: Preferences::default(),
             alert_words: AlertWords::default(),
             path,
@@ -229,10 +232,22 @@ impl Notifier {
         self.quiet.open = addresses;
     }
 
-    /// Every address of every chat that stays silent: muted, or archived,
-    /// as the phone keeps archived chats out of sight.
-    pub fn set_silent(&mut self, addresses: HashSet<ChatId>) {
-        self.quiet.silent = addresses;
+    /// Every address of every muted chat: silent, unless a
+    /// message holds an alert word.
+    pub fn set_muted(&mut self, addresses: HashSet<ChatId>) {
+        self.quiet.muted = addresses;
+    }
+
+    /// Every address of every snoozed chat: always silent until it
+    /// wakes, alert words included.
+    pub fn set_snoozed(&mut self, addresses: HashSet<ChatId>) {
+        self.quiet.snoozed = addresses;
+    }
+
+    /// Every address of every archived chat: silent, unless the user
+    /// asked to hear mentions there.
+    pub fn set_archived(&mut self, addresses: HashSet<ChatId>) {
+        self.quiet.archived = addresses;
     }
 
     /// While Do Not Disturb holds, every address of every chat that gets
@@ -263,6 +278,12 @@ impl Notifier {
         self.directory.private = private;
     }
 
+    /// The account this notifier speaks for, named in its popups
+    /// while more than one account runs; `None` with one account.
+    pub fn set_account(&mut self, account: Option<SharedString>) {
+        self.directory.account = account;
+    }
+
     /// Tells the user of a message in `chat` they asked to be reminded of,
     /// `summary` saying what it is: always, the window in use or not and
     /// the chat muted or not, since the user asked for it, and chiming
@@ -285,12 +306,30 @@ impl Notifier {
     }
 
     fn hear(&mut self, arrivals: &[Arrival], cx: &mut Context<Self>) {
-        // A locked chat's alert words do not make it speak up.
+        // A locked chat's alert words do not make it speak up, and
+        // neither do any while YAYAChats itself is locked: the lock
+        // outranks an alert word, as a snooze does.
+        let me: Vec<ChatId> = self
+            .protocol
+            .read(cx)
+            .me()
+            .map(|me| {
+                let mut mine = vec![me.phone];
+                mine.extend(me.lid);
+                mine
+            })
+            .unwrap_or_default();
         let arrivals: Vec<Arrival> = arrivals
             .iter()
             .cloned()
             .map(|mut arrival| {
-                if !self.directory.is_locked(&arrival.chat) {
+                arrival.mentions_me = arrival.group
+                    && (arrival.mentioned.iter().any(|id| me.contains(id))
+                        || arrival
+                            .quoted_sender
+                            .as_ref()
+                            .is_some_and(|sender| me.contains(sender)));
+                if !self.directory.private && !self.directory.is_locked(&arrival.chat) {
                     arrival.alert = self.alert_words.found(&arrival.summary).map(str::to_owned);
                 }
                 arrival
@@ -305,7 +344,10 @@ impl Notifier {
                 offline = arrival.offline,
                 alert = ?arrival.alert,
                 focused = self.quiet.focused,
-                silent = self.quiet.is_silent(arrival),
+                silent = self
+                    .quiet
+                    .is_silent(arrival, self.preferences.archived_mentions),
+                mentions_me = arrival.mentions_me,
                 open = self.quiet.is_open(arrival),
                 tone = ?self.quiet.tone_for(arrival, self.preferences),
                 popup = self.quiet.shows(arrival, self.preferences),

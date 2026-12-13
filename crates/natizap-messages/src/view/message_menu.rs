@@ -13,6 +13,7 @@ use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, fill};
 
 use super::ConversationView;
 use super::header::PINNED_HEIGHT;
+use super::thread::{replies_label, reply_count};
 use crate::items::{Body, Bubble, Item};
 use crate::log::Pinned;
 use crate::log::Translation;
@@ -85,17 +86,14 @@ impl ConversationView {
                     })
                     .and_then(|_| self.selected_text(cx));
                 let reminder = self.log.read(cx).reminder_at(&bubble.id);
-                // A failed translation is offered again.
-                let translated = self
-                    .log
-                    .read(cx)
-                    .translations()
-                    .get(&*bubble.id)
-                    .is_some_and(|translation| *translation != Translation::Failed);
+                let translated = self.log.read(cx).translations().get(&*bubble.id).cloned();
+                let replies = reply_count(self.log.read(cx).items(self.pane), &bubble.id);
                 Some(
-                    Self::menu(&bubble, pinned, reminder, translated, selected, start, cx)
-                        .at(*position)
-                        .into_any_element(),
+                    Self::menu(
+                        &bubble, pinned, reminder, translated, selected, replies, start, cx,
+                    )
+                    .at(*position)
+                    .into_any_element(),
                 )
             }
             MessagePopup::Deleting(id) => {
@@ -121,13 +119,14 @@ impl ConversationView {
     /// already offers. Copy only shows for messages with text, and only
     /// delete for deleted ones; `selected`, the part of the text selected,
     /// can be copied on its own. `reminder` is when the message is to be
-    /// reminded of, if it is; `translated`, whether it shows translated.
+    /// reminded of, if it is; `translated`, how its translation stands.
     fn menu(
         bubble: &Bubble,
         pinned: bool,
         reminder: Option<i64>,
-        translated: bool,
+        translated: Option<Translation>,
         selected: Option<String>,
+        replies: usize,
         start: Menu,
         cx: &mut Context<Self>,
     ) -> Menu {
@@ -174,6 +173,18 @@ impl ConversationView {
                     });
                 });
             }
+            if replies > 0 {
+                let (threading, id) = (view.clone(), bubble.id.clone());
+                menu = menu.action(
+                    Icon::Reply,
+                    format!("{} · {}", cx.tr("View replies"), replies_label(replies, cx)),
+                    move |_, cx| {
+                        let _ = threading.update(cx, |view, cx| {
+                            view.open_thread(id.clone(), cx);
+                        });
+                    },
+                );
+            }
             if Self::can_edit(bubble) {
                 let (editing, edited) = (view.clone(), bubble.clone());
                 menu = menu.action(Icon::Edit, cx.tr("Edit"), move |window, cx| {
@@ -197,7 +208,7 @@ impl ConversationView {
                     let _ = copying.update(cx, ConversationView::close_message_popup);
                 });
             }
-            menu = Self::with_translation(menu, bubble, translated, &view, cx);
+            menu = Self::with_translation(menu, bubble, translated.as_ref(), &view, cx);
             if taken {
                 menu = Self::with_live_actions(menu, bubble, pinned, &view, cx);
                 menu = Self::with_reminder(menu, bubble, reminder, &view, cx);

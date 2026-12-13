@@ -54,22 +54,37 @@ impl Root {
                     .chain(chats.archived().iter())
                     .chain(chats.snoozed().iter())
             };
-            // Archived chats stay silent, as the phone keeps them;
-            // snoozed ones stay silent until they wake.
-            let silent: HashSet<ChatId> = chats
-                .rows()
-                .iter()
+            // Muted chats stay silent unless a message holds an
+            // alert word; archived unless a mention is allowed;
+            // snoozed ones stay silent either
+            // way, alert words included. Locked chats count for
+            // muting and snoozing as any other, so a muted locked
+            // chat does not speak up namelessly.
+            let muted: HashSet<ChatId> = rows()
                 .filter(|row| row.muted)
-                .chain(chats.archived().iter())
-                .chain(chats.snoozed().iter())
+                .chain(chats.locked().iter().filter(|row| row.muted))
                 .flat_map(addresses)
                 .collect();
+            let snoozed: HashSet<ChatId> = chats
+                .snoozed()
+                .iter()
+                .chain(
+                    chats
+                        .locked()
+                        .iter()
+                        .filter(|row| row.snoozed_until.is_some()),
+                )
+                .flat_map(addresses)
+                .collect();
+            let archived: HashSet<ChatId> = chats.archived().iter().flat_map(addresses).collect();
             let titles: HashMap<ChatId, SharedString> = rows()
                 .flat_map(|row| addresses(row).map(|id| (id, row.title.clone())))
                 .collect();
             let names = Arc::clone(chats.names());
             directory.update(cx, |notifier, _| {
-                notifier.set_silent(silent);
+                notifier.set_muted(muted);
+                notifier.set_snoozed(snoozed);
+                notifier.set_archived(archived);
                 notifier.set_titles(titles);
                 notifier.set_names(names);
             });

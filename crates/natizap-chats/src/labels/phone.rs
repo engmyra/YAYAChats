@@ -84,6 +84,11 @@ impl Labels {
         let color = color.unwrap_or(0);
         // The same label, already known by its phone id.
         if let Some(at) = self.position_of_remote(remote_id) {
+            // The phone sent this id back: it holds the label, even
+            // when the local copy is the newer one still to go out.
+            if let Some(remote) = &mut self.all[at].remote {
+                remote.confirmed = true;
+            }
             let label = &self.all[at];
             if updated_ms < label.updated_ms {
                 tracing::info!(
@@ -110,6 +115,8 @@ impl Labels {
             self.all[at].color = bucket(color);
             self.all[at].updated_ms = updated_ms;
             if let Some(remote) = &mut self.all[at].remote {
+                // The phone sent it back: it holds this label.
+                remote.confirmed = true;
                 remote.color = color;
                 remote.kind = kind;
                 remote.order = order;
@@ -131,6 +138,7 @@ impl Labels {
             let local_ms = self.all[at].updated_ms;
             self.all[at].remote = Some(Remote {
                 id: remote_id.to_owned(),
+                confirmed: true,
                 color,
                 kind,
                 order,
@@ -160,6 +168,7 @@ impl Labels {
             color: bucket(color),
             remote: Some(Remote {
                 id: remote_id.to_owned(),
+                confirmed: true,
                 color,
                 kind,
                 order,

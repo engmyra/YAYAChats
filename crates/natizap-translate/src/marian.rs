@@ -52,9 +52,17 @@ impl Marian {
         }
         let source = Pieces::parse(&read("source.spm")?).ok_or_else(|| broken("source.spm"))?;
         let unknown = *ids.get("<unk>").ok_or_else(|| broken("no <unk>"))?;
-        let tensors = candle_core::safetensors::load(dir.join("model.safetensors"), &Device::Cpu)
-            .map_err(|error| broken(&error.to_string()))?;
-        let weights = VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu);
+        // The English-to-Arabic model has no safetensors conversion on
+        // Hugging Face; candle reads its PyTorch weights as they are.
+        let weights = if dir.join("model.safetensors").is_file() {
+            let tensors =
+                candle_core::safetensors::load(dir.join("model.safetensors"), &Device::Cpu)
+                    .map_err(|error| broken(&error.to_string()))?;
+            VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu)
+        } else {
+            VarBuilder::from_pth(dir.join("pytorch_model.bin"), DType::F32, &Device::Cpu)
+                .map_err(|error| broken(&error.to_string()))?
+        };
         let model = MTModel::new(&config, weights).map_err(|error| broken(&error.to_string()))?;
         Ok(Self {
             model,

@@ -19,6 +19,7 @@ mod person_menu;
 mod picker;
 mod pointer;
 mod quality;
+mod recording;
 mod ring_card;
 mod ringtone;
 mod screen;
@@ -31,8 +32,8 @@ mod window;
 
 pub use bar::{CallBar, CallPoppedOut};
 pub use desk::{
-    CallDesk, CallLayout, CallRang, CallShown, CameraState, DeviceKind, Phase, ShareChoice,
-    ShareChoices, Sharing, VideoShown,
+    CallDesk, CallLayout, CallRang, CallShown, CameraState, DeviceKind, Phase, RecordingAnnounced,
+    ShareChoice, ShareChoices, Sharing, VideoShown,
 };
 pub use group::CallGroup;
 pub use i18n::PT_BR;

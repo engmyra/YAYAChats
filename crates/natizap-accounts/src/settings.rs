@@ -4,7 +4,9 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, SharedString, Window, div, px, rgb};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{BadgeTone, Button, ButtonVariant, Icon, Tr as _, avatar, badge, count_label};
+use natizap_ui::{
+    BadgeTone, Button, ButtonVariant, Icon, Switch, Tr as _, avatar, badge, count_label,
+};
 
 use crate::{AccountBook, AccountCard, AccountId};
 
@@ -17,6 +19,9 @@ pub struct AccountSettings {
     confirming: Option<AccountId>,
     /// The account whose logout waits for a second click.
     logging_out: Option<AccountId>,
+    /// Whether that logout deletes the downloaded files too;
+    /// keeping them is the default, reset for every logout asked.
+    delete_downloads: bool,
 }
 
 impl AccountSettings {
@@ -27,6 +32,7 @@ impl AccountSettings {
             book,
             confirming: None,
             logging_out: None,
+            delete_downloads: false,
         }
     }
 
@@ -134,7 +140,11 @@ impl AccountSettings {
 
 impl AccountSettings {
     /// Log out, asking with a second click first: the phone stops
-    /// listing this device, and linking again is needed to come back.
+    /// listing this device, this account's data here is deleted at
+    /// the next start unless it links again before then, and linking
+    /// again is needed to come back. While it waits, the choice
+    /// about the downloaded files shows under the row, keeping
+    /// them unless the user turns it on.
     fn log_out_button(&self, id: AccountId, cx: &mut Context<Self>) -> Button {
         let confirming = self.logging_out == Some(id);
         Button::new(SharedString::from(format!(
@@ -151,16 +161,59 @@ impl AccountSettings {
         } else {
             ButtonVariant::Ghost
         })
-        .tooltip(cx.tr("Unlink this device from your phone"))
+        .tooltip(cx.tr(
+            "Unlink this device and delete this account's data here at the next start; \
+             downloaded files are kept unless you choose to delete them",
+        ))
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.logging_out == Some(id) {
                 this.logging_out = None;
-                this.book.update(cx, |book, cx| book.log_out(id, cx));
+                let delete_downloads = this.delete_downloads;
+                this.delete_downloads = false;
+                this.book
+                    .update(cx, |book, cx| book.log_out(id, delete_downloads, cx));
             } else {
                 this.logging_out = Some(id);
+                this.delete_downloads = false;
             }
             cx.notify();
         }))
+    }
+}
+
+impl AccountSettings {
+    /// The choice shown while a logout waits for its second click:
+    /// delete the downloaded files too, off unless turned on.
+    fn downloads_choice(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let weak = cx.weak_entity();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_5()
+            .pb_2()
+            .child(
+                Switch::new("account-log-out-downloads", self.delete_downloads).on_toggle(
+                    move |on, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.delete_downloads = on;
+                            cx.notify();
+                        });
+                    },
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(cx.tr("Delete downloaded files too"))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(cx.tr("Downloaded files are kept unless you turn this on.")),
+                    ),
+            )
     }
 }
 
@@ -186,7 +239,15 @@ impl Render for AccountSettings {
                          window shows.",
                     )),
             )
-            .children(cards.iter().map(|card| self.row(card, active, cx)))
+            .children(cards.iter().map(|card| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.row(card, active, cx))
+                    .when(self.logging_out == Some(card.id), |row| {
+                        row.child(self.downloads_choice(theme, cx))
+                    })
+            }))
             .child(
                 div().flex().px_5().pt_3().child(
                     Button::new("account-add")

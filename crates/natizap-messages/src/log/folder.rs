@@ -22,7 +22,7 @@ use crate::media::Fetch;
 
 impl MessageLog {
     /// The folder downloads go into, if the user chose one.
-    pub(crate) fn download_folder(&self) -> Option<&Path> {
+    pub fn download_folder(&self) -> Option<&Path> {
         self.prefs.media_copies.as_deref()
     }
 
@@ -40,7 +40,7 @@ impl MessageLog {
     /// Every root a download may already be in, the one in use first:
     /// choosing a folder, or stopping, does not orphan what the other
     /// root holds.
-    pub(super) fn download_roots(&self) -> Vec<PathBuf> {
+    pub fn download_roots(&self) -> Vec<PathBuf> {
         let mut roots = Vec::new();
         for root in [self.download_root(), default_download_root()]
             .into_iter()
@@ -51,6 +51,14 @@ impl MessageLog {
             }
         }
         roots
+    }
+
+    /// This account's folders inside a download root, the one
+    /// downloads go into first and the ones they may already be in
+    /// after it; what an explicit log out deletes there, and only
+    /// there, when the user asks for the downloads to go too.
+    pub fn account_download_folders(&self) -> Vec<String> {
+        self.account_folders.clone()
     }
 
     /// Sends every download from now on into `folder`, or back to the

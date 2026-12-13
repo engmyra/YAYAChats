@@ -24,6 +24,7 @@ use crate::keys::HANG_UP;
 use crate::look::ringed;
 use crate::person_menu::{peer_badge, person_menu};
 use crate::pointer::{DRAG_SLOP, Held, follower, inside};
+use crate::recording::{record_button, recording_badge, recording_dialog};
 use crate::screen::Painted;
 
 const CORNERS: f32 = 14.0;
@@ -247,6 +248,11 @@ impl Render for VideoPanel {
                         ))
                     }))
                     .children(peer_badge(&call, cx).map(|badge| badge.absolute().top_2().left_2()))
+                    // Always, not only on hover like the controls: a
+                    // recording is never silent.
+                    .children(
+                        recording_badge(&call, cx).map(|badge| badge.absolute().top_2().right_2()),
+                    )
                     .children(self.captions(size.width, theme, cx))
                     .child(self.controls(&call, cx))
                     .child(Self::corner(cx)),
@@ -271,6 +277,7 @@ impl Render for VideoPanel {
             .child(panel)
             .children(menu)
             .children(captions_dialog(&self.desk, cx))
+            .children(recording_dialog(&self.desk, cx))
             .into_any_element()
     }
 }
@@ -362,6 +369,12 @@ impl VideoPanel {
                 cx.listener(|panel, _, _, cx| {
                     panel.desk.update(cx, CallDesk::toggle_caption_translation);
                 }),
+            ))
+            .child(record_button(
+                call,
+                cx,
+                ButtonSize::Small,
+                cx.listener(|panel, _, _, cx| panel.desk.update(cx, CallDesk::toggle_recording)),
             ))
             .child(
                 Button::new("call-panel-dock")

@@ -2,6 +2,7 @@
 //! screen shows it: photos and videos, documents and audio files, and the
 //! web links written in its messages, newest first.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -33,6 +34,10 @@ pub(crate) struct Starred {
     pub(crate) summary: Summary,
     /// Who wrote it: `None` for this account.
     pub(crate) author: Option<SharedString>,
+    /// The chat it is in, and what that chat is called: named in the
+    /// all-chats browser, empty in a chat's own.
+    pub(crate) chat: ChatId,
+    pub(crate) chat_title: SharedString,
     /// Its id, to go to it.
     pub(crate) message_id: SharedString,
     /// When it was sent, in Unix seconds.
@@ -54,6 +59,10 @@ pub(crate) struct Shelved {
     pub(crate) sent_at: i64,
     /// Its caption, or a document's file name, to search by.
     pub(crate) words: String,
+    /// The chat it is in, and what that chat is called: named in the
+    /// all-chats browser, empty in a chat's own.
+    pub(crate) chat: ChatId,
+    pub(crate) chat_title: SharedString,
 }
 
 /// What a link's page looks like, as the sender's phone previewed it.
@@ -81,6 +90,10 @@ pub(crate) struct SharedLink {
     pub(crate) message_id: SharedString,
     /// When it was sent, in Unix seconds.
     pub(crate) sent_at: i64,
+    /// The chat it was written in, and what that chat is called:
+    /// named in the all-chats browser, empty in a chat's own.
+    pub(crate) chat: ChatId,
+    pub(crate) chat_title: SharedString,
 }
 
 impl Shelved {
@@ -117,7 +130,7 @@ impl Library {
     pub(crate) fn read(path: &Path, media_dir: &Path, chats: &[ChatId]) -> Self {
         let messages = MessageStore::open(path).and_then(|store| store.library(chats));
         match messages {
-            Ok(messages) => Self::of(&messages, media_dir),
+            Ok(messages) => Self::of(&messages, media_dir, false, &HashMap::new()),
             Err(error) => {
                 tracing::warn!(%error, "could not read the chat's media, docs and links");
                 Self::default()
@@ -125,15 +138,51 @@ impl Library {
         }
     }
 
+    /// Reads every chat's library from the store at `path`, newest
+    /// first, at most `limit` messages, leaving out the chats filed
+    /// under `excluded` (the locked ones): the all-chats browser.
+    /// Only files already downloaded are shelved — nothing here asks
+    /// the phone for a file — while links and starred messages,
+    /// which need no download, all show. `titles` names each chat.
+    ///
+    /// Blocks on the database; run it off the UI thread.
+    pub(crate) fn read_all(
+        path: &Path,
+        media_dir: &Path,
+        excluded: &[ChatId],
+        limit: usize,
+        titles: &HashMap<ChatId, SharedString>,
+    ) -> Self {
+        let messages =
+            MessageStore::open(path).and_then(|store| store.library_all(excluded, limit));
+        match messages {
+            Ok(messages) => Self::of(&messages, media_dir, true, titles),
+            Err(error) => {
+                tracing::warn!(%error, "could not read every chat's media, docs and links");
+                Self::default()
+            }
+        }
+    }
+
     /// Sorts `messages`, newest first, onto the library's shelves.
-    fn of(messages: &[Message], media_dir: &Path) -> Self {
+    /// With `downloaded_only`, a file not on this computer is left
+    /// off its shelf; `titles` names the chat each thing came from.
+    fn of(
+        messages: &[Message],
+        media_dir: &Path,
+        downloaded_only: bool,
+        titles: &HashMap<ChatId, SharedString>,
+    ) -> Self {
         let mut library = Self::default();
         for message in messages {
+            let chat_title = titles.get(&message.chat).cloned().unwrap_or_default();
             if message.starred {
                 library.starred.push(Starred {
                     summary: Summary::of(message),
                     author: (!message.from_me)
                         .then(|| message.author.clone().unwrap_or_default().into()),
+                    chat: message.chat.clone(),
+                    chat_title: chat_title.clone(),
                     message_id: message.id.clone().into(),
                     sent_at: message.sent_at,
                 });
@@ -170,6 +219,8 @@ impl Library {
                     message: text.into(),
                     message_id: message.id.clone().into(),
                     sent_at: message.sent_at,
+                    chat: message.chat.clone(),
+                    chat_title: chat_title.clone(),
                 });
             }
             let shelf = match message.kind {
@@ -177,14 +228,21 @@ impl Library {
                 ContentKind::Document | ContentKind::Audio => &mut library.docs,
                 _ => continue,
             };
+            if downloaded_only && !is_downloaded(message.media_file.as_deref()) {
+                continue;
+            }
             let Some(media) = media_view(message) else {
                 continue;
             };
-            let words = [media.name.as_deref(), message.text.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
+            let words = [
+                media.name.as_deref(),
+                message.text.as_deref(),
+                Some(chat_title.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
             let small_path = thumbs::path_in(media_dir, &message.id);
             let small = Some(small_path.clone()).filter(|small| small.exists());
             let on_disk = |file: &Option<PathBuf>| file.clone().filter(|file| file.exists());
@@ -201,10 +259,17 @@ impl Library {
                 media,
                 sent_at: message.sent_at,
                 words,
+                chat: message.chat.clone(),
+                chat_title,
             });
         }
         library
     }
+}
+
+/// Whether `file` is a downloaded file on this computer.
+fn is_downloaded(file: Option<&Path>) -> bool {
+    file.is_some_and(Path::exists)
 }
 
 /// The site `target` leads to, as people name it: `github.com` for
@@ -241,7 +306,7 @@ pub(crate) fn web_links(text: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{site_of, web_links};
+    use super::{is_downloaded, site_of, web_links};
 
     #[test]
     fn finds_web_links_and_where_they_lead() {
@@ -266,6 +331,15 @@ mod tests {
             web_links("write to ana@example.com or call +55 11 98765-0001"),
             Vec::<(String, String)>::new()
         );
+    }
+
+    #[test]
+    fn only_a_file_on_disk_counts_as_downloaded() {
+        assert!(!is_downloaded(None));
+        assert!(!is_downloaded(Some(std::path::Path::new(
+            "no-such-downloaded-file-xyz"
+        ))));
+        assert!(is_downloaded(Some(std::path::Path::new("Cargo.toml"))));
     }
 
     #[test]

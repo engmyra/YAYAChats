@@ -173,6 +173,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
                 sent_at: inbound.info.timestamp.as_secs(),
                 from_me: source.is_from_me,
                 author,
+                id: Some(inbound.info.id.to_string()),
             },
         ));
     }
@@ -265,6 +266,7 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
                 sent_at: timestamp(info.message_timestamp),
                 from_me,
                 author,
+                id: info.key.as_option().and_then(|key| key.id.clone()),
             })
         })
         .max_by_key(|preview| preview.sent_at);
