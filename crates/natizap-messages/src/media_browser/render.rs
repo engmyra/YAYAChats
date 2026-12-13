@@ -1,6 +1,6 @@
 //! How the media, docs and links window is drawn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon, dialog};
 
 use super::menu::{RIGHT, on_right_click};
+use super::select::{choose_click, select_box};
 use super::{
     BrowserClosed, COLUMNS, Entrance, Line, MediaBrowser, MediaChosen, MediaUse, Pick, Tab,
 };
@@ -36,7 +37,7 @@ const TILE: f32 = 128.0;
 /// Space between tiles.
 const GAP: f32 = 6.0;
 /// Padding inside the window.
-const INSET: f32 = 20.0;
+pub(super) const INSET: f32 = 20.0;
 
 impl Render for MediaBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -62,6 +63,7 @@ impl Render for MediaBrowser {
             .text_color(rgb(theme.text))
             .child(self.header(cx))
             .child(self.toolbar(cx))
+            .children(self.selection_bar(cx))
             .child(self.body(cx));
         let panel = panel.children(self.menu(cx));
         let browser = cx.weak_entity();
@@ -163,6 +165,34 @@ impl MediaBrowser {
                     }))
                     .child(label)
             }))
+            .when(self.can_select(), |bar| {
+                bar.child(
+                    div()
+                        .id("toggle-selecting")
+                        .px_3()
+                        .h(px(28.0))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .map(|chip| {
+                            if self.selecting {
+                                chip.bg(rgb(theme.accent))
+                                    .border_color(rgb(theme.accent))
+                                    .text_color(rgb(theme.accent_ink))
+                            } else {
+                                chip.border_color(rgb(theme.line))
+                                    .text_color(rgb(theme.muted))
+                                    .hover(|chip| chip.text_color(rgb(theme.text)))
+                            }
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_selecting(cx)))
+                        .child(cx.tr("Select")),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -206,6 +236,7 @@ impl MediaBrowser {
             );
         }
         let (lines, made) = (Arc::clone(&self.lines), Arc::clone(&self.made));
+        let choosing = self.selecting.then(|| Arc::new(self.selected.clone()));
         let browser = cx.weak_entity();
         let entering = self
             .entrance
@@ -215,7 +246,7 @@ impl MediaBrowser {
             let Some(line) = lines.get(index) else {
                 return div().into_any_element();
             };
-            let shown = render_line(line, &library, &made, &browser, theme, cx);
+            let shown = render_line(line, &library, &made, &choosing, &browser, theme, cx);
             match entering {
                 Some(count) if index < ENTERING_LINES => rise_in_after(
                     SharedString::from(format!("line-{count}-{index}")),
@@ -251,6 +282,7 @@ fn render_line(
     line: &Line,
     library: &Library,
     made: &HashMap<usize, PathBuf>,
+    choosing: &Option<Arc<HashSet<Pick>>>,
     browser: &WeakEntity<MediaBrowser>,
     theme: Theme,
     cx: &App,
@@ -275,17 +307,42 @@ fn render_line(
                     made.get(&index),
                     browser,
                     Pick::Media(index),
+                    choosing
+                        .as_ref()
+                        .map(|set| set.contains(&Pick::Media(index))),
                     theme,
                 ))
             }))
             .into_any_element(),
         Line::Doc(index) => library.docs.get(*index).map_or_else(
             || div().into_any_element(),
-            |item| doc(item, browser, Pick::Doc(*index), theme, cx),
+            |item| {
+                doc(
+                    item,
+                    browser,
+                    Pick::Doc(*index),
+                    choosing
+                        .as_ref()
+                        .map(|set| set.contains(&Pick::Doc(*index))),
+                    theme,
+                    cx,
+                )
+            },
         ),
         Line::Link(index) => library.links.get(*index).map_or_else(
             || div().into_any_element(),
-            |shown| link(shown, browser, Pick::Link(*index), theme, cx),
+            |shown| {
+                link(
+                    shown,
+                    browser,
+                    Pick::Link(*index),
+                    choosing
+                        .as_ref()
+                        .map(|set| set.contains(&Pick::Link(*index))),
+                    theme,
+                    cx,
+                )
+            },
         ),
         Line::Starred(index) => library.starred.get(*index).map_or_else(
             || div().into_any_element(),
@@ -304,6 +361,7 @@ fn tile(
     made: Option<&PathBuf>,
     browser: &WeakEntity<MediaBrowser>,
     pick: Pick,
+    chosen: Option<bool>,
     theme: Theme,
 ) -> AnyElement {
     let right_click = on_right_click(browser, pick);
@@ -359,8 +417,24 @@ fn tile(
                     .children(media.detail.clone()),
             )
         })
+        .when_some(chosen, |tile, chosen| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top_1()
+                    .left_1()
+                    .child(select_box(chosen, theme)),
+            )
+            .when(chosen, |tile| {
+                tile.border_2().border_color(rgb(theme.accent))
+            })
+        })
         .on_mouse_down(RIGHT, right_click)
-        .on_click(move |_, _, cx| choose(&browser, &media, cx))
+        .on_click(move |event, _, cx| {
+            if !choose_click(&browser, pick, event.modifiers().shift, cx) {
+                choose(&browser, &media, cx);
+            }
+        })
         .into_any_element()
 }
 
@@ -433,10 +507,26 @@ pub(super) fn badge(icon: Icon, side: f32, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// A row's leading picture, with its checkbox beside it while
+/// choosing.
+fn marked(leading: AnyElement, chosen: Option<bool>, theme: Theme) -> AnyElement {
+    match chosen {
+        Some(chosen) => div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(select_box(chosen, theme))
+            .child(leading)
+            .into_any_element(),
+        None => leading,
+    }
+}
+
 fn doc(
     item: &Shelved,
     browser: &WeakEntity<MediaBrowser>,
     pick: Pick,
+    chosen: Option<bool>,
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
@@ -459,14 +549,22 @@ fn doc(
     .join(" · ");
     entry(
         SharedString::from(media.fetch.message_id.clone()),
-        badge(if audio { Icon::Waveform } else { Icon::File }, 40.0, theme),
+        marked(
+            badge(if audio { Icon::Waveform } else { Icon::File }, 40.0, theme),
+            chosen,
+            theme,
+        ),
         title,
         theme.text,
         vec![below.into()],
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
-    .on_click(move |_, _, cx| choose(&browser, &media, cx))
+    .on_click(move |event, _, cx| {
+        if !choose_click(&browser, pick, event.modifiers().shift, cx) {
+            choose(&browser, &media, cx);
+        }
+    })
     .into_any_element()
 }
 
@@ -480,10 +578,12 @@ fn link(
     link: &SharedLink,
     browser: &WeakEntity<MediaBrowser>,
     pick: Pick,
+    chosen: Option<bool>,
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
     let right_click = on_right_click(browser, pick);
+    let browser = browser.clone();
     let target = link.target.clone();
     let preview = link.preview.as_ref();
     let leading = match preview.and_then(|preview| preview.picture.clone()) {
@@ -507,7 +607,7 @@ fn link(
     let below = about.into_iter().chain([place]).collect();
     entry(
         SharedString::from(format!("{}-{}", link.sent_at, link.target)),
-        leading,
+        marked(leading, chosen, theme),
         title.clone().unwrap_or_else(|| link.shown.clone()),
         if title.is_some() {
             theme.text
@@ -518,6 +618,10 @@ fn link(
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
-    .on_click(move |_, _, cx| cx.open_url(&target))
+    .on_click(move |event, _, cx| {
+        if !choose_click(&browser, pick, event.modifiers().shift, cx) {
+            cx.open_url(&target);
+        }
+    })
     .into_any_element()
 }

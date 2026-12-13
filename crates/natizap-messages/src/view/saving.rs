@@ -6,6 +6,7 @@ use natizap_ui::Tr as _;
 
 use super::ConversationView;
 use crate::items::{Bubble, MediaView};
+use crate::media_browser::MediaBatchChosen;
 
 impl ConversationView {
     /// Stops downloading `media`, as the ring around its button asked.
@@ -105,6 +106,77 @@ impl ConversationView {
                             name = format!("{copy}-{}", media.fetch.save_name());
                         }
                         log.copy_saved(&media.fetch, media.file.as_deref(), into.join(name), cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Downloads every file chosen in the media, links and docs
+    /// window where downloads live, or saves copies of them —
+    /// and the chosen links as `links.txt` — into a folder the
+    /// user picks, downloading first what is not here yet. A name
+    /// already taken in the folder is numbered, never replaced.
+    pub(crate) fn act_on_batch(&mut self, batch: MediaBatchChosen, cx: &mut Context<Self>) {
+        if !batch.save_as {
+            self.log.update(cx, |log, cx| {
+                for media in batch.items {
+                    log.download(media.fetch, cx);
+                }
+            });
+            return;
+        }
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Save copies here").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let into = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                Ok(Ok(_)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not ask where to save the selection");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.log.update(cx, |log, cx| {
+                    let mut used = std::collections::HashSet::new();
+                    let mut numbered = |name: String| {
+                        let mut candidate = name.clone();
+                        let mut copy = 1;
+                        while !used.insert(candidate.clone()) {
+                            copy += 1;
+                            candidate = format!("{copy}-{name}");
+                        }
+                        candidate
+                    };
+                    for media in batch.items {
+                        let name = numbered(media.fetch.save_name());
+                        log.save_as(media.fetch, media.file.as_deref(), into.join(name), cx);
+                    }
+                    if !batch.links.is_empty() {
+                        let dest = into.join(numbered("links.txt".to_owned()));
+                        let text = batch
+                            .links
+                            .iter()
+                            .map(|link| link.as_ref())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            + "\n";
+                        cx.background_spawn(async move {
+                            if let Err(error) = std::fs::write(&dest, text) {
+                                tracing::warn!(
+                                    %error,
+                                    dest = %dest.display(),
+                                    "could not save the chosen links"
+                                );
+                            }
+                        })
+                        .detach();
                     }
                 });
             });

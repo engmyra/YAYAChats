@@ -215,6 +215,12 @@ pub const PT_BR: Catalog = &[
     ("Copy image", "Copiar imagem"),
     ("Save as…", "Salvar como…"),
     ("Download", "Baixar"),
+    ("Download selected", "Baixar selecionados"),
+    ("Save selected to…", "Salvar selecionados em…"),
+    ("Copy links", "Copiar links"),
+    ("selected", "selecionados"),
+    ("Clear", "Limpar"),
+    ("Deselect", "Desmarcar"),
     (
         "Download all ({count} remaining) to download folder",
         "Baixar tudo ({count} restantes) para a pasta de downloads",

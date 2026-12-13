@@ -32,7 +32,16 @@ impl MediaBrowser {
                 cx.tr(open_label(pick)),
                 act(Action::Use(MediaUse::Open)),
             )
-            .action(Icon::Chats, cx.tr("Go to message"), act(Action::GoTo));
+            .action(Icon::Chats, cx.tr("Go to message"), act(Action::GoTo))
+            .action(
+                Icon::Check,
+                cx.tr(if self.selected.contains(&pick) {
+                    "Deselect"
+                } else {
+                    "Select"
+                }),
+                act(Action::ToggleSelect),
+            );
         if matches!(pick, Pick::Link(_)) {
             menu = menu.action(Icon::Copy, cx.tr("Copy link"), act(Action::Copy));
         } else {
@@ -106,6 +115,10 @@ impl MediaBrowser {
                     });
                 }
             }
+            Action::ToggleSelect => {
+                self.selecting = true;
+                self.toggle_pick(pick, false, cx);
+            }
             Action::Copy => {
                 if let Some(link) = link {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.target.to_string()));
@@ -121,6 +134,7 @@ enum Action {
     /// Open, save or copy a photo, video or document; open a link.
     Use(MediaUse),
     GoTo,
+    ToggleSelect,
     Copy,
 }
 

@@ -8,7 +8,7 @@ use super::ConversationView;
 use crate::carousel::Carousel;
 use crate::items::MediaView;
 use crate::media_browser::{
-    BrowserClosed, MediaBrowser, MediaChosen, MediaUse, MessageWanted, Tab,
+    BrowserClosed, MediaBatchChosen, MediaBrowser, MediaChosen, MediaUse, MessageWanted, Tab,
 };
 use crate::overview::MediaTile;
 
@@ -142,6 +142,10 @@ impl ConversationView {
             MediaUse::Open => this.show_media(media, cx),
             MediaUse::SaveAs => Self::save_media_as(media, cx),
             MediaUse::CopyImage => this.copy_media_image(media, cx),
+        })
+        .detach();
+        cx.subscribe(&browser, |this, _, batch: &MediaBatchChosen, cx| {
+            this.act_on_batch(batch.clone(), cx);
         })
         .detach();
         cx.subscribe(&browser, |this, _, wanted: &MessageWanted, cx| {

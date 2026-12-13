@@ -2,7 +2,7 @@
 //! and audio files, and links, each in a tab of its own, grouped by month
 //! and searchable, as the phone's "Media, links and docs" screen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use natizap_protocol::ChatId;
 
 mod menu;
 mod render;
+mod select;
 mod starred;
 
 /// Photos and videos in a row of the grid.
@@ -48,6 +49,16 @@ pub(crate) struct MessageWanted {
     pub(crate) sent_at: i64,
     /// Every address of its chat.
     pub(crate) chats: Vec<ChatId>,
+}
+
+/// The user chose several items together, and what to do with them:
+/// download the files where downloads live, or save copies of the
+/// files (and the links, as a text file) into a folder they pick.
+#[derive(Debug, Clone)]
+pub(crate) struct MediaBatchChosen {
+    pub(crate) items: Vec<MediaView>,
+    pub(crate) links: Vec<SharedString>,
+    pub(crate) save_as: bool,
 }
 
 /// The user closed the window.
@@ -91,7 +102,7 @@ impl Tab {
 }
 
 /// Something in the window, by its shelf and index into it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Pick {
     Media(usize),
     Doc(usize),
@@ -118,6 +129,12 @@ pub(crate) struct MediaBrowser {
     chats: Vec<ChatId>,
     /// Where a right click opened a menu, and on what.
     menu: Option<(Point<Pixels>, Pick)>,
+    /// Whether clicks choose items instead of opening them.
+    selecting: bool,
+    /// The items chosen while selecting, across tabs.
+    selected: HashSet<Pick>,
+    /// The last item chosen, for Shift-click ranges.
+    select_anchor: Option<Pick>,
     /// What the chat shared, once read.
     library: Option<Arc<Library>>,
     tab: Tab,
@@ -146,6 +163,7 @@ impl std::fmt::Debug for MediaBrowser {
 }
 
 impl EventEmitter<MediaChosen> for MediaBrowser {}
+impl EventEmitter<MediaBatchChosen> for MediaBrowser {}
 impl EventEmitter<BrowserClosed> for MediaBrowser {}
 impl EventEmitter<MessageWanted> for MediaBrowser {}
 
@@ -174,6 +192,9 @@ impl MediaBrowser {
             title,
             chats,
             menu: None,
+            selecting: false,
+            selected: HashSet::new(),
+            select_anchor: None,
             library: None,
             tab,
             search,

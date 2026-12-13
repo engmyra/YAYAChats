@@ -235,7 +235,13 @@ no number shows, and none of them for a group), saying what was
 copied under the buttons. The panel emits `TileOpened`,
 `MediaRequested` and `StarredRequested`, which the binary answers
 with `ConversationView::show_tile`, `ConversationView::browse_media`
-and `ConversationView::browse_starred`. A group's profile runs the group
+and `ConversationView::browse_starred`. In that media, links and
+docs window, Select (or a right click's Select) chooses several
+items across tabs, Shift-click for a range; Download selected
+fetches the files into the download folder, Save selected to…
+copies them (downloading first what is missing, names numbered
+never replaced) and the chosen links as `links.txt` into a folder
+the user picks, and Copy links copies the chosen addresses. A group's profile runs the group
 for its admins (name, description, picture, members, rules, invite link,
 join requests, and group tools: member list CSV (name, number as
 `+` and digits, admin, saved contact, joined blank; all, saved-only
