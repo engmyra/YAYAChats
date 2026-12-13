@@ -279,12 +279,14 @@ pub(super) fn album_bubble(
     // remains.
     let remaining = pictures.iter().filter(|media| !on_disk(media)).count();
     let here = pictures.len() - remaining;
-    let (received, size) = pictures
+    // Percent only while every downloading picture's size is known;
+    // an unknown size falls back to the remaining count rather than
+    // inflating the percent with bytes against no size.
+    let downloading: Vec<Download> = pictures
         .iter()
         .filter_map(|media| shown.download(media))
-        .fold((0u64, 0u64), |(received, size), download| {
-            (received + download.received, size + download.size)
-        });
+        .collect();
+    let percent = Download::album_percent(downloading.iter().copied());
     let pills = div()
         .absolute()
         .top(px(CAPSULE_INSET))
@@ -295,16 +297,15 @@ pub(super) fn album_bubble(
             pills.child(album_pill(
                 "album-download-all",
                 Icon::Download,
-                if size > 0 {
-                    format!("{}%", received.min(size) * 100 / size)
-                } else {
-                    remaining.to_string()
+                match percent {
+                    Some(percent) => format!("{percent}%"),
+                    None => remaining.to_string(),
                 },
                 natizap_ui::fill(
                     cx.tr("Download all ({count} remaining) to download folder"),
                     &[("count", &remaining.to_string())],
                 ),
-                size > 0,
+                !downloading.is_empty(),
                 true,
                 bubble,
                 view,

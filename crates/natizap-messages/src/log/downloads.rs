@@ -951,6 +951,29 @@ impl Download {
         }
         (self.received as f32 / self.size as f32).clamp(0.0, 1.0)
     }
+
+    /// Whole percent for an album's download-all pill, over the
+    /// pictures downloading now. Only known-size entries count, in
+    /// both sums: an unknown-size entry's bytes against another
+    /// picture's size would read 100% long before the album is
+    /// here. Any unknown size — or nothing downloading — gives
+    /// `None`, and the pill falls back to the remaining count.
+    pub(crate) fn album_percent(downloads: impl IntoIterator<Item = Download>) -> Option<u64> {
+        let (mut received, mut size) = (0u64, 0u64);
+        for download in downloads {
+            if download.size == 0 {
+                return None;
+            }
+            received += download.received;
+            size += download.size;
+        }
+        if size == 0 {
+            return None;
+        }
+        // At most 100, so the narrowing cannot fail.
+        let percent = u128::from(received.min(size)) * 100 / u128::from(size);
+        Some(u64::try_from(percent).unwrap_or(100))
+    }
 }
 
 /// Downloads and stills that failed, by message id.
@@ -1131,6 +1154,30 @@ mod tests {
         assert!(!press_starts(false, true, false), "already fetching");
         assert!(!press_starts(false, false, true), "resting failed");
         assert!(!press_starts(false, true, true), "failed, kept in fetching");
+    }
+
+    #[test]
+    fn an_album_percent_never_counts_unknown_size_bytes() {
+        let known = Download {
+            received: 100_000,
+            size: 1_000_000,
+        };
+        assert_eq!(Download::album_percent([known]), Some(10));
+        // Five megabytes in against no known size must not read as
+        // 100% of the known picture: no percent at all, so the pill
+        // shows the remaining count instead.
+        let unknown = Download {
+            received: 5_000_000,
+            size: 0,
+        };
+        assert_eq!(Download::album_percent([known, unknown]), None);
+        assert_eq!(Download::album_percent([unknown]), None);
+        assert_eq!(Download::album_percent([]), None);
+        let done = Download {
+            received: 2_000_000,
+            size: 1_000_000,
+        };
+        assert_eq!(Download::album_percent([done]), Some(100), "clamped");
     }
 
     #[test]

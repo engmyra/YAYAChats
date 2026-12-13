@@ -106,8 +106,10 @@ chat downloads likewise land under the account's name or number, the
 chat's name and the message's date — stickers and view-once media
 stay in `media/` — and files in the older undated, number-named,
 pre-account or other-root folders keep being found where they are;
-Download all shows only while files remain, saying how many,
-and fetches them into the download folder, while Save all to…
+Download all shows only while files remain, saying how many
+(or the percent, only while every downloading file's size is
+known — an unknown size falls back to the count, never inflating
+the percent), and fetches them into the download folder, while Save all to…
 copies only the already-downloaded files to a folder the user
 picks — album pills, message and channel menus, the marking bar
 and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether closing leaves natizap in the tray, `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
