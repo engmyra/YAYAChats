@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Div, Entity, MouseButton, Pixels, Point, SharedString, Window, anchored, deferred, div,
-    px, rgb, svg,
+    App, Div, Entity, MouseButton, Pixels, Point, SharedString, Stateful, Window, anchored,
+    deferred, div, px, rgb, svg,
 };
 
 use crate::Icon;
@@ -478,7 +478,7 @@ fn panel(
     theme: Theme,
     tracker: Option<&FlyoutTracker>,
     inside_flyout: bool,
-) -> Div {
+) -> Stateful<Div> {
     // The flyout panel's own hover, apart from the bridge around it.
     let panel_tracker = if inside_flyout {
         tracker.cloned()
