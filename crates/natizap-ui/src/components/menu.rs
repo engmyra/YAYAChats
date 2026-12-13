@@ -93,7 +93,16 @@ struct Flyout {
 struct FlyoutHover {
     generation: u64,
     parent: Option<usize>,
-    inside_flyout: bool,
+    /// The pointer is on the bridge around the flyout panel: the gap
+    /// padding and the room above it, where the wrapper's own hitbox
+    /// is the front one.
+    on_bridge: bool,
+    /// The pointer is on the flyout panel itself, its rows included.
+    /// Kept apart from `on_bridge`: the panel occludes the wrapper
+    /// behind it, so crossing from the bridge onto a choice reports
+    /// the wrapper left (in either order against the panel entered),
+    /// and one shared flag would read that as leaving the flyout.
+    on_panel: bool,
 }
 
 impl FlyoutHover {
@@ -106,7 +115,7 @@ impl FlyoutHover {
     /// The generation a hide may run under, when the pointer is away
     /// from both the parent entry and the flyout panel.
     fn away(&mut self) -> Option<u64> {
-        if self.parent.is_some() || self.inside_flyout {
+        if self.parent.is_some() || self.on_bridge || self.on_panel {
             return None;
         }
         self.keep();
@@ -139,16 +148,27 @@ impl FlyoutTracker {
         self.schedule_hide(window, cx);
     }
 
-    fn entered_flyout(&self, cx: &mut App) {
+    fn entered_bridge(&self, cx: &mut App) {
         self.hover.update(cx, |hover, _| {
-            hover.inside_flyout = true;
+            hover.on_bridge = true;
             hover.keep();
         });
     }
 
-    fn left_flyout(&self, window: &mut Window, cx: &mut App) {
-        self.hover
-            .update(cx, |hover, _| hover.inside_flyout = false);
+    fn left_bridge(&self, window: &mut Window, cx: &mut App) {
+        self.hover.update(cx, |hover, _| hover.on_bridge = false);
+        self.schedule_hide(window, cx);
+    }
+
+    fn entered_panel(&self, cx: &mut App) {
+        self.hover.update(cx, |hover, _| {
+            hover.on_panel = true;
+            hover.keep();
+        });
+    }
+
+    fn left_panel(&self, window: &mut Window, cx: &mut App) {
+        self.hover.update(cx, |hover, _| hover.on_panel = false);
         self.schedule_hide(window, cx);
     }
 
@@ -158,7 +178,8 @@ impl FlyoutTracker {
     fn entered_action(&self, window: &mut Window, cx: &mut App) {
         self.hover.update(cx, |hover, _| {
             hover.parent = None;
-            hover.inside_flyout = false;
+            hover.on_bridge = false;
+            hover.on_panel = false;
         });
         self.schedule_hide(window, cx);
     }
@@ -399,7 +420,7 @@ impl RenderOnce for Menu {
             .take_while(|entry| !matches!(entry, Entry::Submenu { open: true, .. }))
             .map(Entry::height)
             .sum::<f32>();
-        let main_panel = panel(self.entries, theme, tracker.as_ref());
+        let main_panel = panel(self.entries, theme, tracker.as_ref(), false);
         let beside = flyout.map(|flyout| {
             let flipped = flyout.flipped;
             let flyout_panel = div()
@@ -409,21 +430,23 @@ impl RenderOnce for Menu {
                 .when(flipped, |panel| panel.pr(px(FLYOUT_GAP)))
                 .when(!flipped, |panel| panel.pl(px(FLYOUT_GAP)))
                 .pt(px(level.max(0.0)))
-                // Inside the flyout panel (its rows included) keeps it;
-                // leaving it hides it once the grace runs out, unless
-                // the pointer is back on the parent entry by then.
-                .when_some(tracker, |panel, tracker| {
+                // The bridge around the panel (gap and room above)
+                // keeps it; leaving bridge and panel hides it once
+                // the grace runs out, unless the pointer is back on
+                // the parent entry by then.
+                .when_some(tracker.clone(), |panel, tracker| {
                     panel.on_hover(move |hovered, window, cx| {
                         if *hovered {
-                            tracker.entered_flyout(cx);
+                            tracker.entered_bridge(cx);
                         } else {
-                            tracker.left_flyout(window, cx);
+                            tracker.left_bridge(window, cx);
                         }
                     })
                 })
-                // The flyout's own rows open nothing beside it, so they
-                // get no tracker: reaching one is inside, not away.
-                .child(panel(flyout.menu.entries, theme, None));
+                // The panel itself reports the pointer on it (its rows
+                // included): it occludes this wrapper, so the wrapper
+                // alone reads a choice touched as the flyout left.
+                .child(panel(flyout.menu.entries, theme, tracker.as_ref(), true));
             (flyout_panel, flipped)
         });
         let mut pair = div()
@@ -445,10 +468,43 @@ impl RenderOnce for Menu {
 }
 
 /// One menu panel: its entries on glass. `tracker` is the showing
-/// flyout's, for the menu panel beside it; the flyout panel itself and
-/// a menu with no flyout pass none.
-fn panel(entries: Vec<Entry>, theme: Theme, tracker: Option<&FlyoutTracker>) -> Div {
+/// flyout's: beside it (`inside_flyout` false) the menu's rows report
+/// reaching one that opens no submenu as away; the flyout panel
+/// itself (`inside_flyout` true) reports the pointer on it, rows
+/// included, as inside, and its rows get no tracker. A menu with no
+/// flyout passes none.
+fn panel(
+    entries: Vec<Entry>,
+    theme: Theme,
+    tracker: Option<&FlyoutTracker>,
+    inside_flyout: bool,
+) -> Div {
+    // The flyout panel's own hover, apart from the bridge around it.
+    let panel_tracker = if inside_flyout {
+        tracker.cloned()
+    } else {
+        None
+    };
+    let row_tracker = if inside_flyout {
+        None
+    } else {
+        tracker.cloned()
+    };
     div()
+        .id(if inside_flyout {
+            "menu-flyout-panel"
+        } else {
+            "menu-panel"
+        })
+        .when_some(panel_tracker, |surface, tracker| {
+            surface.on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    tracker.entered_panel(cx);
+                } else {
+                    tracker.left_panel(window, cx);
+                }
+            })
+        })
         // Grows past its usual width for a long item, as translations
         // often are, rather than letting it spill out.
         .min_w(px(LEAST_WIDTH))
@@ -478,7 +534,7 @@ fn panel(entries: Vec<Entry>, theme: Theme, tracker: Option<&FlyoutTracker>) -> 
                         danger,
                         disabled,
                         on_select,
-                        tracker.cloned(),
+                        row_tracker.clone(),
                         theme,
                     ),
                     Entry::Submenu {
@@ -486,7 +542,15 @@ fn panel(entries: Vec<Entry>, theme: Theme, tracker: Option<&FlyoutTracker>) -> 
                         label,
                         open,
                         on_open,
-                    } => submenu_row(index, icon, label, open, on_open, tracker.cloned(), theme),
+                    } => submenu_row(
+                        index,
+                        icon,
+                        label,
+                        open,
+                        on_open,
+                        row_tracker.clone(),
+                        theme,
+                    ),
                 }),
         )
 }
@@ -618,3 +682,6 @@ fn submenu_row(
             ),
     )
 }
+
+#[cfg(test)]
+mod tests;
