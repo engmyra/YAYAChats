@@ -64,7 +64,7 @@ pub use i18n::PT_BR;
 pub use keys::{FindInChat, hotkeys};
 pub use log::{
     ChatDownloadRule, ForwardRequested, MessageLog, MessageRecord, MessageSent, OpenChat, Pane,
-    ReminderDue, StoredStatus, TypingLook,
+    ReminderDue, SendFailed, StoredStatus, TypingLook,
 };
 /// Store fallback/notice banners for the store at `path`, for the
 /// shell to show even with no chat open.

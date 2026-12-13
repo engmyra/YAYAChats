@@ -772,6 +772,7 @@ pub const PT_BR: Catalog = &[
         "Could not edit this photo",
         "Não foi possível editar esta foto",
     ),
+    ("Could not send:", "Não foi possível enviar:"),
     ("Redo", "Refazer"),
     ("Saving…", "Salvando…"),
     ("Done", "Concluir"),

@@ -8,7 +8,7 @@ use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin, Outgoing, Reply}
 
 use super::Pane;
 use super::sending::outgoing_message;
-use super::{Input, MessageLog, MessageSent};
+use super::{Input, MessageLog, MessageSent, SendFailed};
 use crate::media::Fetch;
 use crate::message::{MessageChange, ViewOnce};
 use crate::send_preview::SendAs;
@@ -68,7 +68,12 @@ impl MessageLog {
                             log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
                         });
                     }
-                    Err(error) => tracing::warn!(%error, "could not send a file"),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not send a file");
+                        let _ = this.update(cx, |_, cx| {
+                            cx.emit(SendFailed { reason: error });
+                        });
+                    }
                 }
             })
             .detach();
@@ -122,7 +127,12 @@ impl MessageLog {
                         log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
                     });
                 }
-                Err(error) => tracing::warn!(%error, "could not send a voice note"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not send a voice note");
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(SendFailed { reason: error });
+                    });
+                }
             }
         })
         .detach();
@@ -158,7 +168,12 @@ impl MessageLog {
                         log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
                     });
                 }
-                Err(error) => tracing::warn!(%error, "could not send a video note"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not send a video note");
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(SendFailed { reason: error });
+                    });
+                }
             }
         })
         .detach();

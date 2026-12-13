@@ -121,6 +121,14 @@ pub struct MessageSent {
     pub sent_at: i64,
 }
 
+/// A file, voice note or video note could not be prepared to send, with
+/// the real reason, so the view can show it instead of dropping it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendFailed {
+    /// Why preparing it failed.
+    pub reason: String,
+}
+
 enum Input {
     Event(Arc<Event>),
     Open(Pane, OpenChat),
@@ -350,6 +358,7 @@ pub struct MessageLog {
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
+impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
 impl EventEmitter<ReminderDue> for MessageLog {}

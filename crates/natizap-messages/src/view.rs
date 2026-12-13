@@ -22,7 +22,7 @@ use crate::carousel::Carousel;
 use crate::emoji::EmojiPicker;
 use crate::items::{Bubble, Item, MediaView};
 use crate::keys::{FindInChat, SumUpChat};
-use crate::log::{MessageLog, Pane, SoundReady};
+use crate::log::{MessageLog, Pane, SendFailed, SoundReady};
 use crate::media_browser::MediaBrowser;
 use crate::poll::Ballot;
 use crate::poll_composer::PollComposer;
@@ -382,6 +382,11 @@ impl ConversationView {
             this.follow(&log, window, cx);
             this.check_spelling(cx);
             this.settle_carousel(cx);
+        })
+        .detach();
+        cx.subscribe(&log, |this, _, failed: &SendFailed, cx| {
+            let problem = format!("{} {}", cx.tr("Could not send:"), failed.reason);
+            this.show_problem(problem.into(), cx);
         })
         .detach();
         cx.subscribe(&log, |this, _, ready: &SoundReady, cx| {
