@@ -335,10 +335,14 @@ impl Render for ChatListView {
                 Folder::Chats => div().flex().items_center().px_5().pt_4().pb_2().child(
                     div()
                         .flex_1()
+                        .flex()
                         .font_family(DISPLAY_FONT)
                         .text_size(px(24.0))
                         .font_weight(FontWeight::BOLD)
-                        .child(cx.tr("Chats")),
+                        // The brand name heads the list, its first letter
+                        // in the brand icon's green.
+                        .child(div().text_color(rgb(0x12_b8_86)).child("Y"))
+                        .child("AYAChats"),
                 ),
             })
             .child(self.search_row(theme, cx))

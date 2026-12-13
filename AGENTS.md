@@ -4,7 +4,9 @@ This fork is **YAYAChats**, modified from natizap (AGPL-3.0-or-later,
 original copyright notices kept). Display name and brand icon are
 YAYAChats (`brand/yayachats-icon.svg`) everywhere the system shows the
 app: the rail mark, tray and splash draw `natizap-ui`'s `brand_icon` /
-`app_icon`, and on Windows the brand icon is embedded in the executable
+`app_icon`, the chat list heads itself YAYAChats with its first letter
+in the brand icon's green, and on Windows the brand icon is embedded
+in the executable
 as resource 1 (`crates/natizap/natizap.rc`; the release workflow makes
 `packaging/windows/yayachats.ico` from the brand PNG before Cargo runs,
 never after). On Windows the installer lays the executable down as
