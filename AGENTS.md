@@ -157,22 +157,48 @@ each change under its own savepoint, so one bad row in a history
 chunk cannot roll back the whole slice. Rows with nothing to show
 are not drawn. An empty or stuck chat's card offers Copy
 diagnostics: history-sync counts this run, store totals, rows for
-the chat and its addresses.
+the chat and its addresses, the store fallback state, the store
+file's size and modified time, its WAL, and the recent store/history
+log lines (also appended to `yayachats.log` beside the store, capped
+at 1 MiB and rotated to `yayachats.log.1`; a Windows release has no
+console, so the log file and the diagnostics are the evidence). A
+`LoggedOut` event alone never clears the message store or the chat
+cache — it also fires on a phone unlink or a dropped session, and
+the history cannot be synced again. Each store keeps its owner's
+JID (the linked account's, device part stripped, in an `owner`
+table), and the one clear there is a pairing whose JID differs from
+the owner's, so relinking the same account keeps everything and a
+different account never reads the previous one's history; explicit
+log out deletes the account folder at the next start by the user's
+choice. If `messages.db` will not open, only a busy/locked store is
+retried (another copy still closing); any other error banners over
+the conversation at once and the run falls back to memory, with the
+file left exactly where it was — never moved aside, replaced or
+deleted, since a fresh store in its place would bury history
+WhatsApp will not send again.
 
 A chat whose rows have not been read in 15 seconds says so and offers a
 retry (`MessageLog::reopen`) instead of loading forever; the store
 worker shows its seats between bounded batches of queued inputs, so a
 history-sync backlog cannot starve an opened chat, and opening
-`messages.db` retries for a while before falling back to an in-memory
-store (which would make every chat look empty), logging the path
-either way. At start, if the `natizap` data folder has no link or
+`messages.db` retries a busy/locked store for a while before falling
+back to an in-memory store (which would make every chat look empty),
+logging the path either way. At start, if the `natizap` data folder has no link or
 messages yet but a sibling `YAYAChats` folder does, its files are
 copied in (nothing overwritten or deleted), so a rename can never
 orphan the history.
 
 Local stores are migrated, never dropped and rebuilt: WhatsApp sends the
 history only once, right after linking, so lost data cannot be synced
-again. Each store keeps an append-only `MIGRATIONS` list.
+again. Each store keeps an append-only `MIGRATIONS` list. A migration
+that cannot run stops the whole store opening (the translations table
+once named a column `into`, a reserved word in SQLite, and every chat
+looked empty while calls still showed from `calls.db`): never name a
+column a reserved word, and the message store's `every_migration_runs`
+test opens a fresh store so a bad migration is caught. A migration that
+never succeeded anywhere may be edited in place, since no store has it
+applied and the failed transaction left `user_version` and the rows
+untouched.
 
 Features talk to each other only through the binary: the chat list emits
 `ChatSelected`, the binary opens that chat in `MessageLog` and tells

@@ -62,6 +62,13 @@ const MIGRATIONS: &[&str] = &[
     // The preview message's id: the anchor an empty chat's
     // on-demand history request counts back from.
     "ALTER TABLE chats ADD COLUMN preview_id TEXT;",
+    // Whose chats this cache holds: the linked account's own JID,
+    // without its device part. A LoggedOut event never clears the
+    // cache; only a pairing whose JID differs from the owner's
+    // does, and a relink of the same account keeps everything.
+    "CREATE TABLE owner (
+        jid TEXT PRIMARY KEY
+    );",
 ];
 
 /// `muted_until` value for [`Mute::Forever`].
@@ -128,7 +135,29 @@ impl ChatStore {
         Ok(ChatBook::restore(chats, aliases, people))
     }
 
-    /// Forgets every chat.
+    /// The JID of the account whose chats this cache holds, when a
+    /// pairing has named it.
+    pub(crate) fn owner_jid(&self) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row("SELECT jid FROM owner LIMIT 1", [], |row| row.get(0))
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                error => Err(error),
+            })
+    }
+
+    /// Names `jid` the account whose chats this cache holds.
+    pub(crate) fn set_owner_jid(&self, jid: &str) -> rusqlite::Result<()> {
+        self.connection.execute_batch("DELETE FROM owner;")?;
+        self.connection
+            .execute("INSERT INTO owner (jid) VALUES (?1)", [jid])
+            .map(drop)
+    }
+
+    /// Forgets every chat. Only a pairing of a different account
+    /// asks for this (see the `owner` migration); a LoggedOut event
+    /// alone never does.
     pub(crate) fn clear(&mut self) -> rusqlite::Result<()> {
         self.connection
             .execute_batch("DELETE FROM chats; DELETE FROM aliases; DELETE FROM people;")

@@ -35,6 +35,15 @@ fn texts(messages: &[Message]) -> Vec<Option<&str>> {
     messages.iter().map(|m| m.text.as_deref()).collect()
 }
 
+/// A migration that cannot run (the translations table once named a
+/// column `into`, a reserved word) stops the whole store opening, so
+/// every chat looks empty while calls still show. Opening a fresh
+/// store runs every migration from nothing.
+#[test]
+fn every_migration_runs() {
+    MessageStore::in_memory().expect("migrations must apply");
+}
+
 #[test]
 fn returns_the_newest_messages_of_every_address_oldest_first() -> rusqlite::Result<()> {
     let mut store = MessageStore::in_memory()?;

@@ -695,6 +695,18 @@ impl Render for ConversationView {
             .on_action(cx.listener(|this, action, _, cx| this.delete_chosen(action, cx)))
             .on_action(cx.listener(|this, _: &SumUpChat, _, cx| this.sum_up(cx)))
             .child(self.under_glass(header, messages, pinned, cx))
+            .children(crate::health::fallback().map(|reason| {
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(theme.raised))
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .text_sm()
+                    .text_color(rgb(theme.text))
+                    .child(reason)
+            }))
             .children(self.typing_note(cx))
             .child(match self.marking_bar(cx) {
                 Some(bar) => bar.into_any_element(),

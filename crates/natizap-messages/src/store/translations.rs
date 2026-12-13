@@ -22,7 +22,7 @@ impl MessageStore {
     ) -> rusqlite::Result<()> {
         self.connection
             .prepare_cached(
-                "INSERT OR REPLACE INTO translations (message_id, into, from_lang, text)
+                "INSERT OR REPLACE INTO translations (message_id, into_lang, from_lang, text)
                  VALUES (?1, ?2, ?3, ?4)",
             )?
             .execute(params![message_id, into, from, text])
@@ -32,7 +32,7 @@ impl MessageStore {
     /// Every translation kept.
     pub(crate) fn translations(&self) -> rusqlite::Result<Vec<KeptTranslation>> {
         self.connection
-            .prepare_cached("SELECT message_id, into, from_lang, text FROM translations")?
+            .prepare_cached("SELECT message_id, into_lang, from_lang, text FROM translations")?
             .query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?

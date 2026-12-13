@@ -208,6 +208,31 @@ impl MessageLog {
                     open.last_at
                 ));
             }
+            match crate::health::fallback() {
+                Some(reason) => lines.push(format!("store fallback: {reason}")),
+                None => lines.push("store fallback: none, store opened from disk".into()),
+            }
+            let describe = |file: &std::path::Path| match std::fs::metadata(file) {
+                Ok(meta) => format!(
+                    "{} bytes, modified {}",
+                    meta.len(),
+                    meta.modified()
+                        .map(|at| {
+                            chrono::DateTime::<Local>::from(at)
+                                .format("%Y-%m-%d %H:%M:%S")
+                                .to_string()
+                        })
+                        .unwrap_or_else(|_| "unknown".into())
+                ),
+                Err(_) => "absent".into(),
+            };
+            lines.push(format!(
+                "store file {}: {}",
+                path.display(),
+                describe(&path)
+            ));
+            let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+            lines.push(format!("store WAL {}: {}", wal.display(), describe(&wal)));
             match MessageStore::open_readonly(&path) {
                 Ok(store) => {
                     match store.totals() {
@@ -226,6 +251,11 @@ impl MessageLog {
                     }
                 }
                 Err(error) => lines.push(format!("store could not be opened read-only: {error}")),
+            }
+            let notes = crate::health::recent_notes();
+            if !notes.is_empty() {
+                lines.push("recent store/history log (also in yayachats.log beside the store):".into());
+                lines.extend(notes);
             }
             lines.join("\n")
         })

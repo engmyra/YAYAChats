@@ -18,6 +18,7 @@ const MESSAGE_EVENTS: &[EventKind] = &[
     EventKind::Messages,
     EventKind::Receipt,
     EventKind::LoggedOut,
+    EventKind::PairSuccess,
     EventKind::StarUpdate,
     EventKind::UndecryptableMessage,
 ];
@@ -289,6 +290,7 @@ pub(crate) fn history_diagnostics() -> String {
 fn history_changes(history: &LazyHistorySync) -> Vec<MessageChange> {
     let (sync_type, request) = (history.sync_type(), history.peer_data_request_session_id());
     let Some(history) = history.get() else {
+        crate::health::note("could not decode a history sync chunk".into());
         tracing::warn!("could not decode a history sync chunk");
         return Vec::new();
     };
@@ -316,6 +318,11 @@ fn history_changes(history: &LazyHistorySync) -> Vec<MessageChange> {
     // A conversation chunk whose messages filed nothing, or a
     // chunk with conversations but no messages at all, is the
     // shape of "previews show, threads empty": say so loudly.
+    crate::health::note(format!(
+        "history sync arrived: type {sync_type}, {} conversations, {messages} messages, {} changes",
+        history.conversations.len(),
+        changes.len()
+    ));
     if messages == 0 && !history.conversations.is_empty() {
         tracing::warn!(
             sync_type,

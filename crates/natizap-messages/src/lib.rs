@@ -16,6 +16,7 @@ mod export;
 mod extra_view;
 mod first_page;
 mod gifs;
+mod health;
 mod hold;
 mod i18n;
 mod items;

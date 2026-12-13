@@ -19,6 +19,7 @@ pub(crate) const CHAT_EVENTS: &[EventKind] = &[
     EventKind::ContactUpdate,
     EventKind::FavoritesUpdate,
     EventKind::LoggedOut,
+    EventKind::PairSuccess,
 ];
 
 /// WhatsApp's mute timestamp for "until unmuted".

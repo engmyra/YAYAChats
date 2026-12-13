@@ -414,10 +414,47 @@ fn handle(
                     seat.refresh = true;
                 }
             }
+            Input::Event(event) if matches!(*event, Event::PairSuccess(_)) => {
+                // The one clear there is: a pairing whose JID differs
+                // from the store owner's. The device part is stripped,
+                // so relinking the same account (a new device number)
+                // keeps its history; a different account never reads
+                // or mixes with the previous one's.
+                if let Event::PairSuccess(success) = &*event {
+                    let linked = success.id.to_non_ad().to_string();
+                    match store.owner_jid() {
+                        Ok(Some(owner)) if owner != linked => {
+                            crate::health::note(format!(
+                                "paired as {linked}, store belonged to {owner}: clearing the previous account's messages"
+                            ));
+                            pending.clear();
+                            log_error(store.clear(), "could not clear the message store");
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::error!(%error, "could not read the store owner");
+                        }
+                    }
+                    log_error(
+                        store.set_owner_jid(&linked),
+                        "could not name the store owner",
+                    );
+                }
+                for seat in seats.values_mut() {
+                    seat.refresh = true;
+                }
+            }
             Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-                // Whoever links next may be a different account.
-                pending.clear();
-                log_error(store.clear(), "could not clear the message store");
+                // Never wipe on a LoggedOut event alone: it also fires
+                // when the phone unlinks or the session drops, and the
+                // history cannot be synced again. Clearing waits for
+                // a pairing of a different account (above); explicit
+                // log out deletes the account folder at the next
+                // start, by the user's choice.
+                crate::health::note(
+                    "logged out event: message store kept, not cleared".into(),
+                );
+                tracing::warn!("logged out; keeping the message store");
                 for seat in seats.values_mut() {
                     seat.refresh = true;
                 }
@@ -692,32 +729,59 @@ fn touches(open: &OpenChat, changes: &[MessageChange]) -> bool {
 }
 
 fn open_store(path: &Path) -> Option<MessageStore> {
+    crate::health::set_log_beside(path);
     // Another copy still closing (the old tray app, say) can hold the
-    // store locked for a while. Retry before falling back: the
-    // in-memory store makes every chat look empty, as if the history
-    // were gone, when it is only locked.
-    for attempt in 1..=6 {
+    // store locked for a while, so a busy/locked store is retried
+    // before falling back: the in-memory store makes every chat look
+    // empty, as if the history were gone, when it is only locked.
+    // Any other error — a failed migration, a corrupt file, another
+    // build's schema — will not heal by waiting, so it is not
+    // retried, and the file is never moved aside or replaced: it
+    // holds history WhatsApp will not send again, and a fresh store
+    // in its place would bury it. The banner says the file is
+    // untouched, and it is.
+    let mut attempt = 0;
+    let error = loop {
+        attempt += 1;
         match MessageStore::open(path) {
             Ok(store) => {
+                crate::health::clear_fallback();
+                crate::health::note(format!(
+                    "opened the message store {} (attempt {attempt})",
+                    path.display()
+                ));
                 tracing::info!(path = %path.display(), attempt, "opened the message store");
                 return Some(store);
             }
             Err(error) => {
+                let busy = matches!(
+                    error.sqlite_error_code(),
+                    Some(
+                        rusqlite::ErrorCode::DatabaseBusy
+                            | rusqlite::ErrorCode::DatabaseLocked
+                    )
+                );
                 tracing::warn!(
                     %error,
                     path = %path.display(),
                     attempt,
-                    "could not open the message store yet"
+                    busy,
+                    "could not open the message store"
                 );
-                if attempt < 6 {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
+                if !busy || attempt >= 6 {
+                    break error;
                 }
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
         }
-    }
+    };
+    crate::health::set_fallback(format!(
+        "The message store {} could not be opened ({error}), so this run keeps messages in memory only and chats look empty. The file itself is untouched; quit any other copy of the app and restart. Copy diagnostics and send the report.",
+        path.display()
+    ));
     tracing::error!(
         path = %path.display(),
-        "could not open the message store; chats will look empty this run,          the file itself is untouched"
+        "could not open the message store; chats will look empty this run, the file itself is untouched"
     );
     MessageStore::in_memory()
         .inspect_err(|error| tracing::error!(%error, "could not create an in-memory store"))

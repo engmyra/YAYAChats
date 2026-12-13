@@ -668,12 +668,43 @@ async fn sync(
 
 fn handle(book: &mut ChatBook, store: &mut ChatStore, input: Input) {
     match input {
-        Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
-            // Whoever links next may be a different account.
-            *book = ChatBook::default();
-            if let Err(error) = store.clear() {
-                tracing::error!(%error, "could not clear the chat cache");
+        Input::Event(event) if matches!(*event, Event::PairSuccess(_)) => {
+            // The one clear there is: a pairing whose JID differs
+            // from the cache owner's. The device part is stripped,
+            // so relinking the same account keeps its chats; a
+            // different account never reads the previous one's.
+            if let Event::PairSuccess(success) = &*event {
+                let linked = success.id.to_non_ad().to_string();
+                match store.owner_jid() {
+                    Ok(Some(owner)) if owner != linked => {
+                        tracing::warn!(
+                            %linked,
+                            %owner,
+                            "paired as a different account; clearing the chat cache"
+                        );
+                        *book = ChatBook::default();
+                        if let Err(error) = store.clear() {
+                            tracing::error!(%error, "could not clear the chat cache");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "could not read the chat cache owner");
+                    }
+                }
+                if let Err(error) = store.set_owner_jid(&linked) {
+                    tracing::error!(%error, "could not name the chat cache owner");
+                }
             }
+        }
+        Input::Event(event) if matches!(*event, Event::LoggedOut(_)) => {
+            // Never wipe on a LoggedOut event alone (phone unlink,
+            // dropped session): the cache holds previews and local
+            // state the phone will not send again. Clearing waits
+            // for a pairing of a different account (above); explicit
+            // log out deletes the account folder at the next start,
+            // by the user's choice.
+            tracing::warn!("logged out; keeping the chat cache");
         }
         Input::Event(event) => {
             for change in changes(&event) {

@@ -198,13 +198,25 @@ const MIGRATIONS: &[&str] = &[
     // clears this (see `save_media`).
     "ALTER TABLE messages ADD COLUMN media_forgotten INTEGER;",
     // Messages translated on this computer, by the language translated
-    // into, so each is translated once.
+    // into, so each is translated once. The column is `into_lang`, not
+    // `into`: INTO is a reserved word in SQLite, and naming it that
+    // made this migration fail, so the whole store would not open and
+    // every chat looked empty. Edited in place: it never succeeded on
+    // any machine, so no store has it applied.
     "CREATE TABLE translations (
         message_id TEXT NOT NULL,
-        into TEXT NOT NULL,
+        into_lang TEXT NOT NULL,
         from_lang TEXT,
         text TEXT NOT NULL,
-        PRIMARY KEY (message_id, into)
+        PRIMARY KEY (message_id, into_lang)
+    );",
+    // Whose history this store holds: the linked account's own JID,
+    // without its device part. A LoggedOut event never clears the
+    // store; only a pairing whose JID differs from the owner's does,
+    // so one account's history is never shown to, or mixed with,
+    // another's, and a relink of the same account keeps everything.
+    "CREATE TABLE owner (
+        jid TEXT PRIMARY KEY
     );",
 ];
 
@@ -266,6 +278,38 @@ impl MessageStore {
             "SELECT COUNT(*), COUNT(DISTINCT chat) FROM messages",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// The JID of the account whose history this store holds, when
+    /// a pairing has named it.
+    pub(crate) fn owner_jid(&self) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row("SELECT jid FROM owner LIMIT 1", [], |row| row.get(0))
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                error => Err(error),
+            })
+    }
+
+    /// Names `jid` the account whose history this store holds.
+    pub(crate) fn set_owner_jid(&self, jid: &str) -> rusqlite::Result<()> {
+        self.connection.execute_batch("DELETE FROM owner;")?;
+        self.connection
+            .execute("INSERT INTO owner (jid) VALUES (?1)", [jid])
+            .map(drop)
+    }
+
+    /// Forgets every message. Only a pairing of a different account
+    /// asks for this (see the `owner` migration); a LoggedOut event
+    /// alone never does.
+    pub(crate) fn clear(&mut self) -> rusqlite::Result<()> {
+        self.connection.execute_batch(
+            "DELETE FROM messages; DELETE FROM reactions; DELETE FROM votes;
+                 DELETE FROM drafts; DELETE FROM scheduled; DELETE FROM receipts;
+                 DELETE FROM reminders; DELETE FROM photo_text;
+                 DELETE FROM translations;",
         )
     }
 
@@ -570,14 +614,6 @@ impl MessageStore {
             .collect()
     }
 
-    /// Forgets every message.
-    pub(crate) fn clear(&mut self) -> rusqlite::Result<()> {
-        self.connection.execute_batch(
-            "DELETE FROM messages; DELETE FROM reactions; DELETE FROM votes;
-                 DELETE FROM drafts; DELETE FROM scheduled; DELETE FROM receipts;
-                 DELETE FROM reminders; DELETE FROM photo_text;",
-        )
-    }
 }
 
 /// Keeps `reactor`'s reaction to `message_id` (`None` is this account), or
