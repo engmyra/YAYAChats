@@ -164,8 +164,8 @@ impl Default for AutoDownload {
             photos: true,
             stickers: true,
             videos: true,
-            documents: false,
-            voice: false,
+            documents: true,
+            voice: true,
             age: AutoAge::default(),
         }
     }
@@ -351,6 +351,11 @@ mod tests {
                 media_copies: None,
             }
         );
+        // Until written, every kind downloads on its own, documents
+        // and voice included, as before the setting existed.
+        let taken = AutoDownload::default();
+        assert!(taken.takes(ContentKind::Document));
+        assert!(taken.takes(ContentKind::VoiceMessage));
         // Every kind turned off is kept as such, not read back as the default.
         let none = ChatPrefs {
             auto_download: AutoDownload {

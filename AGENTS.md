@@ -282,7 +282,10 @@ categories whose pages each feature brings: the themes' `ThemeSettings`,
 the notifications' `NotificationSettings` and `FocusSettings`, the messages'
 `ChatSettings`, the chats' `LabelSettings`, `DownloadSettings` (the download queue: active, queued,
 paused and failed attachments, pausing stops one and resuming restarts
-the file, as WhatsApp serves whole files only) and `StorageSettings`
+the file, as WhatsApp serves whole files only; three asked-for and two
+automatic downloads run at once, counted apart, the rest wait, a
+download silent for ninety seconds gives up whatever its size, and
+only a press asks a sender's phone to upload a refused file again) and `StorageSettings`
 (what downloaded attachments take per chat and type, the largest files,
 duplicates and cleaning up old media; every deletion asks first with
 the count, size and what goes, and reports what went, what was already

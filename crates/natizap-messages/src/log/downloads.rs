@@ -473,7 +473,10 @@ impl MessageLog {
         };
         // An expired link cannot serve the file; the phone that sent it is
         // asked to upload it again, as a tap does in the phone app.
-        let refused_before = self.failed.recover_next.contains(&fetch.message_id);
+        // Only a press asks the sender's phone to upload again: an
+        // automatic retry after a refusal tries the hosts again, or
+        // every refused file floods phones when the connection returns.
+        let refused_before = !background && self.failed.recover_next.contains(&fetch.message_id);
         let retry_fetch = (!background && !refused_before).then(|| fetch.clone());
         let downloading: Task<Result<Downloaded, ActionError>> =
             if fetch.media.link_expired() || refused_before {
@@ -484,10 +487,13 @@ impl MessageLog {
                 })
             } else {
                 let received = Received::default();
-                if let Some(size) = fetch.media.size.filter(|size| *size > 0) {
-                    self.receiving
-                        .insert(fetch.message_id.clone(), (received.clone(), size));
-                }
+                // Tracked even when the size is unknown (kept as 0):
+                // the stall watchdog and the page's speed read the
+                // byte count, and an untracked download that is
+                // flowing would look stalled and be given up on.
+                let size = fetch.media.size.filter(|size| *size > 0).unwrap_or(0);
+                self.receiving
+                    .insert(fetch.message_id.clone(), (received.clone(), size));
                 let downloading = protocol.download_tracked(fetch.kind, fetch.media, received, cx);
                 cx.background_spawn(async move { Ok((downloading.await?, None)) })
             };
@@ -621,11 +627,10 @@ impl MessageLog {
             if bytes > running.last_bytes {
                 running.last_bytes = bytes;
                 running.last_progress = now;
-            } else if size == 0 || bytes < size {
-                if now.duration_since(running.last_progress) >= STALL_WAIT {
-                    stalled.push(id.clone());
-                }
-            } else {
+            } else if has_stalled(bytes, size, now.duration_since(running.last_progress)) {
+                stalled.push(id.clone());
+            } else if size > 0 && bytes >= size {
+                // All arrived: saving, not stalled.
                 running.last_progress = now;
             }
         }
@@ -706,6 +711,7 @@ impl MessageLog {
     pub(crate) fn downloads(&self) -> HashMap<String, Download> {
         self.receiving
             .iter()
+            .filter(|(_, (_, size))| *size > 0)
             .map(|(id, (received, size))| {
                 let download = Download {
                     received: received.bytes().min(*size),
@@ -744,6 +750,26 @@ impl MessageLog {
             };
             self.fetch(next, Then::Keep, cx);
         }
+    }
+
+    /// Wakes both queues and heals the background count from the
+    /// downloads actually running, so a queue can never sit waiting
+    /// behind a slot nobody holds. Called from the progress tick:
+    /// the caps themselves are unchanged (manual 3, background 2,
+    /// counted apart).
+    pub(super) fn wake_download_queues(&mut self, cx: &mut Context<Self>) {
+        self.background.running = self
+            .running
+            .values()
+            .filter(|running| running.background)
+            .count();
+        self.next_manual(cx);
+        self.next_background(cx);
+    }
+
+    /// Whether any download waits for a slot.
+    pub(super) fn downloads_waiting(&self) -> bool {
+        !self.jobs.manual_waiting.is_empty() || !self.background.waiting.is_empty()
     }
 
     /// Holds the attachments nobody asked for while WhatsApp's rate limit
@@ -1044,6 +1070,14 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| error.to_string())
 }
 
+/// Whether a download with no new bytes for `quiet` has stalled.
+/// An unknown size (0) stalls only on silence: bytes flowing at any
+/// size are progress, and the caller resets the clock on them. A
+/// known size fully arrived is saving, never stalled.
+fn has_stalled(bytes: u64, size: u64, quiet: std::time::Duration) -> bool {
+    quiet >= STALL_WAIT && (size == 0 || bytes < size)
+}
+
 /// Whether a download press starts a download (and earns its one log
 /// line): only for a file not here, not already fetching, and not
 /// resting failed. Every other press is a repeat and does nothing.
@@ -1053,7 +1087,7 @@ fn press_starts(on_disk: bool, fetching: bool, failed: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::press_starts;
+    use super::{STALL_WAIT, has_stalled, press_starts};
 
     #[test]
     fn a_press_starts_only_a_missing_unfetched_unfailed_file() {
@@ -1062,6 +1096,18 @@ mod tests {
         assert!(!press_starts(false, true, false), "already fetching");
         assert!(!press_starts(false, false, true), "resting failed");
         assert!(!press_starts(false, true, true), "failed, kept in fetching");
+    }
+
+    #[test]
+    fn an_unknown_size_stalls_only_on_silence() {
+        assert!(
+            !has_stalled(500, 0, STALL_WAIT / 2),
+            "flowing, size unknown"
+        );
+        assert!(has_stalled(500, 0, STALL_WAIT), "silent, size unknown");
+        assert!(has_stalled(0, 0, STALL_WAIT), "nothing arrived at all");
+        assert!(has_stalled(499, 500, STALL_WAIT), "short of the size");
+        assert!(!has_stalled(500, 500, STALL_WAIT * 2), "arrived: saving");
     }
 
     #[test]

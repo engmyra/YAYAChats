@@ -453,11 +453,15 @@ impl MessageLog {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let going = this.update(cx, |log, cx| {
-                    if log.running.is_empty() {
+                    log.give_up_stalled(cx);
+                    // A waiting queue behind a free slot starts here
+                    // even if nothing was running: the tick is the
+                    // queue's stall recovery, not only its clock.
+                    log.wake_download_queues(cx);
+                    if log.running.is_empty() && !log.downloads_waiting() {
                         log.jobs.ticking = false;
                         return false;
                     }
-                    log.give_up_stalled(cx);
                     log.sample_speeds();
                     cx.notify();
                     true
