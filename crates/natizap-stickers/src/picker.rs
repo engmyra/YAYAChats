@@ -142,6 +142,7 @@ fn cell(index: usize, favorite: Favorite, cx: &mut Context<StickerPicker>) -> St
             // sound, so it is known before it is sent.
             cell.child(
                 div()
+                    .id(("sticker-sound", index))
                     .absolute()
                     .bottom(px(2.0))
                     .left(px(2.0))

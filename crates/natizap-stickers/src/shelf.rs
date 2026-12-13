@@ -355,6 +355,9 @@ impl StickerShelf {
                     || self.sound_missing(favorite)
             })
             .map(|favorite| favorite.sticker.clone())
+            .collect::<Vec<Sticker>>();
+        let missing: Vec<Sticker> = missing
+            .into_iter()
             .filter(|sticker| self.fetching.insert(sticker.hash.clone()))
             .collect();
         self.queue.extend(missing);
@@ -385,11 +388,12 @@ impl StickerShelf {
                 && !sound_path.exists()
                 && !sound.link_expired()
             {
-                jobs.push((ContentKind::Audio, (**sound).clone(), sound_path));
+                jobs.push((ContentKind::Audio, sound.clone(), sound_path));
             }
             let mut saved = Ok(());
             for (kind, media, to) in jobs {
-                let downloading = protocol.read(cx).download(kind, media, cx);
+                let downloading =
+                    protocol.read_with(cx, |protocol, cx| protocol.download(kind, media, cx));
                 saved = match downloading.await {
                     Ok(bytes) => cx.background_spawn(async move { save(&to, &bytes) }).await,
                     Err(error) => Err(error.to_string()),
