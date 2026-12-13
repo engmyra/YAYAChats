@@ -118,16 +118,21 @@ impl LogOutChoice {
     /// The choice a marker's text holds; anything unreadable keeps
     /// the downloaded files.
     fn parse(text: &str) -> Self {
-        let values = |key: &str| {
+        let values = |key: &str| -> Vec<&str> {
             text.lines()
                 .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='))
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
+                .collect()
         };
         Self {
-            delete_downloads: values("delete_downloads").next() == Some("yes"),
-            download_folders: values("download_folder").map(PathBuf::from).collect(),
+            delete_downloads: values("delete_downloads").first() == Some(&"yes"),
+            download_folders: values("download_folder")
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
             account_folders: values("account_folder")
+                .into_iter()
                 .filter(|account| account_folder_name(account))
                 .map(str::to_owned)
                 .collect(),
