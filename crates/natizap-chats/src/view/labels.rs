@@ -8,8 +8,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, px,
-    rgb,
+    Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollEvent,
+    SharedString, Stateful, Window, div, px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
@@ -18,6 +18,15 @@ use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, Tooltip, Tr as _, fill}
 use super::ChatListView;
 use super::menu::{ChatPopup, Submenu};
 use crate::labels::Label;
+
+/// How many label pills show at once; the rest scroll in.
+const VISIBLE_LABELS: usize = 8;
+
+/// The first shown label, kept so the window of [`VISIBLE_LABELS`]
+/// never runs past the end (and is the start while all fit).
+fn label_window(offset: usize, total: usize) -> usize {
+    offset.min(total.saturating_sub(VISIBLE_LABELS))
+}
 
 /// The label dialog, when open: making a label, or editing the one
 /// called this.
@@ -51,87 +60,224 @@ impl ChatListView {
     }
 
     /// The label pills and the `+` that makes a label, under the filter
-    /// chips.
+    /// chips. At most eight labels show at once, like tabs: arrows, the
+    /// wheel and dragging across the row scroll the rest into view.
     pub(super) fn label_pills(&self, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.active_label.clone();
         let labels = self.list.read(cx).labels().all.clone();
+        let total = labels.len();
+        let offset = label_window(self.label_offset, total);
+        let shown = &labels[offset..(offset + VISIBLE_LABELS).min(total)];
+        let scrolls = total > VISIBLE_LABELS;
+        let arrow = |id: &'static str,
+                     icon: Icon,
+                     hint: &'static str,
+                     step: isize,
+                     enabled: bool,
+                     cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex_none()
+                .size(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .when(enabled, |arrow| {
+                    arrow
+                        .cursor_pointer()
+                        .hover(|arrow| arrow.bg(rgb(theme.raised)))
+                })
+                .tooltip(Tooltip::text(cx.tr(hint)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if enabled {
+                        view.label_offset =
+                            label_window(view.label_offset.saturating_add_signed(step), total);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    svg()
+                        .path(icon.path())
+                        .size(px(14.0))
+                        .text_color(rgb(if enabled { theme.muted } else { theme.line })),
+                )
+        };
         div()
             .id("label-pills")
             .px_3()
             .pt_2()
             .flex()
-            .gap_1p5()
-            .overflow_x_scroll()
-            .children(labels.iter().map(|label| {
-                let name = label.name.clone();
-                let unread = self.label_unread(&name, cx);
-                let on = active.as_deref() == Some(name.as_str());
-                let (clicked, menued) = (name.clone(), name.clone());
-                div()
-                    .id(SharedString::from(format!("label-{name}")))
-                    .flex_none()
-                    .px_3()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .rounded_full()
-                    .border_1()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .tooltip(Tooltip::text(cx.tr(if label.remote.is_some() {
-                        "Synced with your phone · right click edits the label"
-                    } else {
-                        "Right click edits the label"
-                    })))
-                    .map(|pill| {
-                        if on {
-                            pill.bg(rgb(theme.accent))
-                                .border_color(rgb(theme.accent))
-                                .text_color(rgb(theme.accent_ink))
-                        } else {
-                            pill.border_color(rgb(theme.line))
-                                .text_color(rgb(theme.muted))
-                                .hover(|pill| pill.text_color(rgb(theme.text)))
-                        }
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.active_label = if view.active_label.as_deref() == Some(&clicked) {
-                            None
-                        } else {
-                            Some(clicked.clone())
-                        };
+            .items_center()
+            .gap_1()
+            .on_scroll_wheel(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(28.0));
+                let amount = if delta.x.abs() > delta.y.abs() {
+                    delta.x
+                } else {
+                    delta.y
+                };
+                // Wheel down/right brings later labels in.
+                let step = if amount < px(0.0) {
+                    1
+                } else if amount > px(0.0) {
+                    -1
+                } else {
+                    0
+                };
+                if step != 0 {
+                    let next = label_window(view.label_offset.saturating_add_signed(step), total);
+                    if next != view.label_offset {
+                        view.label_offset = next;
                         cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                            view.popup = Some(ChatPopup::LabelMenu(menued.clone(), event.position));
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .size(px(9.0))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(rgb(dot_color(label))),
-                    )
-                    .child(name)
-                    .when(unread > 0, |pill| {
-                        pill.child(
-                            div()
-                                .px_1p5()
-                                .rounded_full()
-                                .bg(rgb(if on { theme.accent_ink } else { theme.accent }))
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(if on { theme.accent } else { theme.accent_ink }))
-                                .child(unread.to_string()),
-                        )
-                    })
+                    }
+                }
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, _| {
+                    view.label_drag = Some((f32::from(event.position.x), view.label_offset, false));
+                }),
+            )
+            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                if event.dragging()
+                    && let Some((start, from, _)) = view.label_drag
+                {
+                    // Dragging left brings later labels in, a label
+                    // roughly every pill's width.
+                    let moved = start - f32::from(event.position.x);
+                    let step = (moved / 56.0).round() as isize;
+                    let next = label_window(from.saturating_add_signed(step), total);
+                    view.label_drag = Some((start, from, moved.abs() > 6.0));
+                    if next != view.label_offset {
+                        view.label_offset = next;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| {
+                    // Keep a moved drag's flag for the click that
+                    // follows release; a plain press clears it.
+                    if matches!(view.label_drag, Some((_, _, false))) {
+                        view.label_drag = None;
+                    }
+                }),
+            )
+            .when(scrolls, |bar| {
+                bar.child(arrow(
+                    "labels-earlier",
+                    Icon::ChevronLeft,
+                    "Earlier labels",
+                    -(VISIBLE_LABELS as isize / 2),
+                    offset > 0,
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .id("label-pills-row")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .children(shown.iter().map(|label| {
+                        let name = label.name.clone();
+                        let unread = self.label_unread(&name, cx);
+                        let on = active.as_deref() == Some(name.as_str());
+                        let (clicked, menued) = (name.clone(), name.clone());
+                        div()
+                            .id(SharedString::from(format!("label-{name}")))
+                            .flex_none()
+                            .max_w(px(132.0))
+                            .px_3()
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .rounded_full()
+                            .border_1()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(cx.tr(if label.remote.is_some() {
+                                "Synced with your phone · right click edits the label"
+                            } else {
+                                "Right click edits the label"
+                            })))
+                            .map(|pill| {
+                                if on {
+                                    pill.bg(rgb(theme.accent))
+                                        .border_color(rgb(theme.accent))
+                                        .text_color(rgb(theme.accent_ink))
+                                } else {
+                                    pill.border_color(rgb(theme.line))
+                                        .text_color(rgb(theme.muted))
+                                        .hover(|pill| pill.text_color(rgb(theme.text)))
+                                }
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                // A drag that scrolled the row is not
+                                // a click on the pill it ended over.
+                                if matches!(view.label_drag, Some((_, _, true))) {
+                                    view.label_drag = None;
+                                    return;
+                                }
+                                view.active_label =
+                                    if view.active_label.as_deref() == Some(&clicked) {
+                                        None
+                                    } else {
+                                        Some(clicked.clone())
+                                    };
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                                    view.popup =
+                                        Some(ChatPopup::LabelMenu(menued.clone(), event.position));
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .size(px(9.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(dot_color(label))),
+                            )
+                            .child(div().min_w_0().truncate().child(name))
+                            .when(unread > 0, |pill| {
+                                pill.child(
+                                    div()
+                                        .flex_none()
+                                        .px_1p5()
+                                        .rounded_full()
+                                        .bg(rgb(if on { theme.accent_ink } else { theme.accent }))
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(if on {
+                                            theme.accent
+                                        } else {
+                                            theme.accent_ink
+                                        }))
+                                        .child(unread.to_string()),
+                                )
+                            })
+                    })),
+            )
+            .when(scrolls, |bar| {
+                bar.child(arrow(
+                    "labels-more",
+                    Icon::ChevronRight,
+                    "More labels",
+                    VISIBLE_LABELS as isize / 2,
+                    offset + VISIBLE_LABELS < total,
+                    cx,
+                ))
+            })
             .child(
                 div()
                     .id("label-add")
@@ -303,6 +449,9 @@ impl ChatListView {
                             // chat; made from the pills, its chats show.
                             if made && view.label_for.is_none() {
                                 view.active_label = Some(name.trim().to_owned());
+                                // Show the new pill, at the row's end.
+                                let total = list.read(cx).labels().all.len();
+                                view.label_offset = label_window(total, total);
                             }
                             made
                         }
@@ -462,5 +611,25 @@ impl ChatListView {
                 });
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VISIBLE_LABELS, label_window};
+
+    #[test]
+    fn at_most_eight_labels_show_and_the_rest_scroll() {
+        assert_eq!(VISIBLE_LABELS, 8);
+        // All fit: no scrolling, always from the start.
+        assert_eq!(label_window(0, 8), 0);
+        assert_eq!(label_window(3, 8), 0);
+        assert_eq!(label_window(3, 4), 0);
+        // More than eight: the window moves, never past the end.
+        assert_eq!(label_window(0, 12), 0);
+        assert_eq!(label_window(2, 12), 2);
+        assert_eq!(label_window(4, 12), 4);
+        assert_eq!(label_window(9, 12), 4);
+        assert_eq!(label_window(usize::MAX, 12), 4);
     }
 }

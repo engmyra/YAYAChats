@@ -79,6 +79,12 @@ pub struct ChatListView {
     folded: bool,
     /// The label whose chats alone show, when a pill is lit.
     active_label: Option<String>,
+    /// First label pill shown; at most eight show, the rest scroll.
+    label_offset: usize,
+    /// A drag across the label pills: where it started, the offset
+    /// then, and whether it moved far enough to scroll (so the pill
+    /// under the pointer is not also clicked on release).
+    label_drag: Option<(f32, usize, bool)>,
     /// Making or editing a label: the dialog, its name field and
     /// chosen color.
     label_form: Option<LabelForm>,
@@ -166,6 +172,8 @@ impl ChatListView {
             drafts: HashMap::new(),
             folded: false,
             active_label: None,
+            label_offset: 0,
+            label_drag: None,
             label_form: None,
             label_for: None,
             label_input,
