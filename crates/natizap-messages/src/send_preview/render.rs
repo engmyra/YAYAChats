@@ -17,7 +17,7 @@ use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, fill};
 use natizap_ui::{PictureSize, pictures};
 
-use super::{MOST_FILES, PreviewClosed, SendPreview, Staged};
+use super::{MOST_FILES, PreviewClosed, SendPreview, Staged, fitted};
 use crate::items::file_size;
 use crate::text_pill::text_pill;
 
@@ -286,13 +286,17 @@ fn big_preview(file: &Staged, cx: &App) -> Div {
         _ => None,
     };
     if let Some(picture) = picture {
+        // The box takes the picture's own aspect inside the room it
+        // may use: an edited copy is drawn as it is, never stretched
+        // to a fixed shape or letterboxed inside one.
+        let (width, height) = fitted(file.dimensions, (640.0, 420.0));
         return div()
-            .w_full()
-            .h_full()
+            .w(px(width))
+            .h(px(height))
             .min_w_0()
             .min_h_0()
-            .max_w(px(640.0))
-            .max_h(px(420.0))
+            .max_w_full()
+            .max_h_full()
             .relative()
             .overflow_hidden()
             .flex()

@@ -225,7 +225,9 @@ preview); Edit and resend skips the bar straight to the attach
 preview, where pasted, dropped or picked files wait in a capped
 panel inside the chat's borders between the header and the composer
 (the composer stays showing and working, its right-click options
-included), the picture fitted and clipped in its own room, the
+included), the picture fitted and clipped in its own room at its
+own aspect (the preview box follows the file's dimensions, an
+edited copy's included, never stretched to a fixed shape), the
 caption in its own opaque row below it, a thumbnail strip only when
 more than one file waits (adding more lives in the caption bar for
 one file), and the options always showing; when it lands on a

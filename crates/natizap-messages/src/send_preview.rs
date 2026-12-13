@@ -74,6 +74,9 @@ struct Staged {
     caption: String,
     /// How big it is, once read.
     size: Option<u64>,
+    /// A photo's own width and height, once read, so its preview is
+    /// drawn at the picture's aspect instead of stretched to a box.
+    dimensions: Option<(u32, u32)>,
     /// A video's picture, once decoded.
     still: Option<Arc<Image>>,
 }
@@ -189,6 +192,9 @@ impl SendPreview {
                 file.size = std::fs::metadata(&done.0)
                     .ok()
                     .map(|metadata| metadata.len());
+                // The edited copy's own size: the preview follows it,
+                // not the original's shape.
+                file.dimensions = image::image_dimensions(&done.0).ok();
             }
             this.close_editor(window, cx);
             cx.emit(PreviewChanged);
@@ -234,6 +240,7 @@ impl SendPreview {
                 kind,
                 caption: String::new(),
                 size: None,
+                dimensions: None,
                 still: None,
             });
         }
@@ -251,9 +258,10 @@ impl SendPreview {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                for (path, (size, still)) in read {
+                for (path, (size, dimensions, still)) in read {
                     if let Some(file) = this.files.iter_mut().find(|file| file.path == path) {
                         file.size = size;
+                        file.dimensions = dimensions;
                         file.still = still;
                     }
                 }
@@ -434,9 +442,16 @@ fn admitted(staged: &[&Path], paths: Vec<PathBuf>) -> Vec<PathBuf> {
     fresh
 }
 
-/// A file's size and, for a video, its picture. Blocks while it decodes.
-fn read_details(path: &Path, as_document: bool) -> (Option<u64>, Option<Arc<Image>>) {
+/// A file's size, a photo's own dimensions and, for a video, its
+/// picture. Blocks while it decodes.
+fn read_details(
+    path: &Path,
+    as_document: bool,
+) -> (Option<u64>, Option<(u32, u32)>, Option<Arc<Image>>) {
     let size = std::fs::metadata(path).ok().map(|metadata| metadata.len());
+    let dimensions = (!as_document && kind_of(path).0 == ContentKind::Photo)
+        .then(|| image::image_dimensions(path).ok())
+        .flatten();
     let still = (!as_document && kind_of(path).0 == ContentKind::Video)
         .then(|| natizap_playback::still_jpeg(path, STILL_WIDTH))
         .and_then(|still| {
@@ -445,7 +460,28 @@ fn read_details(path: &Path, as_document: bool) -> (Option<u64>, Option<Arc<Imag
                 .ok()
         })
         .map(|jpeg| Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg)));
-    (size, still)
+    (size, dimensions, still)
+}
+
+/// The room a picture of `dimensions` takes inside `bounds`: as large
+/// as fits, at the picture's own aspect, never stretched to fill the
+/// box and never past it. No dimensions known, the whole box.
+pub(crate) fn fitted(dimensions: Option<(u32, u32)>, bounds: (f32, f32)) -> (f32, f32) {
+    let Some((width, height)) = dimensions.filter(|(width, height)| *width > 0 && *height > 0)
+    else {
+        return bounds;
+    };
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "picture sizes fit in an f32 exactly enough to draw"
+    )]
+    let aspect = width as f32 / height as f32;
+    let (room_w, room_h) = bounds;
+    if room_w / room_h > aspect {
+        (room_h * aspect, room_h)
+    } else {
+        (room_w, room_w / aspect)
+    }
 }
 
 /// Longest side a pasted picture keeps; a screenshot wider than this is
@@ -539,7 +575,7 @@ fn pasted_file(image: &Image) -> (&'static str, Vec<u8>) {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{MOST_FILES, admitted};
+    use super::{MOST_FILES, admitted, fitted};
 
     /// A folder of its own for one test, removed when dropped.
     struct Folder(PathBuf);
@@ -586,6 +622,18 @@ mod tests {
         let (_dir, paths) = files(MOST_FILES + 5)?;
         assert_eq!(admitted(&[], paths).len(), MOST_FILES);
         Ok(())
+    }
+
+    #[test]
+    fn a_preview_keeps_the_pictures_aspect_inside_its_box() {
+        // A wide edited photo in the preview box: full width, its own
+        // height, no stretch to the box's shape.
+        assert_eq!(fitted(Some((1600, 900)), (640.0, 420.0)), (640.0, 360.0));
+        // A tall one: full height, narrower than the box.
+        assert_eq!(fitted(Some((900, 1600)), (640.0, 420.0)), (236.25, 420.0));
+        // Unknown or empty dimensions take the whole box, as before.
+        assert_eq!(fitted(None, (640.0, 420.0)), (640.0, 420.0));
+        assert_eq!(fitted(Some((0, 900)), (640.0, 420.0)), (640.0, 420.0));
     }
 
     #[test]
