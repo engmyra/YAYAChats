@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnimationElement, AnyElement, App, Context, Div, Hsla, MouseButton, MouseDownEvent, Pixels,
-    SharedString, WeakEntity, Window, div, linear_color_stop, linear_gradient, list, px, rgb,
+    AnimationElement, AnyElement, App, Context, Div, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, SharedString, WeakEntity, Window, div, linear_color_stop,
+    linear_gradient, list, px, rgb,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::motion::rise_in;
@@ -155,6 +156,13 @@ impl ConversationView {
                 if event.button == MouseButton::Left && this.selection.take().is_some() {
                     cx.notify();
                 }
+            }))
+            // A link hover the text never reported leaving (the empty
+            // space beside a bubble, a recycled row) is dropped once
+            // the pointer moves away from where it rested, so it
+            // cannot block double-click reply elsewhere.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.clear_stale_link(event.position, cx);
             }))
             .when(dotted, |pane| pane.child(dot_grid(theme)))
             // Clicking the conversation closes the emoji and stickers tray;

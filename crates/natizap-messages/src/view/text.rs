@@ -1,7 +1,7 @@
 //! The text of messages on screen: selecting it, copying it with the
 //! keyboard, and lighting up the link under the pointer.
 
-use gpui::{App, ClipboardItem, Context, KeyDownEvent, SharedString, Window};
+use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, SharedString, Window};
 use natizap_ui::{TextInput, Tr as _};
 
 use super::ConversationView;
@@ -59,8 +59,30 @@ impl ConversationView {
             }
             None => return,
         };
+        // The same link with the pointer moved along it only refreshes
+        // where the hover rests; nothing drawn changes.
+        if let (Some(current), Some(next)) = (&self.hovered_link, &hovered)
+            && current.same_link(next)
+        {
+            self.hovered_link = hovered;
+            return;
+        }
         if self.hovered_link != hovered {
             self.hovered_link = hovered;
+            cx.notify();
+        }
+    }
+
+    /// Drops a hovered link the pointer has moved away from without
+    /// the text reporting it, so it neither stays lit nor blocks a
+    /// double click elsewhere in the list.
+    pub(crate) fn clear_stale_link(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self
+            .hovered_link
+            .as_ref()
+            .is_some_and(|hovered| hovered.moved_from(position))
+        {
+            self.hovered_link = None;
             cx.notify();
         }
     }

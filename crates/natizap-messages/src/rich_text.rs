@@ -6,9 +6,9 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, FontStyle, FontWeight, InteractiveText,
-    SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle, WeakEntity, Window, div,
-    px, rgb, rgba,
+    AnyElement, App, ClipboardItem, ElementId, FontStyle, FontWeight, InteractiveText, Pixels,
+    Point, SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle, WeakEntity,
+    Window, div, px, rgb, rgba,
 };
 use natizap_protocol::{ChatId, LinkKind, Mark};
 use natizap_ui::theme::{MONO_FONT, Theme, base_font};
@@ -20,18 +20,47 @@ use crate::text_search::{Case, occurrences};
 use crate::view::{ChatRequested, ConversationView, ProfileRequested};
 
 /// The link under the pointer, drawn lit up so it reads as clickable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HoveredLink {
-    /// Which stretch of text holds it.
+    /// Which stretch of text holds it: `<bubble id>-text-<index>`.
     key: SharedString,
     /// The link, as a byte range of the stretch.
     range: Range<usize>,
+    /// Where the pointer last rested on it. Leaving a stretch does not
+    /// always report itself (a recycled list row, a fast move into the
+    /// empty space beside a bubble), so a hover far from where the
+    /// pointer now is is stale and must not block anything.
+    position: Point<Pixels>,
 }
 
 impl HoveredLink {
     /// Whether the link is in the text stretch `key`.
     pub(crate) fn is_in(&self, key: &str) -> bool {
         self.key == key
+    }
+
+    /// Whether the link sits in `bubble_id`'s text. A hover left over
+    /// from another message never blocks this one's double click.
+    pub(crate) fn is_in_bubble(&self, bubble_id: &str) -> bool {
+        self.key
+            .strip_prefix(bubble_id)
+            .is_some_and(|rest| rest.starts_with("-text-"))
+    }
+
+    /// Whether this is the same link as `other`, wherever the pointer
+    /// rests on it now.
+    pub(crate) fn same_link(&self, other: &Self) -> bool {
+        self.key == other.key && self.range == other.range
+    }
+
+    /// Whether the pointer has moved away from where this hover was
+    /// last reported, so the hover is stale. Moving along a link keeps
+    /// reporting its position, so only a move the text never saw —
+    /// into the row's empty space or another message — trips this.
+    pub(crate) fn moved_from(&self, position: Point<Pixels>) -> bool {
+        let dx = f32::from(position.x - self.position.x);
+        let dy = f32::from(position.y - self.position.y);
+        dx.hypot(dy) > 4.0
     }
 }
 
@@ -185,8 +214,8 @@ impl Shown<'_> {
                     None => {}
                 },
             )
-            .on_hover(move |index, _, _, cx| {
-                let link = hovered_link(&hover_key, &hover_ranges, index);
+            .on_hover(move |index, event, _, cx| {
+                let link = hovered_link(&hover_key, &hover_ranges, index, event.position);
                 let key = hover_key.clone();
                 let _ = hover_view.update(cx, |view, cx| view.hover_link(&key, link, cx));
             });
@@ -201,11 +230,13 @@ impl Shown<'_> {
     }
 }
 
-/// The link `index` falls on in stretch `key`, or nothing.
+/// The link `index` falls on in stretch `key`, or nothing, with the
+/// pointer resting at `position`.
 fn hovered_link(
     key: &SharedString,
     ranges: &[Range<usize>],
     index: Option<usize>,
+    position: Point<Pixels>,
 ) -> Option<HoveredLink> {
     index.and_then(|index| {
         ranges
@@ -214,6 +245,7 @@ fn hovered_link(
             .map(|range| HoveredLink {
                 key: key.clone(),
                 range: range.clone(),
+                position,
             })
     })
 }
@@ -471,6 +503,31 @@ mod tests {
             targets[1],
             Target::Link(LinkKind::Web, ref target) if target.as_str() == "https://example.com"
         ));
+    }
+
+    #[test]
+    fn a_hover_belongs_only_to_its_own_bubble() {
+        let hovered = HoveredLink {
+            key: "12-text-0".into(),
+            range: 0..4,
+            position: Point::new(px(10.0), px(10.0)),
+        };
+        assert!(hovered.is_in_bubble("12"));
+        // A bubble whose id is a prefix of this one's does not own it.
+        assert!(!hovered.is_in_bubble("1"));
+        assert!(!hovered.is_in_bubble("13"));
+    }
+
+    #[test]
+    fn a_hover_the_pointer_left_behind_is_stale() {
+        let hovered = HoveredLink {
+            key: "12-text-0".into(),
+            range: 0..4,
+            position: Point::new(px(10.0), px(10.0)),
+        };
+        assert!(!hovered.moved_from(Point::new(px(12.0), px(11.0))));
+        assert!(hovered.moved_from(Point::new(px(80.0), px(10.0))));
+        assert!(hovered.moved_from(Point::new(px(10.0), px(60.0))));
     }
 
     #[test]

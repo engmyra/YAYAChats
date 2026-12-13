@@ -192,7 +192,8 @@ fn render_bubble(
         let (view, bubble) = (view.clone(), bubble.clone());
         move |event: &gpui::MouseDownEvent, _: &mut gpui::Window, cx: &mut App| {
             if event.click_count == 2 {
-                let _ = view.update(cx, |view, cx| view.double_clicked(&bubble, cx));
+                let position = event.position;
+                let _ = view.update(cx, |view, cx| view.double_clicked(&bubble, position, cx));
             }
         }
     };

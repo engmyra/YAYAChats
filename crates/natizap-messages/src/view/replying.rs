@@ -4,7 +4,7 @@
 //! and the other shortcuts here act on it: copy, react, star, forward and
 //! delete.
 
-use gpui::{ClipboardItem, Context, SharedString};
+use gpui::{ClipboardItem, Context, Pixels, Point, SharedString};
 
 use super::ConversationView;
 use crate::items::{Body, Bubble, Item};
@@ -19,10 +19,23 @@ impl ConversationView {
     /// A link under the pointer keeps its own behavior, controls
     /// stop the second press reaching the row, and while choosing
     /// messages the click marks instead: selecting wins.
-    pub(crate) fn double_clicked(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
-        if self.hovered_link.is_some() || self.marking.is_some() || !repliable(bubble) {
+    pub(crate) fn double_clicked(
+        &mut self,
+        bubble: &Bubble,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        // Only a link or mention in this bubble, with the pointer
+        // still resting on it, keeps its own double click. A hover
+        // left over from another message, or one the pointer has
+        // moved away from, is stale and blocks nothing.
+        let on_link = self.hovered_link.as_ref().is_some_and(|hovered| {
+            hovered.is_in_bubble(&bubble.id) && !hovered.moved_from(position)
+        });
+        if on_link || self.marking.is_some() || !repliable(bubble) {
             return;
         }
+        self.hovered_link = None;
         self.cancel_thumbnail();
         self.reply_to(bubble, cx);
     }
