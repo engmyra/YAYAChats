@@ -36,6 +36,8 @@ pub(super) struct Microphone {
     heard: async_channel::Sender<Vec<i16>>,
     voice: VoiceProcessing,
     meter: Arc<Meter>,
+    /// A copy of each frame for a recording, while one goes.
+    record: Arc<Tap>,
 }
 
 impl Microphone {
@@ -45,6 +47,7 @@ impl Microphone {
         heard: async_channel::Sender<Vec<i16>>,
         voice: VoiceProcessing,
         meter: Arc<Meter>,
+        record: Arc<Tap>,
     ) -> Self {
         Self {
             channels: usize::from(config.channels).max(1),
@@ -56,6 +59,7 @@ impl Microphone {
             heard,
             voice,
             meter,
+            record,
         }
     }
 
@@ -80,6 +84,7 @@ impl Microphone {
         self.pending.extend(self.raw.drain(..whole));
         while self.pending.len() >= self.frame {
             let frame: Vec<i16> = self.pending.drain(..self.frame).map(to_i16).collect();
+            self.record.hear(&frame);
             // A full channel means the call is behind: the oldest frame
             // goes, not this one, so the delay never builds up.
             let counter = match self.heard.force_send(frame) {
@@ -132,6 +137,8 @@ pub(super) struct Speaker {
     voice: VoiceProcessing,
     meter: Arc<Meter>,
     tap: Arc<Tap>,
+    /// A copy of each frame for a recording, while one goes.
+    record: Arc<Tap>,
 }
 
 impl Speaker {
@@ -147,7 +154,7 @@ impl Speaker {
         said: async_channel::Receiver<Vec<i16>>,
         voice: VoiceProcessing,
         meter: Arc<Meter>,
-        (volume, tap): (Arc<Volume>, Arc<Tap>),
+        (volume, tap, record): (Arc<Volume>, Arc<Tap>, Arc<Tap>),
     ) -> Self {
         let rate = config.sample_rate as f32;
         Self {
@@ -163,6 +170,7 @@ impl Speaker {
             voice,
             meter,
             tap,
+            record,
         }
     }
 
@@ -173,6 +181,7 @@ impl Speaker {
                 Meter::add(&self.meter.voiced, 1);
             }
             self.tap.hear(&frame);
+            self.record.hear(&frame);
             self.converted.clear();
             let gain = self.volume.get();
             let samples: Vec<f32> = frame
@@ -250,6 +259,7 @@ mod tests {
             heard,
             VoiceProcessing::new(FORMAT.rate),
             Arc::default(),
+            Arc::default(),
         );
         // One second of stereo sound at 48 kHz, in the card's small pieces.
         for _ in 0..100 {
@@ -273,7 +283,7 @@ mod tests {
             frames,
             VoiceProcessing::new(FORMAT.rate),
             Arc::default(),
-            (Arc::default(), Arc::default()),
+            (Arc::default(), Arc::default(), Arc::default()),
         );
         let mut output = vec![1.0; 320];
         said.try_send(vec![i16::MAX / 2; 960]).ok();
@@ -296,7 +306,7 @@ mod tests {
             frames,
             VoiceProcessing::new(FORMAT.rate),
             Arc::default(),
-            (Arc::default(), Arc::default()),
+            (Arc::default(), Arc::default(), Arc::default()),
         );
         for _ in 0..20 {
             said.try_send(vec![0; 960]).ok();
@@ -317,7 +327,7 @@ mod tests {
                 frames,
                 VoiceProcessing::new(FORMAT.rate),
                 Arc::default(),
-                (volume, Arc::default()),
+                (volume, Arc::default(), Arc::default()),
             );
             let mut output = vec![0.0; 320];
             for _ in 0..3 {

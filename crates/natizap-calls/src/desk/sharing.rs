@@ -316,12 +316,15 @@ impl CallDesk {
         let preview = cx.new(|cx| Screen::new(share.preview(), cx));
         // On means there is a picture: the share shows from the first
         // frame, so the tile never paints a share with nothing in it.
-        cx.observe(&preview, move |desk, preview: &mut Screen, cx| {
-            if preview.image().is_some() {
-                desk.share_showing(serial, attempt, cx);
-            }
-            cx.notify();
-        })
+        cx.observe(
+            &preview,
+            move |desk: &mut CallDesk, preview: &mut Screen, cx| {
+                if preview.image().is_some() {
+                    desk.share_showing(serial, attempt, cx);
+                }
+                cx.notify();
+            },
+        )
         .detach();
         video.shared_preview = Some(preview);
         let sent = video.sent.clone();
