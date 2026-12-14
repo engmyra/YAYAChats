@@ -79,6 +79,14 @@ pub const PT_BR: Catalog = &[
         "A call ringing shows as a box over the clock, with Answer and Decline, instead of a notification",
         "Uma chamada recebida aparece como uma caixa sobre o relógio, com Atender e Recusar, em vez de uma notificação",
     ),
+    (
+        "Block all incoming calls",
+        "Bloquear todas as chamadas recebidas",
+    ),
+    (
+        "Incoming calls are turned down at once, without ringing or showing; they still appear in the call history as missed. This wins over the recorded message below. Calls you make are not affected",
+        "As chamadas recebidas são recusadas na hora, sem tocar nem aparecer; ainda aparecem no histórico como perdidas. As chamadas que você faz não são afetadas",
+    ),
     ("Answer", "Atender"),
     ("Silence", "Silenciar"),
     ("Silenced", "Silenciado"),
@@ -254,6 +262,35 @@ pub const PT_BR: Catalog = &[
     ("Looking for recordings…", "Procurando gravações…"),
     ("No recordings yet.", "Nenhuma gravação ainda."),
     ("Show in folder", "Mostrar na pasta"),
+    // Answering with a recorded message.
+    ("Recorded message", "Mensagem gravada"),
+    (
+        "An incoming call is answered by itself, this message plays to the caller, then the call hangs up. Group calls are never answered this way, and your microphone is not heard.",
+        "Uma chamada recebida é atendida sozinha, esta mensagem toca para quem ligou e depois a chamada encerra. Chamadas em grupo nunca são atendidas assim, e seu microfone não é ouvido.",
+    ),
+    (
+        "Answer with a recorded message",
+        "Atender com uma mensagem gravada",
+    ),
+    (
+        "Plays the message below, then hangs up",
+        "Toca a mensagem abaixo e depois encerra",
+    ),
+    ("Message file", "Arquivo da mensagem"),
+    (
+        "On, but no message chosen yet: calls ring as usual",
+        "Ligado, mas nenhuma mensagem escolhida ainda: as chamadas tocam como sempre",
+    ),
+    ("No message chosen yet", "Nenhuma mensagem escolhida ainda"),
+    ("Remove", "Remover"),
+    ("Choose file…", "Escolher arquivo…"),
+    ("Record message", "Gravar mensagem"),
+    ("Stop recording", "Parar de gravar"),
+    (
+        "Play this message to callers",
+        "Tocar esta mensagem para quem ligar",
+    ),
+    ("Keeping the message…", "Guardando a mensagem…"),
 ];
 
 #[cfg(test)]

@@ -7,10 +7,10 @@
 use std::collections::HashSet;
 
 use gpui::{Context, SystemNotification};
-use natizap_protocol::{ChatId, Ring, RingChange};
+use natizap_protocol::{CallOutcome, CallRecord, ChatId, Ring, RingChange};
 use natizap_ui::{Tr as _, fill};
 
-use super::{CallDesk, CallRang, Phase};
+use super::{CallDesk, CallRang, Phase, logged};
 use crate::ringtone::Ringing;
 
 impl CallDesk {
@@ -36,6 +36,14 @@ impl CallDesk {
         match change {
             RingChange::Rang(ring) => {
                 if self.rings.iter().any(|other| other.id == ring.id) {
+                    return;
+                }
+                if self.choices.block_calls {
+                    // Turned down before it rings or shows anywhere;
+                    // it still lands in the history as missed.
+                    self.block(&ring, cx);
+                    self.update_ringer(cx);
+                    cx.notify();
                     return;
                 }
                 let caller = self.title(&ring.caller, cx);
@@ -73,7 +81,11 @@ impl CallDesk {
                         caller: ring.caller.clone(),
                     });
                 }
-                self.rings.push(ring);
+                self.rings.push(ring.clone());
+                // Answered with the recorded message, if that is on:
+                // it reads the file first and leaves the call
+                // ringing as usual when it cannot.
+                self.auto_answer_message(ring, cx);
             }
             RingChange::Stopped(id) => {
                 let Some(ring) = self.rings.iter().find(|ring| ring.id == id).cloned() else {
@@ -120,6 +132,43 @@ impl CallDesk {
                 .rings
                 .iter()
                 .all(|ring| self.silenced.contains(&ring.id))
+    }
+
+    /// Turns `ring` down unseen and files it as missed.
+    fn block(&mut self, ring: &Ring, cx: &mut Context<Self>) {
+        Self::dismiss_notification(ring, cx);
+        let declined = self.protocol.read(cx).decline_call(ring, cx);
+        logged(declined, "could not decline the blocked call", cx);
+        self.log.read(cx).import(vec![CallRecord {
+            id: ring.id.clone(),
+            peer: ring.caller.clone(),
+            group: ring.group.clone(),
+            incoming: true,
+            video: ring.video,
+            outcome: CallOutcome::Missed,
+            at: ring.at,
+            seconds: None,
+        }]);
+    }
+
+    /// Whether every incoming call is turned down unseen.
+    #[must_use]
+    pub fn block_calls(&self) -> bool {
+        self.choices.block_calls
+    }
+
+    /// Blocks every incoming call, or lets them ring again, keeping
+    /// the choice. Turning it on turns down whatever rings now.
+    pub fn set_block_calls(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.choices.block_calls = on;
+        self.choices.write(self.settings.clone(), cx);
+        if on {
+            for ring in std::mem::take(&mut self.rings) {
+                self.block(&ring, cx);
+            }
+            self.update_ringer(cx);
+        }
+        cx.notify();
     }
 
     /// Whether the floating ringing box is chosen over a system

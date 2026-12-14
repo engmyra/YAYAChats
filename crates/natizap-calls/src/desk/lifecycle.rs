@@ -11,6 +11,7 @@ use natizap_protocol::{
     Video, Voice,
 };
 
+use super::message::play_instead;
 use super::sharing::Sharing;
 use super::{Call, CallDesk, CallVideo, ENDED_SHOWN, FORMAT, Going, Phase, Reached, voice};
 use crate::quality::QualityWatch;
@@ -25,6 +26,9 @@ pub(super) struct NewCall {
     pub(super) at: i64,
     pub(super) video: Option<CallVideo>,
     pub(super) begin: Begin,
+    /// The recorded message to play to the caller instead of the
+    /// microphone, hanging up after it.
+    pub(super) message: Option<Vec<i16>>,
 }
 
 /// How a call begins once its sound is open.
@@ -64,6 +68,7 @@ impl CallDesk {
             at,
             video,
             begin,
+            message,
         } = call;
         let incoming = begin.incoming();
         // A previous call's recording error/question never
@@ -73,7 +78,24 @@ impl CallDesk {
         self.arrange_new_call(video.is_some());
         self.serial += 1;
         let serial = self.serial;
+        // The message's player and its watchers, made here so the
+        // sound-opening task below only has to wrap the microphone.
+        let (message, message_done) = match message {
+            Some(samples) => {
+                let (done, finished) = async_channel::bounded(1);
+                let going = self.watch_message(serial, samples.len(), finished, cx);
+                (Some((samples, going)), Some(done))
+            }
+            None => (None, None),
+        };
+        let (message_samples, message_going) = match message {
+            Some((samples, going)) => (Some(samples), Some(going)),
+            None => (None, None),
+        };
         let (devices, calling) = (self.choices.devices.clone(), peer.clone());
+        let message_live = message_going
+            .as_ref()
+            .map(|going| std::sync::Arc::clone(&going.live));
         // Detached, not kept with the call: a call hung up before it got
         // going must still be heard getting going, to be ended then.
         cx.spawn(async move |this, cx| {
@@ -98,6 +120,14 @@ impl CallDesk {
                     .filter(|call| matches!(call.going, Going::Starting))?;
                 call.audio = Some(audio);
                 desk.apply_loudness();
+                let mut ports = ports;
+                // The recorded message goes out in the microphone's
+                // place; the microphone itself is never heard.
+                if let (Some(samples), Some(live), Some(done)) =
+                    (message_samples, message_live, message_done)
+                {
+                    ports.microphone = play_instead(ports.microphone, samples, live, done);
+                }
                 Some(begin.with(&calling, voice(ports), desk.protocol.read(cx), cx))
             });
             // Hung up while the sound opened: nothing to begin.
@@ -146,6 +176,7 @@ impl CallDesk {
             audio: None,
             captions: None,
             recording: None,
+            message: message_going,
             at,
             ticking: None,
             quality: QualityWatch::default(),
@@ -278,6 +309,13 @@ impl CallDesk {
                 .call
                 .as_ref()
                 .is_some_and(|call| matches!(call.phase, Phase::Live { .. }));
+        if live_now && let Some(message) = self.call.as_ref().and_then(|call| call.message.as_ref())
+        {
+            // The caller can hear now: the message starts.
+            message
+                .live
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.update_ringer(cx);
         cx.notify();
         if live_now {
@@ -310,6 +348,7 @@ impl CallDesk {
             _ => None,
         };
         call.captions = None;
+        call.message = None;
         call.audio = None;
         // The camera goes off with the call.
         let video = call.video.take().is_some();

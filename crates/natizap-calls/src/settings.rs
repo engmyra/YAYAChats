@@ -9,13 +9,15 @@ use gpui::prelude::*;
 use gpui::{
     Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Window, div, px, rgb, svg,
 };
-use natizap_playback::{Device, cameras, microphones, speakers};
+use natizap_playback::{Device, Recorder, cameras, microphones, speakers};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Switch, Tr as _, fill, separator};
 
 use crate::desk::{CallDesk, DeviceKind};
 use crate::recording::{RecordingFound, list};
 use crate::ringtone::Ringtone;
+
+mod message;
 
 /// The devices there are, once listed.
 #[derive(Debug, Default)]
@@ -34,6 +36,11 @@ pub struct CallSettings {
     listed: Option<Listed>,
     /// The recordings found, newest first; `None` while looking.
     recordings: Option<Vec<RecordingFound>>,
+    /// The recorded message being recorded here, while it is.
+    message_recorder: Option<Recorder>,
+    /// What to say about the recorded message, when something
+    /// needs saying (keeping it, or why it could not be kept).
+    message_note: Option<SharedString>,
 }
 
 impl CallSettings {
@@ -61,6 +68,8 @@ impl CallSettings {
             desk,
             listed: None,
             recordings: None,
+            message_recorder: None,
+            message_note: None,
         };
         settings.reload_recordings(cx);
         settings
@@ -416,11 +425,11 @@ fn row(
 }
 
 /// A line of explanation.
-fn note(text: &'static str, theme: Theme) -> Div {
+fn note(text: impl Into<SharedString>, theme: Theme) -> Div {
     div()
         .text_size(px(12.5))
         .text_color(rgb(theme.muted))
-        .child(text)
+        .child(text.into())
 }
 
 /// A file's size as the list says it.
@@ -474,6 +483,18 @@ impl Render for CallSettings {
                     move |on, _, cx| desk.update(cx, |desk, cx| desk.set_floating_ring(on, cx))
                 }),
                 theme,
+            ))
+            .child(row(
+                cx.tr("Block all incoming calls"),
+                cx.tr(
+                    "Incoming calls are turned down at once, without ringing or showing; they still appear in the call history as missed. This wins over the recorded message below. Calls you make are not affected",
+                )
+                .into(),
+                Switch::new("block-calls", self.desk.read(cx).block_calls()).on_toggle({
+                    let desk = self.desk.clone();
+                    move |on, _, cx| desk.update(cx, |desk, cx| desk.set_block_calls(on, cx))
+                }),
+                theme,
             ));
         let devices = match self.listed.take() {
             Some(listed) => {
@@ -493,12 +514,15 @@ impl Render for CallSettings {
                 .child(cx.tr("Looking for devices…")),
         };
         let recording = self.recording(theme, cx);
+        let message = self.message(theme, cx);
         div()
             .flex()
             .flex_col()
             .child(ringtone)
             .child(div().px_5().py_1().child(separator(theme)))
             .child(recording)
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(message)
             .child(div().px_5().py_1().child(separator(theme)))
             .child(devices)
     }

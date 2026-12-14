@@ -27,6 +27,7 @@ mod captioning;
 mod hearing;
 mod layout;
 mod lifecycle;
+mod message;
 mod recording;
 mod ringing;
 mod sharing;
@@ -43,6 +44,7 @@ use video::CallVideo;
 pub use video::CameraState;
 
 use lifecycle::{Begin, NewCall, logged};
+use message::MessageGoing;
 
 /// How long an ended call stays on screen, saying how it ended.
 const ENDED_SHOWN: Duration = Duration::from_millis(2_500);
@@ -186,6 +188,9 @@ struct Call {
     captions: Option<Captioning>,
     /// The recording going, while it is.
     recording: Option<RecordingGoing>,
+    /// The recorded message being played to the caller, while this
+    /// call was answered with it.
+    message: Option<MessageGoing>,
     /// When it was placed or rang, in Unix seconds.
     at: i64,
     /// Ticks the call's clock while it is live.
@@ -475,6 +480,7 @@ impl CallDesk {
             at,
             video,
             begin: Begin::Place(ends),
+            message: None,
         };
         self.start(call, cx);
     }
@@ -484,6 +490,18 @@ impl CallDesk {
         let Some(ring) = self.rings.first().cloned() else {
             return;
         };
+        self.answer_ring(ring, None, cx);
+    }
+
+    /// Answers `ring`, playing `message` to the caller in place of
+    /// the microphone and hanging up after it when there is one
+    /// (the camera stays off then, whatever rang).
+    pub(super) fn answer_ring(
+        &mut self,
+        ring: Ring,
+        message: Option<Vec<i16>>,
+        cx: &mut Context<Self>,
+    ) {
         self.rings.retain(|other| other.id != ring.id);
         Self::dismiss_notification(&ring, cx);
         // One call at a time: the one under way ends, filed as it should.
@@ -491,7 +509,7 @@ impl CallDesk {
         self.call = None;
         self.arrangement.full_screen = false;
         // A video call is answered with the camera on, as the phone does.
-        let (video, ends) = if ring.video {
+        let (video, ends) = if ring.video && message.is_none() {
             Self::video_for_call(cx).unzip()
         } else {
             (None, None)
@@ -502,6 +520,7 @@ impl CallDesk {
             at: ring.at,
             video,
             begin: Begin::Answer(ring, ends),
+            message,
         };
         self.start(call, cx);
     }
@@ -549,6 +568,11 @@ impl CallDesk {
         let Some(call) = self.call.as_mut() else {
             return;
         };
+        // While the recorded message plays, muting would silence
+        // it for the caller; the call hangs up by itself anyway.
+        if call.message.is_some() {
+            return;
+        }
         call.muted = !call.muted;
         if let Some(live) = call.going.live() {
             let told = live.set_muted(call.muted, cx);

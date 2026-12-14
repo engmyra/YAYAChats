@@ -23,6 +23,9 @@ pub(crate) struct Choices {
     /// A call ringing shows as a floating box over the clock instead
     /// of a system notification. On until the user turns it off.
     pub(crate) floating_ring: bool,
+    /// Every incoming call is turned down at once, without ringing
+    /// or showing. Off until the user turns it on.
+    pub(crate) block_calls: bool,
     pub(crate) devices: CallDevices,
     /// How loud people play, by address; as sent for everyone else.
     pub(crate) loudness: BTreeMap<String, Loudness>,
@@ -56,6 +59,12 @@ pub(crate) struct Choices {
     pub(crate) recording_announce: bool,
     /// What that message says, when the user wrote their own.
     pub(crate) recording_announcement: Option<String>,
+    /// Answer an incoming call by itself, play the recorded
+    /// message to the caller, then hang up. Off until turned on.
+    pub(crate) recorded_message: bool,
+    /// The audio file played as that message, chosen or recorded
+    /// in the settings.
+    pub(crate) recorded_message_file: Option<PathBuf>,
 }
 
 impl Default for Choices {
@@ -63,6 +72,7 @@ impl Default for Choices {
         Self {
             ringtone: Ringtone::default(),
             floating_ring: true,
+            block_calls: false,
             devices: CallDevices::default(),
             loudness: BTreeMap::new(),
             ring_card: None,
@@ -76,6 +86,8 @@ impl Default for Choices {
             // Saying so is the default; keeping quiet is chosen.
             recording_announce: true,
             recording_announcement: None,
+            recorded_message: false,
+            recorded_message_file: None,
         }
     }
 }
@@ -119,6 +131,7 @@ impl Choices {
         {
             match key {
                 "floating_ring" => choices.floating_ring = value == "yes",
+                "block_calls" => choices.block_calls = value == "yes",
                 "ringtone" => {
                     if let Some(ringtone) = Ringtone::from_key(value) {
                         choices.ringtone = ringtone;
@@ -138,6 +151,10 @@ impl Choices {
                 "recording_announce" => choices.recording_announce = value == "yes",
                 "recording_announcement" => {
                     choices.recording_announcement = Some(value.to_owned());
+                }
+                "recorded_message" => choices.recorded_message = value == "yes",
+                "recorded_message_file" => {
+                    choices.recorded_message_file = Some(PathBuf::from(value));
                 }
                 _ => {
                     if let (Some(person), Ok(percent)) =
@@ -159,6 +176,11 @@ impl Choices {
             text,
             "floating_ring={}",
             if self.floating_ring { "yes" } else { "no" }
+        );
+        let _ = writeln!(
+            text,
+            "block_calls={}",
+            if self.block_calls { "yes" } else { "no" }
         );
         let devices = &self.devices;
         for (key, device) in [
@@ -200,6 +222,14 @@ impl Choices {
         }
         if let Some(announcement) = &self.recording_announcement {
             let _ = writeln!(text, "recording_announcement={announcement}");
+        }
+        let _ = writeln!(
+            text,
+            "recorded_message={}",
+            if self.recorded_message { "yes" } else { "no" }
+        );
+        if let Some(file) = &self.recorded_message_file {
+            let _ = writeln!(text, "recorded_message_file={}", file.display());
         }
         for (person, loudness) in &self.loudness {
             if *loudness != Loudness::SENT {
@@ -255,6 +285,7 @@ mod tests {
         let choices = Choices {
             ringtone: Ringtone::Guitar,
             floating_ring: false,
+            block_calls: true,
             devices: CallDevices {
                 microphone: Some("pulseaudio:alsa_input.usb-fifine.mono".into()),
                 speaker: None,
@@ -275,6 +306,8 @@ mod tests {
             recording_note_seen: true,
             recording_announce: false,
             recording_announcement: Some("Recording = on".into()),
+            recorded_message: true,
+            recorded_message_file: Some("/home/ana/message.ogg".into()),
         };
         assert_eq!(Choices::parse(&choices.format()), choices);
     }
