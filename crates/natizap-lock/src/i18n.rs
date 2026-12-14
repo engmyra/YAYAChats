@@ -45,8 +45,8 @@ pub const PT_BR: Catalog = &[
         "Bloquear o YAYAChats com uma senha",
     ),
     (
-        "Keeps others using this computer out of your chats. It does not encrypt them.",
-        "Impede que outras pessoas neste computador vejam suas conversas. Não as criptografa.",
+        "Locks chats. Does not encrypt.",
+        "Bloqueia conversas. Não criptografa.",
     ),
     ("Lock YAYAChats", "Bloquear o YAYAChats"),
     ("Privacy blur", "Desfoque de privacidade"),
@@ -55,8 +55,8 @@ pub const PT_BR: Catalog = &[
         "Desfocar conversas até passar o mouse",
     ),
     (
-        "Names, previews and messages hide behind soft bars and return while the pointer rests on them. Ctrl+Shift+H blurs everything at once, and again to show it.",
-        "Nomes, prévias e mensagens se escondem atrás de barras suaves e voltam enquanto o ponteiro está sobre elas. Ctrl+Shift+H desfoca tudo de uma vez, e de novo para mostrar.",
+        "Hover to show. Ctrl+Shift+H toggles.",
+        "Passe o mouse para mostrar. Ctrl+Shift+H alterna.",
     ),
     ("No blur", "Sem desfoque"),
     ("Names only", "Só nomes"),

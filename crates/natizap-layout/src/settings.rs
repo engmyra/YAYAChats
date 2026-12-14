@@ -52,9 +52,7 @@ impl Render for StartupSettings {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(rgb(theme.muted))
-                                .child(cx.tr("Reopen the chats and tabs as you left them. \
-                                     Off, YAYAChats starts with no chat open, \
-                                     showing the chat list.")),
+                                .child(cx.tr("Reopen chats as left")),
                         ),
                 )
                 .child(

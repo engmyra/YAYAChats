@@ -234,7 +234,7 @@ impl StorageSettings {
                 .over()
                 .description(format!(
                     "{what}\n{}",
-                    cx.tr("No downloaded files this old are kept here, so nothing would be deleted. Pick a shorter time under Clean up old media to take newer files.")
+                    cx.tr("Nothing this old. Pick a shorter time.")
                 ));
             let dialog = match shorter {
                 Some(files) => {

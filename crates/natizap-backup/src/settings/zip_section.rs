@@ -107,12 +107,7 @@ impl BackupSettings {
                 this.zip_busy = false;
                 match staged {
                     Ok(()) => {
-                        this.zip_note = Some(
-                            cx.tr("Settings imported. They take their place when \
-                                 YAYAChats starts again.")
-                                .to_owned()
-                                .into(),
-                        );
+                        this.zip_note = Some(cx.tr("Restart to apply").to_owned().into());
                         this.backups.update(cx, Backups::settings_staged);
                     }
                     Err(error) => {
@@ -136,12 +131,7 @@ impl BackupSettings {
         let section = section(theme, cx.tr("Settings only (.zip)"));
         let section = section.child(row(
             cx.tr("Export settings"),
-            cx.tr(
-                "One zip with your settings, notes, tags and follow-ups, labels, \
-                     snoozes, scheduled messages and reminders, download rules, \
-                     privacy choices and themes. It never holds your login or \
-                     session keys, your app-lock password, or agent permissions.",
-            ),
+            cx.tr("Settings only. No login or passwords."),
             theme,
         ));
         let section = section.child(
@@ -190,12 +180,7 @@ impl BackupSettings {
             return section;
         };
         let detail = fill(
-            cx.tr(
-                "Made {when}: {files} files, {themes} themes, {chats} chats with \
-                     local marks, {scheduled} scheduled messages, {reminders} reminders. \
-                     Importing replaces the settings here; chats, messages and your \
-                     login stay. YAYAChats must start again to put them in place.",
-            ),
+            cx.tr("Made {when}. Import replaces settings; restart."),
             &[
                 ("when", &when(summary.created_at)),
                 ("files", &summary.files.to_string()),

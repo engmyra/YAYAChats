@@ -41,9 +41,7 @@ impl FocusSettings {
         let detail = match (on, ends) {
             (true, Some(ends)) => until_text(ends, &|text| cx.tr(text)),
             (true, None) => cx.tr("Until you turn it off").to_owned(),
-            (false, _) => cx
-                .tr("No sounds and no notifications, except from the chats you let through.")
-                .to_owned(),
+            (false, _) => cx.tr("Except chats let through").to_owned(),
         };
         let this = cx.weak_entity();
         section(theme, cx.tr("Now"))
@@ -84,7 +82,7 @@ impl FocusSettings {
             .child(
                 row(
                     cx.tr("On a schedule"),
-                    cx.tr("Turns on by itself on the days and at the times you choose."),
+                    cx.tr("On chosen days and times"),
                     theme,
                 )
                 .child(Switch::new("focus-schedule", schedule.on).on_toggle(
@@ -195,10 +193,7 @@ impl FocusSettings {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Their messages chime and show, and their calls ring, even during Do \
-                         not disturb. Let a chat through from its menu in the chat list.",
-                    )),
+                    .child(cx.tr("Chime and ring during Do not disturb")),
             )
             .when(allowed.is_empty(), |section| {
                 section.child(div().text_color(rgb(theme.muted)).child(cx.tr("None yet")))

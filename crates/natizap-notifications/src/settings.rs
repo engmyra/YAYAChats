@@ -182,23 +182,12 @@ impl Setting {
     /// Its name and what it does.
     fn text(self) -> (&'static str, &'static str) {
         match self {
-            Self::OtherChats => (
-                "Sounds for other chats",
-                "While YAYAChats is in use, chime for chats other than the one open.",
-            ),
-            Self::Popups => (
-                "System notifications",
-                "While YAYAChats is in the background, show new messages in the \
-                 system's notifications. Alert words and muted or archived \
-                 mentions show one even while it is in use.",
-            ),
-            Self::Previews => (
-                "Show message preview",
-                "Show what the message says in the notification, not just who sent it.",
-            ),
+            Self::OtherChats => ("Sounds for other chats", "Chime for other chats"),
+            Self::Popups => ("System notifications", "System notifications"),
+            Self::Previews => ("Show message preview", "Show message text"),
             Self::ArchivedMentions => (
                 "Muted and archived chats: notify only when mentioned",
-                "Muted and archived chats stay silent, except a group that                  mentions you or replies to your message, which shows a                  notification and chimes. One-to-one chats stay silent.",
+                "Group mentions/replies only",
             ),
         }
     }

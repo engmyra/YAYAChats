@@ -239,6 +239,7 @@ impl StatusBook {
             .map(str::trim)
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from)
+            .filter(|folder| !is_own_media_folder(folder, &self.data_dir))
     }
 
     /// The account's own folder in the chosen download folder, named
@@ -323,4 +324,31 @@ fn folder_name(name: &str) -> String {
     } else {
         cleaned.to_owned()
     }
+}
+
+/// Whether `folder` is natizap's own media folder — `media`
+/// inside the data folder `dir`, anything inside it, or another
+/// account's or install's (`.../natizap/media`,
+/// `.../accounts/<n>/media`) — and so can never be the chosen
+/// download folder, however it got stored as the choice. The
+/// messages crate drops such a choice at startup; reading it
+/// afresh here must not bring it back.
+fn is_own_media_folder(folder: &Path, dir: &Path) -> bool {
+    let media = dir.join("media");
+    if folder == media || folder.starts_with(&media) {
+        return true;
+    }
+    let parts: Vec<String> = folder
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "natizap" && pair[1] == "media")
+        || parts
+            .windows(3)
+            .any(|three| three[0] == "accounts" && three[2] == "media")
 }

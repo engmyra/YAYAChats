@@ -138,10 +138,7 @@ impl BackupSettings {
             return section(theme, cx.tr("Your backup key"))
                 .child(
                     Alert::new(AlertTone::Warning, cx.tr("Keep this key somewhere safe"))
-                        .description(cx.tr(
-                            "YAYAChats does not keep it. Without it, no one can open your \
-                             backups, not even you.",
-                        )),
+                        .description(cx.tr("Keep this key safe")),
                 )
                 .child(
                     div()
@@ -193,7 +190,7 @@ impl BackupSettings {
             return section(theme, cx.tr("Backup key")).child(
                 row(
                     cx.tr("Backups are sealed with your key"),
-                    cx.tr("Lost it? Make a new one; older backups still need the old key."),
+                    cx.tr("New key; old backups need the old key"),
                     theme,
                 )
                 .child(
@@ -207,10 +204,7 @@ impl BackupSettings {
         section(theme, cx.tr("Backup key")).child(
             row(
                 cx.tr("Turn on backups"),
-                cx.tr(
-                    "YAYAChats makes a key only you keep; backups are sealed with it, so a \
-                     copy of the folder reveals nothing.",
-                ),
+                cx.tr("Sealed with your key"),
                 theme,
             )
             .child(
@@ -333,10 +327,7 @@ impl BackupSettings {
             return section.child(
                 row(
                     cx.tr("Restore from a backup"),
-                    cx.tr(
-                        "Replaces the chats and messages here with the backup's. The link to \
-                         your phone stays.",
-                    ),
+                    cx.tr("Replaces chats and messages here"),
                     theme,
                 )
                 .child(
@@ -420,10 +411,7 @@ impl Render for BackupSettings {
                     .pt_3()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "WhatsApp sends a linked device its history only once. Back it up, \
-                         and it is never lost.",
-                    )),
+                    .child(cx.tr("Back up your history")),
             )
             .child(self.key_section(has_key, theme, cx))
             .when(has_key && self.fresh_key.is_none(), |page| {

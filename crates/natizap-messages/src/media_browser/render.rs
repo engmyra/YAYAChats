@@ -63,9 +63,9 @@ impl Render for MediaBrowser {
             // Escape cancels choosing first; pressed again, it
             // reaches the dialog and closes the browser.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.contact_panel {
+                if event.keystroke.key == "escape" && this.contact_panel.is_some() {
                     cx.stop_propagation();
-                    this.contact_panel = false;
+                    this.contact_panel = None;
                     cx.notify();
                 } else if event.keystroke.key == "escape" && this.selecting {
                     cx.stop_propagation();
@@ -76,10 +76,13 @@ impl Render for MediaBrowser {
             .child(self.header(cx))
             .child(self.toolbar(cx))
             .children(self.filter_bar(cx))
-            .children(self.contact_picker(cx))
             .children(self.selection_bar(cx))
             .child(self.body(cx));
-        let panel = panel.children(self.menu(cx));
+        // The contacts droplist floats over the body; opening it
+        // moves nothing under it.
+        let panel = panel
+            .children(self.contact_picker(cx))
+            .children(self.menu(cx));
         let browser = cx.weak_entity();
         dialog(
             window,

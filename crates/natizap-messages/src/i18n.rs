@@ -212,19 +212,10 @@ pub const PT_BR: Catalog = &[
     ("Translate into", "Traduzir para"),
     ("Online translation", "Tradução online"),
     (
-        "Free Google service, no key and no 308 MB download, much better \
-         Arabic. Message text is sent to Google; off, messages translate \
-         only on this computer, after a model download.",
-        "Serviço gratuito do Google, sem chave e sem baixar 308 MB, árabe \
-         muito melhor. O texto das mensagens é enviado ao Google; desligado, \
-         as mensagens são traduzidas só neste computador, após baixar o modelo.",
+        "Via Google. Text is sent to Google.",
+        "Via Google. O texto é enviado ao Google.",
     ),
-    (
-        "Auto-translate a chat from its menu. Results are kept, so each \
-         message is translated once.",
-        "Traduza uma conversa automaticamente pelo menu dela. Os resultados \
-         ficam guardados, então cada mensagem é traduzida uma vez.",
-    ),
+    ("Set per chat menu", "Definir no menu da conversa"),
     ("Translate online?", "Traduzir online?"),
     (
         "YAYAChats sends this message's text to Google's free translation \
@@ -248,8 +239,8 @@ pub const PT_BR: Catalog = &[
         "Três sugestões sobre o campo de mensagem; um toque só a preenche",
     ),
     (
-        "When an incoming message holds the word, its reply is offered first.",
-        "Quando uma mensagem recebida contém a palavra, sua resposta é oferecida primeiro.",
+        "Matching reply offered first",
+        "Resposta correspondente primeiro",
     ),
     (
         "Transcribe voice notes on this computer?",
@@ -648,8 +639,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Auto-download age", "Idade do download automático"),
     (
-        "Anything older than this waits until you open it, so scrolling back does not pull old files",
-        "O que for mais antigo espera você abrir, para rolar para trás não baixar arquivos antigos",
+        "Older files wait for a press",
+        "Arquivos antigos esperam um toque",
     ),
     ("New messages only", "Só mensagens novas"),
     ("Last day", "Último dia"),
@@ -675,8 +666,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Use default", "Usar o padrão"),
     (
-        "Downloads go to YAYAChats's own folder. Choose one to keep them by chat and date, in Download and Sent folders, instead",
-        "Os downloads vão para a pasta do YAYAChats. Escolha uma para guardá-los por conversa e data, em pastas Download e Sent",
+        "Default folder. Choose for Download/Sent by chat.",
+        "Pasta padrão. Escolha para Download/Sent por conversa.",
     ),
     ("Choose folder…", "Escolher pasta…"),
     ("Download into this folder", "Baixar para esta pasta"),
@@ -695,8 +686,8 @@ pub const PT_BR: Catalog = &[
     ("Find photos by their text", "Encontrar fotos pelo texto"),
     ("Found in the photo's text", "Encontrado no texto da foto"),
     (
-        "Read the words in photos on this computer, after a {size} MB download",
-        "Ler as palavras das fotos neste computador, após baixar {size} MB",
+        "On this computer ({size} MB download)",
+        "Neste computador (download de {size} MB)",
     ),
     (
         "Downloading the reading models…",
@@ -766,8 +757,8 @@ pub const PT_BR: Catalog = &[
         "{count} arquivos apagados, {size} liberados.",
     ),
     (
-        "Locked chats and messages that open only once count in the total, but are left out of the lists and cleanups below.",
-        "Conversas trancadas e mensagens de visualização única contam no total, mas ficam fora das listas e limpezas abaixo.",
+        "Locked/view-once counted, never cleaned",
+        "Bloqueadas/visualização única contam, nunca são limpas",
     ),
     ("By type", "Por tipo"),
     ("By chat", "Por conversa"),
@@ -783,8 +774,8 @@ pub const PT_BR: Catalog = &[
     ("Looking for duplicates…", "Procurando duplicados…"),
     ("No duplicates found.", "Nenhum duplicado encontrado."),
     (
-        "Too many same-size files to check them all; the largest were checked first.",
-        "Arquivos demais com o mesmo tamanho para conferir todos; os maiores foram conferidos primeiro.",
+        "Largest files checked first",
+        "Maiores arquivos verificados primeiro",
     ),
     (
         "Delete selected copies ({size})",
@@ -811,12 +802,8 @@ pub const PT_BR: Catalog = &[
     ("Deleting…", "Apagando…"),
     ("Nothing to clean up", "Nada para limpar"),
     (
-        "No downloaded files this old are kept here, so nothing \
-         would be deleted. Pick a shorter time under Clean up \
-         old media to take newer files.",
-        "Nenhum arquivo baixado tão antigo está guardado aqui, então nada \
-         seria apagado. Escolha um tempo menor em Limpar mídia antiga \
-         para apagar arquivos mais novos.",
+        "Nothing this old. Pick a shorter time.",
+        "Nada tão antigo. Escolha um tempo menor.",
     ),
     ("Delete {name} ({size})?", "Apagar {name} ({size})?"),
     (
@@ -845,12 +832,8 @@ pub const PT_BR: Catalog = &[
         "Apagar {count} arquivos ({size})?",
     ),
     (
-        "The files are deleted from this computer. Their messages stay \
-         and the attachments can be downloaded again, but they do not \
-         download again on their own.",
-        "Os arquivos são apagados deste computador. As mensagens ficam \
-         e os anexos podem ser baixados de novo, mas não baixam de novo \
-         sozinhos.",
+        "Files deleted here. Messages stay; re-download on press.",
+        "Arquivos excluídos aqui. Mensagens ficam; baixe de novo ao pressionar.",
     ),
     (
         "The files are gone from this computer.",

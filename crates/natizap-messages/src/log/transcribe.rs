@@ -87,12 +87,16 @@ impl MessageLog {
                 let samples = natizap_playback::sound_samples(&file, SAMPLE_RATE)
                     .map_err(|error| error.to_string())?;
                 crumb(&format!(
-                    "listening: {} samples, language {}",
+                    "listening in a helper process: {} samples, language {}",
                     samples.len(),
                     language.unwrap_or("auto")
                 ));
+                // In a child, so whisper aborting natively (it hung
+                // the window seven seconds, then the app was simply
+                // gone) ends only the child and is shown as the
+                // failure below; this wait is off the UI thread.
                 let text = speech
-                    .transcribe(&samples, language)
+                    .transcribe_isolated(&samples, language)
                     .map_err(|error| error.to_string())?;
                 crumb("done");
                 Ok(text)

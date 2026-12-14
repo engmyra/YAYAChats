@@ -161,10 +161,7 @@ impl AccountSettings {
         } else {
             ButtonVariant::Ghost
         })
-        .tooltip(cx.tr(
-            "Unlink this device and delete this account's data here at the next start; \
-             downloaded files are kept unless you choose to delete them",
-        ))
+        .tooltip(cx.tr("Delete account data at next start"))
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.logging_out == Some(id) {
                 this.logging_out = None;
@@ -234,10 +231,7 @@ impl Render for AccountSettings {
                     .pb_2()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Every account stays connected and notifies, whichever one the \
-                         window shows.",
-                    )),
+                    .child(cx.tr("All accounts stay connected")),
             )
             .children(cards.iter().map(|card| {
                 div()

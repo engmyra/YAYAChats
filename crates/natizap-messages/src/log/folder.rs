@@ -22,9 +22,42 @@ use crate::export::file_name;
 use crate::media::Fetch;
 
 impl MessageLog {
-    /// The folder downloads go into, if the user chose one.
+    /// The folder downloads go into, if the user chose one. The
+    /// app's own media folder is never that folder, however it got
+    /// stored as the choice: it is ignored, so downloads go to the
+    /// default `Downloads/YAYAChats` instead of staying in AppData.
     pub fn download_folder(&self) -> Option<&Path> {
-        self.prefs.media_copies.as_deref()
+        self.prefs
+            .media_copies
+            .as_deref()
+            .filter(|folder| !is_own_media_folder(folder, &self.media_dir))
+    }
+
+    /// At startup, drops a stored choice naming the app's own media
+    /// folder (the setting is rewritten without it, so it cannot
+    /// come back), and notes the download root in use in the log,
+    /// so where Sent and Download files go is never a guess.
+    pub(super) fn check_download_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = self.prefs.media_copies.clone()
+            && is_own_media_folder(&folder, &self.media_dir)
+        {
+            self.prefs.media_copies = None;
+            self.keep_prefs(cx);
+            natizap_ui::log_note(&format!(
+                "download folder {} is YAYAChats' own media folder, ignoring it; \
+                 downloads go to the default folder instead",
+                folder.display()
+            ));
+        }
+        match self.download_root() {
+            Some(root) => natizap_ui::log_note(&format!(
+                "download folder in use: {} (then account, chat, date, Download or Sent)",
+                root.display()
+            )),
+            None => natizap_ui::log_note(
+                "download folder in use: none could be named, downloads stay in the media folder",
+            ),
+        }
     }
 
     /// Where downloads go: the chosen folder, else `YAYAChats` in the
@@ -32,9 +65,8 @@ impl MessageLog {
     /// folder nor a Downloads folder can be named, and downloads then
     /// stay in natizap's media folder.
     pub(crate) fn download_root(&self) -> Option<PathBuf> {
-        self.prefs
-            .media_copies
-            .clone()
+        self.download_folder()
+            .map(Path::to_owned)
             .or_else(default_download_root)
     }
 
@@ -67,8 +99,27 @@ impl MessageLog {
     /// choice. The setting keeps its old key, so a folder chosen when
     /// it only held copies is now where downloads live.
     pub(crate) fn set_download_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.prefs.media_copies = folder;
+        // Picking the app's own media folder is picking no folder:
+        // downloads belong in Downloads/YAYAChats, laid out by
+        // account, chat and date, not loose in AppData.
+        self.prefs.media_copies = match folder {
+            Some(folder) if is_own_media_folder(&folder, &self.media_dir) => {
+                natizap_ui::log_note(&format!(
+                    "download folder {} is YAYAChats' own media folder, ignoring it; \
+                     downloads go to the default folder instead",
+                    folder.display()
+                ));
+                None
+            }
+            folder => folder,
+        };
         self.keep_prefs(cx);
+        if let Some(root) = self.download_root() {
+            natizap_ui::log_note(&format!(
+                "download folder in use: {} (then account, chat, date, Download or Sent)",
+                root.display()
+            ));
+        }
     }
 
     /// Where `fetch`'s file goes when it downloads: the chat's date
@@ -204,7 +255,7 @@ impl MessageLog {
             &self.chat_title(&fetch.origin.chat),
             fetch.sent_at,
             fetch.origin.from_me,
-            self.prefs.media_copies.as_deref(),
+            self.download_folder(),
         )
         .into_iter()
         .map(|folder| folder.join(fetch.save_name()))
@@ -244,6 +295,36 @@ impl MessageLog {
             .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
             .unwrap_or_else(|| chat.as_str().to_owned())
     }
+}
+
+/// Whether `folder` is natizap's own media folder — this
+/// account's `media_dir`, anything inside it, or another
+/// account's or install's (`.../natizap/media`,
+/// `.../accounts/<n>/media`, anything inside those) — and so can
+/// never be the chosen download folder. A folder merely called
+/// `media` elsewhere is the user's to choose.
+fn is_own_media_folder(folder: &Path, media_dir: &Path) -> bool {
+    if folder == media_dir || folder.starts_with(media_dir) {
+        return true;
+    }
+    if let (Ok(folder), Ok(media)) = (folder.canonicalize(), media_dir.canonicalize())
+        && (folder == media || folder.starts_with(&media))
+    {
+        return true;
+    }
+    let parts: Vec<String> = folder
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "natizap" && pair[1] == "media")
+        || parts
+            .windows(3)
+            .any(|three| three[0] == "accounts" && three[2] == "media")
 }
 
 /// The default download root: `YAYAChats` in the system's Downloads
@@ -636,6 +717,30 @@ mod tests {
         assert_eq!(copy_sent(&first, &folder, "photo.jpg")?, first);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 2);
         std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn the_apps_own_media_folder_is_never_the_download_folder() {
+        let media = Path::new("/home/pc/AppData/Roaming/natizap/media");
+        // Stored as the choice, it is ignored, inside it too, and
+        // another account's media folder likewise.
+        assert!(is_own_media_folder(media, media));
+        assert!(is_own_media_folder(&media.join("channels"), media));
+        assert!(is_own_media_folder(
+            Path::new("/home/pc/AppData/Roaming/natizap/accounts/2/media"),
+            media
+        ));
+        // The default and a folder the user really chose stand,
+        // a plain `media` folder of their own included.
+        assert!(!is_own_media_folder(
+            Path::new("/home/pc/Downloads/YAYAChats"),
+            media
+        ));
+        assert!(!is_own_media_folder(Path::new("/home/pc/media"), media));
+        assert!(!is_own_media_folder(
+            Path::new("/home/pc/WhatsApp files"),
+            media
+        ));
     }
 
     #[test]

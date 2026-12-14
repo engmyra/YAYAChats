@@ -242,7 +242,7 @@ impl CallSettings {
         let folder_detail: SharedString = match &chosen {
             Some(folder) => folder.display().to_string().into(),
             None => fill(
-                cx.tr("Beside your downloads, in {folder}, a folder per contact and date"),
+                cx.tr("In {folder}, by contact and date"),
                 &[("folder", &home.display().to_string())],
             )
             .into(),
@@ -263,12 +263,7 @@ impl CallSettings {
             )
         };
         let mut section = section(cx.tr("Call recording"), theme)
-            .child(note(
-                cx.tr(
-                    "Recording is off until you press Record in a call (or turn it on                      below), and a red dot with a clock shows while it goes. Both sides                      are mixed into a WAV file, about 2 MB a minute; your microphone is                      recorded as heard here, even while muted. Recording someone may                      need their consent where you or they are.",
-                ),
-                theme,
-            ))
+            .child(note(cx.tr("May need consent. WAV, about 2 MB/min."), theme))
             .child(switch(
                 "auto-record",
                 "Record every call",
@@ -474,10 +469,7 @@ impl Render for CallSettings {
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(row(
                 cx.tr("Floating call box"),
-                cx.tr(
-                    "A call ringing shows as a box over the clock, with Answer and Decline, instead of a notification",
-                )
-                .into(),
+                cx.tr("Box over the clock").into(),
                 Switch::new("floating-ring", self.desk.read(cx).floating_ring()).on_toggle({
                     let desk = self.desk.clone();
                     move |on, _, cx| desk.update(cx, |desk, cx| desk.set_floating_ring(on, cx))
@@ -486,10 +478,7 @@ impl Render for CallSettings {
             ))
             .child(row(
                 cx.tr("Block all incoming calls"),
-                cx.tr(
-                    "Incoming calls are turned down at once, without ringing or showing; they still appear in the call history as missed. This wins over the recorded message below. Calls you make are not affected",
-                )
-                .into(),
+                cx.tr("Declined unseen. Wins over recorded message.").into(),
                 Switch::new("block-calls", self.desk.read(cx).block_calls()).on_toggle({
                     let desk = self.desk.clone();
                     move |on, _, cx| desk.update(cx, |desk, cx| desk.set_block_calls(on, cx))

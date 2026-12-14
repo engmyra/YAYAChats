@@ -5,13 +5,12 @@
 //! release has no console to copy from.
 
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, Window, div, px, rgb};
+use gpui::{ClipboardItem, Context, Window, div, px};
 
 use crate::Icon;
 use crate::components::button::{Button, ButtonVariant};
 use crate::i18n::{Tr as _, fill};
 use crate::log_file::{app_version, diagnostics_text};
-use crate::theme::{ActiveTheme as _, Theme};
 
 /// About YAYAChats, with the diagnostics copy button. `extra` is
 /// what the binary knows at open (the shown account's store
@@ -66,7 +65,6 @@ impl AboutSettings {
 
 impl Render for AboutSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme: Theme = *cx.theme();
         let label = if self.copied {
             "Copied"
         } else if self.copying {
@@ -82,37 +80,12 @@ impl Render for AboutSettings {
                 &[("version", app_version())],
             )))
             .child(
-                div()
-                    .px_5()
-                    .py_2()
-                    .text_size(px(12.5))
-                    .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Copy diagnostics puts the version, build, system, any store \
-                         warning and the recent log on the clipboard, ready to paste \
-                         into a report. It holds no message contents, and chat \
-                         addresses and phone numbers are taken out.",
-                    )),
-            )
-            .child(
-                div()
-                    .px_5()
-                    .py_2()
-                    .text_size(px(12.5))
-                    .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Updates come from the YAYAChats fork on GitHub,                          never from upstream natizap.",
-                    )),
-            )
-            .child(
                 div().px_5().py_2().child(
                     Button::new("about-check-updates")
                         .label(cx.tr("Check for updates"))
                         .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(|_, _, _, cx| {
-                            cx.open_url(
-                                "https://github.com/engmyra/natizap-arabic/releases",
-                            );
+                            cx.open_url("https://github.com/engmyra/natizap-arabic/releases");
                         })),
                 ),
             )

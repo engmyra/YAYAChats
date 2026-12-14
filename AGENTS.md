@@ -112,7 +112,11 @@ system's Downloads folder, under the account's name or number, the
 channel's name and the post's date, else `media/channels/` while no
 account name or number is known;
 chat downloads land under the account's name or number, the
-chat's name, the message's date and `Download` inside it, and a
+chat's name, the message's date and `Download` inside it — a
+stored choice naming natizap's own `media/` folder is never the
+download folder: it is ignored and dropped from the setting at
+startup, downloads go to the default `Downloads/YAYAChats`, and
+the root in use is noted in `yayachats.log` — and a
 copy of media this account sends (never view-once), forwarded
 media included — fetched into `Sent` after acceptance when it was
 not downloaded here — is kept in the same chat and date's `Sent`
@@ -241,9 +245,9 @@ when nothing changed and asking only when edits were made) over
 the window, then a preview bar
 to send the edited copy as a new photo through the attach preview,
 save it as `yayachats-edited-<date>` or copy it, the original
-untouched, the edited copy fitted and clipped inside the editor's
-own frame at the size it was edited at (top bar with its close X,
-the same capped stage, and a tools-height bar under it holding
+untouched, the edited copy shown small, fitted and clipped inside
+a 720x480 cap centered over the pane, never full screen (top bar
+with its close X, and a tools-height bar under it holding
 Back to editing, Send where it can, Save as, Copy image, Undo,
 Redo and Close; Escape closes the preview), never grown over the whole
 window (a channel photo's
@@ -313,7 +317,9 @@ and starred messages all show; locked chats are left out
 altogether), each thing
 naming its chat and searchable by it, filterable by contact
 (only contacts who have something on the tab, found by a search
-box and ticked several at a time) and, on Media, by images or
+box in a droplist floating over the window under the Contacts
+chip — a press outside it, the chip again, or Escape shuts it —
+and ticked several at a time) and, on Media, by images or
 videos, with the same Select,
 Download selected and Save selected to…. A group's profile runs the group
 for its admins (name, description, picture, members, rules, invite link,
@@ -480,7 +486,9 @@ Text is written in English and looked up when drawn (`natizap-ui`'s
 `i18n`, `cx.tr`): each crate keeps its Portuguese catalog (`PT_BR`) beside
 its code, the binary installs them all (`natizap::i18n`) in the language
 the `ThemeBook` keeps and again on its `LanguageChosen`, and a test checks
-every catalog and that every shortcut has a translation.
+every catalog and that every shortcut has a translation. Settings text
+stays short: a label and at most a few words under it, no explanatory
+paragraphs (the About page is version and buttons only).
 
 Each feature with keyboard shortcuts hands them over as
 `natizap-ui`'s `Hotkey`s (its `hotkeys()`); the binary binds them all at
@@ -864,7 +872,13 @@ unnecessary. If it must stay, comment on the external reason.
   notes a synced breadcrumb before each stage and catches panics into
   an error the user is shown: a native abort cannot be caught, so the
   log's last line must name the stage it died in, and the window must
-  never simply vanish with no evidence and no dialog.
+  never simply vanish with no evidence and no dialog. Voice-note
+  transcription goes further: whisper hears the note in a helper
+  child (this executable again, hidden `transcribe-helper` argument,
+  answered before the data folder is claimed), waited on off the UI
+  thread with a deadline, so its abort or hang ends only the child
+  and is shown under the note; the model runs on at most four threads
+  and leaves the machine headroom, never starving the window.
 - **Async:** do not block inside async code; use the runtime's facilities.
 - **Dependencies:** add one only when it earns its weight; prefer well
   maintained crates; enable only the features you use.

@@ -75,17 +75,14 @@ pub const PT_BR: Catalog = &[
     // A call ringing.
     ("Decline", "Recusar"),
     ("Floating call box", "Caixa flutuante de chamada"),
-    (
-        "A call ringing shows as a box over the clock, with Answer and Decline, instead of a notification",
-        "Uma chamada recebida aparece como uma caixa sobre o relógio, com Atender e Recusar, em vez de uma notificação",
-    ),
+    ("Box over the clock", "Caixa sobre o relógio"),
     (
         "Block all incoming calls",
         "Bloquear todas as chamadas recebidas",
     ),
     (
-        "Incoming calls are turned down at once, without ringing or showing; they still appear in the call history as missed. This wins over the recorded message below. Calls you make are not affected",
-        "As chamadas recebidas são recusadas na hora, sem tocar nem aparecer; ainda aparecem no histórico como perdidas. As chamadas que você faz não são afetadas",
+        "Declined unseen. Wins over recorded message.",
+        "Recusada sem mostrar. Vence a mensagem gravada.",
     ),
     ("Answer", "Atender"),
     ("Silence", "Silenciar"),
@@ -222,16 +219,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Call recording", "Gravação de chamadas"),
     (
-        "Recording is off until you press Record in a call (or turn it on \
-         below), and a red dot with a clock shows while it goes. Both sides \
-         are mixed into a WAV file, about 2 MB a minute; your microphone is \
-         recorded as heard here, even while muted. Recording someone may \
-         need their consent where you or they are.",
-        "A gravação fica desligada até você tocar em Gravar numa chamada (ou ligar \
-         abaixo), e um ponto vermelho com um relógio aparece enquanto grava. Os dois \
-         lados são misturados num arquivo WAV, cerca de 2 MB por minuto; seu microfone \
-         é gravado como ouvido aqui, mesmo silenciado. Gravar alguém pode exigir o \
-         consentimento da pessoa onde você ou ela estiver.",
+        "May need consent. WAV, about 2 MB/min.",
+        "Pode precisar de consentimento. WAV, cerca de 2 MB/min.",
     ),
     ("Record every call", "Gravar todas as chamadas"),
     (
@@ -250,8 +239,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Recording folder", "Pasta das gravações"),
     (
-        "Beside your downloads, in {folder}, a folder per contact and date",
-        "Ao lado dos seus downloads, em {folder}, uma pasta por contato e data",
+        "In {folder}, by contact and date",
+        "Em {folder}, por contato e data",
     ),
     ("Record into this folder", "Gravar nesta pasta"),
     ("Choose folder…", "Escolher pasta…"),
@@ -265,8 +254,8 @@ pub const PT_BR: Catalog = &[
     // Answering with a recorded message.
     ("Recorded message", "Mensagem gravada"),
     (
-        "An incoming call is answered by itself, this message plays to the caller, then the call hangs up. Group calls are never answered this way, and your microphone is not heard.",
-        "Uma chamada recebida é atendida sozinha, esta mensagem toca para quem ligou e depois a chamada encerra. Chamadas em grupo nunca são atendidas assim, e seu microfone não é ouvido.",
+        "Auto-answer, play, hang up. No group calls.",
+        "Atende, toca e desliga. Sem chamadas em grupo.",
     ),
     (
         "Answer with a recorded message",

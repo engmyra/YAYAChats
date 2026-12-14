@@ -54,6 +54,19 @@ use crate::shell::Shell;
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn main() -> anyhow::Result<()> {
+    // The transcribe helper first, before logging, the data folder or
+    // the single-instance claim: a voice note is heard by this same
+    // executable started again, so a native abort inside whisper ends
+    // only the child. It must not ask the running copy to show itself.
+    let mut arguments = std::env::args_os();
+    let _ = arguments.next();
+    if arguments
+        .next()
+        .as_deref()
+        .is_some_and(|command| command == natizap_speech::HELPER_ARG)
+    {
+        std::process::exit(natizap_speech::run_helper(&arguments.collect::<Vec<_>>()));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

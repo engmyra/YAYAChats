@@ -11,12 +11,15 @@ use gpui::{
     ImageFormat, KeyDownEvent, ObjectFit, Window, div, img, px, rgb,
 };
 
-use crate::image_editor::{
-    EditCancelled, EditDone, ImageEditor, STAGE_MARGIN, STAGE_MAX_H, STAGE_MAX_W, TOOLS_BAR,
-    TOP_BAR,
-};
+use crate::image_editor::{EditCancelled, EditDone, ImageEditor, STAGE_MARGIN, TOOLS_BAR, TOP_BAR};
 use crate::theme::ActiveTheme as _;
 use crate::{Button, ButtonVariant, Icon, PictureSize, Tr as _, pictures};
+
+/// The Done preview never grows past this, however large the window:
+/// a small copy centered over the pane with its buttons under it, not
+/// a full-screen picture. Smaller than the editor's stage on purpose.
+const PREVIEW_MAX_W: f32 = 720.0;
+const PREVIEW_MAX_H: f32 = 480.0;
 
 /// The user chose to send the edited photo at this path.
 #[derive(Debug, Clone)]
@@ -137,10 +140,9 @@ impl PhotoEdit {
         .detach();
     }
 
-    /// The preview bar under the edited copy. It stands where the
-    /// editor's tools stood and is at least as tall, so the picture
-    /// keeps the size it was edited at; the buttons wrap inside it
-    /// on a narrow window instead of widening it.
+    /// The preview bar under the edited copy, centered below the
+    /// small preview; the buttons wrap inside it on a narrow window
+    /// instead of widening it.
     fn preview_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         div()
@@ -237,11 +239,9 @@ impl Render for PhotoEdit {
                 .size_full()
                 .overflow_hidden()
                 .child(self.editor.clone()),
-            // The editor's own frame again — top bar, stage with
-            // its margin, tools-height bar under it — so Done
-            // changes only the bars, never the picture's size: a
-            // portrait photo stays as tall as it was while edited
-            // instead of growing over the whole window.
+            // A small preview, not full screen: top bar, the edited
+            // copy capped at PREVIEW_MAX_W x PREVIEW_MAX_H and
+            // centered, and its buttons in a bar under it.
             Some(done) => {
                 // The preview takes the keyboard so Escape closes it.
                 if !self.focus.contains_focused(window, cx) {
@@ -303,11 +303,11 @@ impl Render for PhotoEdit {
                             .text_color(rgb(theme.text)),
                     )
                     .child(
-                        // The stage, bounded on every side exactly as
-                        // the editor's: fitted inside it (never at the
-                        // photo's own size) and clipped, so it cannot
-                        // exceed the frame or slide under the bars,
-                        // however big it is.
+                        // The preview, bounded on every side: fitted
+                        // inside the small cap (never at the photo's
+                        // own size) and clipped, centered in the room
+                        // left, so it cannot fill the window or slide
+                        // under the bars, however big it is.
                         div()
                             .flex_1()
                             .min_h_0()
@@ -321,8 +321,8 @@ impl Render for PhotoEdit {
                                     .relative()
                                     .w_full()
                                     .h_full()
-                                    .max_w(px(STAGE_MAX_W))
-                                    .max_h(px(STAGE_MAX_H))
+                                    .max_w(px(PREVIEW_MAX_W))
+                                    .max_h(px(PREVIEW_MAX_H))
                                     .overflow_hidden()
                                     .child(
                                         pictures(PictureSize::Full).absolute().inset_0().child(

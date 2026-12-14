@@ -70,9 +70,7 @@ impl ChatSettings {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "When an incoming message holds the word, its reply is offered first.",
-                    )),
+                    .child(cx.tr("Matching reply offered first")),
             )
             .children(templates.into_iter().enumerate().map(|(at, template)| {
                 let log = self.log.clone();

@@ -69,16 +69,6 @@ impl Render for LabelSettings {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(rgb(theme.muted))
-                                    .child(cx.tr("The phone's lists show here, and labels made, \
-                                         renamed, deleted or put on chats here go to the \
-                                         phone. Off, labels stay on this computer. The \
-                                         phone's built-in lists (Unread, Favorites, \
-                                         Groups) are not labels here.")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(theme.muted))
                                     .child(counts),
                             ),
                     )
@@ -88,10 +78,7 @@ impl Render for LabelSettings {
             )
             .when(on && sync_error.is_some(), |page| {
                 let why: gpui::SharedString = fill(
-                    cx.tr(
-                        "A label change did not reach the phone: {error}. It is kept \
-                         here; send the labels again to retry.",
-                    ),
+                    cx.tr("Not sent to phone: {error}. Retry."),
                     &[("error", sync_error.as_deref().unwrap_or_default())],
                 )
                 .into();

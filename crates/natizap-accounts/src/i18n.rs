@@ -15,17 +15,15 @@ pub const PT_BR: Catalog = &[
         "Desconectar e apagar os dados desta conta aqui",
     ),
     (
-        "Every account stays connected and notifies, whichever one the \
-         window shows.",
-        "Todas as contas continuam conectadas e notificando, seja qual for \
-         a da tela.",
+        "All accounts stay connected",
+        "Todas as contas ficam conectadas",
     ),
     ("Add account", "Adicionar conta"),
     ("Log out", "Sair"),
     ("Log out for good", "Sair de vez"),
     (
-        "Unlink this device and delete this account's data here at the next start; downloaded files are kept unless you choose to delete them",
-        "Desconectar este aparelho e apagar os dados desta conta aqui na próxima abertura; os arquivos baixados são mantidos, salvo se você escolher apagá-los",
+        "Delete account data at next start",
+        "Excluir os dados da conta ao reiniciar",
     ),
     (
         "Delete downloaded files too",

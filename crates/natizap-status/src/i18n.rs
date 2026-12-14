@@ -71,17 +71,14 @@ pub const PT_BR: Catalog = &[
         "Salvar os status dos contatos favoritos automaticamente",
     ),
     (
-        "Status photos and videos already download in the background; saving only copies the file into your download folder, under your number, the contact's name, Status and the date. It does not mark a status as seen — only watching it does. A saved copy stays after the status expires (24 hours) or is deleted. Only statuses WhatsApp sends this account can be saved.",
-        "Fotos e vídeos de status já baixam em segundo plano; salvar só copia o arquivo para a sua pasta de downloads, sob o seu número, o nome do contato, Status e a data. Isso não marca um status como visto — só assistir marca. Uma cópia salva fica depois que o status expira (24 horas) ou é apagado. Só status que o WhatsApp envia para esta conta podem ser salvos.",
+        "Saved copies stay after expiry. Not marked seen.",
+        "Cópias salvas ficam após expirar. Não marca como visto.",
     ),
-    (
-        "Copies go to {folder}. {count} saved so far; see them in the Status place's Saved statuses gallery.",
-        "As cópias vão para {folder}. {count} salvas até agora; veja na galeria de status salvos do lugar Status.",
-    ),
+    ("{count} saved in {folder}", "{count} salvos em {folder}"),
     ("Favourite contacts", "Contatos favoritos"),
     (
-        "None yet. Right-click a person in the Status list to add them.",
-        "Nenhum ainda. Clique com o botão direito numa pessoa na lista de status para adicionar.",
+        "Right-click a person to add",
+        "Clique com o botão direito para adicionar",
     ),
     ("Remove", "Remover"),
     (

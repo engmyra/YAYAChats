@@ -179,9 +179,7 @@ impl LockSettings {
         section(theme, cx.tr("Privacy blur"))
             .child(row(
                 cx.tr("Blur chats until you hover them"),
-                cx.tr(
-                    "Names, previews and messages hide behind soft bars and return                      while the pointer rests on them. Ctrl+Shift+H blurs everything                      at once, and again to show it.",
-                ),
+                cx.tr("Hover to show. Ctrl+Shift+H toggles."),
                 theme,
             ))
             .child(
@@ -261,10 +259,7 @@ impl Render for LockSettings {
                     .child(
                         row(
                             cx.tr("Lock YAYAChats with a password"),
-                            cx.tr(
-                                "Keeps others using this computer out of your chats. It does \
-                                 not encrypt them.",
-                            ),
+                            cx.tr("Locks chats. Does not encrypt."),
                             theme,
                         )
                         .child(Switch::new("app-lock", on).on_toggle({

@@ -27,13 +27,43 @@ fn default_root(downloads: Option<PathBuf>, home: Option<PathBuf>) -> Option<Pat
         .or_else(|| home.map(|home| home.join("Downloads").join("YAYAChats")))
 }
 
+/// Whether `folder` is natizap's own media folder — `media`
+/// inside the data folder `dir`, anything inside it, or another
+/// account's or install's (`.../natizap/media`,
+/// `.../accounts/<n>/media`) — and so can never be the chosen
+/// download folder, however it got stored as the choice. The
+/// messages crate drops such a choice at startup; reading it
+/// afresh here must not bring it back.
+pub(crate) fn is_own_media_folder(folder: &Path, dir: &Path) -> bool {
+    let media = dir.join("media");
+    if folder == media || folder.starts_with(&media) {
+        return true;
+    }
+    let parts: Vec<String> = folder
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "natizap" && pair[1] == "media")
+        || parts
+            .windows(3)
+            .any(|three| three[0] == "accounts" && three[2] == "media")
+}
+
 /// Every root a download may already be in, the one in use first:
 /// choosing a folder, or stopping, does not orphan what the other
 /// root holds.
 pub(crate) fn download_roots(chosen: Option<&Path>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for root in [
-        chosen.map(Path::to_owned).or_else(default_download_root),
+        chosen
+            .filter(|folder| !is_own_media_folder(folder, Path::new("")))
+            .map(Path::to_owned)
+            .or_else(default_download_root),
         default_download_root(),
     ]
     .into_iter()

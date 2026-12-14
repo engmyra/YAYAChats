@@ -146,11 +146,15 @@ pub(crate) struct MediaBrowser {
     library: Option<Arc<Library>>,
     tab: Tab,
     search: Entity<TextInput>,
-    /// The all-chats filters: the contacts ticked in the picker
-    /// (empty keeps every chat), whether the picker is open, its
-    /// search field, and the Media tab's photo/video choice.
+    /// The all-chats filters: the contacts ticked in the droplist
+    /// (empty keeps every chat), where the droplist hangs while it
+    /// is open (under the Contacts chip), when and where a press
+    /// outside last shut it (so that same press, landing on the
+    /// chip, does not reopen it on the click), its search field,
+    /// and the Media tab's photo/video choice.
     contact_filter: HashSet<ChatId>,
-    contact_panel: bool,
+    contact_panel: Option<Point<Pixels>>,
+    contact_dismissed: Option<(Instant, Point<Pixels>)>,
     contact_search: Entity<TextInput>,
     kind_filter: KindFilter,
     lines: Arc<[Line]>,
@@ -238,7 +242,8 @@ impl MediaBrowser {
             tab,
             search,
             contact_filter: HashSet::new(),
-            contact_panel: false,
+            contact_panel: None,
+            contact_dismissed: None,
             contact_search,
             kind_filter: KindFilter::All,
             lines: Arc::from([]),

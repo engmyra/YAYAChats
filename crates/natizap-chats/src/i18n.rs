@@ -104,16 +104,12 @@ pub const PT_BR: Catalog = &[
         "Sincronizar etiquetas com o celular",
     ),
     (
-        "The phone's lists show here, and labels made, renamed, deleted or put on chats here go to the phone. Off, labels stay on this computer. The phone's built-in lists (Unread, Favorites, Groups) are not labels here.",
-        "As listas do celular aparecem aqui, e etiquetas criadas, renomeadas, apagadas ou colocadas em conversas aqui vão para o celular. Desligado, as etiquetas ficam neste computador. As listas próprias do celular (Não lidas, Favoritas, Grupos) não são etiquetas aqui.",
-    ),
-    (
         "{synced} of {total} labels are on the phone",
         "{synced} de {total} etiquetas estão no celular",
     ),
     (
-        "A label change did not reach the phone: {error}. It is kept here; send the labels again to retry.",
-        "Uma alteração de etiqueta não chegou ao celular: {error}. Ela fica guardada aqui; envie as etiquetas de novo para tentar outra vez.",
+        "Not sent to phone: {error}. Retry.",
+        "Não enviado ao telefone: {error}. Tente de novo.",
     ),
     (
         "Send labels to phone now",

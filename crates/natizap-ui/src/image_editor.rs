@@ -56,8 +56,8 @@ pub(crate) const TOP_BAR: f32 = 60.0;
 pub(crate) const STAGE_MARGIN: f32 = 24.0;
 pub(crate) const TOOLS_BAR: f32 = 94.0;
 /// The stage never grows past this, however large the window: the
-/// photo stays a working size with its bars in reach, and the Done
-/// preview uses the same box so it does not jump larger.
+/// photo stays a working size with its bars in reach. The Done
+/// preview is capped smaller still (`photo_edit`).
 pub(crate) const STAGE_MAX_W: f32 = 1040.0;
 pub(crate) const STAGE_MAX_H: f32 = 620.0;
 

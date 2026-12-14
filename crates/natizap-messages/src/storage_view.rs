@@ -393,7 +393,7 @@ impl Render for StorageSettings {
             }))
             .children(self.deleting.then(|| note(cx.tr("Deleting…"), theme)))
             .child(note(
-                cx.tr("Locked chats and messages that open only once count in the total, but are left out of the lists and cleanups below."),
+                cx.tr("Locked/view-once counted, never cleaned"),
                 theme,
             ));
         if let Some(report) = self.report.clone() {

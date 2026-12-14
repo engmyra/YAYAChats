@@ -316,10 +316,7 @@ impl StorageSettings {
                     ));
                 }
                 if *capped {
-                    section = section.child(note(
-                        cx.tr("Too many same-size files to check them all; the largest were checked first."),
-                        theme,
-                    ));
+                    section = section.child(note(cx.tr("Largest files checked first"), theme));
                 }
                 section = section.child(
                     div()

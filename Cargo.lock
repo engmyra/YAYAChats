@@ -5267,6 +5267,7 @@ dependencies = [
  "natizap-profiles",
  "natizap-protocol",
  "natizap-session",
+ "natizap-speech",
  "natizap-spelling",
  "natizap-status",
  "natizap-stickers",

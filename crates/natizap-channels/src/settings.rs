@@ -70,9 +70,7 @@ impl Render for ChannelSettings {
                     .text_size(px(12.5))
                     .line_height(px(18.0))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Off, channel photos, videos and documents download only when you press Download. A channel can be set to Always or Never from its name's right-click menu in the channels list.",
-                    )),
+                    .child(cx.tr("Off: download on press only")),
             )
     }
 }

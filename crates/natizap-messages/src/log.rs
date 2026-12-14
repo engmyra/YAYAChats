@@ -575,6 +575,7 @@ impl MessageLog {
                 translated,
             ],
         };
+        log.check_download_folder(cx);
         log.resume_reading_photos(cx);
         log
     }

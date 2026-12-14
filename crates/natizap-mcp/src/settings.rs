@@ -132,10 +132,7 @@ impl AgentSettings {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Agents reach the YAYAChats running here, so keep it open, or in the \
-                         tray, while they work.",
-                    )),
+                    .child(cx.tr("Keep YAYAChats open")),
             )
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(div().text_size(px(13.0)).child(cx.tr(setup.place)))
@@ -191,8 +188,7 @@ impl Render for AgentSettings {
                 "agents",
                 (
                     "Let AI agents use YAYAChats",
-                    "Agents such as Claude Code or Codex can list your chats and \
-                     contacts and read and search your messages.",
+                    "Agents can read chats and messages",
                 ),
                 access.agents,
                 |access, on| access.agents = on,
@@ -201,11 +197,7 @@ impl Render for AgentSettings {
             .when(access.agents, |page| {
                 page.child(Self::switch_row(
                     "sending",
-                    (
-                        "Let agents send messages",
-                        "Off, agents only read. Your agent may still ask you before \
-                         each message it sends.",
-                    ),
+                    ("Let agents send messages", "Off: agents read only"),
                     access.sending,
                     |access, on| access.sending = on,
                     cx,

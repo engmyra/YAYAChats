@@ -124,9 +124,7 @@ impl CallSettings {
         });
         let mut section = section(cx.tr("Recorded message"), theme)
             .child(note(
-                cx.tr(
-                    "An incoming call is answered by itself, this message plays to the caller, then the call hangs up. Group calls are never answered this way, and your microphone is not heard.",
-                ),
+                cx.tr("Auto-answer, play, hang up. No group calls."),
                 theme,
             ))
             .child(row(

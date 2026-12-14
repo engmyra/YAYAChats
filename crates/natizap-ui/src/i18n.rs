@@ -341,26 +341,9 @@ pub const PT_BR: Catalog = &[
     ("Copy", "Copiar"),
     ("Copy diagnostics", "Copiar diagnósticos"),
     ("Check for updates", "Procurar atualizações"),
-    (
-        "Updates come from the YAYAChats fork on GitHub, \
-         never from upstream natizap.",
-        "As atualizações vêm do fork YAYAChats no GitHub, \
-         nunca do natizap original.",
-    ),
     ("Copying…", "Copiando…"),
     ("Copied", "Copiado"),
     ("YAYAChats {version}", "YAYAChats {version}"),
-    (
-        "Copy diagnostics puts the version, build, system, any store \
-         warning and the recent log on the clipboard, ready to paste \
-         into a report. It holds no message contents, and chat \
-         addresses and phone numbers are taken out.",
-        "Copiar diagnósticos coloca a versão, a compilação, o sistema, \
-         qualquer aviso do armazenamento e o registro recente na área \
-         de transferência, prontos para colar em um relatório. Não \
-         contém mensagens, e endereços de conversa e números de \
-         telefone são removidos.",
-    ),
     ("Cut", "Recortar"),
     ("Paste", "Colar"),
     ("Select all", "Selecionar tudo"),

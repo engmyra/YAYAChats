@@ -13,7 +13,9 @@ use gpui::{AppContext as _, ClipboardItem, Context, Image, ImageFormat};
 use natizap_protocol::{Channel, ChatId, ContentKind, Media};
 
 use crate::book::{ChannelBook, apply_rules, lock, queue_rule};
-use crate::folder::{candidate_paths, download_path, download_roots, folder_name};
+use crate::folder::{
+    candidate_paths, download_path, download_roots, folder_name, is_own_media_folder,
+};
 use crate::store::Post;
 
 /// What to do with a post's file once it is here.
@@ -329,6 +331,7 @@ impl ChannelBook {
             .map(str::trim)
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from)
+            .filter(|folder| !is_own_media_folder(folder, &self.dir))
     }
 }
 

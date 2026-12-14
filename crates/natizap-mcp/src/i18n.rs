@@ -13,11 +13,7 @@ pub const PT_BR: Catalog = &[
         "Add YAYAChats to an agent",
         "Adicionar o YAYAChats a um agente",
     ),
-    (
-        "Agents reach the YAYAChats running here, so keep it open, or in the tray, while they work.",
-        "Os agentes acessam o YAYAChats aberto aqui; por isso, mantenha-o aberto, ou na bandeja, \
-         enquanto eles trabalham.",
-    ),
+    ("Keep YAYAChats open", "Mantenha o YAYAChats aberto"),
     ("Copied", "Copiado"),
     ("Copy", "Copiar"),
     (
@@ -25,20 +21,14 @@ pub const PT_BR: Catalog = &[
         "Permitir que agentes de IA usem o YAYAChats",
     ),
     (
-        "Agents such as Claude Code or Codex can list your chats and contacts and read and search \
-         your messages.",
-        "Agentes como o Claude Code ou o Codex podem listar suas conversas e contatos e ler e \
-         pesquisar suas mensagens.",
+        "Agents can read chats and messages",
+        "Agentes podem ler conversas e mensagens",
     ),
     (
         "Let agents send messages",
         "Permitir que agentes enviem mensagens",
     ),
-    (
-        "Off, agents only read. Your agent may still ask you before each message it sends.",
-        "Desativado, os agentes apenas leem. Seu agente ainda pode pedir sua confirmação antes de \
-         cada mensagem que enviar.",
-    ),
+    ("Off: agents read only", "Desligado: agentes só leem"),
     ("Run in a terminal:", "Execute em um terminal:"),
     (
         "Add to %APPDATA%\\Claude\\claude_desktop_config.json (Settings → Developer → Edit Config), \

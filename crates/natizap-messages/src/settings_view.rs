@@ -80,7 +80,7 @@ impl ChatSettings {
         let (on, reading) = (log.reads_photos(), log.photo_reading());
         let detail: SharedString = match reading {
             PhotoReading::Off => fill(
-                cx.tr("Read the words in photos on this computer, after a {size} MB download"),
+                cx.tr("On this computer ({size} MB download)"),
                 &[("size", &MODELS_MEGABYTES.to_string())],
             )
             .into(),
@@ -139,11 +139,7 @@ impl ChatSettings {
                 cx,
             ))
             .child(self.auto_switch(
-                (
-                    "auto-videos",
-                    "Videos",
-                    "GIFs, video notes and videos",
-                ),
+                ("auto-videos", "Videos", "GIFs, video notes and videos"),
                 taken.videos,
                 |taken, on| taken.videos = on,
                 theme,
@@ -165,9 +161,7 @@ impl ChatSettings {
             ))
             .child(setting(
                 cx.tr("Auto-download age"),
-                cx.tr(
-                    "Anything older than this waits until you open it, so scrolling back does not pull old files",
-                ),
+                cx.tr("Older files wait for a press"),
                 self.age_choices(taken.age, cx),
                 theme,
             ))
@@ -307,7 +301,7 @@ impl ChatSettings {
             )
             .into(),
             (None, None) => cx
-                .tr("Downloads go to YAYAChats's own folder. Choose one to keep them by chat and date, in Download and Sent folders, instead")
+                .tr("Default folder. Choose for Download/Sent by chat.")
                 .into(),
         };
         let stop = chosen.is_some().then(|| {
@@ -514,11 +508,7 @@ impl Render for ChatSettings {
             .child(heading(cx.tr("Translation"), theme))
             .child(setting(
                 cx.tr("Online translation"),
-                cx.tr(
-                    "Free Google service, no key and no 308 MB download, much better \
-                     Arabic. Message text is sent to Google; off, messages translate \
-                     only on this computer, after a model download.",
-                ),
+                cx.tr("Via Google. Text is sent to Google."),
                 Switch::new("online-translate", self.log.read(cx).online_translate()).on_toggle({
                     let log = self.log.clone();
                     move |on, _, cx| log.update(cx, |log, cx| log.set_online_translate(on, cx))
@@ -527,10 +517,7 @@ impl Render for ChatSettings {
             ))
             .child(setting_stacked(
                 cx.tr("Translate into"),
-                cx.tr(
-                    "Auto-translate a chat from its menu. Results are kept, so each \
-                     message is translated once.",
-                ),
+                cx.tr("Set per chat menu"),
                 self.translate_targets(cx),
                 theme,
             ))

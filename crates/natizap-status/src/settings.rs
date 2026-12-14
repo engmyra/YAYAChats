@@ -76,11 +76,12 @@ impl Render for StatusSettings {
                         }
                     })),
             )
-            .child(note(cx.tr(
-                "Status photos and videos already download in the background; saving only copies the file into your download folder, under your number, the contact's name, Status and the date. It does not mark a status as seen — only watching it does. A saved copy stays after the status expires (24 hours) or is deleted. Only statuses WhatsApp sends this account can be saved.",
-            ).to_owned()))
+            .child(note(
+                cx.tr("Saved copies stay after expiry. Not marked seen.")
+                    .to_owned(),
+            ))
             .child(note(fill(
-                cx.tr("Copies go to {folder}. {count} saved so far; see them in the Status place's Saved statuses gallery."),
+                cx.tr("{count} saved in {folder}"),
                 &[("folder", &folder), ("count", &saved.to_string())],
             )))
             .child(
@@ -92,10 +93,7 @@ impl Render for StatusSettings {
                     .child(cx.tr("Favourite contacts")),
             );
         if favourites.is_empty() {
-            page = page.child(note(
-                cx.tr("None yet. Right-click a person in the Status list to add them.")
-                    .to_owned(),
-            ));
+            page = page.child(note(cx.tr("Right-click a person to add").to_owned()));
         }
         for chat in favourites {
             let title = self.book.read(cx).title(&chat);

@@ -32,6 +32,7 @@ natizap-notifications.workspace = true
 natizap-player.workspace = true
 natizap-profiles.workspace = true
 natizap-protocol.workspace = true
+natizap-speech.workspace = true
 natizap-session.workspace = true
 natizap-spelling.workspace = true
 natizap-status.workspace = true

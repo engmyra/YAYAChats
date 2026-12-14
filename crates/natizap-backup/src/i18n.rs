@@ -4,23 +4,13 @@ use natizap_ui::Catalog;
 
 /// The translations of this crate's text.
 pub const PT_BR: Catalog = &[
-    (
-        "WhatsApp sends a linked device its history only once. Back it up, \
-         and it is never lost.",
-        "O WhatsApp envia o histórico a um aparelho conectado uma única vez. \
-         Faça backup e ele nunca se perde.",
-    ),
+    ("Back up your history", "Faça backup do histórico"),
     ("Your backup key", "Sua chave de backup"),
     (
         "Keep this key somewhere safe",
         "Guarde esta chave em um lugar seguro",
     ),
-    (
-        "YAYAChats does not keep it. Without it, no one can open your \
-         backups, not even you.",
-        "O YAYAChats não a guarda. Sem ela, ninguém abre seus backups, \
-         nem você.",
-    ),
+    ("Keep this key safe", "Guarde esta chave"),
     ("Copy", "Copiar"),
     ("Save as file…", "Salvar como arquivo…"),
     ("I saved it", "Já guardei"),
@@ -30,17 +20,12 @@ pub const PT_BR: Catalog = &[
         "Os backups são protegidos com a sua chave",
     ),
     (
-        "Lost it? Make a new one; older backups still need the old key.",
-        "Perdeu? Crie outra; os backups antigos continuam pedindo a chave antiga.",
+        "New key; old backups need the old key",
+        "Nova chave; backups antigos precisam da antiga",
     ),
     ("New key", "Nova chave"),
     ("Turn on backups", "Ativar backups"),
-    (
-        "YAYAChats makes a key only you keep; backups are sealed with it, so a \
-         copy of the folder reveals nothing.",
-        "O YAYAChats cria uma chave que só você guarda; os backups são protegidos \
-         com ela, então uma cópia da pasta não revela nada.",
-    ),
+    ("Sealed with your key", "Selado com a sua chave"),
     ("Make a key", "Criar chave"),
     ("No folder chosen", "Nenhuma pasta escolhida"),
     ("Where and when", "Onde e quando"),
@@ -75,10 +60,8 @@ pub const PT_BR: Catalog = &[
     ("Restart now", "Reiniciar agora"),
     ("Restore from a backup", "Restaurar de um backup"),
     (
-        "Replaces the chats and messages here with the backup's. The link to \
-         your phone stays.",
-        "Substitui as conversas e mensagens daqui pelas do backup. A conexão \
-         com o seu celular continua.",
+        "Replaces chats and messages here",
+        "Substitui conversas e mensagens aqui",
     ),
     ("Choose a backup…", "Escolher um backup…"),
     ("Type the backup's key", "Digite a chave do backup"),
@@ -97,15 +80,8 @@ pub const PT_BR: Catalog = &[
     ("Settings only (.zip)", "Somente configurações (.zip)"),
     ("Export settings", "Exportar configurações"),
     (
-        "One zip with your settings, notes, tags and follow-ups, labels, \
-         snoozes, scheduled messages and reminders, download rules, \
-         privacy choices and themes. It never holds your login or \
-         session keys, your app-lock password, or agent permissions.",
-        "Um zip com suas configurações, notas, etiquetas e acompanhamentos, \
-         rótulos, sonecas, mensagens agendadas e lembretes, regras de \
-         download, escolhas de privacidade e temas. Nunca contém seu \
-         login ou chaves de sessão, a senha do bloqueio, nem permissões \
-         de agentes.",
+        "Settings only. No login or passwords.",
+        "Só configurações. Sem login nem senhas.",
     ),
     ("Export settings…", "Exportar configurações…"),
     ("Import settings…", "Importar configurações…"),
@@ -122,27 +98,15 @@ pub const PT_BR: Catalog = &[
         "That file cannot be imported: {error}",
         "Esse arquivo não pode ser importado: {error}",
     ),
-    (
-        "Settings imported. They take their place when \
-         YAYAChats starts again.",
-        "Configurações importadas. Elas entram em vigor quando o \
-         YAYAChats abrir de novo.",
-    ),
+    ("Restart to apply", "Reinicie para aplicar"),
     (
         "The settings could not be imported: {error}",
         "Não foi possível importar as configurações: {error}",
     ),
     ("Import these settings?", "Importar estas configurações?"),
     (
-        "Made {when}: {files} files, {themes} themes, {chats} chats with \
-         local marks, {scheduled} scheduled messages, {reminders} reminders. \
-         Importing replaces the settings here; chats, messages and your \
-         login stay. YAYAChats must start again to put them in place.",
-        "Feito em {when}: {files} arquivos, {themes} temas, {chats} conversas \
-         com marcas locais, {scheduled} mensagens agendadas, {reminders} \
-         lembretes. Importar substitui as configurações daqui; conversas, \
-         mensagens e seu login ficam. O YAYAChats precisa abrir de novo \
-         para colocá-las no lugar.",
+        "Made {when}. Import replaces settings; restart.",
+        "Feito em {when}. Importar substitui as configurações; reinicie.",
     ),
     ("Import", "Importar"),
 ];

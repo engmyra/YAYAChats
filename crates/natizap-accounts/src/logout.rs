@@ -217,6 +217,12 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
     if choice.download_folders.is_empty() {
         choice.download_folders = chosen_folder(dir).into_iter().collect();
     }
+    // The app's own media folder is never an external download
+    // root, however it got stored as the choice or in the marker:
+    // what is in it goes with the account's own data.
+    choice
+        .download_folders
+        .retain(|folder| !is_own_media_folder(folder, dir));
     if choice.account_folders.is_empty() {
         choice.account_folders = known_account_folder(dir).into_iter().collect();
     }
@@ -280,6 +286,33 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
     first || !choice.delete_downloads || failed
 }
 
+/// Whether `folder` is natizap's own media folder — `media`
+/// inside the data folder `dir`, anything inside it, or another
+/// account's or install's (`.../natizap/media`,
+/// `.../accounts/<n>/media`) — and so can never be the chosen
+/// download folder, however it got stored as the choice. The
+/// messages crate drops such a choice at startup; reading it
+/// afresh here must not bring it back.
+fn is_own_media_folder(folder: &Path, dir: &Path) -> bool {
+    let media = dir.join("media");
+    if folder == media || folder.starts_with(&media) {
+        return true;
+    }
+    let parts: Vec<String> = folder
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "natizap" && pair[1] == "media")
+        || parts
+            .windows(3)
+            .any(|three| three[0] == "accounts" && three[2] == "media")
+}
+
 /// The download folder chosen in `dir`'s chat settings, if one is.
 fn chosen_folder(dir: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(dir.join("conversation.conf")).ok()?;
@@ -288,6 +321,7 @@ fn chosen_folder(dir: &Path) -> Option<PathBuf> {
         .map(str::trim)
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)
+        .filter(|folder| !is_own_media_folder(folder, dir))
 }
 
 /// The account's folder in the download folder, from the number

@@ -86,8 +86,8 @@ pub const PT_BR: Catalog = &[
         "Baixar mídia dos canais automaticamente",
     ),
     (
-        "Off, channel photos, videos and documents download only when you press Download. A channel can be set to Always or Never from its name's right-click menu in the channels list.",
-        "Desligado, fotos, vídeos e documentos dos canais só baixam quando você toca em Baixar. Um canal pode ser definido como Sempre ou Nunca no menu de botão direito do nome dele na lista de canais.",
+        "Off: download on press only",
+        "Desligado: baixar só ao pressionar",
     ),
     ("On", "Ligado"),
     ("Off", "Desligado"),

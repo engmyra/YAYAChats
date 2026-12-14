@@ -1,15 +1,21 @@
 //! The all-chats browser's filters: which contacts' things show
 //! (only contacts who have something on the chosen tab, found by
-//! a search box and ticked several at a time) and, on the Media
-//! tab, whether photos, videos or both show.
+//! a search box in a droplist over the window and ticked several
+//! at a time) and, on the Media tab, whether photos, videos or
+//! both show.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Focusable as _, FontWeight, SharedString, Window, div, px, rgb, svg};
+use gpui::{
+    ClickEvent, Context, Div, Focusable as _, FontWeight, MouseDownEvent, Pixels, Point,
+    SharedString, Window, anchored, deferred, div, point, px, rgb, svg,
+};
 use natizap_protocol::{ChatId, ContentKind};
 use natizap_ui::Icon;
 use natizap_ui::Tr as _;
+use natizap_ui::motion::rise_in;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 
 use super::render::INSET;
@@ -131,11 +137,29 @@ impl MediaBrowser {
         }
     }
 
-    fn toggle_contact_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.contact_panel = !self.contact_panel;
-        if self.contact_panel {
-            window.focus(&self.contact_search.focus_handle(cx), cx);
+    /// Opens the contacts droplist under the chip press at `at`,
+    /// or shuts it while it is open. A press outside shuts it on
+    /// the way down; the click that follows that same press on
+    /// the chip must not reopen it.
+    fn toggle_contact_panel(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.contact_panel.take().is_some() {
+            cx.notify();
+            return;
         }
+        if let Some((when, pressed)) = self.contact_dismissed.take()
+            && when.elapsed() < Duration::from_millis(500)
+            && f32::from(at.x - pressed.x).abs() < 6.0
+            && f32::from(at.y - pressed.y).abs() < 6.0
+        {
+            return;
+        }
+        self.contact_panel = Some(at + point(px(-12.0), px(20.0)));
+        window.focus(&self.contact_search.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -167,13 +191,13 @@ impl MediaBrowser {
                     chip(
                         "filter-contacts",
                         contacts,
-                        self.contact_panel || ticked > 0,
+                        self.contact_panel.is_some() || ticked > 0,
                         theme,
                     )
                     .child(
                         svg()
                             .path(
-                                if self.contact_panel {
+                                if self.contact_panel.is_some() {
                                     Icon::ChevronUp
                                 } else {
                                     Icon::ChevronDown
@@ -182,9 +206,11 @@ impl MediaBrowser {
                             )
                             .size(px(13.0)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_contact_panel(window, cx);
-                    })),
+                    .on_click(cx.listener(
+                        |this, event: &ClickEvent, window, cx| {
+                            this.toggle_contact_panel(event.position(), window, cx);
+                        },
+                    )),
                 )
                 .when(self.tab == Tab::Media, |bar| {
                     bar.children(KindFilter::ALL.into_iter().map(|kind| {
@@ -215,11 +241,17 @@ impl MediaBrowser {
         )
     }
 
-    /// The contacts picker under the filter row: a search box,
-    /// then every contact who has something on this tab with a
-    /// checkbox and their count; several can be ticked.
-    pub(super) fn contact_picker(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.global || !self.contact_panel {
+    /// The contacts droplist, floating over the window under the
+    /// Contacts chip (the things under it stay put): a search
+    /// box, then every contact who has something on this tab
+    /// with a checkbox and their count; several can be ticked.
+    /// A press outside it, the chip again, or Escape shuts it.
+    pub(super) fn contact_picker(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let at = self.contact_panel?;
+        if !self.global {
             return None;
         }
         let theme = *cx.theme();
@@ -230,124 +262,138 @@ impl MediaBrowser {
             .filter(|choice| query.is_empty() || choice.title.to_lowercase().contains(&query))
             .collect();
         let shown_chats: Vec<ChatId> = shown.iter().map(|choice| choice.chat.clone()).collect();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .px(px(INSET))
-                .py_2()
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.raised))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .w(px(280.0))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_full()
-                                .bg(rgb(theme.panel))
-                                .text_size(px(13.5))
-                                .child(
-                                    svg()
-                                        .path(Icon::Search.path())
-                                        .size(px(14.0))
-                                        .flex_none()
-                                        .text_color(rgb(theme.muted)),
-                                )
-                                .child(div().flex_1().min_w_0().child(self.contact_search.clone())),
-                        )
-                        .child(
-                            chip(
-                                "contacts-select-shown",
-                                cx.tr("Select all").into(),
-                                false,
-                                theme,
+        let panel = div()
+            .id("contacts-droplist")
+            .w(px(460.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .bg(rgb(theme.raised))
+            .map(|surface| theme.glass(surface))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.contact_panel = None;
+                this.contact_dismissed = Some((Instant::now(), event.position));
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_full()
+                            .bg(rgb(theme.panel))
+                            .text_size(px(13.5))
+                            .child(
+                                svg()
+                                    .path(Icon::Search.path())
+                                    .size(px(14.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.muted)),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.contact_filter.extend(shown_chats.iter().cloned());
-                                    this.arrange(cx);
-                                },
-                            )),
+                            .child(div().flex_1().min_w_0().child(self.contact_search.clone())),
+                    )
+                    .child(
+                        chip(
+                            "contacts-select-shown",
+                            cx.tr("Select all").into(),
+                            false,
+                            theme,
                         )
-                        .child(
-                            chip(
-                                "contacts-clear",
-                                cx.tr("Clear").into(),
-                                !self.contact_filter.is_empty(),
-                                theme,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.contact_filter.is_empty() {
-                                    this.contact_filter.clear();
-                                    this.arrange(cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.contact_filter.extend(shown_chats.iter().cloned());
+                            this.arrange(cx);
+                        })),
+                    )
+                    .child(
+                        chip(
+                            "contacts-clear",
+                            cx.tr("Clear").into(),
+                            !self.contact_filter.is_empty(),
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.contact_filter.is_empty() {
+                                this.contact_filter.clear();
+                                this.arrange(cx);
+                            }
+                        })),
+                    ),
+            )
+            .child(if shown.is_empty() {
+                div()
+                    .py_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("No contacts match"))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("contact-choices")
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(shown.into_iter().map(|choice| {
+                        let ticked = self.contact_filter.contains(&choice.chat);
+                        let chat = choice.chat.clone();
+                        div()
+                            .id(SharedString::from(format!(
+                                "contact-filter-{}",
+                                choice.chat.as_str()
+                            )))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|row| row.bg(theme.hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.contact_filter.remove(&chat) {
+                                    this.contact_filter.insert(chat.clone());
                                 }
-                            })),
-                        ),
-                )
-                .child(if shown.is_empty() {
-                    div()
-                        .py_2()
-                        .text_size(px(13.0))
-                        .text_color(rgb(theme.muted))
-                        .child(cx.tr("No contacts match"))
-                        .into_any_element()
-                } else {
-                    div()
-                        .id("contact-choices")
-                        .max_h(px(220.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .children(shown.into_iter().map(|choice| {
-                            let ticked = self.contact_filter.contains(&choice.chat);
-                            let chat = choice.chat.clone();
-                            div()
-                                .id(SharedString::from(format!(
-                                    "contact-filter-{}",
-                                    choice.chat.as_str()
-                                )))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_1p5()
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .hover(|row| row.bg(theme.hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.contact_filter.remove(&chat) {
-                                        this.contact_filter.insert(chat.clone());
-                                    }
-                                    this.arrange(cx);
-                                }))
-                                .child(select_box(ticked, theme))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(13.5))
-                                        .child(choice.title),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(theme.muted))
-                                        .child(choice.count.to_string()),
-                                )
-                        }))
-                        .into_any_element()
-                }),
+                                this.arrange(cx);
+                            }))
+                            .child(select_box(ticked, theme))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .child(choice.title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.muted))
+                                    .child(choice.count.to_string()),
+                            )
+                    }))
+                    .into_any_element()
+            });
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(rise_in("contacts-droplist-in", panel, 6.0)),
+            )
+            // Over the window, which is a dialog; under its menu.
+            .with_priority(2),
         )
     }
 }

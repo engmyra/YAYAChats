@@ -9,6 +9,10 @@ use std::io::{BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
+mod helper;
+
+pub use helper::{HELPER_ARG, run_helper};
+
 use sha2::{Digest as _, Sha256};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
@@ -42,6 +46,12 @@ pub enum SpeechError {
     Panicked(String),
     #[error("there is no sound to transcribe")]
     Silence,
+    #[error("the speech helper failed: {0}")]
+    Helper(String),
+    #[error("the speech model crashed in its helper process ({0}); YAYAChats stayed open")]
+    HelperCrashed(String),
+    #[error("transcribing took too long and was stopped")]
+    HelperTimeout,
 }
 
 /// The panic's words, for an error a person can be shown.
@@ -132,6 +142,25 @@ impl SpeechModel {
         language: Option<&str>,
     ) -> Result<String, SpeechError> {
         self.load()?.transcribe(samples, language)
+    }
+
+    /// What is said in `samples`, heard by this executable started
+    /// again as a helper child, so a native abort inside whisper ends
+    /// only the child and comes back as an error to show, never as
+    /// the window vanishing. Voice notes are heard this way; live
+    /// dictation and captions, which hear stretch after stretch,
+    /// still load the model here. Blocks: call it off the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the helper cannot start, fails, crashes, or hangs
+    /// past its allowance and is stopped.
+    pub fn transcribe_isolated(
+        &self,
+        samples: &[f32],
+        language: Option<&str>,
+    ) -> Result<String, SpeechError> {
+        helper::transcribe_isolated(&self.path, samples, language)
     }
 
     /// The model read into memory, to write down one stretch of speech
@@ -266,12 +295,10 @@ const FULL_AUDIO_FRAMES: i32 = 1500;
 /// Frames past the sound's end, so its last word is heard whole.
 const AUDIO_FRAMES_SPARE: usize = 64;
 
-/// How many threads the model runs on: up to eight, past which it gains
-/// little and the rest of the computer loses.
+/// How many threads the model runs on: at most four, and always
+/// leaving the machine headroom, because eight busy threads once
+/// starved the window for seven seconds while a note was heard.
 fn threads() -> i32 {
-    std::thread::available_parallelism()
-        .map_or(4, std::num::NonZero::get)
-        .min(8)
-        .try_into()
-        .unwrap_or(4)
+    let cores = std::thread::available_parallelism().map_or(6, std::num::NonZero::get);
+    i32::try_from(cores.saturating_sub(2).clamp(1, 4)).unwrap_or(1)
 }
