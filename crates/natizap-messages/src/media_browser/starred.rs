@@ -51,6 +51,7 @@ pub(super) fn row(
     )
     .on_click(move |_, _, cx| {
         let id = id.clone();
+        let chat = chat.clone();
         let _ = browser.update(cx, |browser, cx| {
             cx.emit(MessageWanted {
                 id,

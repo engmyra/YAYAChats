@@ -260,13 +260,15 @@ pub(super) fn reply_counts(items: &[Item]) -> HashMap<SharedString, usize> {
         children: &HashMap<&'a str, Vec<&'a str>>,
         seen: &mut HashSet<&'a str>,
     ) -> usize {
-        children.get(id).map_or(0, |direct| {
-            direct
-                .iter()
-                .filter(|child| seen.insert(child))
-                .map(|child| 1 + count(child, children, seen))
-                .sum()
-        })
+        let mut total = 0;
+        if let Some(direct) = children.get(id) {
+            for &child in direct {
+                if seen.insert(child) {
+                    total += 1 + count(child, children, seen);
+                }
+            }
+        }
+        total
     }
     children
         .keys()
