@@ -8,8 +8,8 @@ use chrono::{Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, ClipboardItem, Context, Div, EventEmitter, ImageSource, KeyDownEvent,
-    MouseButton, MouseDownEvent, ObjectFit, SharedString, Window, anchored, deferred, div, img,
-    point, px, rgb, svg,
+    MouseButton, MouseDownEvent, ObjectFit, SharedString, Stateful, Window, anchored, deferred,
+    div, img, point, px, rgb, svg,
 };
 use natizap_ocr::MODELS_MEGABYTES;
 use natizap_protocol::{ChatId, ContentKind};
@@ -302,7 +302,7 @@ impl ConversationView {
     /// The scanned-text panel beside the stage, while a scan shows for
     /// the photo on it: the words selectable in a field, Copy all over
     /// them, and the way out of every other state.
-    fn scan_panel(&self, carousel: &Carousel, cx: &mut Context<Self>) -> Option<Div> {
+    fn scan_panel(&self, carousel: &Carousel, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let theme = *cx.theme();
         let scan = carousel.scan.as_ref()?;
         if scan.message_id != carousel.current().fetch.message_id {
