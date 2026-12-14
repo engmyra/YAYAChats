@@ -585,6 +585,7 @@ mod tests {
         book.apply(ChatChange::Message(
             ChatId::new("1@lid"),
             Preview {
+                id: None,
                 kind: ContentKind::Text,
                 text: "hi".into(),
                 sent_at: 7,

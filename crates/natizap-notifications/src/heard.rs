@@ -368,8 +368,8 @@ pub(crate) mod tests {
 
     #[test]
     fn archived_group_mentions_notify_only_when_asked() {
-        let mut quiet = quiet(false, &[], &[]);
-        quiet.archived = [ChatId::new(GROUP)].into();
+        let mut hushed = quiet(false, &[], &[]);
+        hushed.archived = [ChatId::new(GROUP)].into();
         let mention = Arrival {
             mentions_me: true,
             ..arrival(&[GROUP])
@@ -379,11 +379,11 @@ pub(crate) mod tests {
             ..Preferences::default()
         };
         // Off by default: archived stays silent, mention or not.
-        assert!(!quiet.shows(&mention, Preferences::default()));
+        assert!(!hushed.shows(&mention, Preferences::default()));
         // On: the mention chimes and shows, other messages do not.
-        assert!(quiet.tone_for(&mention, on).is_some());
-        assert!(quiet.shows(&mention, on));
-        assert!(!quiet.shows(&arrival(&[GROUP]), on));
+        assert!(hushed.tone_for(&mention, on).is_some());
+        assert!(hushed.shows(&mention, on));
+        assert!(!hushed.shows(&arrival(&[GROUP]), on));
         // A muted chat stays silent even for a mention.
         let muted = quiet(false, &[], &[GROUP]);
         let mut muted = muted;

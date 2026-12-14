@@ -274,6 +274,7 @@ mod tests {
         Directory {
             hidden: HashSet::new(),
             private: false,
+            account: None,
             titles: HashMap::from([
                 (ChatId::new(PERSON), "Ana Souza".into()),
                 (ChatId::new(GROUP), "Clube do Livro".into()),
