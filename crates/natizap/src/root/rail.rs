@@ -448,7 +448,8 @@ impl Root {
             root.close_own_profile(cx);
             let accounts = root.shared.accounts.clone();
             let active = accounts.read(cx).active();
-            accounts.update(cx, |book, cx| book.log_out(active, cx));
+            // No delete-downloads choice here: keep them, as Settings defaults.
+            accounts.update(cx, |book, cx| book.log_out(active, false, cx));
         })
         .detach();
         self.own_profile = Some(profile);
