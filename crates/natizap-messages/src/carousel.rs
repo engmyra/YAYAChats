@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{AnyView, FocusHandle, Pixels, Point, ScrollHandle, Task};
+use gpui::{AnyView, Entity, FocusHandle, Pixels, Point, ScrollHandle, Task};
 use natizap_protocol::ChatId;
+use natizap_ui::TextInput;
 use natizap_ui::Zoom;
 
 use crate::items::MediaView;
@@ -29,6 +30,34 @@ pub(crate) enum Moved {
 pub(crate) enum Toward {
     Older,
     Newer,
+}
+
+/// Text scanned from the photo showing, in the viewer's side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScanState {
+    /// The reading models are not downloaded yet; asking first, as
+    /// turning photo search on does.
+    NeedsModels,
+    /// The models are downloading, then the photo is read.
+    Downloading,
+    /// The photo is being read.
+    Scanning,
+    /// What it says, in `scan_input` for selecting and copying.
+    Text,
+    /// It holds no words the reader knows.
+    Empty,
+    /// Why it could not be read.
+    Failed(String),
+}
+
+/// One scan of the photo showing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Scan {
+    /// The message the photo came in; a late answer for another is dropped.
+    pub(crate) message_id: String,
+    pub(crate) state: ScanState,
+    /// Set once Copy all has put the text on the clipboard.
+    pub(crate) copied: bool,
 }
 
 /// The carousel over a chat's photos and videos.
@@ -66,6 +95,12 @@ pub(crate) struct Carousel {
     /// It shows a photo or video that opens only once: alone, with nothing
     /// to save, copy or step to, and gone once closed.
     pub(crate) view_once: bool,
+    /// Text scanned from the photo showing, while its panel shows.
+    pub(crate) scan: Option<Scan>,
+    /// The scanned text, selectable and correctable before copying.
+    pub(crate) scan_input: Option<Entity<TextInput>>,
+    /// The scan running, dropped when the carousel moves or closes.
+    pub(crate) scanning: Task<()>,
     _reading: Task<()>,
     pub(crate) making: Task<()>,
 }
@@ -104,6 +139,9 @@ impl Carousel {
             zoom: Zoom::default(),
             dragging: None,
             view_once: false,
+            scan: None,
+            scan_input: None,
+            scanning: Task::ready(()),
             _reading: reading,
             making: Task::ready(()),
         }
@@ -173,6 +211,9 @@ impl Carousel {
         self.player = None;
         self.asked = None;
         self.menu = None;
+        self.scan = None;
+        self.scan_input = None;
+        self.scanning = Task::ready(());
         self.zoom = Zoom::default();
         self.dragging = None;
         true

@@ -7,20 +7,21 @@ use std::path::PathBuf;
 use chrono::{Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, Context, Div, EventEmitter, ImageSource, KeyDownEvent, MouseButton,
-    MouseDownEvent, ObjectFit, SharedString, Window, anchored, deferred, div, img, point, px, rgb,
-    svg,
+    AnyElement, AnyView, ClipboardItem, Context, Div, EventEmitter, ImageSource, KeyDownEvent,
+    MouseButton, MouseDownEvent, ObjectFit, SharedString, Window, anchored, deferred, div, img,
+    point, px, rgb, svg,
 };
+use natizap_ocr::MODELS_MEGABYTES;
 use natizap_protocol::{ChatId, ContentKind};
 use natizap_ui::Tr as _;
 use natizap_ui::i18n::month_name;
 use natizap_ui::motion::{fade_in, slide_in};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, fill};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, TextInput, fill};
 use natizap_ui::{PictureSize, Zoom, pictures};
 
 use super::ConversationView;
-use crate::carousel::{Carousel, Moved, Toward};
+use crate::carousel::{Carousel, Moved, Scan, ScanState, Toward};
 use crate::items::MediaView;
 use crate::library::Library;
 use crate::thumbs;
@@ -194,6 +195,258 @@ impl ConversationView {
         }
     }
 
+    /// Reads the words in `media` on this computer and shows them in a
+    /// side panel to select and copy. The first scan asks before the
+    /// reading models download, unless `fetch_models` says the user
+    /// just agreed in the panel.
+    fn scan_text(&mut self, media: &MediaView, fetch_models: bool, cx: &mut Context<Self>) {
+        let id = media.fetch.message_id.clone();
+        // Pressing again while its panel shows closes it, unless it is
+        // the panel's own download-and-scan press.
+        if !fetch_models
+            && self
+                .carousel
+                .as_ref()
+                .and_then(|carousel| carousel.scan.as_ref())
+                .is_some_and(|scan| scan.message_id == id)
+        {
+            if let Some(carousel) = self.carousel.as_mut() {
+                carousel.scan = None;
+                carousel.scan_input = None;
+                carousel.scanning = gpui::Task::ready(());
+            }
+            cx.notify();
+            return;
+        }
+        let file = on_disk(media).or_else(|| self.log.read(cx).saved_file(&media.fetch));
+        let models = self.log.read(cx).text_models();
+        let Some(carousel) = self.carousel.as_mut() else {
+            return;
+        };
+        carousel.scan_input = None;
+        let Some(file) = file else {
+            carousel.scan = Some(Scan {
+                message_id: id,
+                state: ScanState::Failed(
+                    "This photo is not downloaded yet. Wait for it, then scan again.".to_owned(),
+                ),
+                copied: false,
+            });
+            cx.notify();
+            return;
+        };
+        if !models.is_ready() && !fetch_models {
+            carousel.scan = Some(Scan {
+                message_id: id,
+                state: ScanState::NeedsModels,
+                copied: false,
+            });
+            cx.notify();
+            return;
+        }
+        carousel.scan = Some(Scan {
+            message_id: id.clone(),
+            state: if models.is_ready() {
+                ScanState::Scanning
+            } else {
+                ScanState::Downloading
+            },
+            copied: false,
+        });
+        carousel.scanning = cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    models.download().map_err(|error| error.to_string())?;
+                    let reader = models.load().map_err(|error| error.to_string())?;
+                    reader.read(&file).map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(carousel) = this.carousel.as_mut() else {
+                    return;
+                };
+                if carousel.current().fetch.message_id != id
+                    || carousel
+                        .scan
+                        .as_ref()
+                        .is_none_or(|scan| scan.message_id != id)
+                {
+                    return;
+                }
+                let state = match read {
+                    Ok(text) if text.trim().is_empty() => ScanState::Empty,
+                    Ok(text) => {
+                        carousel.scan_input = Some(cx.new(|cx| {
+                            TextInput::new("Scanned text", cx)
+                                .wrapping()
+                                .starting_with(text.trim())
+                        }));
+                        ScanState::Text
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "a photo could not be scanned");
+                        ScanState::Failed("The text in this photo could not be read.".to_owned())
+                    }
+                };
+                carousel.scan = Some(Scan {
+                    message_id: id,
+                    state,
+                    copied: false,
+                });
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// The scanned-text panel beside the stage, while a scan shows for
+    /// the photo on it: the words selectable in a field, Copy all over
+    /// them, and the way out of every other state.
+    fn scan_panel(&self, carousel: &Carousel, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = *cx.theme();
+        let scan = carousel.scan.as_ref()?;
+        if scan.message_id != carousel.current().fetch.message_id {
+            return None;
+        }
+        let media = carousel.current().clone();
+        let body: AnyElement = match &scan.state {
+            ScanState::NeedsModels => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_size(px(13.5)).child(fill(
+                    cx.tr(
+                        "Reading text on this computer needs a {size} MB download, once.                          The photo stays here.",
+                    ),
+                    &[("size", &MODELS_MEGABYTES.to_string())],
+                )))
+                .child(
+                    Button::new("scan-download")
+                        .label(cx.tr("Download and scan"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scan_text(&media, true, cx);
+                        })),
+                )
+                .into_any_element(),
+            ScanState::Downloading => div()
+                .text_size(px(13.5))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Downloading the reading models…"))
+                .into_any_element(),
+            ScanState::Scanning => div()
+                .text_size(px(13.5))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Scanning…"))
+                .into_any_element(),
+            ScanState::Empty => div()
+                .text_size(px(13.5))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("No text found in this photo."))
+                .into_any_element(),
+            ScanState::Failed(reason) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr_text(reason.as_str()).to_owned()),
+                )
+                .child(
+                    Button::new("scan-again")
+                        .label(cx.tr("Scan again"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scan_text(&media, true, cx);
+                        })),
+                )
+                .into_any_element(),
+            ScanState::Text => {
+                let input = carousel.scan_input.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .flex_1()
+                    .min_h_0()
+                    .children(input)
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(cx.tr("Select part of it, or copy it all.")),
+                    )
+                    .child(
+                        Button::new("scan-copy-all")
+                            .icon(Icon::Copy)
+                            .label(if scan.copied {
+                                cx.tr("Copied")
+                            } else {
+                                cx.tr("Copy all")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let Some(carousel) = this.carousel.as_mut() else {
+                                    return;
+                                };
+                                if let Some(input) = &carousel.scan_input {
+                                    let text = input.read(cx).text().to_owned();
+                                    if !text.is_empty() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                }
+                                if let Some(scan) = &mut carousel.scan {
+                                    scan.copied = true;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+        };
+        Some(
+            div()
+                .id("carousel-scan-panel")
+                .flex_none()
+                .w(px(360.0))
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .bg(rgb(theme.panel))
+                .border_l_1()
+                .border_color(rgb(theme.line))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(15.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(cx.tr("Scan text")),
+                        )
+                        .child(
+                            bar_button("scan-close", Icon::Close, cx.tr("Close")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(carousel) = this.carousel.as_mut() {
+                                        carousel.scan = None;
+                                        carousel.scan_input = None;
+                                        carousel.scanning = gpui::Task::ready(());
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .child(body),
+        )
+    }
+
     fn carousel_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let toward = match event.keystroke.key.as_str() {
             "left" => Toward::Older,
@@ -223,7 +476,9 @@ impl ConversationView {
         let carousel = self.carousel.as_ref()?;
         // It takes the keyboard as it opens, and back when the video
         // player that had it goes with the video.
-        if !carousel.focus.contains_focused(window, cx) {
+        // While the scan panel shows, its text field may hold the
+        // keyboard for selecting; do not take it back.
+        if carousel.scan.is_none() && !carousel.focus.contains_focused(window, cx) {
             window.focus(&carousel.focus, cx);
         }
         let viewport = window.viewport_size();
@@ -239,7 +494,14 @@ impl ConversationView {
             .text_color(rgb(theme.text))
             .occlude()
             .child(self.carousel_bar(carousel, window, cx))
-            .child(self.carousel_stage(carousel, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.carousel_stage(carousel, window, cx))
+                    .children(self.scan_panel(carousel, cx)),
+            )
             .when(!carousel.view_once, |layer| {
                 layer
                     .child(strip::strip(carousel, cx))
@@ -344,6 +606,25 @@ impl ConversationView {
                     bar_button("carousel-copy", Icon::Copy, cx.tr("Copy image")).on_click(
                         cx.listener(move |this, _, _, cx| this.copy_media_image(&media, cx)),
                     ),
+                )
+            })
+            .when(photo, |bar| {
+                let media = media.clone();
+                let scanning = carousel
+                    .scan
+                    .as_ref()
+                    .is_some_and(|scan| scan.message_id == media.fetch.message_id);
+                bar.child(
+                    Button::new("carousel-scan-text")
+                        .icon(Icon::Text)
+                        .label(cx.tr("Scan text"))
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .selected(scanning)
+                        .tooltip(cx.tr("Scan text in this photo"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scan_text(&media, false, cx);
+                        })),
                 )
             })
             .when(photo, |bar| {

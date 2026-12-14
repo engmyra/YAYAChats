@@ -68,6 +68,12 @@ impl MessageLog {
         self.prefs.photo_text
     }
 
+    /// The models a photo is read with, for reading one on request in
+    /// the viewer whether or not search reading is turned on.
+    pub(crate) fn text_models(&self) -> TextModels {
+        self.photos.models.clone()
+    }
+
     /// Where reading photos stands.
     pub(crate) fn photo_reading(&self) -> PhotoReading {
         self.photos.state

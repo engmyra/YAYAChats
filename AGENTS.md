@@ -213,7 +213,11 @@ land, hovering another parent swaps to it, and a row opening no
 submenu or leaving the menu counts as away — while Escape or a press
 outside both panels closes them; clearing or deleting it emits `ChatForgotten`, which the binary
 answers with `MessageLog::forget`, closing the chat if it was open. Photos and videos open in the
-conversation's carousel, whose bar and right-click menu (and a photo
+conversation's carousel, whose bar offers Scan text on a photo: the
+words are read on this computer with the same `natizap-ocr` models
+photo search uses (asking before their one download), shown selectable
+in a side panel with Copy all, never for what opens only once; its
+bar and right-click menu (and a photo
 message's menu) offer Edit and Edit and resend: `natizap-ui`'s photo
 editor (crop, rotate/flip/straighten, filters and adjustment sliders,
 pen, shapes, highlight, text, emoji stamps, numbered markers, mosaic,

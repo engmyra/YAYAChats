@@ -246,6 +246,36 @@ pub const PT_BR: Catalog = &[
     ("Delete", "Apagar"),
     ("Select", "Selecionar"),
     ("Copy image", "Copiar imagem"),
+    // Scanning the words in a photo, in the viewer.
+    ("Scan text", "Ler texto"),
+    ("Scan text in this photo", "Ler o texto desta foto"),
+    (
+        "Reading text on this computer needs a {size} MB download, once. The photo stays here.",
+        "Ler texto neste computador precisa baixar {size} MB, uma vez. A foto fica aqui.",
+    ),
+    ("Download and scan", "Baixar e ler"),
+    (
+        "Downloading the reading models…",
+        "Baixando os modelos de leitura…",
+    ),
+    (
+        "No text found in this photo.",
+        "Nenhum texto encontrado nesta foto.",
+    ),
+    ("Scan again", "Ler de novo"),
+    (
+        "This photo is not downloaded yet. Wait for it, then scan again.",
+        "Esta foto ainda não foi baixada. Espere e leia de novo.",
+    ),
+    (
+        "The text in this photo could not be read.",
+        "Não foi possível ler o texto desta foto.",
+    ),
+    (
+        "Select part of it, or copy it all.",
+        "Selecione uma parte, ou copie tudo.",
+    ),
+    ("Copy all", "Copiar tudo"),
     ("Save as…", "Salvar como…"),
     ("Download", "Baixar"),
     ("Download selected", "Baixar selecionados"),

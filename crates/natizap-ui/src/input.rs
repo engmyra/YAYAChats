@@ -106,6 +106,15 @@ impl TextInput {
         }
     }
 
+    /// Starts holding `text`, caret after it: for a field opened on a
+    /// result the user may select, copy or correct.
+    #[must_use]
+    pub fn starting_with(mut self, text: &str) -> Self {
+        self.content = SharedString::from(text.to_owned());
+        self.selected_range = text.len()..text.len();
+        self
+    }
+
     /// Wraps long text onto new lines, growing a few lines tall before it
     /// scrolls, instead of scrolling sideways on one line.
     #[must_use]
