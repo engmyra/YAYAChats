@@ -129,6 +129,9 @@ pub struct ConversationView {
     header_notes: Option<HeaderNotes>,
     /// Whether the drag under way carries files.
     files_dragged: FilesDragged,
+    /// Files dropped on a chat in the list, waiting for that chat to
+    /// become the shown one before they stage in its preview.
+    pending_drop: Option<(SharedString, Vec<PathBuf>)>,
     /// Plans agreed in chats, offered for the calendar in theirs.
     plans: Vec<PlanOffer>,
     pictures: Entity<ProfilePictures>,
@@ -405,6 +408,7 @@ impl ConversationView {
             pane,
             tiling: Tiling::Alone,
             files_dragged: FilesDragged::default(),
+            pending_drop: None,
             agents: HashMap::new(),
             header_notes: None,
             plans: Vec::new(),
@@ -532,6 +536,15 @@ impl ConversationView {
             // A newly opened chat is where the user is about to type.
             let focus: FocusHandle = self.composer.focus_handle(cx);
             window.focus(&focus, cx);
+        }
+        // Files dropped on this chat's row in the list stage now that
+        // it is the shown chat, after the draft swap above.
+        if let Some((chat, paths)) = self.pending_drop.take() {
+            if self.shown_chat.as_ref() == Some(&chat) {
+                self.stage(paths, false, window, cx);
+            } else {
+                self.pending_drop = Some((chat, paths));
+            }
         }
         self.refill(items, same_chat);
         self.auto_translate_open(cx);

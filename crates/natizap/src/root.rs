@@ -10,8 +10,8 @@ use natizap_calls::{CallDesk, CallLog, CallWindow};
 use natizap_channels::ChannelBook;
 use natizap_chats::{
     AllMediaRequested, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatPicker,
-    ChatRow, ChatSelected, ChatSwitcher, ChatsPicked, EarlierRequested, HideChatsRequested,
-    NewChatRequested, PickerDismissed,
+    ChatRow, ChatSelected, ChatSwitcher, ChatsPicked, EarlierRequested, FilesDroppedOnChat,
+    HideChatsRequested, NewChatRequested, PickerDismissed,
 };
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
@@ -244,6 +244,22 @@ impl Root {
         )
         .detach();
         Self::open_from_list(&chat_list, cx);
+        // Files dropped on a chat's row: open that chat and stage them
+        // in its composer preview; nothing sends until the user sends.
+        cx.subscribe_in(
+            &chat_list,
+            window,
+            |root, _, dropped: &FilesDroppedOnChat, window, cx| {
+                root.history.visit(dropped.row.id.clone());
+                root.open_chat(&dropped.row, cx);
+                let chat = dropped.row.id.as_str().to_owned();
+                let paths = dropped.paths.clone();
+                root.focused_view().update(cx, |conversation, cx| {
+                    conversation.stage_dropped(&chat, paths, window, cx);
+                });
+            },
+        )
+        .detach();
         cx.subscribe(&chat_list, |root, _, EarlierRequested(row), cx| {
             root.history.visit(row.id.clone());
             root.open_chat(row, cx);

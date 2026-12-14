@@ -1,9 +1,9 @@
 use chrono::Local;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, UniformListScrollHandle, Window,
-    div, px, relative, rgb, svg, uniform_list,
+    AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths, FontWeight,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString,
+    UniformListScrollHandle, Window, div, px, relative, rgb, rgba, svg, uniform_list,
 };
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{
@@ -12,6 +12,7 @@ use natizap_ui::{
 };
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{ChatAction, ChatId};
@@ -131,6 +132,16 @@ impl EventEmitter<ChatOpenedBeside> for ChatListView {}
 pub struct ChatOpenedInTab(pub ChatRow);
 
 impl EventEmitter<ChatOpenedInTab> for ChatListView {}
+
+/// Files dropped on a chat's row in the list: open that chat and stage
+/// them in its composer preview, never send them straight away.
+#[derive(Debug, Clone)]
+pub struct FilesDroppedOnChat {
+    pub row: ChatRow,
+    pub paths: Vec<PathBuf>,
+}
+
+impl EventEmitter<FilesDroppedOnChat> for ChatListView {}
 impl EventEmitter<QueryChanged> for ChatListView {}
 impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
@@ -538,6 +549,7 @@ impl ChatListView {
                             )
                         };
                         let dragged = DraggedChat(clicked.clone());
+                        let dropped_on = clicked.clone();
                         let tabbed = clicked.clone();
                         let choosing = this.choosing();
                         let swiped_id = row.id.clone();
@@ -571,6 +583,25 @@ impl ChatListView {
                                 // cancelling or checking, never a
                                 // chat dragged to a pane.
                                 .when(!choosing, |row| row.on_drag(dragged, DraggedChat::chip))
+                                // Files dragged from outside light the
+                                // row they are over; dropping opens this
+                                // chat with them staged, not sent.
+                                .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                    style.bg(rgba((theme.accent << 8) | 0x33))
+                                })
+                                .on_drop(cx.listener(
+                                    move |this, dropped: &ExternalPaths, _, cx| {
+                                        let paths = dropped.paths().to_vec();
+                                        if !paths.is_empty() {
+                                            this.selected = Some(dropped_on.id.clone());
+                                            cx.emit(FilesDroppedOnChat {
+                                                row: dropped_on.clone(),
+                                                paths,
+                                            });
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &MouseDownEvent, _, _| {

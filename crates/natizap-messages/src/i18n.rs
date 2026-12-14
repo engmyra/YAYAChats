@@ -447,8 +447,8 @@ pub const PT_BR: Catalog = &[
          configurações de privacidade do sistema.",
     ),
     (
-        "Drop files to send them",
-        "Solte os arquivos para enviá-los",
+        "Drop files to attach them",
+        "Solte os arquivos para anexá-los",
     ),
     (
         "Photos, videos and documents, up to {count} at once",

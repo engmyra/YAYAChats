@@ -1,12 +1,13 @@
 //! Files dragged over the conversation: dropping them shows them before
 //! sending.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Div, DragMoveEvent, ExternalPaths,
-    FontWeight, bounce, div, ease_in_out, px, rgb, rgba, svg,
+    FontWeight, SharedString, bounce, div, ease_in_out, px, rgb, rgba, svg,
 };
 use natizap_ui::Icon;
 use natizap_ui::theme::Theme;
@@ -44,6 +45,26 @@ impl FilesDragged {
 }
 
 impl ConversationView {
+    /// Stages files dropped on `chat`'s row in the chat list: at once
+    /// when it is already shown, otherwise once it becomes shown (the
+    /// caller opens it). Staged in the preview only, never sent.
+    pub fn stage_dropped(
+        &mut self,
+        chat: &str,
+        paths: Vec<PathBuf>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.shown_chat.as_ref().map(SharedString::as_str) == Some(chat) {
+            self.stage(paths, false, window, cx);
+        } else {
+            self.pending_drop = Some((chat.to_owned().into(), paths));
+        }
+    }
+
     /// `pane` noting files dragged over it, and staging them when dropped.
     pub(super) fn takes_files(&mut self, pane: Div, cx: &mut Context<Self>) -> Div {
         if !cx.has_active_drag() {
@@ -130,7 +151,7 @@ fn drop_zone(theme: Theme, cx: &App) -> impl IntoElement {
                         .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.text))
-                        .child(cx.tr("Drop files to send them")),
+                        .child(cx.tr("Drop files to attach them")),
                 )
                 .child(
                     div()
