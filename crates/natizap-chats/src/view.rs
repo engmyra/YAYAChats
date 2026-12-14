@@ -290,7 +290,7 @@ impl Render for ChatListView {
                 .into_any_element();
         }
         let list = self.list.read(cx);
-        let source = self.folder.rows(list);
+        let source = self.folder.rows(list).clone();
         let query = self.search.read(cx).text().to_owned();
         let rows = self.shown_rows(cx);
         let unread = list
@@ -299,13 +299,13 @@ impl Render for ChatListView {
             .filter(|row| row.unread > 0 || row.marked_unread)
             .count();
         let store_notice = list.store_notice();
+        let nothing_yet = source.is_empty();
+        let due_badge = list.crm_due_badge();
+        let has_follow_ups = !list.crm_follow_ups().is_empty();
         let narrowing =
             !query.trim().is_empty() || self.filter != Filter::All || self.active_label.is_some();
 
         let choosing_bar = self.choosing_bar(&rows, theme, cx);
-        let nothing_yet = source.is_empty();
-        let due_badge = list.crm_due_badge();
-        let has_follow_ups = !list.crm_follow_ups().is_empty();
         let body = if self.filter == Filter::FollowUps
             && self.folder == Folder::Chats
             && query.trim().is_empty()
