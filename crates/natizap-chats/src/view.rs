@@ -2,8 +2,8 @@ use chrono::Local;
 use gpui::prelude::*;
 use gpui::{
     AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, MouseButton,
-    MouseDownEvent, MouseUpEvent, SharedString, UniformListScrollHandle, Window, div, px, relative,
-    rgb, svg, uniform_list,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, UniformListScrollHandle, Window,
+    div, px, relative, rgb, svg, uniform_list,
 };
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{
@@ -19,6 +19,7 @@ use natizap_protocol::{ChatAction, ChatId};
 use crate::filters::{Filter, chips, none_shown};
 use crate::list::{ChatList, ChatRow};
 
+mod choosing;
 mod dragging;
 mod folders;
 mod followups;
@@ -101,6 +102,13 @@ pub struct ChatListView {
     panic_blur: bool,
     /// The chat the pointer rests on, shown while it does.
     hovered: Option<ChatId>,
+    /// The chats checked while choosing several at once, opened by
+    /// a swipe left on a row; none away from the choosing.
+    choosing: Option<HashSet<ChatId>>,
+    /// A row being dragged, watched for a swipe.
+    swipe: Option<choosing::Swipe>,
+    /// When a swipe last fired, so its release is not also a click.
+    swipe_fired: Option<std::time::Instant>,
 }
 
 /// The user picked a chat in the list.
@@ -183,6 +191,9 @@ impl ChatListView {
             blur_mode: BlurMode::Off,
             panic_blur: false,
             hovered: None,
+            choosing: None,
+            swipe: None,
+            swipe_fired: None,
         }
     }
 
@@ -290,6 +301,7 @@ impl Render for ChatListView {
         let narrowing =
             !query.trim().is_empty() || self.filter != Filter::All || self.active_label.is_some();
 
+        let choosing_bar = self.choosing_bar(&rows, theme, cx);
         let nothing_yet = source.is_empty();
         let due_badge = list.crm_due_badge();
         let has_follow_ups = !list.crm_follow_ups().is_empty();
@@ -383,6 +395,7 @@ impl Render for ChatListView {
                     .collect();
                 panel.children(entries)
             })
+            .children(choosing_bar)
             .child(body)
             .children(self.label_dialog(cx))
             .children(self.snooze_dialog(cx))
@@ -447,10 +460,14 @@ impl ChatListView {
                                 let poster = row.id.clone();
                                 status_ring(face, Some(unseen), theme)
                                     .id(SharedString::from(format!("ring-{}", row.id.as_str())))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         // The row behind would open the chat.
                                         cx.stop_propagation();
-                                        cx.emit(StatusRequested(poster.clone()));
+                                        if this.choosing() {
+                                            this.toggle_chosen(&poster, cx);
+                                        } else {
+                                            cx.emit(StatusRequested(poster.clone()));
+                                        }
                                     }))
                                     .into_any_element()
                             }
@@ -492,8 +509,9 @@ impl ChatListView {
                         } else {
                             face
                         };
+                        let checked = this.chosen(&row.id);
                         let shown = if this.folded {
-                            folded_row(row, face, theme)
+                            folded_row(row, face, checked, theme)
                         } else {
                             // The chat's labels as dots, four at most.
                             let dots: Vec<u32> = this
@@ -508,6 +526,7 @@ impl ChatListView {
                             chat_row(
                                 row,
                                 face,
+                                checked,
                                 line,
                                 dots,
                                 now,
@@ -519,6 +538,9 @@ impl ChatListView {
                         };
                         let dragged = DraggedChat(clicked.clone());
                         let tabbed = clicked.clone();
+                        let choosing = this.choosing();
+                        let swiped_id = row.id.clone();
+                        let moved_id = row.id.clone();
                         // Only a row something hides on tracks the
                         // pointer, so an unblurred list never redraws
                         // for a hover.
@@ -544,9 +566,33 @@ impl ChatListView {
                                 }))
                                 // The open chat sits under a lens of glass.
                                 .when(selected, |row| theme.glass_low(row.bg(rgb(theme.raised))))
-                                .on_drag(dragged, DraggedChat::chip)
+                                // While choosing, a drag is a swipe
+                                // cancelling or checking, never a
+                                // chat dragged to a pane.
+                                .when(!choosing, |row| row.on_drag(dragged, DraggedChat::chip))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                        this.swipe_down(swiped_id.clone(), event.position);
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    move |this, event: &MouseMoveEvent, window, cx| {
+                                        this.swipe_move(&moved_id, event, window, cx);
+                                    },
+                                ))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseUpEvent, _, _| {
+                                        this.swipe_up();
+                                    }),
+                                )
                                 .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                                    if click.modifiers().secondary(cx) {
+                                    if this.swipe_click() {
+                                        // The tail of a swipe, not a press.
+                                    } else if this.choosing() {
+                                        this.toggle_chosen(&clicked.id, cx);
+                                    } else if click.modifiers().secondary(cx) {
                                         cx.emit(ChatOpenedBeside(clicked.clone()));
                                     } else {
                                         this.select(clicked.clone(), cx);
@@ -554,8 +600,10 @@ impl ChatListView {
                                 }))
                                 .on_mouse_up(
                                     MouseButton::Middle,
-                                    cx.listener(move |_, _: &MouseUpEvent, _, cx| {
-                                        cx.emit(ChatOpenedInTab(tabbed.clone()));
+                                    cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                        if !this.choosing() {
+                                            cx.emit(ChatOpenedInTab(tabbed.clone()));
+                                        }
                                     }),
                                 )
                                 .on_mouse_down(

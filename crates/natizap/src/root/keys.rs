@@ -98,6 +98,9 @@ impl Root {
                     || root.chat_list.update(cx, |list, cx| list.close_menu(cx))
                     || root
                         .chat_list
+                        .update(cx, |list, cx| list.cancel_choosing(cx))
+                    || root
+                        .chat_list
                         .update(cx, |list, cx| list.clear_search(window, cx));
                 if closed {
                     cx.stop_propagation();

@@ -188,6 +188,7 @@ pub const PT_BR: Catalog = &[
         "A conversa e as mensagens dela são apagadas deste computador e do seu celular.",
     ),
     ("Cancel", "Cancelar"),
+    ("{count} selected", "{count} selecionadas"),
     (
         "You can only pin up to {count} chats",
         "Você só pode fixar até {count} conversas",

@@ -165,7 +165,10 @@ Features talk to each other only through the binary: the chat list emits
 Ctrl+click) splits the focused pane and opens the chat there: the chat
 area is the layout's `PaneTree`, rows and columns split as an editor
 splits its own, as many as fit at `LEAST_PANE` each, the gaps between
-them dragged to resize them (a double click evens them out). A chat
+them dragged to resize them (a double click evens them out). A swipe left on a chat row opens choosing several chats at once, that
+chat checked and a box on every row; clicks then check and uncheck,
+the bar archives or marks read the checked ones, and a swipe right,
+Escape or the bar's close leaves it. A chat
 dragged from the list (`DraggedChat`) opens in the pane it is let go in,
 or in one split off the edge it is let go on; one already on screen
 moves its pane there. Each pane holds its chats as tabs (the layout's

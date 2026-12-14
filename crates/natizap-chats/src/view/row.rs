@@ -35,6 +35,7 @@ pub(super) enum Line {
 pub(super) fn chat_row(
     row: &ChatRow,
     face: AnyElement,
+    checked: Option<bool>,
     typing: Option<Line>,
     label_dots: Vec<u32>,
     now: DateTime<Local>,
@@ -76,6 +77,7 @@ pub(super) fn chat_row(
         .cursor_pointer()
         .hover(|style| style.bg(rgb(theme.raised)))
         .active(|style| style.bg(rgb(theme.line)))
+        .children(checked.map(|checked| check_box(checked, theme)))
         .child(face)
         .child(
             div()
@@ -222,7 +224,12 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
 /// when the chat is muted.
 /// One chat's row in a list folded to a column of pictures: its picture
 /// alone, with its unread count on its corner.
-pub(super) fn folded_row(row: &ChatRow, face: AnyElement, theme: Theme) -> Stateful<Div> {
+pub(super) fn folded_row(
+    row: &ChatRow,
+    face: AnyElement,
+    checked: Option<bool>,
+    theme: Theme,
+) -> Stateful<Div> {
     let has_unread = row.unread > 0 || row.marked_unread;
     div()
         .id(SharedString::from(row.id.as_str().to_owned()))
@@ -235,15 +242,52 @@ pub(super) fn folded_row(row: &ChatRow, face: AnyElement, theme: Theme) -> State
         .cursor_pointer()
         .hover(|style| style.bg(rgb(theme.raised)))
         .active(|style| style.bg(rgb(theme.line)))
-        .child(div().relative().child(face).when(has_unread, |face| {
-            face.child(
-                div()
-                    .absolute()
-                    .top(px(-2.0))
-                    .right(px(-4.0))
-                    .child(unread_badge(row, theme)),
+        .child(
+            div()
+                .relative()
+                .child(face)
+                .children(checked.map(|checked| {
+                    div()
+                        .absolute()
+                        .bottom(px(-2.0))
+                        .left(px(-4.0))
+                        .child(check_box(checked, theme))
+                }))
+                .when(has_unread, |face| {
+                    face.child(
+                        div()
+                            .absolute()
+                            .top(px(-2.0))
+                            .right(px(-4.0))
+                            .child(unread_badge(row, theme)),
+                    )
+                }),
+        )
+}
+
+/// The box a row shows while several chats are being chosen:
+/// filled with a tick when the chat is checked.
+fn check_box(checked: bool, theme: Theme) -> Div {
+    div()
+        .size(px(22.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .when(checked, |box_| {
+            box_.bg(rgb(theme.accent)).border_color(rgb(theme.accent))
+        })
+        .when(!checked, |box_| box_.border_color(rgb(theme.muted)))
+        .when(checked, |box_| {
+            box_.child(
+                svg()
+                    .path(Icon::Check.path())
+                    .size(px(14.0))
+                    .text_color(rgb(theme.accent_ink)),
             )
-        }))
+        })
 }
 
 fn unread_badge(row: &ChatRow, theme: Theme) -> impl IntoElement + use<> {
