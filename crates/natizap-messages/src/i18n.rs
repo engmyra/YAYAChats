@@ -493,6 +493,7 @@ pub const PT_BR: Catalog = &[
     ("Media", "Mídia"),
     ("Docs", "Docs"),
     ("Starred", "Favoritas"),
+    ("Starred messages", "Mensagens favoritas"),
     ("Reading the chat…", "Lendo a conversa…"),
     ("Nothing matches the search", "Nada corresponde à pesquisa"),
     ("No photos or videos yet", "Nenhuma foto ou vídeo ainda"),

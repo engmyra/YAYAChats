@@ -133,9 +133,15 @@ impl ConversationView {
     /// docs and links, the locked chats filed under `excluded` left
     /// out. Select, Download selected and Save selected to… work as
     /// in a chat's own window.
-    pub fn browse_all_media(&mut self, excluded: Vec<ChatId>, cx: &mut Context<Self>) {
+    pub fn browse_all_media(
+        &mut self,
+        excluded: Vec<ChatId>,
+        starred: bool,
+        cx: &mut Context<Self>,
+    ) {
         let library = self.log.read(cx).library_all(excluded, cx);
-        let browser = cx.new(|cx| MediaBrowser::new_global("All chats".into(), library, cx));
+        let tab = if starred { Tab::Starred } else { Tab::Media };
+        let browser = cx.new(|cx| MediaBrowser::new_global("All chats".into(), library, tab, cx));
         self.open_browser(browser, cx);
     }
 

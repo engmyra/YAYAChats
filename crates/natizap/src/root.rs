@@ -224,7 +224,7 @@ impl Root {
         // The camera icon at the left of the label pills opens the
         // same all-chats media window as the rail's media button.
         cx.subscribe(&chat_list, |root, _, _: &AllMediaRequested, cx| {
-            root.browse_all_media(cx);
+            root.browse_all_media(false, cx);
         })
         .detach();
         cx.subscribe(&chat_list, |root, _, _: &HideChatsRequested, cx| {

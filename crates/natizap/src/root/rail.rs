@@ -77,13 +77,14 @@ impl Root {
     }
 
     /// Opens the all-chats media, links and docs window on the
-    /// account shown, as the rail's media button and the camera
-    /// icon at the left of the label pills both ask. Locked chats
-    /// stay out: nothing of theirs shows.
-    pub(super) fn browse_all_media(&mut self, cx: &mut Context<Self>) {
+    /// account shown, as the rail's media and star buttons and the
+    /// camera icon at the left of the label pills ask, the star on
+    /// its Starred tab. Locked chats stay out: nothing of theirs
+    /// shows.
+    pub(super) fn browse_all_media(&mut self, starred: bool, cx: &mut Context<Self>) {
         let excluded: Vec<_> = self.chats.read(cx).locked_addresses().into_iter().collect();
         self.focused_view().update(cx, |conversation, cx| {
-            conversation.browse_all_media(excluded, cx);
+            conversation.browse_all_media(excluded, starred, cx);
         });
     }
 
@@ -125,12 +126,20 @@ impl Root {
                 })),
         );
         rail = rail.top(
+            Button::new("rail-starred")
+                .icon(Icon::Star)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .tooltip("Starred messages")
+                .on_click(cx.listener(|root, _, _, cx| root.browse_all_media(true, cx))),
+        );
+        rail = rail.top(
             Button::new("rail-media")
                 .icon(Icon::Camera)
                 .variant(ButtonVariant::Ghost)
                 .round()
                 .tooltip("Media, links and docs")
-                .on_click(cx.listener(|root, _, _, cx| root.browse_all_media(cx))),
+                .on_click(cx.listener(|root, _, _, cx| root.browse_all_media(false, cx))),
         );
         rail = self.other_accounts(rail, cx);
         rail = rail.bottom(

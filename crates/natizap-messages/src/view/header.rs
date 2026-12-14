@@ -165,6 +165,17 @@ pub(super) fn header(
                 .when(chat.id.is_conversation(), |buttons| {
                     buttons.children(call_buttons(&chat.id, cx))
                 })
+                .child({
+                    let (addresses, title) = (chat.addresses.clone(), chat.title.clone());
+                    Button::new("chat-starred")
+                        .icon(Icon::Star)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .tooltip(cx.tr("Starred messages"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.browse_starred(addresses.clone(), title.clone(), cx);
+                        }))
+                })
                 .child(
                     Button::new("chat-search")
                         .icon(Icon::Search)

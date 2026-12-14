@@ -189,9 +189,10 @@ impl MediaBrowser {
     pub(crate) fn new_global(
         title: SharedString,
         library: Task<Library>,
+        tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::showing(title, Vec::new(), true, library, Tab::Media, cx)
+        Self::showing(title, Vec::new(), true, library, tab, cx)
     }
 
     fn showing(

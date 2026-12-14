@@ -282,8 +282,11 @@ never replaced) and the chosen links as `links.txt` into a folder
 the user picks, and Copy links copies the chosen addresses. The
 rail's media button, and the camera icon at the left of the
 label pills over the chat list, open the same window over every
-chat of the account shown, downloaded files only (links and starred messages
-all show; locked chats are left out altogether), each thing
+chat of the account shown (the rail's star button under Archived
+opens it on its Starred tab, and a star in a chat's header opens
+that chat's own window on Starred), downloaded files only (links
+and starred messages all show; locked chats are left out
+altogether), each thing
 naming its chat and searchable by it, with the same Select,
 Download selected and Save selected to…. A group's profile runs the group
 for its admins (name, description, picture, members, rules, invite link,
