@@ -35,6 +35,7 @@ pub use dragging::DraggedChat;
 pub use folders::LockedChatsRequested;
 use folders::{ARCHIVE_ABOUT, Folder, LOCKED_ABOUT, SNOOZED_ABOUT, folder_header};
 pub use header::{HideChatsRequested, NewChatRequested};
+pub use labels::AllMediaRequested;
 use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
 pub use menu::{ChatForgotten, EarlierRequested, LetThroughToggled, LockPasswordRequested};

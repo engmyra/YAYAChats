@@ -76,6 +76,17 @@ impl Root {
         }
     }
 
+    /// Opens the all-chats media, links and docs window on the
+    /// account shown, as the rail's media button and the camera
+    /// icon at the left of the label pills both ask. Locked chats
+    /// stay out: nothing of theirs shows.
+    pub(super) fn browse_all_media(&mut self, cx: &mut Context<Self>) {
+        let excluded: Vec<_> = self.chats.read(cx).locked_addresses().into_iter().collect();
+        self.focused_view().update(cx, |conversation, cx| {
+            conversation.browse_all_media(excluded, cx);
+        });
+    }
+
     /// The rail, Chats lit unless your profile shows.
     pub(super) fn rail(&mut self, cx: &mut Context<Self>) -> Rail {
         let theme = *cx.theme();
@@ -119,14 +130,7 @@ impl Root {
                 .variant(ButtonVariant::Ghost)
                 .round()
                 .tooltip("Media, links and docs")
-                .on_click(cx.listener(|root, _, _, cx| {
-                    // Locked chats stay out: nothing of theirs shows.
-                    let excluded: Vec<_> =
-                        root.chats.read(cx).locked_addresses().into_iter().collect();
-                    root.focused_view().update(cx, |conversation, cx| {
-                        conversation.browse_all_media(excluded, cx);
-                    });
-                })),
+                .on_click(cx.listener(|root, _, _, cx| root.browse_all_media(cx))),
         );
         rail = self.other_accounts(rail, cx);
         rail = rail.bottom(

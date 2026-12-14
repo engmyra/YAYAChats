@@ -81,6 +81,7 @@ pub const PT_BR: Catalog = &[
     ("Labels", "Etiquetas"),
     ("New label", "Nova etiqueta"),
     ("Earlier labels", "Etiquetas anteriores"),
+    ("Media, links and docs", "Mídia, links e docs"),
     ("More labels", "Mais etiquetas"),
     ("Edit label", "Editar etiqueta"),
     ("Edit labels", "Editar etiquetas"),

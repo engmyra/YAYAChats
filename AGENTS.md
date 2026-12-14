@@ -280,8 +280,9 @@ fetches the files into the download folder, Save selected to…
 copies them (downloading first what is missing, names numbered
 never replaced) and the chosen links as `links.txt` into a folder
 the user picks, and Copy links copies the chosen addresses. The
-rail's media button opens the same window over every chat of the
-account shown, downloaded files only (links and starred messages
+rail's media button, and the camera icon at the left of the
+label pills over the chat list, open the same window over every
+chat of the account shown, downloaded files only (links and starred messages
 all show; locked chats are left out altogether), each thing
 naming its chat and searchable by it, with the same Select,
 Download selected and Save selected to…. A group's profile runs the group

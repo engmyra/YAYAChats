@@ -1,4 +1,5 @@
-//! Colored label pills over the chat list: a dot in the label's color,
+//! Colored label pills over the chat list, a camera icon at their
+//! left opening the all-chats media window: a dot in the label's color,
 //! its name and how many unread messages its chats hold; clicking one
 //! shows only its chats, the `+` makes a new label, and a right click
 //! on a pill offers editing or deleting it. A chat's own labels are
@@ -8,8 +9,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollEvent,
-    SharedString, Stateful, Window, div, px, rgb, svg,
+    Context, Div, EventEmitter, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ScrollEvent, SharedString, Stateful, Window, div, px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
@@ -18,6 +19,14 @@ use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, Tooltip, Tr as _, fill}
 use super::ChatListView;
 use super::menu::{ChatPopup, Submenu};
 use crate::labels::Label;
+
+/// The user asked for the all-chats media, links and docs window,
+/// from the camera icon at the left of the label pills; the app
+/// answers with the same window the rail's media button opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllMediaRequested;
+
+impl EventEmitter<AllMediaRequested> for ChatListView {}
 
 /// How many label pills show at once; the rest scroll in.
 const VISIBLE_LABELS: usize = 8;
@@ -164,6 +173,26 @@ impl ChatListView {
                         view.label_drag = None;
                     }
                 }),
+            )
+            .child(
+                div()
+                    .id("labels-media")
+                    .flex_none()
+                    .size(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|icon| icon.bg(rgb(theme.raised)))
+                    .tooltip(Tooltip::text(cx.tr("Media, links and docs")))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AllMediaRequested)))
+                    .child(
+                        svg()
+                            .path(Icon::Camera.path())
+                            .size(px(16.0))
+                            .text_color(rgb(theme.muted)),
+                    ),
             )
             .when(scrolls, |bar| {
                 bar.child(arrow(

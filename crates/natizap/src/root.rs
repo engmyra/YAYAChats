@@ -9,9 +9,9 @@ use natizap_calendar::Calendar;
 use natizap_calls::{CallDesk, CallLog, CallWindow};
 use natizap_channels::ChannelBook;
 use natizap_chats::{
-    ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatPicker, ChatRow, ChatSelected,
-    ChatSwitcher, ChatsPicked, EarlierRequested, HideChatsRequested, NewChatRequested,
-    PickerDismissed,
+    AllMediaRequested, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatPicker,
+    ChatRow, ChatSelected, ChatSwitcher, ChatsPicked, EarlierRequested, HideChatsRequested,
+    NewChatRequested, PickerDismissed,
 };
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
@@ -219,6 +219,12 @@ impl Root {
         .detach();
         cx.subscribe(&chat_list, |root, _, ChatOpenedInTab(row), cx| {
             root.open_in_tab(row, cx);
+        })
+        .detach();
+        // The camera icon at the left of the label pills opens the
+        // same all-chats media window as the rail's media button.
+        cx.subscribe(&chat_list, |root, _, _: &AllMediaRequested, cx| {
+            root.browse_all_media(cx);
         })
         .detach();
         cx.subscribe(&chat_list, |root, _, _: &HideChatsRequested, cx| {
