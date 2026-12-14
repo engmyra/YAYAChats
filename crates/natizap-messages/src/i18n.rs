@@ -602,17 +602,17 @@ pub const PT_BR: Catalog = &[
     ),
     ("Download folder", "Pasta de downloads"),
     (
-        "{folder} — then a folder for your account name or number, one for each chat, and one for the message's date",
-        "{folder} — depois uma pasta para o nome ou número da sua conta, uma para cada conversa e uma para a data da mensagem",
+        "{folder} — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside",
+        "{folder} — depois uma pasta para o nome ou número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro",
     ),
     (
-        "{folder} (default) — then a folder for your account name or number, one for each chat, and one for the message's date. Choose a folder to use it instead",
-        "{folder} (padrão) — depois uma pasta para o nome ou número da sua conta, uma para cada conversa e uma para a data da mensagem. Escolha uma pasta para usá-la",
+        "{folder} (default) — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside. Choose a folder to use it instead",
+        "{folder} (padrão) — depois uma pasta para o nome ou número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro. Escolha uma pasta para usá-la",
     ),
     ("Use default", "Usar o padrão"),
     (
-        "Downloads go to YAYAChats's own folder. Choose one to keep them in a folder for each chat instead",
-        "Os downloads vão para a pasta do YAYAChats. Escolha uma para guardá-los numa pasta para cada conversa",
+        "Downloads go to YAYAChats's own folder. Choose one to keep them by chat and date, in Download and Sent folders, instead",
+        "Os downloads vão para a pasta do YAYAChats. Escolha uma para guardá-los por conversa e data, em pastas Download e Sent",
     ),
     ("Choose folder…", "Escolher pasta…"),
     ("Download into this folder", "Baixar para esta pasta"),

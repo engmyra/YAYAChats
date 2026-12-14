@@ -305,8 +305,9 @@ pub(super) struct ChatPrefs {
     /// Which media downloads as soon as it shows.
     pub(super) auto_download: AutoDownload,
     /// The folder downloads live in when the user chose one, under
-    /// the account's name or number and then one folder per chat;
-    /// with none chosen they live in `Downloads/YAYAChats`.
+    /// the account's name or number, the chat, the message's date
+    /// and its `Download` or `Sent` folder; with none chosen they
+    /// live in `Downloads/YAYAChats` in the same shape.
     pub(super) media_copies: Option<PathBuf>,
     /// The language messages are translated into.
     pub(super) translate_target: TranslateTarget,

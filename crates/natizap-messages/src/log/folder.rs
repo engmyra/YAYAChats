@@ -1,11 +1,12 @@
 //! Where downloads live: in the folder the user chose, or, with none
 //! chosen, in `YAYAChats` inside the system's Downloads folder; in
 //! either, one folder per account (named by its account name, or its
-//! phone number while no name is known), in it one per chat and in
-//! that one per message date (`YYYY-MM-DD`, local), so their files
-//! can be found by who sent them and when and outlive natizap's own
-//! data. That folder is the primary place, not a copy: the app reads,
-//! plays and opens the file from there. What is already in natizap's
+//! phone number while no name is known), in it one per chat, in
+//! that one per message date (`YYYY-MM-DD`, local), and in that
+//! `Download` for what arrived and `Sent` for what this account
+//! sent, so their files can be found by who and when and outlive
+//! natizap's own data. That folder is the primary place, not a
+//! copy: the app reads, plays and opens the file from there. What is already in natizap's
 //! media folder, under the account's number, or in the other root
 //! (the default while a folder is chosen, and the other way round)
 //! stays there and keeps being found.
@@ -70,22 +71,48 @@ impl MessageLog {
         self.keep_prefs(cx);
     }
 
-    /// Where `fetch`'s file goes when it downloads: the download
-    /// root's folder for its chat, under its own name (the next free
-    /// name when one is taken, never replacing a file), or natizap's
-    /// media folder while no root or account folder is known.
-    /// Stickers are not files to keep, and what opens only once must
-    /// not be kept: both stay in the media folder.
+    /// Where `fetch`'s file goes when it downloads: the chat's date
+    /// folder's `Download` (or `Sent`, for this account's own media
+    /// fetched again), under its own name (the next free name when
+    /// one is taken, never replacing a file), or natizap's media
+    /// folder while no root or account folder is known. Stickers
+    /// are not files to keep, and what opens only once must not be
+    /// kept: both stay in the media folder.
     pub(super) fn download_target(&self, fetch: &Fetch) -> PathBuf {
-        let Some(folder) = self.chat_folder(fetch) else {
+        if fetch.kind == ContentKind::Sticker || fetch.view_once {
+            return fetch.path_in(&self.media_dir);
+        }
+        let chat = self.chat_title(&fetch.origin.chat);
+        let Some(folder) = self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me) else {
             return fetch.path_in(&self.media_dir);
         };
         free_name(&folder, &fetch.save_name())
     }
 
+    /// The chat's `Sent` folder for a message sent at `sent_at`,
+    /// where a copy of what was sent is kept once WhatsApp accepts
+    /// it; nothing while no root or account folder is known, and
+    /// view-once media is never copied there by the caller.
+    pub(super) fn sent_folder(&self, chat: &ChatId, sent_at: i64) -> Option<PathBuf> {
+        self.kind_folder(&self.chat_title(chat), sent_at, true)
+    }
+
+    /// The folder for one kind of file in one chat on one date:
+    /// root, account, chat, the local date, then `Sent` or
+    /// `Download`. A date that cannot be read keeps
+    /// `Sent`/`Download` straight in the chat's folder, never a
+    /// 1970 folder. Nothing while neither the account's name nor
+    /// number is known yet, rather than mixing accounts in one
+    /// folder.
+    fn kind_folder(&self, chat: &str, sent_at: i64, from_me: bool) -> Option<PathBuf> {
+        let root = self.download_root()?;
+        let account = self.account_folders.first()?;
+        Some(kind_folder(&root, account, chat, sent_at, from_me))
+    }
+
     /// `fetch`'s file in a download root, once it downloaded there:
-    /// its date folder first, then where downloads went before date
-    /// folders, under the account's name and its number alike, in the
+    /// its chat/date/kind folder first, then the older layouts,
+    /// under the account's name and its number alike, in the
     /// root in use and the other root, and last where they went
     /// before each account got its own folder; so files already there
     /// keep being found and opened where they are, and nothing is
@@ -105,39 +132,12 @@ impl MessageLog {
             &self.account_folders,
             &self.chat_title(&fetch.origin.chat),
             fetch.sent_at,
+            fetch.origin.from_me,
             self.prefs.media_copies.as_deref(),
         )
         .into_iter()
         .map(|folder| folder.join(fetch.save_name()))
         .find(|path| path.exists())
-    }
-
-    /// The download root's folder for `fetch`: the account's own
-    /// folder, named by its account name or number, then the chat's,
-    /// then the message's local date. Nothing while neither name nor
-    /// number is known yet: a download then stays in natizap's media
-    /// folder rather than mixing accounts in one chat folder. A
-    /// message whose date cannot be read keeps the chat's folder
-    /// itself, where downloads went before date folders.
-    fn chat_folder(&self, fetch: &Fetch) -> Option<PathBuf> {
-        let folder = self.undated_chat_folder(fetch)?;
-        Some(dated(folder, fetch.sent_at))
-    }
-
-    /// The chat's folder itself, where downloads went before date
-    /// folders. Looked in for files already there, and written to
-    /// only for a message whose date cannot be read.
-    fn undated_chat_folder(&self, fetch: &Fetch) -> Option<PathBuf> {
-        if fetch.kind == ContentKind::Sticker || fetch.view_once {
-            return None;
-        }
-        let root = self.download_root()?;
-        let account = self.account_folders.first()?;
-        Some(download_folder(
-            &root,
-            account,
-            &self.chat_title(&fetch.origin.chat),
-        ))
     }
 
     /// Learns the account's name and phone number from the
@@ -191,19 +191,41 @@ fn default_root(downloads: Option<PathBuf>, home: Option<PathBuf>) -> Option<Pat
 }
 
 /// Every folder a chat's downloads may already be in, best first:
-/// dated before undated, the root in use before the other, the
-/// account's folder in use before its number and earlier names, and
-/// the pre-account layout (straight in the chosen folder) last. That
-/// layout only ever existed in a chosen folder, never in the default
-/// root, where a folder beside the accounts is another account's.
+/// the account/chat/date/`Download`-or-`Sent` layout in use now,
+/// then the account/date/`Download`-or-`Sent` layout without the
+/// chat, then the older account/chat/date and account/chat
+/// layouts, the root in use before the other and the account's
+/// folder in use before its number and earlier names throughout,
+/// and the pre-account layout (straight in the chosen folder)
+/// last. That layout only ever existed in a chosen folder, never
+/// in the default root, where a folder beside the accounts is
+/// another account's. Nothing is moved: older files keep being
+/// found where they are.
 fn candidate_folders(
     roots: &[PathBuf],
     accounts: &[String],
     chat: &str,
     sent_at: i64,
+    from_me: bool,
     chosen: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut folders = Vec::new();
+    for root in roots {
+        for account in accounts {
+            let folder = kind_folder(root, account, chat, sent_at, from_me);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    for root in roots {
+        for account in accounts {
+            let folder = chatless_kind_folder(root, account, sent_at, from_me);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
     for dated_folder in [true, false] {
         for root in roots {
             for account in accounts {
@@ -230,9 +252,42 @@ fn candidate_folders(
 
 /// A chat's folder in a download root: the account's folder first,
 /// then the chat's name, as a path a file can live under on any
-/// system.
+/// system. The date and kind folders live inside it now; files
+/// from before date folders sit in it itself.
 fn download_folder(root: &Path, account: &str, chat: &str) -> PathBuf {
     root.join(account).join(file_name(chat))
+}
+
+/// One kind of file's folder in a download root: the account's
+/// folder, the chat's folder inside it, the message's local date
+/// inside that (or the chat's folder itself when the date cannot
+/// be read), then `Sent` for this account's own media or
+/// `Download` for what arrived.
+fn kind_folder(root: &Path, account: &str, chat: &str, sent_at: i64, from_me: bool) -> PathBuf {
+    dated(download_folder(root, account, chat), sent_at).join(if from_me {
+        "Sent"
+    } else {
+        "Download"
+    })
+}
+
+/// One kind of file's folder in the layout without the chat level:
+/// the account's folder, the message's local date inside it, then
+/// `Sent` or `Download`. Looked in for files already there, never
+/// written to now.
+fn chatless_kind_folder(root: &Path, account: &str, sent_at: i64, from_me: bool) -> PathBuf {
+    dated(root.join(account), sent_at).join(if from_me { "Sent" } else { "Download" })
+}
+
+/// Copies a sent file into its `Sent` folder under `name`, the
+/// next free name when one is taken, never replacing a file, and
+/// says where it landed. The copy is in addition to the file the
+/// bubble reads, which stays where it is.
+pub(super) fn copy_sent(kept: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let target = free_name(folder, &file_name(name));
+    std::fs::copy(kept, &target)?;
+    Ok(target)
 }
 
 /// `folder` with the message's date folder inside it, or `folder`
@@ -367,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn lays_downloads_out_by_account_then_chat_then_date() {
+    fn lays_downloads_out_by_account_then_chat_then_date_then_kind() {
         use chrono::TimeZone as _;
 
         let sent_at = Local
@@ -376,25 +431,32 @@ mod tests {
             .expect("the test time exists")
             .timestamp();
         // A chosen folder holds the account's folder straight inside
-        // it; the default root is YAYAChats in Downloads.
-        let chosen = dated(
-            download_folder(Path::new("/chosen"), "Mahmoud", "Family / home"),
+        // it; the default root is YAYAChats in Downloads. Received
+        // media lands in the chat and date's Download, sent in its
+        // Sent; a chat name is made safe for a path.
+        let chosen = kind_folder(
+            Path::new("/chosen"),
+            "Mahmoud",
+            "Family / home",
             sent_at,
+            false,
         );
         assert_eq!(
             chosen,
-            Path::new("/chosen/Mahmoud/Family _ home/2026-12-13")
+            Path::new("/chosen/Mahmoud/Family _ home/2026-12-13/Download")
+        );
+        let chosen_sent = kind_folder(Path::new("/chosen"), "Mahmoud", "Family", sent_at, true);
+        assert_eq!(
+            chosen_sent,
+            Path::new("/chosen/Mahmoud/Family/2026-12-13/Sent")
         );
         let default = default_root(Some(PathBuf::from("/home/ana/Downloads")), None)
             .expect("a Downloads folder was named");
         assert_eq!(default, Path::new("/home/ana/Downloads/YAYAChats"));
-        let default = dated(
-            download_folder(&default, "+260971234567", "Family"),
-            sent_at,
-        );
+        let default = kind_folder(&default, "+260971234567", "Family", sent_at, false);
         assert_eq!(
             default,
-            Path::new("/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13")
+            Path::new("/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download")
         );
         // No Downloads folder named: the home folder's Downloads.
         assert_eq!(
@@ -402,12 +464,29 @@ mod tests {
             Some(PathBuf::from("/home/ana/Downloads/YAYAChats"))
         );
         assert_eq!(default_root(None, None), None);
-        // No date known: the chat's folder itself, never 1970.
-        let undated = dated(
-            download_folder(Path::new("/chosen"), "Mahmoud", "Family"),
-            0,
-        );
-        assert_eq!(undated, Path::new("/chosen/Mahmoud/Family"));
+        // No date known: the kind folder in the chat's folder
+        // itself, never 1970.
+        let undated = kind_folder(Path::new("/chosen"), "Mahmoud", "Family", 0, true);
+        assert_eq!(undated, Path::new("/chosen/Mahmoud/Family/Sent"));
+    }
+
+    #[test]
+    fn copies_sent_media_without_replacing_a_file() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("natizap-sent-{}", std::process::id()));
+        let kept = root.join("kept.jpg");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(&kept, b"sent bytes")?;
+        let folder = root.join("Mahmoud/Family/2026-12-14/Sent");
+
+        let first = copy_sent(&kept, &folder, "photo.jpg")?;
+        let second = copy_sent(&kept, &folder, "photo.jpg")?;
+
+        assert_eq!(first, folder.join("photo.jpg"));
+        assert_eq!(second, folder.join("photo (2).jpg"));
+        assert_eq!(std::fs::read(&first)?, b"sent bytes");
+        // The bubble's own copy stays where it was.
+        assert_eq!(std::fs::read(&kept)?, b"sent bytes");
+        std::fs::remove_dir_all(&root)
     }
 
     #[test]
@@ -465,9 +544,23 @@ mod tests {
                 &accounts,
                 "Family",
                 sent_at,
+                false,
                 Some(Path::new("/chosen"))
             ),
             [
+                // The layout in use now first, both roots and both
+                // account names, then the layout without the chat,
+                // then the older chat layouts.
+                PathBuf::from("/chosen/Mahmoud/Family/2026-12-13/Download"),
+                PathBuf::from("/chosen/+260971234567/Family/2026-12-13/Download"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Download"),
+                PathBuf::from(
+                    "/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download",
+                ),
+                PathBuf::from("/chosen/Mahmoud/2026-12-13/Download"),
+                PathBuf::from("/chosen/+260971234567/2026-12-13/Download"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/2026-12-13/Download"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/+260971234567/2026-12-13/Download"),
                 PathBuf::from("/chosen/Mahmoud/Family/2026-12-13"),
                 PathBuf::from("/chosen/+260971234567/Family/2026-12-13"),
                 PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13"),
@@ -484,7 +577,26 @@ mod tests {
         // With no folder chosen there is no pre-account layout to
         // look in: a folder beside the accounts in the default root
         // is another account's, never this chat's.
-        let folders = candidate_folders(&roots[1..], &accounts, "Family", sent_at, None);
+        let folders = candidate_folders(&roots[1..], &accounts, "Family", sent_at, true, None);
+        // Own media is looked for in the chat's Sent first and the
+        // chatless Sent after it, never in Download.
+        assert_eq!(
+            folders.first(),
+            Some(&PathBuf::from(
+                "/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Sent"
+            )),
+            "{folders:?}"
+        );
+        assert!(
+            folders.contains(&PathBuf::from(
+                "/home/ana/Downloads/YAYAChats/Mahmoud/2026-12-13/Sent"
+            )),
+            "{folders:?}"
+        );
+        assert!(
+            !folders.iter().any(|folder| folder.ends_with("Download")),
+            "{folders:?}"
+        );
         assert!(
             !folders.contains(&PathBuf::from("/home/ana/Downloads/YAYAChats/Family")),
             "{folders:?}"

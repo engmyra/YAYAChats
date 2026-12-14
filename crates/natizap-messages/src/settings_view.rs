@@ -288,26 +288,26 @@ impl ChatSettings {
 
     /// Where downloads go: the folder chosen, or by default
     /// `YAYAChats` in Downloads; in either a folder for the
-    /// account's name or number, in it one per chat and in that one
-    /// per message date, and the way to choose that folder or go
-    /// back to the default.
+    /// account's name or number, in it one per chat and in that
+    /// one per message date with `Download` and `Sent` inside, and
+    /// the way to choose that folder or go back to the default.
     fn download_folder(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let log = self.log.read(cx);
         let chosen = log.download_folder().map(Path::to_owned);
         let root = log.download_root();
         let detail: SharedString = match (&chosen, &root) {
             (Some(folder), _) => fill(
-                cx.tr("{folder} — then a folder for your account name or number, one for each chat, and one for the message's date"),
+                cx.tr("{folder} — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside"),
                 &[("folder", &folder.display().to_string())],
             )
             .into(),
             (None, Some(folder)) => fill(
-                cx.tr("{folder} (default) — then a folder for your account name or number, one for each chat, and one for the message's date. Choose a folder to use it instead"),
+                cx.tr("{folder} (default) — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside. Choose a folder to use it instead"),
                 &[("folder", &folder.display().to_string())],
             )
             .into(),
             (None, None) => cx
-                .tr("Downloads go to YAYAChats's own folder. Choose one to keep them in a folder for each chat instead")
+                .tr("Downloads go to YAYAChats's own folder. Choose one to keep them by chat and date, in Download and Sent folders, instead")
                 .into(),
         };
         let stop = chosen.is_some().then(|| {

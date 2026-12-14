@@ -111,10 +111,14 @@ the chosen download folder or, with none chosen, `YAYAChats` in the
 system's Downloads folder, under the account's name or number, the
 channel's name and the post's date, else `media/channels/` while no
 account name or number is known;
-chat downloads likewise land under the account's name or number, the
-chat's name and the message's date — stickers and view-once media
-stay in `media/` — and files in the older undated, number-named,
-pre-account or other-root folders keep being found where they are;
+chat downloads land under the account's name or number, the
+chat's name, the message's date and `Download` inside it, and a
+copy of media this account sends (never view-once) is kept in the
+same chat and date's `Sent` once WhatsApp accepts it — stickers
+and view-once media stay in `media/` — and files in the older
+account/date/`Download`-or-`Sent`, account/chat/date, undated,
+number-named, pre-account or other-root folders keep being found
+where they are, never moved;
 Download all shows only while files remain, saying how many
 (or the percent, only while every downloading file's size is
 known — an unknown size falls back to the count, never inflating

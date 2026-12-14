@@ -7,6 +7,7 @@ use natizap_playback::{Heard, NoteTake, save_recording};
 use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin, Outgoing, Reply};
 
 use super::Pane;
+use super::folder::copy_sent;
 use super::sending::outgoing_message;
 use super::{Input, MessageLog, MessageSent, SendFailed};
 use crate::media::Fetch;
@@ -197,7 +198,7 @@ impl MessageLog {
         message.kind = outgoing.kind;
         message.text.clone_from(&outgoing.caption);
         message.media = Some(describe(&outgoing));
-        message.media_file = Some(kept);
+        message.media_file = Some(kept.clone());
         message.view_once = outgoing.view_once.then_some(ViewOnce::Sent);
         self.file_sending(message, cx);
         cx.emit(MessageSent {
@@ -207,6 +208,24 @@ impl MessageLog {
             sent_at,
         });
 
+        // A copy for the chat's Sent folder, kept only once
+        // WhatsApp accepts the file and never for view-once media:
+        // what opens only once must not be kept. A failed copy only
+        // logs; the message itself is already sent.
+        let sent_copy = (!outgoing.view_once)
+            .then(|| self.sent_folder(&chat, sent_at))
+            .flatten()
+            .map(|folder| {
+                let name = outgoing
+                    .file_name
+                    .clone()
+                    .or_else(|| {
+                        kept.file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| "file".to_owned());
+                (kept.clone(), folder, name)
+            });
         let sending = self
             .protocol
             .read(cx)
@@ -214,13 +233,20 @@ impl MessageLog {
         let inputs = self.inputs.clone();
         cx.background_spawn(async move {
             let change = match sending.await {
-                Ok(sent) => MessageChange::Accepted {
-                    chat,
-                    local_id,
-                    id: sent.id,
-                    media: Some(sent.media),
-                    secret: None,
-                },
+                Ok(sent) => {
+                    if let Some((kept, folder, name)) = &sent_copy
+                        && let Err(error) = copy_sent(kept, folder, name)
+                    {
+                        tracing::warn!(%error, "sent file not copied to the Sent folder");
+                    }
+                    MessageChange::Accepted {
+                        chat,
+                        local_id,
+                        id: sent.id,
+                        media: Some(sent.media),
+                        secret: None,
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, "file not sent");
                     MessageChange::Rejected { chat, local_id }
