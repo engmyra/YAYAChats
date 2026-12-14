@@ -101,10 +101,31 @@ impl Selection {
                     } else {
                         text.len()
                     };
-                    Some((bubble.as_ref(), text, start..end))
+                    // The highlight and the copy both read this range,
+                    // so it is snapped to whole characters here: an
+                    // offset landing inside a multi-byte letter (an
+                    // Arabic one is two bytes) would otherwise paint
+                    // a highlight Ctrl+C could not slice out at all.
+                    Some((bubble.as_ref(), text, snapped_range(text, start..end)))
                 })
             })
     }
+}
+
+/// `range` of `text` widened to whole characters, clamped to the
+/// text: an end inside a character takes that character in, so the
+/// range always slices `text` exactly as it is highlighted, in
+/// logical order whatever direction it was dragged in.
+fn snapped_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = range.start.min(text.len());
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = range.end.clamp(start, text.len());
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    start..end
 }
 
 /// `parts`, texts of messages, ready to paste: one bare, or several each
@@ -180,16 +201,24 @@ impl TextHit {
         self.layout.index_for_position(position)
     }
 
+    /// The caret boundary nearest `position`: before the letter under
+    /// it on the side it starts, after it on the side it ends. A drag
+    /// runs between carets, not glyph starts, so ending a drag on the
+    /// last letter of an Arabic word (its leftmost, at the word's
+    /// logical end) takes the whole letter in instead of stopping
+    /// before it.
+    fn caret_for_position(&self, position: Point<Pixels>) -> usize {
+        self.layout
+            .closest_index_for_position(position)
+            .unwrap_or_else(|nearest| nearest)
+    }
+
     /// Where the pointer at `position` falls in the stretch, when it is
     /// level with it.
     fn point_level_with(&self, position: Point<Pixels>) -> Option<TextPoint> {
         let bounds = self.layout.bounds();
-        (bounds.top() <= position.y && position.y < bounds.bottom()).then(|| {
-            let index = self
-                .index_for_position(position)
-                .unwrap_or_else(|nearest| nearest);
-            self.point(index)
-        })
+        (bounds.top() <= position.y && position.y < bounds.bottom())
+            .then(|| self.point(self.caret_for_position(position)))
     }
 }
 
@@ -218,9 +247,14 @@ pub(crate) fn selectable(
                 return;
             };
             // A double click takes the word, a triple click the line, as
-            // in every text editor.
+            // in every text editor. A plain press anchors the drag at
+            // the caret nearest the pointer, the same boundary the
+            // drag's end moves between.
             let range = match event.click_count {
-                0 | 1 => index..index,
+                0 | 1 => {
+                    let caret = hit.caret_for_position(event.position);
+                    caret..caret
+                }
                 2 => word_at(&hit.text, index),
                 _ => line_at(&hit.text, index),
             };
@@ -284,7 +318,8 @@ impl CharClass {
 /// The word around the byte `index` of `text`: the run of letters and
 /// digits, or of spaces, it falls in, or the one symbol it is on.
 fn word_at(text: &str, index: usize) -> Range<usize> {
-    let index = index.min(text.len());
+    // An index inside a multi-byte letter means that letter.
+    let index = snapped_range(text, index..index).start;
     // Past the last character, the one before it is meant.
     let Some((start, character)) = text[index..]
         .chars()
@@ -314,7 +349,7 @@ fn word_at(text: &str, index: usize) -> Range<usize> {
 
 /// The line around the byte `index` of `text`, without its line break.
 fn line_at(text: &str, index: usize) -> Range<usize> {
-    let index = index.min(text.len());
+    let index = snapped_range(text, index..index).start;
     let start = text[..index].rfind('\n').map_or(0, |at| at + 1);
     let end = text[index..].find('\n').map_or(text.len(), |at| index + at);
     start..end
@@ -411,6 +446,8 @@ mod tests {
         assert_eq!(word(text, 0), "مرحبا");
         let at = text.find("كيف").unwrap_or(0);
         assert_eq!(word(text, at), "كيف");
+        // Inside a two-byte letter is still that letter's word.
+        assert_eq!(word(text, at + 1), "كيف");
         let at = text.find("Hello").unwrap_or(0);
         assert_eq!(word(text, at), "Hello");
     }
@@ -423,6 +460,42 @@ mod tests {
             selection.copied(&items, name).as_deref(),
             Some("مرحبا، كيف حالك؟")
         );
+    }
+
+    #[test]
+    fn a_highlighted_arabic_word_copies_exactly_either_drag_way() {
+        // "Hello, how are you" in Arabic; the middle word is the one
+        // highlighted, dragged over right to left as it reads or
+        // left to right against it. Either way Ctrl+C gets that word
+        // alone, in logical order, and the highlight is its range.
+        let text = "مرحبا كيف حالك";
+        let items = chat_items(&[text_message("1", at(1), false, text)]);
+        let start = text.find("كيف").unwrap_or(0);
+        let end = start + "كيف".len();
+        for selection in [
+            select(("1", start), ("1", end)),
+            select(("1", end), ("1", start)),
+        ] {
+            assert_eq!(selection.spans(&items).get("1"), Some(&(start..end)));
+            assert_eq!(selection.copied(&items, name).as_deref(), Some("كيف"));
+        }
+    }
+
+    #[test]
+    fn arabic_offsets_inside_a_letter_still_copy_the_highlight() {
+        // Offsets landing inside two-byte Arabic letters widen to
+        // whole letters instead of failing to slice: the copy is
+        // exactly the highlighted word, never nothing.
+        let text = "مرحبا كيف حالك";
+        let items = chat_items(&[text_message("1", at(1), false, text)]);
+        let start = text.find("كيف").unwrap_or(0);
+        let end = start + "كيف".len();
+        let selection = select(("1", start + 1), ("1", end - 1));
+        assert_eq!(selection.spans(&items).get("1"), Some(&(start..end)));
+        assert_eq!(selection.copied(&items, name).as_deref(), Some("كيف"));
+        // Part of a word copies just that part, logical order kept.
+        let part = select(("1", start), ("1", start + "كي".len()));
+        assert_eq!(part.copied(&items, name).as_deref(), Some("كي"));
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! in the totals but never swept.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
@@ -19,6 +20,7 @@ use crate::items::file_size;
 use crate::log::MessageLog;
 use crate::storage::{DeleteOutcome, DuplicateGroup, FileKind, StorageReport, StoredFile};
 
+mod duplicates;
 mod sections;
 
 /// What a deletion confirmation is about.
@@ -26,8 +28,9 @@ mod sections;
 enum Confirm {
     /// One file from the largest list.
     One(StoredFile),
-    /// Every duplicate copy but the one kept in each group.
-    Duplicates,
+    /// The ticked duplicate copies, and how many groups they span.
+    /// The one copy kept in each group is never among them.
+    Duplicates(Vec<StoredFile>, usize),
     /// The cleanup preview's files, and what they are (how old, in
     /// which chat), said in the confirmation.
     Cleanup(Vec<StoredFile>, String),
@@ -43,6 +46,9 @@ pub struct StorageSettings {
     report: Option<StorageReport>,
     scanning: bool,
     duplicates: Option<(Vec<DuplicateGroup>, bool)>,
+    /// The extra copies ticked for deletion, by path; a fresh scan
+    /// ticks them all.
+    duplicate_selected: HashSet<PathBuf>,
     hashing: bool,
     /// Cleanup takes files older than this many days.
     cleanup_days: i64,
@@ -53,6 +59,9 @@ pub struct StorageSettings {
     /// dialog shows until dismissed.
     outcome: Option<DeleteOutcome>,
     result_open: bool,
+    /// A confirmed deletion is running: said on the page, and a
+    /// second press cannot start another over it.
+    deleting: bool,
 }
 
 impl std::fmt::Debug for StorageSettings {
@@ -77,12 +86,14 @@ impl StorageSettings {
             report: None,
             scanning: false,
             duplicates: None,
+            duplicate_selected: HashSet::new(),
             hashing: false,
             cleanup_days: 90,
             cleanup_chat: None,
             confirm: None,
             outcome: None,
             result_open: false,
+            deleting: false,
         };
         page.rescan(cx);
         page
@@ -95,6 +106,7 @@ impl StorageSettings {
         }
         self.scanning = true;
         self.duplicates = None;
+        self.duplicate_selected.clear();
         let scan = self
             .log
             .read(cx)
@@ -127,6 +139,7 @@ impl StorageSettings {
         cx.spawn(async move |this, cx| {
             let found = hashing.await;
             let _ = this.update(cx, |this, cx| {
+                this.duplicate_selected = duplicates::all_extras(&found.0);
                 this.duplicates = Some(found);
                 this.hashing = false;
                 cx.notify();
@@ -136,17 +149,38 @@ impl StorageSettings {
         cx.notify();
     }
 
-    /// Deletes `files` once confirmed, then scans again.
+    /// Deletes `files` once confirmed, then scans again and
+    /// shows what it did. Every step is logged, so a cleanup
+    /// that seems to do nothing says where it stopped.
     fn delete(&mut self, files: Vec<StoredFile>, cx: &mut Context<Self>) {
         self.confirm = None;
-        if files.is_empty() {
+        if files.is_empty() || self.deleting {
+            tracing::warn!(
+                count = files.len(),
+                deleting = self.deleting,
+                "storage deletion confirmed but not started"
+            );
             cx.notify();
             return;
         }
+        self.deleting = true;
+        tracing::info!(
+            count = files.len(),
+            size = files.iter().map(|file| file.size).sum::<u64>(),
+            "storage deletion confirmed, deleting"
+        );
         let deleting = self.log.update(cx, |log, cx| log.delete_stored(files, cx));
         cx.spawn(async move |this, cx| {
             let outcome = deleting.await;
+            tracing::info!(
+                deleted = outcome.deleted,
+                freed = outcome.freed,
+                missing = outcome.missing,
+                failures = outcome.failures.len(),
+                "storage deletion finished"
+            );
             let _ = this.update(cx, |this, cx| {
+                this.deleting = false;
                 this.outcome = Some(outcome);
                 this.result_open = true;
                 this.rescan(cx);
@@ -357,6 +391,7 @@ impl Render for StorageSettings {
                     theme,
                 )
             }))
+            .children(self.deleting.then(|| note(cx.tr("Deleting…"), theme)))
             .child(note(
                 cx.tr("Locked chats and messages that open only once count in the total, but are left out of the lists and cleanups below."),
                 theme,

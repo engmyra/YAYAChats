@@ -1,5 +1,5 @@
-//! The Storage page's lower sections: duplicates, cleaning up old
-//! media, and asking before a deletion.
+//! The Storage page's lower sections: cleaning up old media, and
+//! asking before a deletion. Duplicates are in `super::duplicates`.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, SharedString, Window, div, px};
@@ -7,124 +7,11 @@ use natizap_ui::Tr as _;
 use natizap_ui::theme::Theme;
 use natizap_ui::{AlertDialog, Button, ButtonVariant, fill};
 
-use super::{Confirm, StorageSettings, chat_name, heading, note, row};
+use super::{Confirm, StorageSettings, chat_name, heading, note};
 use crate::items::file_size;
-use crate::storage::{DuplicateGroup, StorageReport, StoredFile};
+use crate::storage::{StorageReport, StoredFile};
 
 impl StorageSettings {
-    /// Duplicate groups, once hashed: what deleting the copies
-    /// frees, and the button that asks.
-    pub(super) fn duplicates(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .child(heading(cx.tr("Duplicates"), theme));
-        match &self.duplicates {
-            None => {
-                section = section.child(
-                    div().px_5().py_2().child(
-                        Button::new("storage-find-duplicates")
-                            .label(cx.tr(if self.hashing {
-                                "Looking for duplicates…"
-                            } else {
-                                "Find duplicates"
-                            }))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|this, _, _, cx| this.find_duplicates(cx))),
-                    ),
-                );
-            }
-            Some((groups, capped)) => {
-                if groups.is_empty() {
-                    section = section.child(note(cx.tr("No duplicates found."), theme));
-                }
-                let waste: u64 = groups.iter().map(DuplicateGroup::waste).sum();
-                let extras: usize = groups
-                    .iter()
-                    .map(|group| group.files.len().saturating_sub(1))
-                    .sum();
-                if !groups.is_empty() {
-                    section = section.child(note(
-                        fill(
-                            cx.tr("{groups} duplicate groups · {count} extra copies · \
-                                 {size} can be freed. The first path in each group is kept."),
-                            &[
-                                ("groups", &groups.len().to_string()),
-                                ("count", &extras.to_string()),
-                                ("size", &file_size(waste)),
-                            ],
-                        ),
-                        theme,
-                    ));
-                }
-                // Cap the list: hundreds of groups would bury the
-                // rest of the page; the confirmation still counts
-                // and deletes every group, shown or not.
-                for group in groups.iter().take(50) {
-                    let paths: Vec<String> = group
-                        .files
-                        .iter()
-                        .map(|file| file.path.display().to_string())
-                        .collect();
-                    section = section.child(row(
-                        format!("{} × {}", group.files.len(), file_size(group.size)),
-                        paths.join(", "),
-                        theme,
-                    ));
-                }
-                if groups.len() > 50 {
-                    section = section.child(note(
-                        fill(
-                            cx.tr("and {count} more"),
-                            &[("count", &(groups.len() - 50).to_string())],
-                        ),
-                        theme,
-                    ));
-                }
-                if *capped {
-                    section = section.child(note(
-                        cx.tr("Too many same-size files to check them all; the largest were checked first."),
-                        theme,
-                    ));
-                }
-                section = section.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .px_5()
-                        .py_2()
-                        .when(waste > 0, |line| {
-                            line.child(
-                                Button::new("storage-delete-duplicates")
-                                    .label(fill(
-                                        cx.tr("Delete copies, keep one ({size})"),
-                                        &[("size", &file_size(waste))],
-                                    ))
-                                    .variant(ButtonVariant::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm = Some(Confirm::Duplicates);
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("storage-find-duplicates-again")
-                                .label(cx.tr(if self.hashing {
-                                    "Looking for duplicates…"
-                                } else {
-                                    "Find duplicates"
-                                }))
-                                .variant(ButtonVariant::Ghost)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.find_duplicates(cx);
-                                })),
-                        ),
-                );
-            }
-        }
-        section
-    }
-
     /// Cleaning up old media: how old, in which chat, and what that
     /// would take before anything goes.
     pub(super) fn cleanup(
@@ -226,7 +113,14 @@ impl StorageSettings {
         section = section.child(
             div().px_5().py_2().child(
                 Button::new("storage-cleanup-delete")
-                    .label(cx.tr("Delete these files…"))
+                    .label(if files.is_empty() {
+                        cx.tr("Nothing to delete…").to_owned()
+                    } else {
+                        fill(
+                            cx.tr("Delete {count} files…"),
+                            &[("count", &files.len().to_string())],
+                        )
+                    })
                     .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::Cleanup(files.clone(), what.clone()));
@@ -261,40 +155,25 @@ impl StorageSettings {
                 chat_name(file, cx),
                 vec![file.clone()],
             ),
-            Confirm::Duplicates => {
-                let (groups, copies): (usize, Vec<_>) = self
-                    .duplicates
-                    .as_ref()
-                    .map(|(groups, _)| {
+            Confirm::Duplicates(copies, groups) => (
+                fill(
+                    cx.tr("Delete {count} duplicate copies ({size})?"),
+                    &[
+                        ("count", &copies.len().to_string()),
                         (
-                            groups.len(),
-                            groups
-                                .iter()
-                                .flat_map(|group| group.files.iter().skip(1).cloned())
-                                .collect(),
-                        )
-                    })
-                    .unwrap_or_default();
-                (
-                    fill(
-                        cx.tr("Delete {count} duplicate copies ({size})?"),
-                        &[
-                            ("count", &copies.len().to_string()),
-                            (
-                                "size",
-                                &file_size(copies.iter().map(|file| file.size).sum()),
-                            ),
-                        ],
-                    ),
-                    fill(
-                        cx.tr("{groups} duplicate groups. One copy of each is kept, \
-                             in its Download or Sent folder when there is one. \
-                             These copies go:"),
-                        &[("groups", &groups.to_string())],
-                    ),
-                    copies,
-                )
-            }
+                            "size",
+                            &file_size(copies.iter().map(|file| file.size).sum()),
+                        ),
+                    ],
+                ),
+                fill(
+                    cx.tr("{groups} duplicate groups. One copy of each is kept, \
+                         in its Download or Sent folder when there is one. \
+                         These copies go:"),
+                    &[("groups", &groups.to_string())],
+                ),
+                copies.clone(),
+            ),
             Confirm::Cleanup(files, what) => (
                 fill(
                     cx.tr("Delete {count} files ({size})?"),
@@ -309,7 +188,7 @@ impl StorageSettings {
         };
         // Duplicate copies are named by path: two copies often
         // share a name, and which folders lose theirs is the point.
-        let by_path = matches!(confirm, Confirm::Duplicates);
+        let by_path = matches!(confirm, Confirm::Duplicates(..));
         let mut lines: Vec<String> = files
             .iter()
             .take(8)
@@ -328,19 +207,57 @@ impl StorageSettings {
             ));
         }
         if files.is_empty() {
-            // Nothing matches: say so in the window the press
-            // promised, instead of the press doing nothing. Only
-            // the cleanup preview can be empty; the others are
-            // offered only when there is something to delete.
-            return Some(
-                AlertDialog::new(cx.tr("Nothing to clean up"), close.clone())
-                    .over()
-                    .description(format!(
-                        "{what}\n{}",
-                        cx.tr("No downloaded files this old are kept here, so nothing would be deleted. Pick a shorter time under Clean up old media to take newer files.")
-                    ))
-                    .action(cx.tr("OK"), ButtonVariant::Primary, close),
+            // Nothing matches at this age: say so in the window
+            // the press promised, and offer the shorter age
+            // right there, reopening the confirmation with what
+            // it would take — a message that only explains, with
+            // the action buried back in the page, reads as the
+            // press doing nothing. Only the cleanup preview can
+            // be empty; the others are offered only when there
+            // is something to delete.
+            let shorter = (self.cleanup_days > 30)
+                .then(|| self.report.as_ref())
+                .flatten()
+                .map(|report| {
+                    let key = self.cleanup_chat.as_ref().map(|(key, _)| key.as_str());
+                    report.cleanup(30, key, Self::now())
+                });
+            let scope = match &self.cleanup_chat {
+                Some((_, name)) => name.clone(),
+                None => cx.tr("All chats").to_owned(),
+            };
+            let what_shorter = format!(
+                "{} · {scope}",
+                fill(cx.tr("Older than {days} days"), &[("days", "30")])
             );
+            let dialog = AlertDialog::new(cx.tr("Nothing to clean up"), close.clone())
+                .over()
+                .description(format!(
+                    "{what}\n{}",
+                    cx.tr("No downloaded files this old are kept here, so nothing would be deleted. Pick a shorter time under Clean up old media to take newer files.")
+                ));
+            let dialog = match shorter {
+                Some(files) => {
+                    let view = view.clone();
+                    dialog.action(
+                        fill(
+                            cx.tr("Older than {days} days ({count} files)"),
+                            &[("days", "30"), ("count", &files.len().to_string())],
+                        ),
+                        ButtonVariant::Secondary,
+                        move |_, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.cleanup_days = 30;
+                                this.confirm =
+                                    Some(Confirm::Cleanup(files.clone(), what_shorter.clone()));
+                                cx.notify();
+                            });
+                        },
+                    )
+                }
+                None => dialog,
+            };
+            return Some(dialog.action(cx.tr("OK"), ButtonVariant::Primary, close));
         }
         Some(
             AlertDialog::new(title, close.clone())

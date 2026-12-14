@@ -108,8 +108,8 @@ impl ConversationView {
                             .round()
                             .tooltip(cx.tr("Delete draft"))
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.delete_photo_draft(&delete, cx);
+                                move |this, _, window, cx| {
+                                    this.delete_photo_draft(&delete, window, cx);
                                 },
                             )),
                         )
@@ -148,9 +148,16 @@ impl ConversationView {
         self.show_preview(preview, window, cx);
     }
 
-    /// Deletes a kept draft for good, unless it is open in the preview.
-    fn delete_photo_draft(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Deletes a kept draft for good. The draft open in the preview
+    /// goes the same way Discard throws it away: the preview closes
+    /// with it, and a keeping still under way deletes its copy
+    /// instead of bringing the draft back.
+    fn delete_photo_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.photo_draft_open.as_deref() == Some(id) {
+            self.forget_auto_draft(cx);
+            self.photo_drafts.retain(|draft| draft.id != id);
+            self.close_preview(window, cx);
+            cx.notify();
             return;
         }
         self.photo_drafts.retain(|draft| draft.id != id);

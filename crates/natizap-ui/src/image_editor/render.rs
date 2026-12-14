@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::theme::ActiveTheme as _;
-use crate::{Button, ButtonVariant, Icon, Tr as _};
+use crate::{AlertDialog, Button, ButtonVariant, Icon, Tr as _};
 use gpui::prelude::*;
 use gpui::{
     Bounds, Context, Corners, Div, FontWeight, Hsla, KeyDownEvent, MouseButton, PathBuilder,
@@ -49,16 +49,46 @@ impl Render for ImageEditor {
             .child(self.top_bar(cx))
             .child(self.stage(cx))
             .child(self.tools(cx))
+            .children(self.discard_dialog(cx))
     }
 }
 
 impl ImageEditor {
+    /// The question Escape or the close button asks when changes
+    /// were made. Backing out of it, by Escape, pressing outside
+    /// or Keep editing, keeps editing; Discard leaves.
+    fn discard_dialog(&self, cx: &mut Context<Self>) -> Option<AlertDialog> {
+        if !self.asking_discard {
+            return None;
+        }
+        let editor = cx.weak_entity();
+        let keep = {
+            let editor = editor.clone();
+            move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.asking_discard = false;
+                    window.focus(&editor.focus, cx);
+                    cx.notify();
+                });
+            }
+        };
+        Some(
+            AlertDialog::new(cx.tr("Discard changes?"), keep.clone())
+                .description(cx.tr("The changes made to this photo will be lost."))
+                .action(cx.tr("Keep editing"), ButtonVariant::Ghost, keep)
+                .action(cx.tr("Discard"), ButtonVariant::Danger, move |_, cx| {
+                    let _ = editor.update(cx, |_, cx| Self::cancel(cx));
+                }),
+        )
+    }
+
     /// Cancel, undo and redo, and done.
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let faded = |enabled: bool| if enabled { 1.0 } else { 0.35 };
         div()
             .flex_none()
+            .h(px(super::TOP_BAR))
             .flex()
             .items_center()
             .gap_2()
@@ -71,7 +101,7 @@ impl ImageEditor {
                     .variant(ButtonVariant::Ghost)
                     .round()
                     .tooltip(cx.tr("Cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| Self::cancel(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_cancel(cx))),
             )
             .child(
                 div()
@@ -143,7 +173,7 @@ impl ImageEditor {
             // The photo is fitted to this room and clipped to it, so
             // it can never paint over the bars above or below.
             .overflow_hidden()
-            .m_6()
+            .m(px(super::STAGE_MARGIN))
             .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
@@ -387,6 +417,7 @@ impl ImageEditor {
         };
         div()
             .flex_none()
+            .min_h(px(super::TOOLS_BAR))
             .flex()
             .flex_col()
             .items_center()

@@ -118,6 +118,35 @@ impl ChatListView {
         }
     }
 
+    /// Dismisses a question open over the list — block, clear,
+    /// delete, delete label, the pin and lock notices, the label
+    /// form, the snooze picker — as pressing outside it does,
+    /// saying whether one was open: Escape, wherever the keyboard
+    /// is, before the menu or choosing under it.
+    pub fn close_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if matches!(
+            self.popup,
+            Some(
+                ChatPopup::Asking(..)
+                    | ChatPopup::DeleteLabel(_)
+                    | ChatPopup::PinLimit
+                    | ChatPopup::LockPassword
+            )
+        ) {
+            self.popup = None;
+            true
+        } else if self.label_form.take().is_some() {
+            self.label_for = None;
+            true
+        } else {
+            self.snooze_picker.take().is_some()
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     /// Opens `submenu` beside the menu, or swaps the flyout to it while
     /// another shows; the menu itself stays where it was clicked.
     pub(super) fn open_submenu(&mut self, submenu: Submenu, cx: &mut Context<Self>) {

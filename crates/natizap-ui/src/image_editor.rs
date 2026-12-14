@@ -46,6 +46,15 @@ const WORKING_SIDE: u32 = 1600;
 const SENT_SIDE: u32 = 4096;
 /// How far from a corner of the crop a press still takes that corner.
 const CORNER_REACH: f32 = 16.0;
+/// The editor frame's heights, shared with the Done preview
+/// (`photo_edit`) so the edited copy shows at the very size it was
+/// edited at, not stretched over the room the bars took: the top
+/// bar (a 36px button with 12px above and below), the margin
+/// around the stage, and the tools below it (a 34px choices row,
+/// an 8px gap, a 36px tools row, 16px under it).
+pub(crate) const TOP_BAR: f32 = 60.0;
+pub(crate) const STAGE_MARGIN: f32 = 24.0;
+pub(crate) const TOOLS_BAR: f32 = 94.0;
 
 /// The colors lines and words are drawn in. They are the photo's content,
 /// not the interface's, so they stay the same whatever theme is in use.
@@ -291,6 +300,9 @@ pub struct ImageEditor {
     placed: Rc<Cell<Placed>>,
     saving: Option<Task<()>>,
     failed: bool,
+    /// Asking whether to throw the changes away, after Escape or
+    /// the close button with changes made.
+    asking_discard: bool,
     focus: FocusHandle,
 }
 
@@ -363,6 +375,7 @@ impl ImageEditor {
             placed: Rc::new(Cell::new(Placed::default())),
             saving: None,
             failed: false,
+            asking_discard: false,
             focus: cx.focus_handle(),
         }
     }
@@ -452,13 +465,44 @@ impl ImageEditor {
         cx.emit(EditCancelled);
     }
 
-    /// Escape drops the words being written, or else leaves the editor.
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.writing.take().is_some() {
-            window.focus(&self.focus, cx);
+    /// Whether anything would be lost by leaving: steps put on the
+    /// photo, sliders or a crop not yet put on, words being written
+    /// or a watermark typed, or an export choice.
+    fn changed(&self, cx: &gpui::App) -> bool {
+        !self.ops.is_empty()
+            || !self.adjusting.pending().is_empty()
+            || (self.tool == Tool::Crop && self.crop != Area::WHOLE && !self.crop.is_speck())
+            || self
+                .writing
+                .as_ref()
+                .is_some_and(|writing| !writing.input.read(cx).text().trim().is_empty())
+            || !self.watermark.read(cx).text().trim().is_empty()
+            || self.export != Export::default()
+    }
+
+    /// Leaving the editor: with changes made it asks first, so
+    /// Escape or the close button never throws work away silently.
+    fn ask_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.changed(cx) {
+            self.asking_discard = true;
             cx.notify();
         } else {
             Self::cancel(cx);
+        }
+    }
+
+    /// Escape drops the words being written, answers the discard
+    /// question by keeping the changes, or else leaves the editor,
+    /// asking first when changes were made.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.asking_discard) {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else if self.writing.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else {
+            self.ask_cancel(cx);
         }
     }
 

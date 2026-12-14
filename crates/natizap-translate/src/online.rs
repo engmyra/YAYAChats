@@ -112,9 +112,7 @@ impl OnlineTranslator {
             .send(body.as_str())
             .map_err(|error| match error {
                 ureq::Error::StatusCode(401 | 403) => TranslateError::OnlineRefused,
-                ureq::Error::StatusCode(429) => TranslateError::Online(
-                    "the free translation service is rate-limiting; try again later".to_owned(),
-                ),
+                ureq::Error::StatusCode(429) => TranslateError::OnlineRateLimited,
                 other => TranslateError::Online(other.to_string()),
             })?;
         let answer = response
@@ -140,7 +138,10 @@ impl OnlineTranslator {
             .timeout_global(Some(Duration::from_secs(15)))
             .build()
             .call()
-            .map_err(|error| TranslateError::Online(error.to_string()))?;
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(429) => TranslateError::OnlineRateLimited,
+                other => TranslateError::Online(other.to_string()),
+            })?;
         let token = response
             .body_mut()
             .with_config()

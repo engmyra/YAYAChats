@@ -26,7 +26,7 @@ const GROWTH: usize = SAMPLE_RATE as usize / 4;
 pub(super) struct Dictation {
     now: Option<Dictating>,
     /// Asking before the speech model's first download.
-    asking: bool,
+    pub(super) asking: bool,
 }
 
 #[derive(Debug)]

@@ -510,14 +510,14 @@ jobs:
           path: dist/*
 
   publish:
-    needs: [linux, windows, macos]
-    # A run by hand stops at the artifacts. GitHub sometimes has no macOS
-    # runner to give ("not acquired by Runner … capacity constraints"): the
-    # release still goes out with what was built, as long as Linux and
-    # Windows were, and a Mac that finds no file for it waits for the next.
+    needs: [windows]
+    # A run by hand stops at the artifacts. This fork builds Windows only
+    # (the Linux and macOS jobs above are disabled), so a version tag
+    # publishes a draft release holding the Windows packages and their
+    # checksums; scripts/sign-release.sh signs and publishes it.
     if: >-
       always() && github.ref_type == 'tag'
-      && needs.linux.result == 'success' && needs.windows.result == 'success'
+      && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -525,6 +525,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: windows-*
           merge-multiple: true
 
       - name: Write checksums

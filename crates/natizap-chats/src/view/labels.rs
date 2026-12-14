@@ -69,8 +69,10 @@ impl ChatListView {
     }
 
     /// The label pills and the `+` that makes a label, under the filter
-    /// chips. At most eight labels show at once, like tabs: arrows, the
-    /// wheel and dragging across the row scroll the rest into view.
+    /// chips. At most eight labels show at once, each at its natural
+    /// width so its name stays readable, wrapping onto the next line
+    /// when the row is too narrow for them all: arrows, the wheel and
+    /// dragging across the row scroll the rest into view.
     pub(super) fn label_pills(&self, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.active_label.clone();
         let labels = self.list.read(cx).labels().all.clone();
@@ -87,6 +89,7 @@ impl ChatListView {
             div()
                 .id(id)
                 .flex_none()
+                .mt(px(2.0))
                 .size(px(24.0))
                 .flex()
                 .items_center()
@@ -117,7 +120,7 @@ impl ChatListView {
             .px_3()
             .pt_2()
             .flex()
-            .items_center()
+            .items_start()
             .gap_1()
             .on_scroll_wheel(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                 let delta = event.delta.pixel_delta(px(28.0));
@@ -210,8 +213,8 @@ impl ChatListView {
                     .flex_1()
                     .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .gap_1p5()
-                    .overflow_hidden()
                     .children(shown.iter().map(|label| {
                         let name = label.name.clone();
                         let unread = self.label_unread(&name, cx);
@@ -219,10 +222,10 @@ impl ChatListView {
                         let (clicked, menued) = (name.clone(), name.clone());
                         div()
                             .id(SharedString::from(format!("label-{name}")))
-                            // Eight pills shrink/truncate to fit
-                            // the row instead of running past it.
-                            .flex_1()
-                            .min_w_0()
+                            // Natural width (a long name truncates
+                            // at the cap): pills never shrink below
+                            // their name, they wrap instead.
+                            .flex_none()
                             .max_w(px(132.0))
                             .px_3()
                             .h(px(28.0))

@@ -40,6 +40,9 @@ pub enum UpdateError {
     /// The release list was not what natizap reads.
     #[error("could not read the release")]
     Json(#[from] serde_json::Error),
+    /// The release is not in the YAYAChats fork, named here.
+    #[error("the release is not from the YAYAChats fork: {0}")]
+    WrongRepository(String),
     /// A release's tag is not a version.
     #[error("the release {0} has no version")]
     Version(String),

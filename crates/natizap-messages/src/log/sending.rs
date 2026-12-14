@@ -215,7 +215,11 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) {
         cx.emit(ForwardRequested {
-            messages: vec![Forwarded { forward, file }],
+            messages: vec![Forwarded {
+                forward,
+                file,
+                view_once: false,
+            }],
         });
     }
 
@@ -231,35 +235,53 @@ impl MessageLog {
     ) {
         let sent_at = Local::now().timestamp();
         for chat in chats {
-            let queued: Vec<(String, Forward)> = request
-                .messages
-                .iter()
-                .map(|forwarded| {
-                    let local_id = self.next_local_id();
-                    let mut message = outgoing_message(&chat, &local_id, sent_at, None);
-                    message.kind = forwarded.forward.kind;
-                    message.text.clone_from(&forwarded.forward.text);
-                    message.media.clone_from(&forwarded.forward.media);
-                    message.media_file.clone_from(&forwarded.file);
-                    self.file_sending(message, cx);
-                    cx.emit(MessageSent {
-                        chat: chat.clone(),
-                        kind: forwarded.forward.kind,
-                        text: forwarded.forward.text.clone().unwrap_or_default(),
+            let mut queued = Vec::new();
+            for forwarded in &request.messages {
+                let local_id = self.next_local_id();
+                let mut message = outgoing_message(&chat, &local_id, sent_at, None);
+                message.kind = forwarded.forward.kind;
+                message.text.clone_from(&forwarded.forward.text);
+                message.media.clone_from(&forwarded.forward.media);
+                message.media_file.clone_from(&forwarded.file);
+                self.file_sending(message, cx);
+                cx.emit(MessageSent {
+                    chat: chat.clone(),
+                    kind: forwarded.forward.kind,
+                    text: forwarded.forward.text.clone().unwrap_or_default(),
+                    sent_at,
+                });
+                // A forwarded file is sent media too: its copy
+                // belongs in this chat's Sent folder once WhatsApp
+                // accepts it, as a picked file's does. Text has
+                // no file to keep and decides nothing.
+                let sent_copy = forwarded.forward.media.as_ref().map(|media| {
+                    self.sent_copy(
+                        &chat,
                         sent_at,
-                    });
-                    (local_id, forwarded.forward.clone())
-                })
-                .collect();
+                        forwarded.forward.kind,
+                        forwarded.view_once,
+                        forwarded.file.clone(),
+                        media.file_name.clone(),
+                        cx,
+                    )
+                });
+                queued.push((local_id, forwarded.forward.clone(), sent_copy));
+            }
             let inputs = self.inputs.clone();
             cx.spawn(async move |log, cx| {
-                for (local_id, forward) in queued {
+                for (local_id, forward, sent_copy) in queued {
                     let Ok(sending) = log.update(cx, |log, cx| {
                         log.protocol.read(cx).forward(&chat, forward, cx)
                     }) else {
                         return;
                     };
-                    let change = match sending.await {
+                    let accepted = sending.await;
+                    if accepted.is_ok()
+                        && let Some(sent_copy) = sent_copy
+                    {
+                        cx.background_spawn(async move { sent_copy.keep() }).await;
+                    }
+                    let change = match accepted {
                         Ok(sent) => MessageChange::Accepted {
                             chat: chat.clone(),
                             local_id,

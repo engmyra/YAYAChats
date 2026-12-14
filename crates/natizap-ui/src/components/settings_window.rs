@@ -71,6 +71,9 @@ pub struct SettingsWindow {
     /// The setting a search jump landed on, named over the page until
     /// the search is cleared or another category is picked by hand.
     landed: Option<&'static str>,
+    /// Whether the search has taken the keyboard, as it opens, so
+    /// Escape answers inside the settings before what lies under.
+    focused: bool,
 }
 
 impl std::fmt::Debug for SettingsWindow {
@@ -109,6 +112,7 @@ impl SettingsWindow {
             shown,
             search,
             landed: None,
+            focused: false,
         }
     }
 
@@ -379,6 +383,9 @@ impl SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !std::mem::replace(&mut self.focused, true) {
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
         let theme = *cx.theme();
         let height = (window.viewport_size().height * 0.85).min(px(600.0));
         let sidebar = self.sidebar(theme, cx);

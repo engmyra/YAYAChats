@@ -35,7 +35,9 @@ the examples, benches and tests are left out. Every change is marked
 - `src/text_system/line.rs` looks a glyph's decoration up by its byte,
   and continues underlines and backgrounds where an aligned row starts.
 - `src/elements/text.rs` takes the text's alignment into account when it
-  maps the mouse to a character and back.
+  maps the mouse to a character and back, and maps it to the nearest
+  caret boundary (`TextLayout::closest_index_for_position`) for
+  selecting message text.
 
 GPUI shapes a whole paragraph once, with its bidirectional reordering, and
 then wraps it in the order the glyphs are drawn. Arabic and Hebrew are

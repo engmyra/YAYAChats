@@ -11,7 +11,7 @@ use gpui::{App, AppContext as _, Context, Entity, Task};
 use natizap_protocol::ChatId;
 use natizap_ui::{TextInput, Tr as _};
 
-use super::{CallDesk, Phase};
+use super::{CallDesk, Phase, RecordingShown};
 use crate::recording::{BACKLOG, Recording, RecordingFound, RecordingHome, list};
 
 /// What the announcement says until the user writes their own.
@@ -230,10 +230,13 @@ impl CallDesk {
         };
         self.record_error = None;
         tracing::info!(path = %path.display(), "call recording started");
+        // Redrawn several times a second while recording, so the
+        // voice meters move with the speech they measure; the
+        // clock rides along.
         let ticking = cx.spawn(async move |this, cx| {
             let timer = cx.background_executor().clone();
             loop {
-                timer.timer(Duration::from_secs(1)).await;
+                timer.timer(Duration::from_millis(120)).await;
                 let going = this.update(cx, |desk, cx| {
                     let going = desk
                         .current(serial)
@@ -297,12 +300,20 @@ impl CallDesk {
         }
     }
 
-    /// How long the call has been recording, while it is.
-    pub(crate) fn recording_seconds(&self) -> Option<u64> {
-        self.call
+    /// The recording going, as the views draw it, while it is.
+    pub(crate) fn recording_shown(&self) -> Option<RecordingShown> {
+        let recording = &self
+            .call
             .as_ref()
-            .and_then(|call| call.recording.as_ref())
-            .map(|going| going.recording.since.elapsed().as_secs())
+            .and_then(|call| call.recording.as_ref())?
+            .recording;
+        let levels = recording.levels();
+        Some(RecordingShown {
+            seconds: recording.since.elapsed().as_secs(),
+            microphone: levels.microphone,
+            speaker: levels.speaker,
+            silent: levels.silent,
+        })
     }
 
     /// Where recordings go, as the choices and the download folder

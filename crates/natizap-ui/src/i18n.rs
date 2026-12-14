@@ -336,6 +336,13 @@ pub const PT_BR: Catalog = &[
     ("Original", "Original"),
     ("Copy", "Copiar"),
     ("Copy diagnostics", "Copiar diagnósticos"),
+    ("Check for updates", "Procurar atualizações"),
+    (
+        "Updates come from the YAYAChats fork on GitHub, \
+         never from upstream natizap.",
+        "As atualizações vêm do fork YAYAChats no GitHub, \
+         nunca do natizap original.",
+    ),
     ("Copying…", "Copiando…"),
     ("Copied", "Copiado"),
     ("YAYAChats {version}", "YAYAChats {version}"),

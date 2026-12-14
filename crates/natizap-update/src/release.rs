@@ -25,6 +25,12 @@ const SIGNATURE: &str = "SHA256SUMS.minisig";
 /// the maintainer's computer.
 const RELEASE_KEY: &str = include_str!("../release.pub");
 
+/// The only repository updates come from: Mahmoud's YAYAChats fork,
+/// never upstream natizap. Named here, not read from the workspace
+/// metadata, so merging an upstream change cannot point the updater
+/// back at upstream and overwrite this fork with it.
+const REPOSITORY: &str = "engmyra/natizap-arabic";
+
 /// GitHub's API refuses requests that do not name their client.
 const USER_AGENT: &str = "natizap-updater";
 
@@ -67,18 +73,14 @@ struct Published {
 impl Release {
     /// The newest release, asked of GitHub.
     pub(crate) fn latest() -> Result<Self, UpdateError> {
-        // The repository named in the workspace is where releases go.
-        let api = env!("CARGO_PKG_REPOSITORY").replacen(
-            "https://github.com/",
-            "https://api.github.com/repos/",
-            1,
-        );
-        let body = ureq::get(format!("{api}/releases/latest"))
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/vnd.github+json")
-            .call()?
-            .body_mut()
-            .read_to_string()?;
+        let body = ureq::get(format!(
+            "https://api.github.com/repos/{REPOSITORY}/releases/latest"
+        ))
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .call()?
+        .body_mut()
+        .read_to_string()?;
         let listed = Listed::parse(&body)?;
         let sums = listed.text(CHECKSUMS)?;
         let signature = listed.text(SIGNATURE)?;
@@ -128,6 +130,14 @@ impl Release {
 impl Listed {
     fn parse(json: &str) -> Result<Self, UpdateError> {
         let published: Published = serde_json::from_str(json)?;
+        // A release page outside the fork is never offered, however
+        // the answer arrived: upstream must not replace YAYAChats.
+        if !published
+            .html_url
+            .starts_with(&format!("https://github.com/{REPOSITORY}/"))
+        {
+            return Err(UpdateError::WrongRepository(published.html_url));
+        }
         let version = published.tag_name.trim_start_matches('v');
         Ok(Self {
             version: Version::parse(version)
@@ -194,7 +204,7 @@ mod tests {
     fn reads_the_version_and_files_of_a_release() {
         let json = r#"{
             "tag_name": "v0.2.1",
-            "html_url": "https://github.com/o/r/releases/tag/v0.2.1",
+            "html_url": "https://github.com/engmyra/natizap-arabic/releases/tag/v0.2.1",
             "assets": [
                 {"name": "natizap_0.2.1_amd64.deb", "browser_download_url": "https://x/deb"},
                 {"name": "SHA256SUMS", "browser_download_url": "https://x/sums"}
@@ -214,6 +224,19 @@ mod tests {
                 })
             ))
         );
+    }
+
+    #[test]
+    fn refuses_a_release_outside_the_fork() {
+        let json = r#"{
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/Murilinho145SG/natizap/releases/tag/v9.9.9",
+            "assets": []
+        }"#;
+        assert!(matches!(
+            Listed::parse(json),
+            Err(UpdateError::WrongRepository(_))
+        ));
     }
 
     /// A key made for these tests alone, and what it signed.

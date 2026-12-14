@@ -51,7 +51,7 @@ mod transcribe;
 mod translate;
 pub(crate) use transcribe::Transcript;
 use translate::Translating;
-pub(crate) use translate::Translation;
+pub(crate) use translate::{TranslateFailure, Translation};
 mod scheduled;
 use scheduled::Schedule;
 mod sending;
@@ -425,6 +425,8 @@ pub(crate) struct Forwarded {
     pub(crate) forward: Forward,
     /// The file on disk, so forwarded copies show it at once.
     pub(crate) file: Option<PathBuf>,
+    /// It opens only once: never kept in a `Sent` folder.
+    pub(crate) view_once: bool,
 }
 
 /// A voice note or audio file asked to play finished downloading.

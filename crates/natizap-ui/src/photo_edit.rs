@@ -7,11 +7,11 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat,
-    ObjectFit, Window, div, img, px, rgb,
+    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Image,
+    ImageFormat, ObjectFit, Window, div, img, px, rgb,
 };
 
-use crate::image_editor::{EditCancelled, EditDone, ImageEditor};
+use crate::image_editor::{EditCancelled, EditDone, ImageEditor, STAGE_MARGIN, TOOLS_BAR, TOP_BAR};
 use crate::theme::ActiveTheme as _;
 use crate::{Button, ButtonVariant, Icon, PictureSize, Tr as _, pictures};
 
@@ -131,23 +131,24 @@ impl PhotoEdit {
         .detach();
     }
 
-    /// The preview bar under the edited copy.
+    /// The preview bar under the edited copy. It stands where the
+    /// editor's tools stood and is at least as tall, so the picture
+    /// keeps the size it was edited at; the buttons wrap inside it
+    /// on a narrow window instead of widening it.
     fn preview_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         div()
             .flex_none()
+            .min_h(px(TOOLS_BAR))
             .flex()
             .flex_wrap()
             .items_center()
             .justify_center()
             .gap_2()
             .px_4()
-            .py_3()
             // Its own opaque row under the picture, so the edited copy
             // can never paint under the buttons.
             .bg(rgb(theme.pane))
-            .border_t_1()
-            .border_color(rgb(theme.line))
             .child(
                 Button::new("edit-back")
                     .icon(Icon::Back)
@@ -204,6 +205,11 @@ impl Render for PhotoEdit {
                 .size_full()
                 .overflow_hidden()
                 .child(self.editor.clone()),
+            // The editor's own frame again — top bar, stage with
+            // its margin, tools-height bar under it — so Done
+            // changes only the bars, never the picture's size: a
+            // portrait photo stays as tall as it was while edited
+            // instead of growing over the whole window.
             Some(done) => div()
                 .size_full()
                 .flex()
@@ -211,44 +217,45 @@ impl Render for PhotoEdit {
                 .overflow_hidden()
                 .bg(rgb(theme.pane))
                 .child(
-                    // The picture's own room, bounded on every side:
-                    // fitted inside it (never at the photo's own
-                    // size) and clipped, so it
-                    // cannot exceed the editor's borders or slide
-                    // under the preview bar, however big it is.
+                    div()
+                        .flex_none()
+                        .h(px(TOP_BAR))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_3()
+                        .bg(rgb(theme.pane))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(cx.tr("Edit photo").to_owned()),
+                        )
+                        .text_color(rgb(theme.text)),
+                )
+                .child(
+                    // The stage, bounded on every side exactly as
+                    // the editor's: fitted inside it (never at the
+                    // photo's own size) and clipped, so it cannot
+                    // exceed the frame or slide under the bars,
+                    // however big it is.
                     div()
                         .relative()
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
                         .overflow_hidden()
+                        .m(px(STAGE_MARGIN))
                         .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .p_6()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h_full()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .relative()
-                                        .overflow_hidden()
-                                        .child(
-                                            pictures(PictureSize::Full).absolute().inset_0().child(
-                                                img(done.clone())
-                                                    .size_full()
-                                                    .max_w_full()
-                                                    .max_h_full()
-                                                    .rounded(px(8.0))
-                                                    .object_fit(ObjectFit::Contain),
-                                            ),
-                                        ),
-                                ),
+                            pictures(PictureSize::Full).absolute().inset_0().child(
+                                img(done.clone())
+                                    .size_full()
+                                    .max_w_full()
+                                    .max_h_full()
+                                    .rounded(px(6.0))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
                         ),
                 )
                 .child(self.preview_bar(cx)),

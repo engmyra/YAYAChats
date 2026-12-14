@@ -464,9 +464,23 @@ impl ConversationView {
         let toward = match event.keystroke.key.as_str() {
             "left" => Toward::Older,
             "right" => Toward::Newer,
-            // Escape first brings a zoomed photo back to fit.
+            // Escape closes the scan panel first, then brings a
+            // zoomed photo back to fit; with neither, it goes on to
+            // the conversation, which closes the viewer.
             "escape" | "0" => {
-                if let Some(carousel) = self.carousel.as_mut().filter(|c| c.zoom.zoomed()) {
+                if event.keystroke.key == "escape"
+                    && self
+                        .carousel
+                        .as_mut()
+                        .is_some_and(|carousel| carousel.scan.take().is_some())
+                {
+                    if let Some(carousel) = self.carousel.as_mut() {
+                        carousel.scan_input = None;
+                        carousel.scanning = gpui::Task::ready(());
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if let Some(carousel) = self.carousel.as_mut().filter(|c| c.zoom.zoomed()) {
                     carousel.zoom = Zoom::default();
                     cx.stop_propagation();
                     cx.notify();

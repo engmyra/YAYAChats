@@ -95,6 +95,28 @@ impl Render for AboutSettings {
                     )),
             )
             .child(
+                div()
+                    .px_5()
+                    .py_2()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "Updates come from the YAYAChats fork on GitHub,                          never from upstream natizap.",
+                    )),
+            )
+            .child(
+                div().px_5().py_2().child(
+                    Button::new("about-check-updates")
+                        .label(cx.tr("Check for updates"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.open_url(
+                                "https://github.com/engmyra/natizap-arabic/releases",
+                            );
+                        })),
+                ),
+            )
+            .child(
                 div().px_5().py_2().child(
                     Button::new("about-copy-diagnostics")
                         .icon(if self.copied { Icon::Check } else { Icon::Copy })

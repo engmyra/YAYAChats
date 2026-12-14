@@ -93,7 +93,7 @@ Each feature crate owns its GPUI views, logic and local cache together
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
 list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, whether translation is online — Microsoft's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, whether translation is online — Microsoft's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -113,8 +113,10 @@ channel's name and the post's date, else `media/channels/` while no
 account name or number is known;
 chat downloads land under the account's name or number, the
 chat's name, the message's date and `Download` inside it, and a
-copy of media this account sends (never view-once) is kept in the
-same chat and date's `Sent` once WhatsApp accepts it — stickers
+copy of media this account sends (never view-once), forwarded
+media included, is kept in the same chat and date's `Sent` once
+WhatsApp accepts it, the account refreshed before the folder is
+decided and any reason there is no copy logged — stickers
 and view-once media stay in `media/` — and files in the older
 account/date/`Download`-or-`Sent`, account/chat/date, undated,
 number-named, pre-account or other-root folders keep being found
@@ -229,8 +231,11 @@ eraser, eyedropper, border, watermark, export size/format/quality,
 undo/redo/reset over every step) over the window, then a preview bar
 to send the edited copy as a new photo through the attach preview,
 save it as `yayachats-edited-<date>` or copy it, the original
-untouched, the edited copy fitted and clipped inside its preview
-with the bar in its own opaque row under it (a channel photo's
+untouched, the edited copy fitted and clipped inside the editor's
+own frame at the size it was edited at (top bar, stage margin and a
+tools-height bar under it holding Back to editing, Send where it
+can, Save as, Copy image and Close), never grown over the whole
+window (a channel photo's
 editor likewise, its picture bounded inside the editor and the
 preview); Edit and resend skips the bar straight to the attach
 preview, where pasted, dropped or picked files wait in a capped
@@ -350,7 +355,7 @@ default for everyone who never opened the automatic-download
 setting, not only new installs, so say so where data cost
 matters, and a written setting is never changed) and `StorageSettings`
 (what downloaded attachments take per chat and type, the largest files,
-duplicates and cleaning up old media, a chat's Clean up opening its preview at once and an empty preview saying so; duplicates are grouped by content hash off the UI thread, previewed by group count, reclaimable size and sample paths, and deleting the copies keeps one per group — the copy in the current `Download`/`Sent` layout when there is one, else a recorded one, else the newest — then rescans and reports what went; every deletion asks first with
+duplicates and cleaning up old media, a chat's Clean up opening its preview at once, an empty preview saying so and offering the shorter age in the same dialog, the cleanup button naming how many files it would delete, and a confirmed deletion saying it is deleting, then reporting and rescanning; duplicates are grouped by content hash off the UI thread, previewed by group count, reclaimable size and their paths with a checkbox per group and per extra copy (Select all/Select none beside the ticked count and size, all ticked on a fresh scan), and deleting takes only the ticked extra copies, keeping one per group — the copy in the current `Download`/`Sent` layout when there is one, else a recorded one, else the newest — then rescans and reports what went; every deletion asks first with
 the count, size and what goes, and reports what went, what was already
 missing and what could not; deleting a file clears its recorded path and remembers the
 message as forgotten, so it can be downloaded again when asked for
@@ -414,7 +419,11 @@ conversation the stickers' `StickerPicker` to show from its composer, sends what
 `StickerPicked` through `MessageLog::send_sticker`, tells the conversation
 which stickers are favorites, and passes its `StickerFavoriteToggled` to
 the `StickerShelf`. The `Updater` stands alone: the binary only shows it in
-the title strip. The `Calendar` hears messages itself and reads plans agreed
+the title strip. It reads releases only from Mahmoud's fork
+(`engmyra/natizap-arabic`, named in `natizap-update`, never the
+workspace repository metadata) and refuses a release page outside
+that fork, so upstream natizap can never overwrite YAYAChats;
+Settings → About says so and opens the fork's releases page. The `Calendar` hears messages itself and reads plans agreed
 in them by rules, on this computer; the binary hands it the messages sent
 from here (`Calendar::heard_sent`, from `MessageSent`) and what people
 are called. Its Calendar button on the rail shows the calendar's
@@ -468,6 +477,15 @@ dispatches where the keyboard was. The chats' `SwitchChat` (Ctrl+K)
 and `NewChat` (Ctrl+N) make the binary show their `ChatSwitcher`, whose
 `ChatSelected` opens that chat as the list's does and whose
 `PersonChosen`, a contact or a number with no chat yet, starts one.
+Escape cancels innermost first, one layer per press: a dialog (the
+shared `dialog` layer dismisses on Escape, and owners answer it too
+when the keyboard may be outside), the viewer's scan panel and zoom,
+panels, menus, choosing and marking, the reply or edit being composed,
+then the settings, the chat list's menu, choosing and search, a
+profile, and last the active tab. Leaving the photo editor by Escape
+or its close button asks first when changes were made; backing out of
+that question keeps editing.
+
 With no chat open, the binary shows its own empty state for the place
 the rail shows (`natizap-ui`'s `empty_state`) instead of the
 conversation. The `ThemeBook` emits `ThemeChosen`, which the binary

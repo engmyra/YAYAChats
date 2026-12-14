@@ -14,7 +14,7 @@ use super::ConversationView;
 use super::message_menu::MessagePopup;
 use crate::items::Item;
 use crate::items::{Body, Bubble};
-use crate::log::{TranslateTarget, Translation};
+use crate::log::{TranslateFailure, TranslateTarget, Translation};
 
 impl ConversationView {
     /// Translate, or Show original once translated, for a message with
@@ -30,7 +30,7 @@ impl ConversationView {
             return menu;
         };
         let (view, id) = (view.clone(), bubble.id.clone());
-        if let Some(shown) = shown.filter(|shown| **shown != Translation::Failed) {
+        if let Some(shown) = shown.filter(|shown| !matches!(shown, Translation::Failed(_))) {
             let menu = match shown {
                 Translation::Done { text, .. } => {
                     let (view, text) = (view.clone(), text.clone());
@@ -212,7 +212,31 @@ pub(crate) fn translation_line(
         Translation::Fetching => note(cx.tr("Downloading the translation models…").into()),
         Translation::Working => note(cx.tr("Translating…").into()),
         Translation::Same => note(cx.tr("Already in your language").into()),
-        Translation::Failed => note(cx.tr("Could not translate this message").into()),
+        Translation::Failed(failure) => note(
+            match failure {
+                TranslateFailure::RateLimited => cx
+                    .tr("Could not translate: the free online service is rate-limiting — try again later")
+                    .to_owned(),
+                TranslateFailure::Refused => cx
+                    .tr("Could not translate: the free online service refused — try again later")
+                    .to_owned(),
+                TranslateFailure::Online(detail) => fill(
+                    cx.tr("Could not translate online: {reason}"),
+                    &[("reason", detail)],
+                ),
+                TranslateFailure::Local(detail) => fill(
+                    cx.tr("Could not translate on this computer: {reason}"),
+                    &[("reason", detail)],
+                ),
+                TranslateFailure::NoConsent => cx
+                    .tr("Not translated: online translation needs your OK first — use Translate on this message")
+                    .to_owned(),
+                TranslateFailure::ModelsMissing => cx
+                    .tr("Not translated: the local translation models are not downloaded — use Translate on this message")
+                    .to_owned(),
+            }
+            .into(),
+        ),
         Translation::Done { from, text } => {
             let (view, id, copying) = (view.clone(), id.clone(), text.clone());
             let source = from.as_ref().map_or_else(

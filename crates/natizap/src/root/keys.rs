@@ -84,36 +84,28 @@ impl Root {
                     list.step(ChatStep::from(&ChatAt(action.0)), cx);
                 });
             }))
-            // Ahead of the conversation, which would take escape to close
-            // what it has open beneath the sheet or the settings.
-            .capture_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                // What lies over everything closes first, then a chat's
-                // menu and its flyout, wherever the keyboard is, then a
-                // search being typed in the list.
-                let closed = std::mem::take(&mut root.shortcuts_shown)
-                    || root.settings.take().is_some()
-                    || root.chat_list.update(cx, |list, cx| list.close_menu(cx))
-                    || root
-                        .chat_list
-                        .update(cx, |list, cx| list.cancel_choosing(cx))
-                    || root
-                        .chat_list
-                        .update(cx, |list, cx| list.clear_search(window, cx));
-                if closed {
+            // The shortcuts sheet lies over everything, so Escape
+            // closes it ahead of whatever is open beneath it. Every
+            // other Escape is answered on the way back up, innermost
+            // first: a dialog, the viewer, the editor, then the
+            // conversation's own popups, marking and reply, and only
+            // then the window's layers below.
+            .capture_key_down(cx.listener(|root, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && std::mem::take(&mut root.shortcuts_shown) {
                     cx.stop_propagation();
                     cx.notify();
                 }
             }))
-            // Escape that nothing else took — no menu, dialog, viewer,
-            // search, marking or reply/edit in the composer, each of
-            // which keeps the key on its way up — closes the focused
-            // pane's active tab; its last tab gone, no chat is open.
-            .on_key_down(cx.listener(|root, event: &KeyDownEvent, _, cx| {
+            // Escape that nothing inside took cancels the window's
+            // own layers, one per press: the settings, a chat's menu
+            // and its flyout, the chat choosing, a search being typed
+            // in the list, a profile beside the conversation, and
+            // last the focused pane's active tab; its last tab gone,
+            // no chat is open. Layers with their own Escape (the
+            // switcher, palette, pickers, status, the lock screen,
+            // a full-screen call, your own profile) keep the key.
+            .on_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key != "escape"
-                    || root.place != Place::Chats
                     || root.own_shown
                     || root.locking_shown()
                     || root.desk.read(cx).full_screen()
@@ -121,23 +113,32 @@ impl Root {
                     || root.palette.is_some()
                     || root.picker.is_some()
                     || root.new_group.is_some()
-                    || root.settings.is_some()
                     || root.status_viewer.is_some()
                     || root.status_composer.is_some()
                 {
                     return;
                 }
-                // A profile beside the conversation closes before its tab.
-                if root.close_profile(cx) {
+                let closed = root.settings.take().is_some()
+                    || root.chat_list.update(cx, |list, cx| list.close_dialog(cx))
+                    || root.chat_list.update(cx, |list, cx| list.close_menu(cx))
+                    || root
+                        .chat_list
+                        .update(cx, |list, cx| list.cancel_choosing(cx))
+                    || root
+                        .chat_list
+                        .update(cx, |list, cx| list.clear_search(window, cx))
+                    || root.close_profile(cx);
+                if closed {
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
-                if root
-                    .messages
-                    .read(cx)
-                    .open_chat(root.focused_pane())
-                    .is_some()
+                if root.place == Place::Chats
+                    && root
+                        .messages
+                        .read(cx)
+                        .open_chat(root.focused_pane())
+                        .is_some()
                 {
                     cx.stop_propagation();
                     root.close_in(root.focused_pane(), cx);

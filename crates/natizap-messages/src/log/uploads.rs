@@ -7,7 +7,6 @@ use natizap_playback::{Heard, NoteTake, save_recording};
 use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin, Outgoing, Reply};
 
 use super::Pane;
-use super::folder::copy_sent;
 use super::sending::outgoing_message;
 use super::{Input, MessageLog, MessageSent, SendFailed};
 use crate::media::Fetch;
@@ -210,22 +209,18 @@ impl MessageLog {
 
         // A copy for the chat's Sent folder, kept only once
         // WhatsApp accepts the file and never for view-once media:
-        // what opens only once must not be kept. A failed copy only
-        // logs; the message itself is already sent.
-        let sent_copy = (!outgoing.view_once)
-            .then(|| self.sent_folder(&chat, sent_at))
-            .flatten()
-            .map(|folder| {
-                let name = outgoing
-                    .file_name
-                    .clone()
-                    .or_else(|| {
-                        kept.file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                    })
-                    .unwrap_or_else(|| "file".to_owned());
-                (kept.clone(), folder, name)
-            });
+        // what opens only once must not be kept. Deciding it here
+        // refreshes the account first and names any reason there
+        // will be no copy, instead of dropping it silently.
+        let sent_copy = self.sent_copy(
+            &chat,
+            sent_at,
+            outgoing.kind,
+            outgoing.view_once,
+            Some(kept),
+            outgoing.file_name.clone(),
+            cx,
+        );
         let sending = self
             .protocol
             .read(cx)
@@ -234,11 +229,7 @@ impl MessageLog {
         cx.background_spawn(async move {
             let change = match sending.await {
                 Ok(sent) => {
-                    if let Some((kept, folder, name)) = &sent_copy
-                        && let Err(error) = copy_sent(kept, folder, name)
-                    {
-                        tracing::warn!(%error, "sent file not copied to the Sent folder");
-                    }
+                    sent_copy.keep();
                     MessageChange::Accepted {
                         chat,
                         local_id,

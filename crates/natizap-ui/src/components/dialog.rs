@@ -2,14 +2,18 @@
 //! place as the window dims.
 
 use gpui::prelude::*;
-use gpui::{App, Window, anchored, deferred, div, point, px};
+use gpui::{App, KeyDownEvent, Window, anchored, deferred, div, point, px};
 
 use crate::motion::{fade_in, rise_in};
 use crate::theme::Theme;
 
 /// `content` centered over the whole window, dimmed behind it. Pressing the
-/// dimmed part runs `on_dismiss`; `content` should occlude itself so presses
-/// on it do not count.
+/// dimmed part or Escape runs `on_dismiss`; `content` should occlude itself
+/// so presses on it do not count. Escape dismisses it on the key's way
+/// back up, after anything inside the dialog that answers Escape first
+/// (a search being cleared, a field's menu) and before what lies under
+/// the dialog, whenever the keyboard is inside it; owners whose
+/// keyboard may be elsewhere answer Escape themselves too.
 pub fn dialog(
     window: &Window,
     content: impl IntoElement,
@@ -39,6 +43,7 @@ fn dialog_at(
     priority: usize,
 ) -> impl IntoElement {
     let viewport = window.viewport_size();
+    let on_dismiss = std::rc::Rc::new(on_dismiss);
     deferred(
         anchored().position(point(px(0.0), px(0.0))).child(fade_in(
             "dialog-scrim-in",
@@ -51,6 +56,15 @@ fn dialog_at(
                 .justify_center()
                 .bg(theme.scrim)
                 .occlude()
+                .on_key_down({
+                    let on_dismiss = std::rc::Rc::clone(&on_dismiss);
+                    move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            on_dismiss(window, cx);
+                        }
+                    }
+                })
                 .on_click(move |_, window, cx| on_dismiss(window, cx))
                 .child(rise_in("dialog-in", div().child(content), 14.0)),
         )),

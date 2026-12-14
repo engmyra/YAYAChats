@@ -185,6 +185,10 @@ impl Bubble {
                 media: self.media.as_ref().map(|media| media.fetch.media.clone()),
             },
             file: self.media.as_ref().and_then(|media| media.file.clone()),
+            view_once: self
+                .media
+                .as_ref()
+                .is_some_and(|media| media.fetch.view_once),
         }
     }
 

@@ -48,6 +48,11 @@ pub enum TranslateError {
     /// The free online service could not translate.
     #[error("online translation failed: {0}")]
     Online(String),
+    /// The free online service is rate-limiting (HTTP 429):
+    /// waiting and trying again is the remedy, unlike other
+    /// online failures, so callers can say so.
+    #[error("the free translation service is rate-limiting; try again later")]
+    OnlineRateLimited,
     /// The online service refused the token carried; a fresh one
     /// may work, so this is retried inside [`OnlineTranslator`]
     /// before it is ever reported.

@@ -97,6 +97,61 @@ impl MessageLog {
         self.kind_folder(&self.chat_title(chat), sent_at, true)
     }
 
+    /// What keeping a copy of a file about to be sent to `chat`
+    /// will do, decided before WhatsApp is asked and carried out
+    /// by [`SentCopy::keep`] once it accepts: copy `kept` into
+    /// the chat's `Sent` folder under `name` (the file's own name
+    /// when none is given), or skip, with the reason said, so a
+    /// missing copy is never silent. The account is refreshed
+    /// first: its name or number may only have become known since
+    /// connecting, and deciding from the stale empty folders
+    /// dropped every copy until the next download or reconnect.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one sent file's parts, gathered by the send paths"
+    )]
+    pub(super) fn sent_copy(
+        &mut self,
+        chat: &ChatId,
+        sent_at: i64,
+        kind: ContentKind,
+        view_once: bool,
+        kept: Option<PathBuf>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> SentCopy {
+        if view_once {
+            return SentCopy::Skip("view-once media is never kept");
+        }
+        if kind == ContentKind::Sticker {
+            return SentCopy::Skip("stickers are not kept as files");
+        }
+        let Some(kept) = kept else {
+            return SentCopy::Skip("the file is not downloaded on this computer");
+        };
+        if !kept.exists() {
+            return SentCopy::Skip("the local file is missing");
+        }
+        self.refresh_own_account(cx);
+        if self.download_root().is_none() {
+            return SentCopy::Skip("no download folder could be named");
+        }
+        if self.account_folders.is_empty() {
+            return SentCopy::Skip("the account name and number are not known yet");
+        }
+        let Some(folder) = self.sent_folder(chat, sent_at) else {
+            return SentCopy::Skip("no Sent folder could be named");
+        };
+        let name = name
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                kept.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "file".to_owned());
+        SentCopy::Copy { kept, folder, name }
+    }
+
     /// The folder for one kind of file in one chat on one date:
     /// root, account, chat, the local date, then `Sent` or
     /// `Download`. A date that cannot be read keeps
@@ -279,12 +334,61 @@ fn chatless_kind_folder(root: &Path, account: &str, sent_at: i64, from_me: bool)
     dated(root.join(account), sent_at).join(if from_me { "Sent" } else { "Download" })
 }
 
+/// Keeping a copy of what was sent, once WhatsApp accepts it:
+/// the copy to make, or why none is made. Every outcome is
+/// logged by [`SentCopy::keep`], so a file missing from its
+/// `Sent` folder always has its reason in the log.
+#[derive(Debug, Clone)]
+pub(super) enum SentCopy {
+    Copy {
+        kept: PathBuf,
+        folder: PathBuf,
+        name: String,
+    },
+    Skip(&'static str),
+}
+
+impl SentCopy {
+    /// Makes the copy, or logs why there is none. Blocking file
+    /// work: run off the UI thread. A failed copy only logs; the
+    /// message itself is already sent.
+    pub(super) fn keep(&self) {
+        match self {
+            Self::Copy { kept, folder, name } => match copy_sent(kept, folder, name) {
+                Ok(target) => {
+                    tracing::info!(path = %target.display(), "sent file kept in the Sent folder");
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        from = %kept.display(),
+                        folder = %folder.display(),
+                        "sent file not copied to the Sent folder"
+                    );
+                }
+            },
+            Self::Skip(reason) => {
+                tracing::warn!(reason, "sent file not copied to the Sent folder");
+            }
+        }
+    }
+}
+
 /// Copies a sent file into its `Sent` folder under `name`, the
 /// next free name when one is taken, never replacing a file, and
 /// says where it landed. The copy is in addition to the file the
-/// bubble reads, which stays where it is.
+/// bubble reads, which stays where it is. A file already in that
+/// folder (the same chat's sent media forwarded again) is left
+/// as the one copy, not duplicated beside itself.
 pub(super) fn copy_sent(kept: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
+    if let (Some(parent), Ok(folder_real)) = (kept.parent(), folder.canonicalize())
+        && parent
+            .canonicalize()
+            .is_ok_and(|parent| parent == folder_real)
+    {
+        return Ok(kept.to_owned());
+    }
     let target = free_name(folder, &file_name(name));
     std::fs::copy(kept, &target)?;
     Ok(target)
@@ -486,6 +590,10 @@ mod tests {
         assert_eq!(std::fs::read(&first)?, b"sent bytes");
         // The bubble's own copy stays where it was.
         assert_eq!(std::fs::read(&kept)?, b"sent bytes");
+        // Forwarding the kept copy to the same chat again keeps
+        // the one file, not a numbered duplicate beside it.
+        assert_eq!(copy_sent(&first, &folder, "photo.jpg")?, first);
+        assert_eq!(std::fs::read_dir(&folder)?.count(), 2);
         std::fs::remove_dir_all(&root)
     }
 

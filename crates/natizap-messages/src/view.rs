@@ -624,13 +624,55 @@ impl ConversationView {
         }
     }
 
-    /// Backs out of whatever is open, innermost first: a message's menu or
-    /// question, popups, the selected text, then the reply being composed.
-    /// Returns whether anything was open; escape and the back button both
-    /// use it.
+    /// Dismisses a question open over the conversation, as pressing
+    /// outside it or its cancel answer does; says whether one was
+    /// open. Escape reaches here when the keyboard is not inside
+    /// the dialog itself, which answers Escape on its own.
+    fn close_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if self
+            .marking
+            .as_mut()
+            .is_some_and(|marking| std::mem::take(&mut marking.deleting))
+        {
+            true
+        } else if self.transcribe_asked.take().is_some()
+            || std::mem::take(&mut self.dictation.asking)
+            || self.later_picker.take().is_some()
+            || self.poll_draft.take().is_some()
+            || self.votes_shown.take().is_some()
+            || self.exporting.take().is_some()
+        {
+            true
+        } else {
+            false
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Backs out of whatever is open, innermost first: a question, a
+    /// message's menu, popups, panels, the selected text, then the
+    /// reply being composed. Returns whether anything was open;
+    /// escape and the back button both use it.
     pub fn step_back(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.close_corrections(cx) {
+        if self.close_dialog(cx) {
+            // A question over the conversation was answered by
+            // backing out of it; what it asked about stays as it was.
+        } else if self.close_corrections(cx) {
             // The composer's menu was open.
+        } else if self
+            .carousel
+            .as_mut()
+            .is_some_and(|carousel| carousel.scan.take().is_some())
+        {
+            // The scan panel closes before the viewer under it.
+            if let Some(carousel) = self.carousel.as_mut() {
+                carousel.scan_input = None;
+                carousel.scanning = gpui::Task::ready(());
+            }
+            cx.notify();
         } else if self.carousel.is_some() {
             self.close_carousel(cx);
         } else if self.viewing.take().is_some() || self.browsing.take().is_some() {

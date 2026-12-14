@@ -60,6 +60,14 @@ impl Render for MediaBrowser {
             .bg(rgb(theme.panel))
             .map(|surface| theme.glass(surface))
             .occlude()
+            // Escape cancels choosing first; pressed again, it
+            // reaches the dialog and closes the browser.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.selecting {
+                    cx.stop_propagation();
+                    this.toggle_selecting(cx);
+                }
+            }))
             .text_color(rgb(theme.text))
             .child(self.header(cx))
             .child(self.toolbar(cx))

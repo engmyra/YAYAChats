@@ -13,11 +13,15 @@
 use std::collections::VecDeque;
 use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use chrono::Local;
 
+mod levels;
 mod view;
+
+use levels::{Heard, RecordingLevels, frame_peak};
 
 pub(crate) use view::{record_button, recording_badge, recording_dialog};
 
@@ -37,6 +41,7 @@ const MOST_QUEUED: usize = 80_000;
 pub(crate) struct Recording {
     pub(crate) path: PathBuf,
     pub(crate) since: Instant,
+    heard: Arc<Mutex<Heard>>,
     writer: std::thread::JoinHandle<()>,
 }
 
@@ -59,11 +64,13 @@ impl Recording {
         }
         let mut file = std::fs::File::create(&path)?;
         file.write_all(&header(rate, 0))?;
+        let heard = Arc::new(Mutex::new(Heard::new(Instant::now())));
+        let writing = Arc::clone(&heard);
         let writer = std::thread::Builder::new()
             .name("natizap-call-recording".into())
             .spawn(move || {
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    write(file, rate, &microphone, &speaker);
+                    write(file, rate, &microphone, &speaker, &writing);
                 }))
                 .is_err()
                 {
@@ -73,8 +80,17 @@ impl Recording {
         Ok(Self {
             path,
             since: Instant::now(),
+            heard,
             writer,
         })
+    }
+
+    /// How loud each side is right now, for the views' meters.
+    pub(crate) fn levels(&self) -> RecordingLevels {
+        self.heard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .levels_at(Instant::now())
     }
 
     /// Waits for the writer to finish the file. Call only once the
@@ -93,21 +109,36 @@ fn write(
     rate: u32,
     microphone: &async_channel::Receiver<Vec<i16>>,
     speaker: &async_channel::Receiver<Vec<i16>>,
+    heard: &Mutex<Heard>,
 ) {
     let mut sides = [VecDeque::new(), VecDeque::new()];
     let mut written: u64 = 0;
     let mut since_header: u64 = 0;
     loop {
-        let mut heard = false;
-        for (queue, frames) in sides.iter_mut().zip([microphone, speaker]) {
+        let mut heard_any = false;
+        let mut peaks = [None; 2];
+        for (side, (queue, frames)) in sides.iter_mut().zip([microphone, speaker]).enumerate() {
             while let Ok(frame) = frames.try_recv() {
-                heard = true;
+                heard_any = true;
+                let peak = frame_peak(&frame);
+                peaks[side] = Some(peaks[side].map_or(peak, |loudest: f32| loudest.max(peak)));
                 queue.extend(frame);
             }
             if queue.len() > MOST_QUEUED {
                 let late = queue.len() - MOST_QUEUED;
                 queue.drain(..late);
                 tracing::warn!(late, "a recording dropped sound it could not keep up with");
+            }
+        }
+        if peaks.iter().any(Option::is_some) {
+            let now = Instant::now();
+            let mut heard = heard
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (side, peak) in peaks.into_iter().enumerate() {
+                if let Some(peak) = peak {
+                    heard.note(side, peak, now);
+                }
             }
         }
         let closed = microphone.is_closed() && speaker.is_closed();
@@ -146,7 +177,7 @@ fn write(
         if closed && sides.iter().all(VecDeque::is_empty) {
             break;
         }
-        if !heard && ready == 0 {
+        if !heard_any && ready == 0 {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
@@ -175,7 +206,8 @@ fn header(rate: u32, samples: u64) -> [u8; 44] {
     let mut header = [0_u8; 44];
     header[0..4].copy_from_slice(b"RIFF");
     header[4..8].copy_from_slice(&36_u32.saturating_add(data).to_le_bytes());
-    header[8..12].copy_from_slice(b"WAVEfmt ");
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
     header[16..20].copy_from_slice(&16_u32.to_le_bytes());
     header[20..22].copy_from_slice(&1_u16.to_le_bytes());
     header[22..24].copy_from_slice(&1_u16.to_le_bytes());
@@ -334,10 +366,29 @@ mod tests {
     fn the_header_says_what_the_file_holds() {
         let header = header(16_000, 16_000);
         assert_eq!(&header[0..4], b"RIFF");
+        // RIFF chunk size: everything after these eight bytes.
+        assert_eq!(
+            u32::from_le_bytes(header[4..8].try_into().unwrap()),
+            36 + 32_000
+        );
+        assert_eq!(&header[8..12], b"WAVE");
+        assert_eq!(&header[12..16], b"fmt ");
+        assert_eq!(u32::from_le_bytes(header[16..20].try_into().unwrap()), 16);
+        // PCM, mono.
+        assert_eq!(u16::from_le_bytes(header[20..22].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(header[22..24].try_into().unwrap()), 1);
         assert_eq!(
             u32::from_le_bytes(header[24..28].try_into().unwrap()),
             16_000
         );
+        // Byte rate and block align for mono 16-bit samples.
+        assert_eq!(
+            u32::from_le_bytes(header[28..32].try_into().unwrap()),
+            32_000
+        );
+        assert_eq!(u16::from_le_bytes(header[32..34].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(header[34..36].try_into().unwrap()), 16);
+        assert_eq!(&header[36..40], b"data");
         assert_eq!(
             u32::from_le_bytes(header[40..44].try_into().unwrap()),
             32_000

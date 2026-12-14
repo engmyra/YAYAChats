@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Task};
-use natizap_translate::{OnlineTranslator, Tongue, TranslationModels, Translator};
+use natizap_translate::{OnlineTranslator, Tongue, TranslateError, TranslationModels, Translator};
 
 use natizap_protocol::ChatId;
 
@@ -45,7 +45,59 @@ pub(crate) enum Translation {
     },
     /// It is in the interface's language already.
     Same,
-    Failed,
+    /// It could not be translated, and why: shown under the
+    /// message, never a bare "could not translate".
+    Failed(TranslateFailure),
+}
+
+/// Why a translation did not happen, in terms the user can act
+/// on: wait out a rate limit, agree to online translation, or
+/// download the local models, rather than retrying blind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TranslateFailure {
+    /// The free online service rate-limited (HTTP 429).
+    RateLimited,
+    /// The free online service refused, even with a fresh token.
+    Refused,
+    /// The free online service failed otherwise; its detail.
+    Online(String),
+    /// The local models failed (download, load or run); detail.
+    Local(String),
+    /// Auto-translation is on but online translation has not
+    /// been agreed to yet, so nothing was sent.
+    NoConsent,
+    /// Auto-translation is on, online is off, and the local
+    /// models are not downloaded, so nothing ran.
+    ModelsMissing,
+}
+
+impl TranslateFailure {
+    /// The failure `error` is, by which provider raised it.
+    fn of(error: &TranslateError) -> Self {
+        match error {
+            TranslateError::OnlineRateLimited => Self::RateLimited,
+            TranslateError::OnlineRefused => Self::Refused,
+            TranslateError::Online(detail) => Self::Online(detail.clone()),
+            TranslateError::Download(error) => {
+                Self::Local(format!("could not download a model: {error}"))
+            }
+            other => Self::Local(other.to_string()),
+        }
+    }
+
+    /// Said in one line, for the log and for naming both
+    /// providers when the online attempt and the local fallback
+    /// fail together.
+    fn describe(&self) -> String {
+        match self {
+            Self::RateLimited => "online rate-limited".to_owned(),
+            Self::Refused => "online refused".to_owned(),
+            Self::Online(detail) => format!("online failed: {detail}"),
+            Self::Local(detail) => format!("local failed: {detail}"),
+            Self::NoConsent => "online translation not agreed to yet".to_owned(),
+            Self::ModelsMissing => "local models not downloaded".to_owned(),
+        }
+    }
 }
 
 /// The translation models and the translators, while loaded.
@@ -204,6 +256,9 @@ impl MessageLog {
         let loaded = Arc::clone(&self.translating.loaded);
         let online_translator = Arc::clone(&self.translating.online);
         let working = cx.background_spawn(async move {
+            // Why online failed, when the local models then take
+            // over: if they fail too, both reasons are reported.
+            let mut online_failure = None;
             // Which provider answered, so the result is kept under it.
             if online {
                 let answered = online_translator
@@ -214,23 +269,39 @@ impl MessageLog {
                     Ok(done) => return Ok((done, true)),
                     Err(error) if models.is_ready(into) => {
                         tracing::warn!(%error, "online translation failed, using the local models");
+                        online_failure = Some(TranslateFailure::of(&error));
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(TranslateFailure::of(&error)),
                 }
             }
-            let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
-            if loaded
-                .as_ref()
-                .is_none_or(|translator| translator.into() != into)
-            {
-                *loaded = None;
-                models.download(into)?;
-                *loaded = Some(models.load(into)?);
-            }
-            match loaded.as_mut() {
-                Some(translator) => translator.translate(&text).map(|done| (done, false)),
-                None => Ok((None, false)),
-            }
+            let local = (|| {
+                let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+                if loaded
+                    .as_ref()
+                    .is_none_or(|translator| translator.into() != into)
+                {
+                    *loaded = None;
+                    models.download(into)?;
+                    *loaded = Some(models.load(into)?);
+                }
+                match loaded.as_mut() {
+                    Some(translator) => translator.translate(&text).map(|done| (done, false)),
+                    None => Ok((None, false)),
+                }
+            })();
+            local.map_err(|error: TranslateError| {
+                let failure = TranslateFailure::of(&error);
+                match online_failure {
+                    // Both providers failed: name both, or the
+                    // user retries the one that cannot work.
+                    Some(online) => TranslateFailure::Local(format!(
+                        "{}; {} first",
+                        failure.describe(),
+                        online.describe()
+                    )),
+                    None => failure,
+                }
+            })
         });
         cx.spawn(async move |this, cx| {
             let translated = working.await;
@@ -256,9 +327,9 @@ impl MessageLog {
                         text: translated.text,
                     },
                     Ok((None, _)) => Translation::Same,
-                    Err(error) => {
-                        tracing::warn!(%error, "message not translated");
-                        Translation::Failed
+                    Err(failure) => {
+                        tracing::warn!(reason = %failure.describe(), "message not translated");
+                        Translation::Failed(failure)
                     }
                 };
                 log.show_translation(&message_id, Some(state), cx);
@@ -301,17 +372,39 @@ impl MessageLog {
     ) {
         let shown = Arc::clone(&self.translating.shown);
         let online = self.prefs.online_translate;
-        if online && !self.prefs.online_translate_seen {
-            return;
-        }
+        // Nothing runs unasked, but silently doing nothing reads
+        // as broken: the reason shows under each message instead,
+        // once, until translating by hand asks and settles it.
+        let blocked = if online && !self.prefs.online_translate_seen {
+            Some(TranslateFailure::NoConsent)
+        } else {
+            None
+        };
         for (id, text, into) in messages.into_iter().rev().take(AUTO_TRANSLATED).rev() {
-            if shown.contains_key(&id)
+            let blocked = blocked.clone().or_else(|| {
+                (!online && self.translating.models.megabytes(into) > 0)
+                    .then_some(TranslateFailure::ModelsMissing)
+            });
+            // A "not yet agreed / not downloaded" note is not an
+            // attempt: once the block lifts (agreed by hand, or
+            // the models downloaded for one message), the rest
+            // translate on their own instead of keeping the note.
+            let stale_note = matches!(
+                shown.get(&id),
+                Some(Translation::Failed(
+                    TranslateFailure::NoConsent | TranslateFailure::ModelsMissing
+                ))
+            ) && blocked.is_none();
+            if (shown.contains_key(&id) && !stale_note)
                 || self
                     .translating
                     .attempted
                     .contains(&(id.clone(), into, online))
-                || (!online && self.translating.models.megabytes(into) > 0)
             {
+                continue;
+            }
+            if let Some(failure) = blocked {
+                self.show_translation(&id, Some(Translation::Failed(failure)), cx);
                 continue;
             }
             self.translate(id, text, into, cx);
@@ -404,5 +497,30 @@ impl MessageLog {
             timer.await;
             *loaded.lock().unwrap_or_else(PoisonError::into_inner) = None;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_says_which_provider_and_why() {
+        assert_eq!(
+            TranslateFailure::of(&TranslateError::OnlineRateLimited),
+            TranslateFailure::RateLimited
+        );
+        assert_eq!(
+            TranslateFailure::of(&TranslateError::OnlineRefused),
+            TranslateFailure::Refused
+        );
+        assert_eq!(
+            TranslateFailure::of(&TranslateError::Online("timed out".to_owned())),
+            TranslateFailure::Online("timed out".to_owned())
+        );
+        assert!(matches!(
+            TranslateFailure::of(&TranslateError::Model("bad weights".to_owned())),
+            TranslateFailure::Local(_)
+        ));
     }
 }

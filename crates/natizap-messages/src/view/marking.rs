@@ -27,7 +27,7 @@ use crate::selection::{text_of, transcript};
 pub(super) struct Marking {
     ids: HashSet<SharedString>,
     /// Asking how to delete them.
-    deleting: bool,
+    pub(super) deleting: bool,
 }
 
 impl Marking {
@@ -168,6 +168,7 @@ impl ConversationView {
                     media: Some(media.fetch.media.clone()),
                 },
                 file: media.file.clone(),
+                view_once: media.fetch.view_once,
             }));
         }
         MessageLog::request_forward(&self.log, forwarded, cx);

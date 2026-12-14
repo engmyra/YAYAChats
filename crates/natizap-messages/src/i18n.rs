@@ -175,8 +175,28 @@ pub const PT_BR: Catalog = &[
     ("Translating…", "Traduzindo…"),
     ("Already in your language", "Já está no seu idioma"),
     (
-        "Could not translate this message",
-        "Não foi possível traduzir esta mensagem",
+        "Could not translate: the free online service is rate-limiting — try again later",
+        "Não foi possível traduzir: o serviço online gratuito está limitando o uso — tente de novo mais tarde",
+    ),
+    (
+        "Could not translate: the free online service refused — try again later",
+        "Não foi possível traduzir: o serviço online gratuito recusou — tente de novo mais tarde",
+    ),
+    (
+        "Could not translate online: {reason}",
+        "Não foi possível traduzir online: {reason}",
+    ),
+    (
+        "Could not translate on this computer: {reason}",
+        "Não foi possível traduzir neste computador: {reason}",
+    ),
+    (
+        "Not translated: online translation needs your OK first — use Translate on this message",
+        "Não traduzido: a tradução online precisa da sua autorização primeiro — use Traduzir nesta mensagem",
+    ),
+    (
+        "Not translated: the local translation models are not downloaded — use Translate on this message",
+        "Não traduzido: os modelos de tradução locais não foram baixados — use Traduzir nesta mensagem",
     ),
     ("Translated", "Traduzido"),
     ("Translated from {language}", "Traduzido do {language}"),
@@ -749,17 +769,28 @@ pub const PT_BR: Catalog = &[
         "Arquivos demais com o mesmo tamanho para conferir todos; os maiores foram conferidos primeiro.",
     ),
     (
-        "Delete copies, keep one ({size})",
-        "Apagar cópias, manter uma ({size})",
+        "Delete selected copies ({size})",
+        "Apagar cópias selecionadas ({size})",
     ),
+    (
+        "{count} copies selected · {size}",
+        "{count} cópias selecionadas · {size}",
+    ),
+    ("Keep: {path}", "Manter: {path}"),
     ("Clean up old media", "Limpar mídia antiga"),
     ("Older than {days} days", "Mais de {days} dias"),
+    (
+        "Older than {days} days ({count} files)",
+        "Mais de {days} dias ({count} arquivos)",
+    ),
     ("All chats", "Todas as conversas"),
     (
         "{count} files, {size}, would be deleted. Their messages stay and can be downloaded again.",
         "{count} arquivos, {size}, seriam apagados. As mensagens ficam e podem ser baixadas de novo.",
     ),
-    ("Delete these files…", "Apagar estes arquivos…"),
+    ("Delete {count} files…", "Apagar {count} arquivos…"),
+    ("Nothing to delete…", "Nada para apagar…"),
+    ("Deleting…", "Apagando…"),
     ("Nothing to clean up", "Nada para limpar"),
     (
         "No downloaded files this old are kept here, so nothing \
@@ -776,9 +807,11 @@ pub const PT_BR: Catalog = &[
     ),
     (
         "{groups} duplicate groups · {count} extra copies · \
-         {size} can be freed. The first path in each group is kept.",
+         {size} can be freed. The first path in each group is kept; \
+         tick the extra copies to delete.",
         "{groups} grupos duplicados · {count} cópias extras · \
-         {size} podem ser liberados. O primeiro caminho de cada grupo é mantido.",
+         {size} podem ser liberados. O primeiro caminho de cada grupo é mantido; \
+         marque as cópias extras para apagar.",
     ),
     (
         "{groups} duplicate groups. One copy of each is kept, \
@@ -848,6 +881,13 @@ pub const PT_BR: Catalog = &[
     ("Opens only once: on", "Abre só uma vez: ligado"),
     ("Let it be opened only once", "Permitir abrir só uma vez"),
     ("Edit photo", "Editar foto"),
+    ("Discard changes?", "Descartar as alterações?"),
+    (
+        "The changes made to this photo will be lost.",
+        "As alterações feitas nesta foto serão perdidas.",
+    ),
+    ("Keep editing", "Continuar editando"),
+    ("Discard", "Descartar"),
     (
         "Could not edit this photo",
         "Não foi possível editar esta foto",

@@ -112,9 +112,24 @@ pub struct CallShown {
     pub quality: Option<Quality>,
     /// The other end spoke in the last second.
     pub speaking: bool,
-    /// How long the call has been recording, while it is: the red
-    /// dot and clock every view draws, so it never records silently.
-    pub recording: Option<u64>,
+    /// The recording going, while it is: the red dot, clock and
+    /// voice meters every view draws, so it never records silently
+    /// and the user can see both sides are really being heard.
+    pub recording: Option<RecordingShown>,
+}
+
+/// A call recording as views show it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecordingShown {
+    /// How long it has been going, in seconds.
+    pub seconds: u64,
+    /// The microphone's level right now, as a share of full scale.
+    pub microphone: f32,
+    /// The other end's level right now, as a share of full scale.
+    pub speaker: f32,
+    /// Neither side has carried voice for a while: the recording
+    /// may be capturing silence.
+    pub silent: bool,
 }
 
 /// A call's video, as views show it.
@@ -418,7 +433,7 @@ impl CallDesk {
             peer_microphone: call.peer_microphone,
             quality: call.judged,
             speaking: call.speaking,
-            recording: self.recording_seconds(),
+            recording: self.recording_shown(),
         })
     }
 

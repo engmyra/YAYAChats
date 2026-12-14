@@ -181,6 +181,7 @@ pub const PT_BR: Catalog = &[
     // Recording a call.
     ("Record this call", "Gravar esta chamada"),
     ("Stop recording", "Parar a gravação"),
+    ("No sound", "Sem som"),
     ("Record this call?", "Gravar esta chamada?"),
     ("Record", "Gravar"),
     ("Cancel", "Cancelar"),
