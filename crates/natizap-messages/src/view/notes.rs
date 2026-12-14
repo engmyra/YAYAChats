@@ -66,7 +66,7 @@ impl ConversationView {
         }
         let Some(file) = media.file.clone().filter(|file| file.exists()) else {
             let fetch = media.fetch.clone();
-            self.log.update(cx, |log, cx| log.download(fetch, cx));
+            self.log.update(cx, |log, cx| log.download_press(fetch, cx));
             return;
         };
         // One sound at a time: a voice note or another video note playing

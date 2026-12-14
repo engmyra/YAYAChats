@@ -70,6 +70,26 @@ impl MessageLog {
         self.fetch(fetch, Then::Manual, cx);
     }
 
+    /// Downloads `fetch` as an explicit press asked — a bubble's
+    /// download button, Download all, a note's play button. Unlike
+    /// [`Self::download`], which the carousel settling also calls, a
+    /// press retries a file resting failed or dismissed: only a
+    /// press ever does, never a refresh, a reconnect of the view or
+    /// the expiry of its failed entry. A file here or already
+    /// fetching is left alone.
+    pub(crate) fn download_press(&mut self, fetch: Fetch, cx: &mut Context<Self>) {
+        // A failed file rests in `fetching` with its waiters
+        // cleared; that resting record is not a download under way,
+        // and a press is exactly what retries it.
+        let under_way = self.fetching.contains_key(&fetch.message_id)
+            && !self.failed.fetches.contains(&fetch.message_id);
+        if self.saved_file(&fetch).is_some() || under_way {
+            return;
+        }
+        natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
+        self.fetch(fetch, Then::Manual, cx);
+    }
+
     /// Whether message `message_id`'s download failed — refused by
     /// WhatsApp, stalled, or otherwise — and rests until retried from
     /// the Downloads page or the connection's return. What shows it
@@ -593,6 +613,7 @@ impl MessageLog {
                         }
                         log.fail_job(&message_id, &refusal.to_string());
                         log.failed.fetches.insert(message_id);
+                        log.schedule_failed_expiry(cx);
                     }
                 }
                 cx.notify();
@@ -655,6 +676,7 @@ impl MessageLog {
             natizap_ui::log_note(&format!("download stalled, giving up: {id}"));
             self.fail_job(&id, "the download stalled");
             self.failed.fetches.insert(id);
+            self.schedule_failed_expiry(cx);
             if running.background {
                 self.background.running = self.background.running.saturating_sub(1);
                 self.next_background(cx);

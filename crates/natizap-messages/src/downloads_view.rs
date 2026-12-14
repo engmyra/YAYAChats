@@ -231,8 +231,12 @@ impl Render for DownloadSettings {
             in_state(DownloadState::Paused),
             in_state(DownloadState::Failed),
         );
-        let (pause_log, resume_log, retry_log) =
-            (self.log.clone(), self.log.clone(), self.log.clone());
+        let (pause_log, resume_log, retry_log, clear_log) = (
+            self.log.clone(),
+            self.log.clone(),
+            self.log.clone(),
+            self.log.clone(),
+        );
         div()
             .flex()
             .flex_col()
@@ -276,6 +280,14 @@ impl Render for DownloadSettings {
                             .on_click(move |_, _, cx| {
                                 retry_log.update(cx, |log, cx| log.retry_all_downloads(cx));
                             }),
+                    )
+                    .child(
+                        Button::new("clear-failed-downloads")
+                            .label(cx.tr("Clear failed"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(move |_, _, cx| {
+                                clear_log.update(cx, |log, cx| log.clear_failed_downloads(cx));
+                            }),
                     ),
             )
             .child(
@@ -285,7 +297,7 @@ impl Render for DownloadSettings {
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
                     .child(cx.tr(
-                        "Three downloads you asked for run at once, and two automatic ones; a stalled or waiting automatic download never holds up one you asked for.",
+                        "Three downloads you asked for run at once, and two automatic ones; a stalled or waiting automatic download never holds up one you asked for. Failed downloads leave this list after a day; pressing the file again retries it.",
                     )),
             )
             .when(jobs.is_empty(), |page| {

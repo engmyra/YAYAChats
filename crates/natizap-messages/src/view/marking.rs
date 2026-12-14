@@ -189,7 +189,7 @@ impl ConversationView {
             .collect();
         self.log.update(cx, |log, cx| {
             for fetch in fetches {
-                log.download(fetch, cx);
+                log.download_press(fetch, cx);
             }
         });
         self.end_marking(cx);

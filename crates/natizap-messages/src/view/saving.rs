@@ -59,7 +59,7 @@ impl ConversationView {
     /// manual press, whatever the automatic rules say.
     pub(crate) fn download_media(&mut self, media: &MediaView, cx: &mut Context<Self>) {
         let fetch = media.fetch.clone();
-        self.log.update(cx, |log, cx| log.download(fetch, cx));
+        self.log.update(cx, |log, cx| log.download_press(fetch, cx));
     }
 
     /// Downloads every picture and video of `bubble`'s album from
@@ -69,7 +69,7 @@ impl ConversationView {
         let medias: Vec<MediaView> = bubble.media.iter().chain(&bubble.album).cloned().collect();
         self.log.update(cx, |log, cx| {
             for media in medias {
-                log.download(media.fetch, cx);
+                log.download_press(media.fetch, cx);
             }
         });
     }

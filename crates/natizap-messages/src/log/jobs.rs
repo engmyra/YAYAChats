@@ -20,6 +20,11 @@ use crate::media::Fetch;
 const TICK: Duration = Duration::from_millis(500);
 /// Failed jobs kept for the page; older ones fall off.
 const FAILED_KEPT: usize = 50;
+/// How long a failed job stays on the page before it expires off
+/// it, refused ones included: a day to retry it by hand, then the
+/// list clears itself. Expiring never retries the file; it stays
+/// failed underneath until an explicit press asks again.
+const FAILED_KEEP_FOR: i64 = 24 * 60 * 60;
 
 /// Where a download job stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +102,8 @@ pub(super) struct Jobs {
     /// pressed. They wait apart from the automatic queue, so neither cap
     /// can hold the other up.
     pub(super) manual_waiting: VecDeque<(Fetch, Then)>,
+    /// Whether the failed-entry expiry timer is already running.
+    expiry_scheduled: bool,
 }
 
 impl MessageLog {
@@ -109,9 +116,11 @@ impl MessageLog {
             .iter()
             .filter_map(|id| self.jobs.records.get(id).map(|job| (id, job)))
             .filter(|(id, job)| {
-                // A failure the connection's return already cleared is
-                // no longer the page's to show.
-                job.state != DownloadState::Failed || self.failed.fetches.contains(*id)
+                // A failure the connection's return already cleared,
+                // or one that sat failed past its day, is no longer
+                // the page's to show.
+                job.state != DownloadState::Failed
+                    || (self.failed.fetches.contains(*id) && !failed_expired(job.failed_at, now()))
             })
             .map(|(id, job)| {
                 let received = self
@@ -260,7 +269,8 @@ impl MessageLog {
     }
 
     /// Takes a failed job off the page. It stays failed underneath, so
-    /// dismissing it does not set it downloading again on its own.
+    /// dismissing it does not set it downloading again on its own:
+    /// only an explicit press on the file retries it.
     pub(crate) fn dismiss_download(&mut self, id: &str, cx: &mut Context<Self>) {
         if self
             .jobs
@@ -271,6 +281,94 @@ impl MessageLog {
             self.forget_job(id);
             cx.notify();
         }
+    }
+
+    /// Takes every failed job off the page at once, dismissed as
+    /// [`Self::dismiss_download`] dismisses one: nothing retries on
+    /// its own, an explicit press still can.
+    pub(crate) fn clear_failed_downloads(&mut self, cx: &mut Context<Self>) {
+        let failed: Vec<String> = self
+            .jobs
+            .order
+            .iter()
+            .filter(|id| {
+                self.jobs
+                    .records
+                    .get(*id)
+                    .is_some_and(|job| job.state == DownloadState::Failed)
+            })
+            .cloned()
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        for id in &failed {
+            self.forget_job(id);
+        }
+        cx.notify();
+    }
+
+    /// Drops failed jobs that sat past [`FAILED_KEEP_FOR`], refused
+    /// ones included, as dismissing each would: off the page, still
+    /// failed underneath, retried only by an explicit press.
+    pub(super) fn prune_expired_failed(&mut self, cx: &mut Context<Self>) {
+        let at = now();
+        let expired: Vec<String> = self
+            .jobs
+            .order
+            .iter()
+            .filter(|id| {
+                self.jobs.records.get(*id).is_some_and(|job| {
+                    job.state == DownloadState::Failed && failed_expired(job.failed_at, at)
+                })
+            })
+            .cloned()
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        for id in &expired {
+            self.forget_job(id);
+        }
+        cx.notify();
+    }
+
+    /// Wakes when the oldest failed job expires and drops it, so a
+    /// refused file does not sit in the list forever while the app
+    /// stays open with nothing downloading. One timer at a time; it
+    /// re-arms while failed jobs remain.
+    pub(super) fn schedule_failed_expiry(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.expiry_scheduled {
+            return;
+        }
+        let Some(wait) = self.failed_expiry_wait() else {
+            return;
+        };
+        self.jobs.expiry_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |log, cx| {
+                log.jobs.expiry_scheduled = false;
+                log.prune_expired_failed(cx);
+                log.schedule_failed_expiry(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// How long until the next failed job expires, if any stands
+    /// failed: at least a minute, so a clock step cannot spin the
+    /// timer, and never past the keep-for itself.
+    fn failed_expiry_wait(&self) -> Option<Duration> {
+        let at = now();
+        self.jobs
+            .records
+            .values()
+            .filter(|job| job.state == DownloadState::Failed)
+            .filter_map(|job| job.failed_at)
+            .map(|failed_at| failed_at + FAILED_KEEP_FOR - at)
+            .min()
+            .map(|seconds| Duration::from_secs(seconds.clamp(60, FAILED_KEEP_FOR).unsigned_abs()))
     }
 
     /// Pauses every active and queued job.
@@ -454,6 +552,7 @@ impl MessageLog {
                 cx.background_executor().timer(TICK).await;
                 let going = this.update(cx, |log, cx| {
                     log.give_up_stalled(cx);
+                    log.prune_expired_failed(cx);
                     // A waiting queue behind a free slot starts here
                     // even if nothing was running: the tick is the
                     // queue's stall recovery, not only its clock.
@@ -525,9 +624,36 @@ impl MessageLog {
     }
 }
 
+/// Whether a job that failed at `failed_at` has sat past its day
+/// by `at`. One with no failure time recorded never expires here;
+/// the kept-count cap still bounds those.
+fn failed_expired(failed_at: Option<i64>, at: i64) -> bool {
+    failed_at.is_some_and(|failed_at| at - failed_at >= FAILED_KEEP_FOR)
+}
+
 /// Now, in Unix seconds.
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FAILED_KEEP_FOR, failed_expired};
+
+    #[test]
+    fn a_failed_job_expires_after_its_day() {
+        let failed_at = 1_700_000_000;
+        assert!(!failed_expired(Some(failed_at), failed_at));
+        assert!(
+            !failed_expired(Some(failed_at), failed_at + FAILED_KEEP_FOR - 1),
+            "still inside its day: the page keeps it for a press"
+        );
+        assert!(
+            failed_expired(Some(failed_at), failed_at + FAILED_KEEP_FOR),
+            "a day failed: off the list, refused or not"
+        );
+        assert!(!failed_expired(None, failed_at + FAILED_KEEP_FOR * 2));
+    }
 }

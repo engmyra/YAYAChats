@@ -436,6 +436,7 @@ pub const PT_BR: Catalog = &[
     ("File", "Arquivo"),
     ("Add to calendar", "Adicionar à agenda"),
     ("Dismiss", "Dispensar"),
+    ("Clear failed", "Limpar falhas"),
     ("Ask a question", "Faça uma pergunta"),
     ("Add option", "Adicionar opção"),
     ("Create poll", "Criar enquete"),

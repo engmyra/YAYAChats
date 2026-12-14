@@ -327,7 +327,7 @@ the file, as WhatsApp serves whole files only; three asked-for and two
 automatic downloads run at once, counted apart, the rest wait, a
 download silent for ninety seconds gives up whatever its size
 (a sender's phone uploading again gets three minutes), and
-only a press asks a sender's phone to upload a refused file again;
+only a press asks a sender's phone to upload a refused file again, a failed download leaves the Downloads list after a day (dismissing or clearing it sooner never retries it; an explicit press on the file does);
 release note: voice notes and documents now auto-download by
 default for everyone who never opened the automatic-download
 setting, not only new installs, so say so where data cost
