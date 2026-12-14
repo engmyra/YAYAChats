@@ -7,12 +7,12 @@ pub const PT_BR: Catalog = &[
     ("Open YAYAChats", "Abrir o YAYAChats"),
     ("Quit YAYAChats", "Sair do YAYAChats"),
     (
-        "Keep running after close (near the clock)",
-        "Continuar rodando ao fechar (perto do relógio)",
+        "Keep running in the tray (near the clock)",
+        "Continuar rodando na bandeja (perto do relógio)",
     ),
     (
-        "Closing the window leaves YAYAChats in the tray, connected and notifying. Off, closing quits YAYAChats.",
-        "Fechar a janela deixa o YAYAChats na bandeja, conectado e notificando. Desligado, fechar encerra o YAYAChats.",
+        "YAYAChats shows in the tray, and closing the window leaves it there, connected and notifying. Off, no tray icon shows and closing quits YAYAChats.",
+        "O YAYAChats aparece na bandeja, e fechar a janela o deixa lá, conectado e notificando. Desligado, nenhum ícone aparece na bandeja e fechar encerra o YAYAChats.",
     ),
 ];
 

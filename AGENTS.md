@@ -121,7 +121,7 @@ known — an unknown size falls back to the count, never inflating
 the percent), and fetches them into the download folder, while Save all to…
 copies only the already-downloaded files to a folder the user
 picks — album pills, message and channel menus, the marking bar
-and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether closing leaves natizap in the tray, `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
+and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether natizap shows in the tray and closing leaves it there (off, no tray icon shows and closing quits), `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
 as tabs, `backup.conf` for where and how often backups go, `models/` for the speech model voice notes are transcribed, dictation written down and calls captioned with, the models photos are read with for search and the ones messages are translated with (each downloaded
 once, when the user agrees), `dictionaries/` for the spelling
 dictionaries the system lacks and `spelling.txt` for the words the user
@@ -545,10 +545,13 @@ service running natizap (systemd, set up by
 `packaging/linux/install-headless.sh`) to start the new version.
 
 The binary builds the features once per run and keeps them in its `Shell`,
-not in the window: closing the window leaves natizap running in the tray
-(`natizap-tray`'s `Tray`, whose `TrayAction`s reopen it or quit), still
-connected and notifying, and opening it again builds a fresh `Root` on the
-same features. Without a tray, closing quits. Only one natizap runs per
+not in the window: with the tray choice on, natizap's icon shows in the
+tray (`natizap-tray`'s `Tray`, whose `TrayAction`s reopen it or quit) and
+closing the window leaves it running there, still connected and
+notifying, and opening it again builds a fresh `Root` on the same
+features; turning the choice off takes the icon out at once, turning it
+on puts it back, and with it off no icon ever shows. Without a tray,
+closing quits. Only one natizap runs per
 data directory: a later launch asks the running one to show itself and
 exits.
 

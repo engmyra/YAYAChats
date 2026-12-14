@@ -95,13 +95,16 @@ impl Render for TraySettings {
                         .flex()
                         .flex_col()
                         .gap_0p5()
-                        .child(cx.tr("Keep running after close (near the clock)"))
+                        .child(cx.tr("Keep running in the tray (near the clock)"))
                         .child(
                             div()
                                 .text_size(px(12.5))
                                 .text_color(rgb(theme.muted))
-                                .child(cx.tr("Closing the window leaves YAYAChats in the tray, \
-                                     connected and notifying. Off, closing quits YAYAChats.")),
+                                .child(cx.tr(
+                                    "YAYAChats shows in the tray, and closing the window \
+                                     leaves it there, connected and notifying. Off, no tray \
+                                     icon shows and closing quits YAYAChats.",
+                                )),
                         ),
                 )
                 .child(

@@ -37,8 +37,16 @@ pub(crate) struct Shell {
     /// The account the window shows.
     active: AccountId,
     window: Option<WindowHandle<Root>>,
-    /// The tray icon, once it shows.
+    /// The tray icon, while the tray choice is on and it shows.
     tray: Option<Entity<Tray>>,
+    /// What the shell hears from the tray icon and for its drawing;
+    /// dropped with the icon, so nothing keeps it alive unseen.
+    tray_heard: Vec<Subscription>,
+    /// A tray icon is on its way; a second start would double it.
+    tray_starting: bool,
+    /// Which tray start is the current one: turning the choice off
+    /// and on again leaves an older start's icon to be discarded.
+    tray_generation: u64,
     /// The window answering a notification, while it is open.
     reply: Option<replying::Replying>,
     /// Whether the main window is being presented: not minimized, and
@@ -101,6 +109,9 @@ impl Shell {
             active: AccountId::FIRST,
             window: None,
             tray: None,
+            tray_heard: Vec::new(),
+            tray_starting: false,
+            tray_generation: 0,
             reply: None,
             main_visible: false,
             main_visibility_watch: None,
@@ -451,32 +462,79 @@ impl Shell {
         Ok(window)
     }
 
-    /// Puts natizap in the tray: from then on, closing the window leaves
-    /// natizap running there. Without a tray, closing still quits, so
-    /// natizap never runs where nothing shows it.
-    pub(crate) fn start_tray(&self, cx: &mut Context<Self>) {
+    /// Follows the tray choice: on, natizap's icon shows in the tray
+    /// and closing the window leaves it running there; off, no icon
+    /// shows and closing quits. Turning it off takes the icon out at
+    /// once, turning it on puts it back.
+    pub(crate) fn start_tray(&mut self, cx: &mut Context<Self>) {
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
+        cx.observe(&self.shared.keep_running, |shell, _, cx| {
+            shell.reconcile_tray(cx);
+        })
+        .detach();
+        self.reconcile_tray(cx);
+    }
+
+    /// Shows or removes the tray icon, as the tray choice says.
+    fn reconcile_tray(&mut self, cx: &mut Context<Self>) {
+        if !self.shared.keep_running.read(cx).keep() {
+            // Off: the icon goes now, and a start still on its way
+            // is discarded when it lands.
+            self.tray_generation += 1;
+            self.tray_heard.clear();
+            if let Some(tray) = self.tray.take() {
+                tray.update(cx, |tray, cx| tray.remove(cx));
+            }
+            return;
+        }
+        if self.tray.is_some() || self.tray_starting {
+            return;
+        }
+        self.tray_starting = true;
+        let generation = self.tray_generation;
         let themes = self.shared.themes.clone();
         let starting = Tray::start(themes.read(cx).theme(), cx);
         cx.spawn(async move |shell, cx| {
-            let tray = match starting.await {
-                Ok(tray) => tray,
-                Err(error) => {
-                    tracing::warn!(%error, "no tray icon; closing the window quits");
+            let started = starting.await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.tray_starting = false;
+                let wanted = generation == shell.tray_generation
+                    && shell.shared.keep_running.read(cx).keep();
+                let tray = match started {
+                    Ok(tray) => tray,
+                    Err(error) => {
+                        tracing::warn!(%error, "no tray icon; closing the window quits");
+                        // Closed already, waiting on a tray that never
+                        // came: nothing shows natizap, so it quits
+                        // rather than running unseen.
+                        if wanted && shell.window.is_none() {
+                            cx.quit();
+                        }
+                        if !wanted && shell.shared.keep_running.read(cx).keep() {
+                            shell.reconcile_tray(cx);
+                        }
+                        return;
+                    }
+                };
+                if !wanted || shell.tray.is_some() {
+                    tray.update(cx, |tray, cx| tray.remove(cx));
+                    // Turned off and on again while this start was on
+                    // its way: the choice is on with no icon, so the
+                    // current generation starts afresh.
+                    if shell.shared.keep_running.read(cx).keep() {
+                        shell.reconcile_tray(cx);
+                    }
                     return;
                 }
-            };
-            let _ = shell.update(cx, |shell, cx| {
-                cx.subscribe(&tray, |shell, _, action: &TrayAction, cx| match action {
+                let heard = cx.subscribe(&tray, |shell, _, action: &TrayAction, cx| match action {
                     TrayAction::Open => shell.show(None, cx),
                     TrayAction::Quit => cx.quit(),
-                })
-                .detach();
+                });
                 let drawn = tray.clone();
-                cx.subscribe(&themes, move |_, _, ThemeChosen(theme), cx| {
+                let drawing = cx.subscribe(&themes, move |_, _, ThemeChosen(theme), cx| {
                     drawn.update(cx, |tray, cx| tray.set_theme(*theme, cx));
-                })
-                .detach();
-                cx.set_quit_mode(gpui::QuitMode::Explicit);
+                });
+                shell.tray_heard = vec![heard, drawing];
                 shell.tray = Some(tray);
             });
         })
@@ -520,7 +578,12 @@ impl Shell {
         self.window = None;
         self.main_visible = false;
         self.main_visibility_watch = None;
-        if !self.shared.keep_running.read(cx).keep() {
+        // Off, closing quits; on, it leaves natizap in the tray —
+        // unless no tray came, when closing quits too, so natizap
+        // never runs where nothing shows it. A tray still starting
+        // counts: its failure quits then, above.
+        if !self.shared.keep_running.read(cx).keep() || (self.tray.is_none() && !self.tray_starting)
+        {
             cx.quit();
             return;
         }

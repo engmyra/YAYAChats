@@ -19,6 +19,15 @@ pub(crate) fn show(
     Task::ready(build(rgba, labels, actions))
 }
 
+pub(crate) fn remove(icon: &Icon, _cx: &mut App) {
+    // Hide at once; dropping the icon after removes it for good.
+    // The global handlers go too, so nothing stale can ask; showing
+    // the icon again sets fresh ones.
+    let _ = icon.set_visible(false);
+    MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
+    TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
+}
+
 pub(crate) fn set_icon(icon: &Icon, rgba: Vec<u8>, _cx: &mut App) {
     let set = tray_icon::Icon::from_rgba(rgba, SIDE, SIDE)
         .map_err(|error| error.to_string())

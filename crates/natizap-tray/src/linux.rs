@@ -80,6 +80,12 @@ pub(crate) fn show(
     })
 }
 
+pub(crate) fn remove(icon: &Icon, _cx: &mut App) {
+    // Dropping the handle alone leaves the item registered; shutting
+    // the service down unregisters it.
+    let _ = icon.shutdown();
+}
+
 pub(crate) fn set_icon(icon: &Icon, rgba: Vec<u8>, cx: &mut App) {
     let (icon, pixmap) = (icon.clone(), pixmap(rgba));
     gpui_tokio::Tokio::spawn(cx, async move {

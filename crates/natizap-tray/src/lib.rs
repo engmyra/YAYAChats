@@ -96,4 +96,10 @@ impl Tray {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         platform::set_icon(&self.icon, app_icon(theme, SIDE), cx);
     }
+
+    /// Takes the icon out of the tray now; dropping this `Tray` after
+    /// finishes the removal.
+    pub fn remove(&self, cx: &mut Context<Self>) {
+        platform::remove(&self.icon, cx);
+    }
 }
