@@ -117,7 +117,7 @@ impl ConversationView {
     }
 
     /// The marked messages' text, ready to paste.
-    fn copy_marked(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn copy_marked(&mut self, cx: &mut Context<Self>) {
         let marked = self.marked(cx);
         let chat = self
             .log

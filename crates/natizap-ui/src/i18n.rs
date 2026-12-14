@@ -299,6 +299,7 @@ pub const PT_BR: Catalog = &[
     ("Reset", "Recomeçar"),
     ("Arrow and shapes", "Seta e formas"),
     ("Highlight", "Destacar"),
+    ("Rectangular box", "Caixa retangular"),
     ("Emoji stamps", "Adesivos de emoji"),
     ("Numbered markers", "Marcadores numerados"),
     ("Mosaic brush", "Pincel mosaico"),

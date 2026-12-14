@@ -305,17 +305,31 @@ impl ImageEditor {
             )
             .child(gap())
             .child(tool("draw-tool", Icon::Brush, Tool::Draw, "Draw"))
-            .child(tool(
-                "shape-tool",
-                Icon::Arrow,
-                Tool::Shape,
-                "Arrow and shapes",
-            ))
+            // Fast access: one press for a rectangular box, no need to
+            // open Arrow and shapes and pick Rectangle there.
+            .child(
+                Button::new("box-tool")
+                    .icon(Icon::Rectangle)
+                    .variant(ButtonVariant::Ghost)
+                    .round()
+                    .selected(self.tool == Tool::Shape && self.shape == ShapeKind::Rectangle)
+                    .tooltip(cx.tr("Rectangular box"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose_tool(Tool::Shape, window, cx);
+                        this.choose_shape(ShapeKind::Rectangle, cx);
+                    })),
+            )
             .child(tool(
                 "highlight-tool",
                 Icon::Highlight,
                 Tool::Highlight,
                 "Highlight",
+            ))
+            .child(tool(
+                "shape-tool",
+                Icon::Arrow,
+                Tool::Shape,
+                "Arrow and shapes",
             ))
             .child(tool("text-tool", Icon::Text, Tool::Text, "Write"))
             .child(tool("stamp-tool", Icon::Emoji, Tool::Stamp, "Emoji stamps"))

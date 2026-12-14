@@ -194,6 +194,8 @@ pub struct ConversationView {
     selection: Option<Selection>,
     /// The link the pointer rests on.
     hovered_link: Option<HoveredLink>,
+    /// The bubble row the pointer rests on, for Ctrl+C.
+    pub(crate) hovered_bubble: Option<SharedString>,
     /// Messages that just arrived, to animate in.
     arrivals: Arrivals,
     /// A message being gone to, until it shows.
@@ -440,6 +442,7 @@ impl ConversationView {
             votes_shown: None,
             selection: None,
             hovered_link: None,
+            hovered_bubble: None,
             arrivals: Arrivals::default(),
             going_to: None,
             flash: None,

@@ -245,6 +245,18 @@ fn render_bubble(
     div()
         .id(bubble.id.clone())
         .group("bubble")
+        .on_hover({
+            let (view, id) = (view.clone(), bubble.id.clone());
+            move |hovered: &bool, _, cx| {
+                let _ = view.update(cx, |view, _| {
+                    if *hovered {
+                        view.hovered_bubble = Some(id.clone());
+                    } else if view.hovered_bubble.as_deref() == Some(id.as_ref()) {
+                        view.hovered_bubble = None;
+                    }
+                });
+            }
+        })
         .on_mouse_down(MouseButton::Left, double_click)
         .on_mouse_down(MouseButton::Right, menu)
         .w_full()

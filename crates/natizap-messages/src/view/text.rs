@@ -5,7 +5,7 @@ use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, SharedStrin
 use natizap_ui::{TextInput, Tr as _};
 
 use super::ConversationView;
-use crate::items::Bubble;
+use crate::items::{Bubble, Item};
 use crate::rich_text::HoveredLink;
 use crate::selection::Selection;
 
@@ -30,12 +30,23 @@ impl ConversationView {
             if self.step_back(cx) {
                 cx.stop_propagation();
             }
-        } else if keystroke.key == "c"
-            && keystroke.modifiers.secondary(cx)
-            && let Some(selected) = self.selected_text(cx)
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected));
-            cx.stop_propagation();
+        } else if keystroke.key == "c" && keystroke.modifiers.secondary(cx) {
+            // Selected text first, then the marked bubbles, then the
+            // bubble under the pointer: its text or caption whole.
+            if let Some(selected) = self.selected_text(cx) {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                cx.stop_propagation();
+            } else if !self.composer.read(cx).selection().is_empty() {
+                // The composer's own selection copies as usual.
+            } else if self.marking.is_some() {
+                self.copy_marked(cx);
+                self.show_copied(cx);
+                cx.stop_propagation();
+            } else if let Some(text) = self.hovered_bubble_text(cx) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.show_copied(cx);
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -96,6 +107,26 @@ impl ConversationView {
             .copied(log.items(self.pane), |bubble| {
                 author_name(bubble, &chat, cx)
             })
+    }
+
+    /// The text or caption of the bubble under the pointer, if any.
+    fn hovered_bubble_text(&self, cx: &App) -> Option<String> {
+        let log = self.log.read(cx);
+        let items = log.items(self.pane);
+        // The message chosen for replying counts as focused.
+        if let Some(id) = self.replying.as_ref().map(|replying| &replying.reply.id)
+            && let Some(text) = items.iter().find_map(|item| match item {
+                Item::Bubble(bubble) if bubble.reply.id == *id => bubble.copyable_text(),
+                _ => None,
+            })
+        {
+            return Some(text);
+        }
+        let id = self.hovered_bubble.as_deref()?;
+        items.iter().find_map(|item| match item {
+            Item::Bubble(bubble) if bubble.id.as_ref() == id => bubble.copyable_text(),
+            _ => None,
+        })
     }
 
     /// Selects text in messages, or nothing.
