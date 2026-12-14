@@ -14,18 +14,32 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone as _};
-use gpui::Context;
+use gpui::{AppContext as _, Context, Task};
 use natizap_protocol::{ChatId, ContentKind};
 
 use super::MessageLog;
 use crate::export::file_name;
 use crate::media::Fetch;
+use crate::store::MessageStore;
 
 impl MessageLog {
     /// The folder downloads go into, if the user chose one. The
     /// app's own media folder is never that folder, however it got
     /// stored as the choice: it is ignored, so downloads go to the
     /// default `Downloads/YAYAChats` instead of staying in AppData.
+    /// Whether a view-once photo or video this account sends is
+    /// kept in the chat's `Sent` folder.
+    pub(crate) fn keep_view_once_sent(&self) -> bool {
+        self.prefs.keep_view_once_sent
+    }
+
+    /// Keeps sent view-once media in `Sent` from now on, or stops
+    /// keeping it; what is already kept stays either way.
+    pub(crate) fn set_keep_view_once_sent(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.prefs.keep_view_once_sent = keep;
+        self.keep_prefs(cx);
+    }
+
     pub fn download_folder(&self) -> Option<&Path> {
         self.prefs
             .media_copies
@@ -130,7 +144,9 @@ impl MessageLog {
     /// are not files to keep, and what opens only once must not be
     /// kept: both stay in the media folder.
     pub(super) fn download_target(&self, fetch: &Fetch) -> PathBuf {
-        if fetch.kind == ContentKind::Sticker || fetch.view_once {
+        if fetch.kind == ContentKind::Sticker
+            || (fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent))
+        {
             return fetch.path_in(&self.media_dir);
         }
         let chat = self.chat_title(&fetch.origin.chat);
@@ -159,7 +175,7 @@ impl MessageLog {
     /// The chat's `Sent` folder for a message sent at `sent_at`,
     /// where a copy of what was sent is kept once WhatsApp accepts
     /// it; nothing while no root or account folder is known, and
-    /// view-once media is never copied there by the caller.
+    /// view-once media is copied there only while the keep setting is on.
     pub(super) fn sent_folder(&self, chat: &ChatId, sent_at: i64) -> Option<PathBuf> {
         self.kind_folder(&self.chat_title(chat), sent_at, true)
     }
@@ -187,8 +203,8 @@ impl MessageLog {
         name: Option<String>,
         cx: &mut Context<Self>,
     ) -> SentCopy {
-        if view_once {
-            return SentCopy::Skip("view-once media is never kept");
+        if view_once && !self.prefs.keep_view_once_sent {
+            return SentCopy::Skip("view-once media is not kept (setting off)");
         }
         if kind == ContentKind::Sticker {
             return SentCopy::Skip("stickers are not kept as files");
@@ -245,7 +261,7 @@ impl MessageLog {
     pub(super) fn in_download_folder(&self, fetch: &Fetch) -> Option<PathBuf> {
         if fetch.kind == ContentKind::Document
             || fetch.kind == ContentKind::Sticker
-            || fetch.view_once
+            || (fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent))
         {
             return None;
         }
@@ -260,6 +276,85 @@ impl MessageLog {
         .into_iter()
         .map(|folder| folder.join(fetch.save_name()))
         .find(|path| path.exists())
+    }
+
+    /// Moves this account's download folders (account, then chat,
+    /// date, `Download`/`Sent`, as they are) from the root in use
+    /// to `new_root`, off the UI thread, and points the recorded
+    /// media paths in the store at the moved files, so messages
+    /// open them in the new folder. A file whose name is already
+    /// taken in the new folder is left where it is and counted,
+    /// never replaced. The setting switches to `new_root` once
+    /// the move succeeds; until then new downloads still go to
+    /// the old root.
+    pub(crate) fn move_download_folder(
+        &mut self,
+        new_root: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<MoveReport, String>> {
+        let old_root = self.download_root();
+        let accounts = self.account_folders.clone();
+        let store_path = self.store_path.clone();
+        let own_media = is_own_media_folder(&new_root, &self.media_dir);
+        let switching = new_root.clone();
+        let moving = cx.background_spawn(async move {
+            let Some(old_root) = old_root else {
+                return Err("no download folder is in use to move from".to_owned());
+            };
+            if own_media {
+                return Err("that is YAYAChats' own media folder".to_owned());
+            }
+            if new_root == old_root
+                || new_root.starts_with(&old_root)
+                || old_root.starts_with(&new_root)
+            {
+                return Err("choose a folder outside the current download folder".to_owned());
+            }
+            if accounts.is_empty() {
+                return Err("the account name and number are not known yet".to_owned());
+            }
+            let mut report = MoveReport::default();
+            let mut moved = Vec::new();
+            for account in &accounts {
+                move_tree(
+                    &old_root.join(account),
+                    &new_root.join(account),
+                    &mut moved,
+                    &mut report,
+                );
+            }
+            if !moved.is_empty() {
+                match MessageStore::open(&store_path)
+                    .and_then(|mut store| store.repoint_media(&moved))
+                {
+                    Ok(rows) => report.repointed = rows,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not point media paths at the moved folder");
+                    }
+                }
+            }
+            natizap_ui::log_note(&format!(
+                "download folder move to {}: {} files moved, {} left (name taken), {} failed, {} recorded paths updated",
+                new_root.display(),
+                report.moved,
+                report.left,
+                report.failed,
+                report.repointed
+            ));
+            Ok(report)
+        });
+        // The setting switches here, not in Settings, so closing
+        // Settings while files move cannot leave the moved files
+        // under a root nothing looks in.
+        cx.spawn(async move |this, cx| {
+            let result = moving.await;
+            if result.is_ok() {
+                let _ = this.update(cx, |log, cx| {
+                    log.set_download_folder(Some(switching), cx);
+                });
+            }
+            result
+        })
     }
 
     /// Learns the account's name and phone number from the
@@ -294,6 +389,67 @@ impl MessageLog {
             .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
             .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
             .unwrap_or_else(|| chat.as_str().to_owned())
+    }
+}
+
+/// What a download-folder move did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MoveReport {
+    /// Files moved into the new root.
+    pub(crate) moved: usize,
+    /// Files left in the old root, their name already taken there.
+    pub(crate) left: usize,
+    /// Files that could not be moved.
+    pub(crate) failed: usize,
+    /// Recorded media paths in the store pointed at the new files.
+    pub(crate) repointed: usize,
+}
+
+/// Moves every file under `from` to the same place under `to`,
+/// keeping the account/chat/date/`Download`-`Sent` shape. A name
+/// already taken in `to` is left in `from`, never replaced; a
+/// folder left empty is removed. Moved `(was, now)` pairs are
+/// gathered for the store's recorded paths.
+fn move_tree(from: &Path, to: &Path, moved: &mut Vec<(PathBuf, PathBuf)>, report: &mut MoveReport) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    if std::fs::create_dir_all(to).is_err() {
+        report.failed += 1;
+        return;
+    }
+    for entry in entries.flatten() {
+        let was = entry.path();
+        let now = to.join(entry.file_name());
+        if was.is_dir() {
+            move_tree(&was, &now, moved, report);
+        } else if now.exists() {
+            report.left += 1;
+        } else if move_file(&was, &now) {
+            report.moved += 1;
+            moved.push((was, now));
+        } else {
+            report.failed += 1;
+        }
+    }
+    // Only succeeds when the folder is empty now.
+    let _ = std::fs::remove_dir(from);
+}
+
+/// Moves one file: renamed when the system allows, else copied,
+/// checked by size, and only then removed from where it was, so
+/// a failed copy never loses the file.
+fn move_file(was: &Path, now: &Path) -> bool {
+    if std::fs::rename(was, now).is_ok() {
+        return true;
+    }
+    let copied = std::fs::copy(was, now).unwrap_or(0);
+    let size = std::fs::metadata(was).map_or(0, |meta| meta.len());
+    if copied == size && (size > 0 || now.exists()) {
+        std::fs::remove_file(was).is_ok()
+    } else {
+        let _ = std::fs::remove_file(now);
+        false
     }
 }
 
@@ -629,6 +785,41 @@ fn phone_folder_name(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_keeps_the_shape_and_never_replaces() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("natizap-move-{}", std::process::id()));
+        let old = root
+            .join("old")
+            .join("Mahmoud")
+            .join("Family")
+            .join("2026-12-15");
+        let new = root
+            .join("new")
+            .join("Mahmoud")
+            .join("Family")
+            .join("2026-12-15");
+        std::fs::create_dir_all(old.join("Sent"))?;
+        std::fs::create_dir_all(new.join("Sent"))?;
+        std::fs::write(old.join("Sent").join("a.jpg"), b"a")?;
+        std::fs::write(old.join("Sent").join("b.jpg"), b"old b")?;
+        std::fs::write(new.join("Sent").join("b.jpg"), b"new b")?;
+        let mut moved = Vec::new();
+        let mut report = MoveReport::default();
+        move_tree(
+            &root.join("old").join("Mahmoud"),
+            &root.join("new").join("Mahmoud"),
+            &mut moved,
+            &mut report,
+        );
+        assert_eq!((report.moved, report.left, report.failed), (1, 1, 0));
+        assert_eq!(std::fs::read(new.join("Sent").join("a.jpg"))?, b"a");
+        assert_eq!(std::fs::read(new.join("Sent").join("b.jpg"))?, b"new b");
+        assert_eq!(std::fs::read(old.join("Sent").join("b.jpg"))?, b"old b");
+        assert_eq!(moved.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
 
     #[test]
     fn takes_the_next_free_name_without_replacing_a_file() -> std::io::Result<()> {

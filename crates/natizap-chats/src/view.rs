@@ -133,6 +133,13 @@ pub struct ChatOpenedInTab(pub ChatRow);
 
 impl EventEmitter<ChatOpenedInTab> for ChatListView {}
 
+/// The user asked to read a chat in a window of its own: Open in
+/// new window from its menu.
+#[derive(Debug, Clone)]
+pub struct ChatOpenedInWindow(pub ChatRow);
+
+impl EventEmitter<ChatOpenedInWindow> for ChatListView {}
+
 /// Files dropped on a chat's row in the list: open that chat and stage
 /// them in its composer preview, never send them straight away.
 #[derive(Debug, Clone)]

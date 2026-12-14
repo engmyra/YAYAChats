@@ -101,7 +101,7 @@ impl Quiet {
     /// the chat the user is looking at, and in other chats while natizap
     /// is in use only when `preferences` say so. A message with an alert
     /// word chimes whether its kind's sound is on or not.
-    pub(crate) fn tone_for(&self, arrival: &Arrival, preferences: Preferences) -> Option<Tone> {
+    pub(crate) fn tone_for(&self, arrival: &Arrival, preferences: &Preferences) -> Option<Tone> {
         let alert = if arrival.group {
             preferences.groups
         } else {
@@ -122,7 +122,7 @@ impl Quiet {
     /// mention with the mentions setting on) and its chat is not the
     /// one on screen — the box, not only the chime. Never for silent
     /// chats.
-    pub(crate) fn shows(&self, arrival: &Arrival, preferences: Preferences) -> bool {
+    pub(crate) fn shows(&self, arrival: &Arrival, preferences: &Preferences) -> bool {
         preferences.popups
             && !self.is_silent(arrival, preferences.archived_mentions)
             && (!self.focused
@@ -225,7 +225,7 @@ pub(crate) mod tests {
 
     fn chimes(quiet: &Quiet, ids: &[&str]) -> bool {
         quiet
-            .tone_for(&arrival(ids), Preferences::default())
+            .tone_for(&arrival(ids), &Preferences::default())
             .is_some()
     }
 
@@ -264,9 +264,9 @@ pub(crate) mod tests {
             ..quiet(false, &[], &[])
         };
         assert!(chimes(&quiet, &["1234@lid", PERSON]));
-        assert!(quiet.shows(&arrival(&[PERSON]), Preferences::default()));
+        assert!(quiet.shows(&arrival(&[PERSON]), &Preferences::default()));
         assert!(!chimes(&quiet, &[OTHER]));
-        assert!(!quiet.shows(&arrival(&[GROUP]), Preferences::default()));
+        assert!(!quiet.shows(&arrival(&[GROUP]), &Preferences::default()));
     }
 
     #[test]
@@ -278,7 +278,7 @@ pub(crate) mod tests {
             },
             ..Preferences::default()
         };
-        let tone = quiet(false, &[], &[]).tone_for(&arrival(&[GROUP]), preferences);
+        let tone = quiet(false, &[], &[]).tone_for(&arrival(&[GROUP]), &preferences);
         assert_eq!(tone, Some(Tone::Marimba));
     }
 
@@ -292,8 +292,8 @@ pub(crate) mod tests {
             ..Preferences::default()
         };
         let quiet = quiet(false, &[], &[]);
-        assert_eq!(quiet.tone_for(&arrival(&[GROUP]), preferences), None);
-        assert!(quiet.tone_for(&arrival(&[PERSON]), preferences).is_some());
+        assert_eq!(quiet.tone_for(&arrival(&[GROUP]), &preferences), None);
+        assert!(quiet.tone_for(&arrival(&[PERSON]), &preferences).is_some());
     }
 
     #[test]
@@ -303,12 +303,12 @@ pub(crate) mod tests {
             ..Preferences::default()
         };
         assert_eq!(
-            quiet(true, &[PERSON], &[]).tone_for(&arrival(&[OTHER]), preferences),
+            quiet(true, &[PERSON], &[]).tone_for(&arrival(&[OTHER]), &preferences),
             None
         );
         assert!(
             quiet(false, &[PERSON], &[])
-                .tone_for(&arrival(&[OTHER]), preferences)
+                .tone_for(&arrival(&[OTHER]), &preferences)
                 .is_some()
         );
     }
@@ -316,8 +316,8 @@ pub(crate) mod tests {
     #[test]
     fn shows_notifications_only_in_the_background() {
         let preferences = Preferences::default();
-        assert!(quiet(false, &[PERSON], &[]).shows(&arrival(&[PERSON]), preferences));
-        assert!(!quiet(true, &[], &[]).shows(&arrival(&[OTHER]), preferences));
+        assert!(quiet(false, &[PERSON], &[]).shows(&arrival(&[PERSON]), &preferences));
+        assert!(!quiet(true, &[], &[]).shows(&arrival(&[OTHER]), &preferences));
     }
 
     #[test]
@@ -326,8 +326,8 @@ pub(crate) mod tests {
             popups: false,
             ..Preferences::default()
         };
-        assert!(!quiet(false, &[], &[GROUP]).shows(&arrival(&[GROUP]), Preferences::default()));
-        assert!(!quiet(false, &[], &[]).shows(&arrival(&[PERSON]), off));
+        assert!(!quiet(false, &[], &[GROUP]).shows(&arrival(&[GROUP]), &Preferences::default()));
+        assert!(!quiet(false, &[], &[]).shows(&arrival(&[PERSON]), &off));
     }
 
     fn alerted(ids: &[&str]) -> Arrival {
@@ -347,9 +347,9 @@ pub(crate) mod tests {
             },
             ..Preferences::default()
         };
-        assert!(quiet.tone_for(&alerted(&[GROUP]), off).is_some());
-        assert!(quiet.shows(&alerted(&[GROUP]), Preferences::default()));
-        assert!(!quiet.shows(&arrival(&[GROUP]), Preferences::default()));
+        assert!(quiet.tone_for(&alerted(&[GROUP]), &off).is_some());
+        assert!(quiet.shows(&alerted(&[GROUP]), &Preferences::default()));
+        assert!(!quiet.shows(&arrival(&[GROUP]), &Preferences::default()));
     }
 
     #[test]
@@ -361,14 +361,14 @@ pub(crate) mod tests {
         quiet.alerts_through_focus = true;
         assert!(
             quiet
-                .tone_for(&alerted(&[GROUP]), Preferences::default())
+                .tone_for(&alerted(&[GROUP]), &Preferences::default())
                 .is_none()
         );
-        assert!(!quiet.shows(&alerted(&[GROUP]), Preferences::default()));
+        assert!(!quiet.shows(&alerted(&[GROUP]), &Preferences::default()));
         // And a snoozed chat that is also muted stays silent.
         let mut both = quiet;
         both.muted = [ChatId::new(GROUP)].into();
-        assert!(!both.shows(&alerted(&[GROUP]), Preferences::default()));
+        assert!(!both.shows(&alerted(&[GROUP]), &Preferences::default()));
     }
 
     #[test]
@@ -377,17 +377,17 @@ pub(crate) mod tests {
             hush: Some(HashSet::new()),
             ..quiet(false, &[], &[])
         };
-        assert!(!quiet.shows(&alerted(&[PERSON]), Preferences::default()));
+        assert!(!quiet.shows(&alerted(&[PERSON]), &Preferences::default()));
         quiet.alerts_through_focus = true;
-        assert!(quiet.shows(&alerted(&[PERSON]), Preferences::default()));
-        assert!(!quiet.shows(&arrival(&[PERSON]), Preferences::default()));
+        assert!(quiet.shows(&alerted(&[PERSON]), &Preferences::default()));
+        assert!(!quiet.shows(&arrival(&[PERSON]), &Preferences::default()));
     }
 
     #[test]
     fn alert_words_stay_quiet_in_the_chat_on_screen() {
         assert!(
             quiet(true, &[GROUP], &[GROUP])
-                .tone_for(&alerted(&[GROUP]), Preferences::default())
+                .tone_for(&alerted(&[GROUP]), &Preferences::default())
                 .is_none()
         );
     }
@@ -405,7 +405,7 @@ pub(crate) mod tests {
             ..Preferences::default()
         };
         // Off by default: archived stays silent, mention or not.
-        assert!(!hushed.shows(&mention, Preferences::default()));
+        assert!(!hushed.shows(&mention, &Preferences::default()));
         // On: the mention chimes and shows, other messages do not.
         assert!(hushed.tone_for(&mention, on).is_some());
         assert!(hushed.shows(&mention, on));
@@ -415,7 +415,7 @@ pub(crate) mod tests {
         let muted = quiet(false, &[], &[GROUP]);
         assert!(muted.shows(&mention, on));
         assert!(muted.tone_for(&mention, on).is_some());
-        assert!(!muted.shows(&mention, Preferences::default()));
+        assert!(!muted.shows(&mention, &Preferences::default()));
     }
     #[test]
     fn breakthrough_shows_the_box_while_in_use() {

@@ -65,6 +65,7 @@ mod worker;
 pub use backlog::StoredStatus;
 pub(crate) use downloads::Download;
 use downloads::{Background, Failed, Running, Then};
+pub(crate) use folder::MoveReport;
 use jobs::Jobs;
 pub(crate) use jobs::{DownloadJob, DownloadState};
 pub(crate) use members::Mentionable;
@@ -634,7 +635,12 @@ impl MessageLog {
     /// Every chat's downloaded media, docs and links, the locked
     /// chats filed under `excluded` left out, read off the UI
     /// thread: the all-chats browser.
-    pub(crate) fn library_all(&self, excluded: Vec<ChatId>, cx: &App) -> Task<Library> {
+    pub(crate) fn library_all(
+        &self,
+        excluded: Vec<ChatId>,
+        recordings_folder: Option<std::path::PathBuf>,
+        cx: &App,
+    ) -> Task<Library> {
         /// How many messages the first read takes, newest first:
         /// enough for years of media, capped so a long history does
         /// not hold the window.
@@ -644,9 +650,16 @@ impl MessageLog {
             self.media_dir.clone(),
             self.titles.clone(),
         );
-        cx.background_spawn(
-            async move { Library::read_all(&path, &media_dir, &excluded, CAP, &titles) },
-        )
+        cx.background_spawn(async move {
+            Library::read_all(
+                &path,
+                &media_dir,
+                &excluded,
+                CAP,
+                &titles,
+                recordings_folder.as_deref(),
+            )
+        })
     }
 
     /// The messages holding `query`, newest first, at most `limit`: in

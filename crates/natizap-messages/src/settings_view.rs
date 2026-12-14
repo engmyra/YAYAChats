@@ -16,7 +16,8 @@ use natizap_ui::{Button, ButtonVariant, Icon, Menu, Switch, TextInput, fill};
 
 use crate::hold::ArchivedHold;
 use crate::log::{
-    AutoAge, AutoDownload, Backdrop, MessageLog, PhotoReading, SpeechLanguage, TypingLook,
+    AutoAge, AutoDownload, Backdrop, MessageLog, MoveReport, PhotoReading, SpeechLanguage,
+    TypingLook,
 };
 
 mod smart;
@@ -36,6 +37,8 @@ pub struct ChatSettings {
     pub(super) reply: Entity<TextInput>,
     /// Where the auto-download age menu opened, while open.
     age_menu: Option<Point<Pixels>>,
+    /// How the last download-folder move went, while it shows.
+    move_note: Option<SharedString>,
     /// Every scheduled message and reminder, to edit or cancel.
     manager: Entity<crate::manager::Manager>,
 }
@@ -68,6 +71,7 @@ impl ChatSettings {
             trigger,
             reply,
             age_menu: None,
+            move_note: None,
             manager,
         }
     }
@@ -280,6 +284,43 @@ impl ChatSettings {
         .detach();
     }
 
+    /// Asks for the new download folder, moves this account's
+    /// files there (chat/date/Download/Sent shape kept, recorded
+    /// paths updated), then uses it from then on.
+    fn move_download_folder(&mut self, cx: &mut Context<Self>) {
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Move downloads into this folder").into()),
+        });
+        self.move_note = Some(cx.tr("Moving…").into());
+        cx.notify();
+        let log = self.log.clone();
+        cx.spawn(async move |this, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.move_note = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let moving = log.update(cx, |log, cx| log.move_download_folder(folder.clone(), cx));
+            let result = moving.await;
+            let _ = this.update(cx, |this, cx| {
+                this.move_note = Some(match result {
+                    Ok(report) => moved_note(report).into(),
+                    Err(reason) => reason.into(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Where downloads go: the folder chosen, or by default
     /// `YAYAChats` in Downloads; in either a folder for the
     /// account's name or number, in it one per chat and in that
@@ -317,6 +358,14 @@ impl ChatSettings {
             .label(cx.tr("Choose folder…"))
             .variant(ButtonVariant::Secondary)
             .on_click(cx.listener(|this, _, _, cx| this.choose_download_folder(cx)));
+        let move_files = Button::new("move-download-folder")
+            .label(cx.tr("Move files…"))
+            .variant(ButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, _, cx| this.move_download_folder(cx)));
+        let detail: SharedString = match &self.move_note {
+            Some(note) => format!("{detail} {note}").into(),
+            None => detail,
+        };
         setting(
             cx.tr("Download folder"),
             detail,
@@ -325,7 +374,8 @@ impl ChatSettings {
                 .flex_wrap()
                 .gap_2()
                 .children(stop)
-                .child(choose),
+                .child(choose)
+                .child(move_files),
             theme,
         )
     }
@@ -492,6 +542,19 @@ impl Render for ChatSettings {
             )
             .child(self.auto_download(theme, cx))
             .child(self.download_folder(theme, cx))
+            .child(setting(
+                cx.tr("Keep view-once I send"),
+                cx.tr("In the chat's Sent folder; off keeps nothing"),
+                Switch::new(
+                    "keep-view-once-sent",
+                    self.log.read(cx).keep_view_once_sent(),
+                )
+                .on_toggle({
+                    let log = self.log.clone();
+                    move |on, _, cx| log.update(cx, |log, cx| log.set_keep_view_once_sent(on, cx))
+                }),
+                theme,
+            ))
             .child(heading(cx.tr("Voice notes"), theme))
             .child(setting_stacked(
                 cx.tr("Language"),
@@ -553,6 +616,21 @@ fn heading(title: &'static str, theme: Theme) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.muted))
         .child(title)
+}
+
+/// How a download-folder move went, in one line.
+fn moved_note(report: MoveReport) -> String {
+    let mut note = format!("Moved {} files.", report.moved);
+    if report.left > 0 {
+        note.push_str(&format!(
+            " {} left in the old folder (name already taken).",
+            report.left
+        ));
+    }
+    if report.failed > 0 {
+        note.push_str(&format!(" {} could not be moved.", report.failed));
+    }
+    note
 }
 
 /// One setting's row: what it is, a line on what it does, and `control`.

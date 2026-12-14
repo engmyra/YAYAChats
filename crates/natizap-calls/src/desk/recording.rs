@@ -12,7 +12,7 @@ use natizap_protocol::ChatId;
 use natizap_ui::{TextInput, Tr as _};
 
 use super::{CallDesk, Phase, RecordingShown};
-use crate::recording::{BACKLOG, Recording, RecordingFound, RecordingHome, list};
+use crate::recording::{BACKLOG, Recording, RecordingHome};
 
 /// What the announcement says until the user writes their own.
 pub(crate) const ANNOUNCEMENT: &str = "This call is being recorded.";
@@ -334,11 +334,11 @@ impl CallDesk {
         )
     }
 
-    /// The recordings there are, newest first. Reads the folder:
-    /// call off the UI thread.
-    #[allow(dead_code)]
-    pub(crate) fn recordings(&self) -> Vec<RecordingFound> {
-        list(&self.recording_home().folder())
+    /// The folder recordings live in, for the all-chats media
+    /// window's Recordings tab.
+    #[must_use]
+    pub fn recording_folder_path(&self) -> PathBuf {
+        self.recording_home().folder()
     }
 
     /// The folder chosen for recordings, if any.

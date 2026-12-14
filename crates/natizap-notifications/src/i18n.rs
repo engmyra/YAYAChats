@@ -79,6 +79,11 @@ pub const PT_BR: Catalog = &[
     ),
     ("None yet", "Nenhuma ainda"),
     ("Stop letting through", "Parar de deixar passar"),
+    ("Custom sound", "Som personalizado"),
+    ("Built-in tones", "Tons incorporados"),
+    ("Choose notification sound", "Escolher som de notificação"),
+    ("Choose file…", "Escolher arquivo…"),
+    ("Remove", "Remover"),
 ];
 
 #[cfg(test)]

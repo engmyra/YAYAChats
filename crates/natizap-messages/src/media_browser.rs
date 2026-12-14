@@ -17,7 +17,7 @@ use natizap_ui::TextInput;
 use natizap_ui::Tr as _;
 
 use crate::items::MediaView;
-use crate::library::{Library, SharedLink, Shelved, Starred};
+use crate::library::{Library, RecordingFile, SharedLink, Shelved, Starred};
 use crate::thumbs;
 use natizap_protocol::ChatId;
 
@@ -89,10 +89,18 @@ pub(crate) enum Tab {
     Docs,
     Links,
     Starred,
+    /// Call recordings: only in the all-chats browser.
+    Recordings,
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Media, Self::Docs, Self::Links, Self::Starred];
+    const ALL: [Self; 5] = [
+        Self::Media,
+        Self::Docs,
+        Self::Links,
+        Self::Starred,
+        Self::Recordings,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -100,6 +108,7 @@ impl Tab {
             Self::Docs => "Docs",
             Self::Links => "Links",
             Self::Starred => "Starred",
+            Self::Recordings => "Recordings",
         }
     }
 }
@@ -123,6 +132,7 @@ enum Line {
     Doc(usize),
     Link(usize),
     Starred(usize),
+    Recording(usize),
 }
 
 /// The window showing a chat's media, docs and links.
@@ -331,6 +341,11 @@ impl MediaBrowser {
                 },
                 |items| items.iter().map(|&index| Line::Link(index)).collect(),
             ),
+            Tab::Recordings => lay_out(
+                &library.recordings,
+                |recording| matches(&recording.words),
+                |items| items.iter().map(|&index| Line::Recording(index)).collect(),
+            ),
             Tab::Starred => lay_out(
                 &library.starred,
                 |starred| {
@@ -358,6 +373,7 @@ impl Library {
             Tab::Docs => self.docs.len(),
             Tab::Links => self.links.len(),
             Tab::Starred => self.starred.len(),
+            Tab::Recordings => self.recordings.len(),
         }
     }
 }
@@ -374,6 +390,12 @@ impl Dated for Shelved {
 }
 
 impl Dated for SharedLink {
+    fn sent_at(&self) -> i64 {
+        self.sent_at
+    }
+}
+
+impl Dated for RecordingFile {
     fn sent_at(&self) -> i64 {
         self.sent_at
     }

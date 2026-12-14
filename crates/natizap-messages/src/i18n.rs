@@ -335,6 +335,8 @@ pub const PT_BR: Catalog = &[
         "Salvar como… numa pasta que você escolher",
     ),
     ("Show in folder", "Mostrar na pasta"),
+    ("Recordings", "Gravações"),
+    ("No recordings yet.", "Nenhuma gravação ainda."),
     ("Zoom in", "Ampliar"),
     ("Zoom out", "Reduzir"),
     ("Reset zoom", "Redefinir zoom"),
@@ -656,6 +658,25 @@ pub const PT_BR: Catalog = &[
         "Em todas as contas; uma conversa em Sempre continua baixando",
     ),
     ("Download folder", "Pasta de downloads"),
+    ("Move files…", "Mover arquivos…"),
+    ("Moving…", "Movendo…"),
+    (
+        "Move downloads into this folder",
+        "Mover downloads para esta pasta",
+    ),
+    (
+        "Keep view-once I send",
+        "Manter visualização única que envio",
+    ),
+    (
+        "In the chat's Sent folder; off keeps nothing",
+        "Na pasta Sent da conversa; desligado não mantém nada",
+    ),
+    ("Save changes?", "Salvar alterações?"),
+    (
+        "Save the changes, or exit and lose them.",
+        "Salve as alterações ou saia e perca-as.",
+    ),
     (
         "{folder} — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside",
         "{folder} — depois uma pasta para o nome ou número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro",

@@ -6,10 +6,11 @@ mod alert_words;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, px, rgb, svg,
+    App, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Stateful, Window, div,
+    px, rgb, svg,
 };
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Icon, Submitted, Switch, TextInput, Tr as _, separator};
+use natizap_ui::{Button, ButtonVariant, Icon, Submitted, Switch, TextInput, Tr as _, separator};
 
 use crate::{Alert, Notifier, Preferences, Tone};
 
@@ -133,6 +134,77 @@ impl NotificationSettings {
 }
 
 impl NotificationSettings {
+    /// The user's own sound file, instead of the built-in tones.
+    fn custom_sound(&self, preferences: &Preferences, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let detail: SharedString = match &preferences.custom_sound {
+            Some(file) => file
+                .file_name()
+                .map_or_else(
+                    || file.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+                .into(),
+            None => cx.tr("Built-in tones").into(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_5()
+            .py_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(cx.tr("Custom sound"))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(detail),
+                    ),
+            )
+            .children(preferences.custom_sound.is_some().then(|| {
+                Button::new("remove-custom-sound")
+                    .label(cx.tr("Remove"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.change(|preferences| preferences.custom_sound = None, cx);
+                    }))
+            }))
+            .child(
+                Button::new("choose-custom-sound")
+                    .label(cx.tr("Choose file…"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_custom_sound(cx))),
+            )
+    }
+
+    fn choose_custom_sound(&mut self, cx: &mut Context<Self>) {
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(cx.tr("Choose notification sound").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let file = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.change(|preferences| preferences.custom_sound = Some(file), cx);
+                this.notifier.read(cx).preview_custom();
+            });
+        })
+        .detach();
+    }
+
     /// A setting that is on or off, with what it does below its name.
     fn switch_row(setting: Setting, on: bool, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
@@ -243,6 +315,7 @@ impl Render for NotificationSettings {
             .flex_col()
             .child(Self::alert(Kind::Messages, preferences.messages, cx))
             .child(Self::alert(Kind::Groups, preferences.groups, cx))
+            .child(self.custom_sound(&preferences, cx))
             .child(div().px_5().py_1().child(separator(theme)))
             .child(Self::switch_row(
                 Setting::OtherChats,

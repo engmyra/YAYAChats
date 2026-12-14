@@ -138,6 +138,7 @@ impl Render for RingCard {
             .is_some()
             .then(|| self.desk.read(cx).title(&ring.caller, cx));
         let in_call = self.desk.read(cx).call(cx).is_some();
+        let message = self.desk.read(cx).message_answerable();
         let picture = self
             .pictures
             .update(cx, |pictures, cx| pictures.picture(&shown, cx));
@@ -170,7 +171,7 @@ impl Render for RingCard {
                 &ring,
                 (title, caller),
                 picture,
-                in_call,
+                (in_call, message),
                 theme,
                 cx,
             ));
@@ -205,7 +206,7 @@ impl RingCard {
         ring: &Ring,
         (title, caller): (SharedString, Option<SharedString>),
         picture: Option<PathBuf>,
-        in_call: bool,
+        (in_call, message): (bool, bool),
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -258,6 +259,20 @@ impl RingCard {
                             card.desk.update(cx, CallDesk::decline);
                         }),
                     ))
+                    .children(message.then(|| {
+                        answer(
+                            (
+                                "ring-message",
+                                Icon::Record,
+                                ButtonVariant::Secondary,
+                                cx.tr("Recorded MSG"),
+                            ),
+                            (false, theme),
+                            cx.listener(|card, _, _, cx| {
+                                card.desk.update(cx, CallDesk::answer_with_message);
+                            }),
+                        )
+                    }))
                     .child(answer(
                         (
                             "ring-answer",

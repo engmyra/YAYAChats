@@ -76,6 +76,7 @@ pub const PT_BR: Catalog = &[
     // The right-click menu and its questions.
     ("Open beside", "Abrir ao lado"),
     ("Open in new tab", "Abrir em nova guia"),
+    ("Open in new window", "Abrir em nova janela"),
     ("Load earlier messages", "Carregar mensagens anteriores"),
     ("Add a caption", "Adicionar uma legenda"),
     ("Labels", "Etiquetas"),

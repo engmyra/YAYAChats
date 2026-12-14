@@ -152,6 +152,12 @@ impl Account {
         }
     }
 
+    /// Whether nothing was ever known of it: added but never
+    /// linked, so it has no name or number to show.
+    pub(crate) fn known_empty(&self) -> bool {
+        self.known.name.is_none() && self.known.phone.is_none()
+    }
+
     /// The account as the rail and the settings show it.
     pub(crate) fn card(&mut self, cx: &mut App) -> AccountCard {
         let features = &self.features;

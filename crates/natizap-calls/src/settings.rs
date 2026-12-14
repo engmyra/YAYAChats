@@ -4,17 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local};
 use gpui::prelude::*;
 use gpui::{
     Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Window, div, px, rgb, svg,
 };
 use natizap_playback::{Device, Recorder, cameras, microphones, speakers};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Switch, Tr as _, fill, separator};
+use natizap_ui::{Button, ButtonVariant, Icon, Switch, Tr as _, fill, separator};
 
 use crate::desk::{CallDesk, DeviceKind};
-use crate::recording::{RecordingFound, list};
 use crate::ringtone::Ringtone;
 
 mod message;
@@ -34,8 +32,6 @@ pub struct CallSettings {
     desk: Entity<CallDesk>,
     /// `None` while the devices are being listed.
     listed: Option<Listed>,
-    /// The recordings found, newest first; `None` while looking.
-    recordings: Option<Vec<RecordingFound>>,
     /// The recorded message being recorded here, while it is.
     message_recorder: Option<Recorder>,
     /// What to say about the recorded message, when something
@@ -64,30 +60,12 @@ impl CallSettings {
             });
         })
         .detach();
-        let mut settings = Self {
+        Self {
             desk,
             listed: None,
-            recordings: None,
             message_recorder: None,
             message_note: None,
-        };
-        settings.reload_recordings(cx);
-        settings
-    }
-
-    /// Looks for the recordings again, off the UI thread.
-    fn reload_recordings(&mut self, cx: &mut Context<Self>) {
-        let folder = self.desk.read(cx).recording_home().folder();
-        self.recordings = None;
-        let looking = cx.background_spawn(async move { list(&folder) });
-        cx.spawn(async move |this, cx| {
-            let found = looking.await;
-            let _ = this.update(cx, |settings, cx| {
-                settings.recordings = Some(found);
-                cx.notify();
-            });
-        })
-        .detach();
+        }
     }
 
     /// Asks for the folder recordings go into, then keeps it.
@@ -109,15 +87,75 @@ impl CallSettings {
                 }
             };
             desk.update(cx, |desk, cx| desk.set_recording_folder(Some(folder), cx));
-            let _ = this.update(cx, |settings, cx| settings.reload_recordings(cx));
+            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    /// Asks for the sound file calls ring with, then keeps it.
+    fn choose_ringtone_file(&mut self, cx: &mut Context<Self>) {
+        let desk = self.desk.clone();
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(cx.tr("Choose ringtone").into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let file = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            desk.update(cx, |desk, cx| desk.set_ringtone_file(Some(file), cx));
+        })
+        .detach();
+    }
+
+    /// The user's own ringtone file, instead of a built-in ringtone.
+    fn custom_ringtone(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let file = self.desk.read(cx).ringtone_file().map(Path::to_owned);
+        let detail: SharedString = match &file {
+            Some(file) => file
+                .file_name()
+                .map_or_else(
+                    || file.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+                .into(),
+            None => cx.tr("Built-in ringtone").into(),
+        };
+        row(
+            cx.tr("Custom ringtone"),
+            detail,
+            div()
+                .flex()
+                .gap_2()
+                .children(file.is_some().then(|| {
+                    let desk = self.desk.clone();
+                    Button::new("remove-ringtone-file")
+                        .label(cx.tr("Remove"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            desk.update(cx, |desk, cx| desk.set_ringtone_file(None, cx));
+                        }))
+                }))
+                .child(
+                    Button::new("choose-ringtone-file")
+                        .label(cx.tr("Choose file…"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|settings, _, _, cx| {
+                            settings.choose_ringtone_file(cx);
+                        })),
+                ),
+            theme,
+        )
     }
 
     /// A ringtone to choose; choosing it plays it.
     fn chip(&self, ringtone: Ringtone, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = *cx.theme();
-        let selected = self.desk.read(cx).ringtone() == ringtone;
+        let desk = self.desk.read(cx);
+        let selected = desk.ringtone() == ringtone && desk.ringtone_file().is_none();
         let tint = if selected { theme.accent } else { theme.text };
         div()
             .id(SharedString::from(format!("ringtone-{}", ringtone.key())))
@@ -300,11 +338,11 @@ impl CallSettings {
                         Button::new("stop-recording-folder")
                             .label(cx.tr("Stop"))
                             .variant(ButtonVariant::Ghost)
-                            .on_click(cx.listener(move |settings, _, _, cx| {
+                            .on_click(cx.listener(move |_, _, _, cx| {
                                 desk.update(cx, |desk, cx| {
                                     desk.set_recording_folder(None, cx);
                                 });
-                                settings.reload_recordings(cx);
+                                cx.notify();
                             }))
                     }))
                     .child(
@@ -317,70 +355,10 @@ impl CallSettings {
                     ),
                 theme,
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme.muted))
-                            .child(cx.tr("Recordings")),
-                    )
-                    .child(
-                        Button::new("refresh-recordings")
-                            .label(cx.tr("Refresh"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(|settings, _, _, cx| {
-                                settings.reload_recordings(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("open-recordings-folder")
-                            .label(cx.tr("Open folder"))
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Small)
-                            .on_click(move |_, _, cx| {
-                                let _ = std::fs::create_dir_all(&home);
-                                cx.open_with_system(&home);
-                            }),
-                    ),
-            );
-        section = match &self.recordings {
-            None => section.child(note(cx.tr("Looking for recordings…"), theme)),
-            Some(found) if found.is_empty() => {
-                section.child(note(cx.tr("No recordings yet."), theme))
-            }
-            Some(found) => section.children(found.iter().map(|recording| {
-                let path: PathBuf = recording.path.clone();
-                let when: DateTime<Local> = recording.at.into();
-                row(
-                    recording
-                        .path
-                        .file_name()
-                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                    format!(
-                        "{} · {}",
-                        when.format("%Y-%m-%d %H:%M"),
-                        megabytes(recording.bytes)
-                    )
-                    .into(),
-                    Button::new(SharedString::from(format!(
-                        "show-recording-{}",
-                        recording.path.display()
-                    )))
-                    .label(cx.tr("Show in folder"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Small)
-                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                    theme,
-                )
-            })),
-        };
+            .child(note(
+                cx.tr("Recordings are in Media, links and docs, Recordings tab."),
+                theme,
+            ));
         section
     }
 }
@@ -427,20 +405,6 @@ fn note(text: impl Into<SharedString>, theme: Theme) -> Div {
         .child(text.into())
 }
 
-/// A file's size as the list says it.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a recording's size, said roughly"
-)]
-fn megabytes(bytes: u64) -> String {
-    let megabytes = bytes as f64 / 1_000_000.0;
-    if megabytes < 0.1 {
-        format!("{} KB", bytes / 1_000)
-    } else {
-        format!("{megabytes:.1} MB")
-    }
-}
-
 /// A section of the page, under its heading.
 fn section(heading: &'static str, theme: Theme) -> Div {
     div().flex().flex_col().gap_2().px_5().py_3().child(
@@ -467,6 +431,7 @@ impl Render for CallSettings {
                     .child(cx.tr("What a call coming in rings with. Choosing one plays it.")),
             )
             .child(div().flex().flex_wrap().gap_2().children(chips))
+            .child(self.custom_ringtone(theme, cx))
             .child(row(
                 cx.tr("Floating call box"),
                 cx.tr("Box over the clock").into(),

@@ -6,11 +6,12 @@
 //! electric piano, all through a small room.
 
 use std::f32::consts::TAU;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Task};
-use natizap_playback::Clip;
+use natizap_playback::{Clip, sound_samples};
 
 /// Samples per second the sounds are drawn at.
 pub(crate) const RATE: u32 = 48_000;
@@ -60,10 +61,12 @@ impl Ringtone {
 }
 
 /// A sound a call makes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ringing {
     /// A call coming in.
     Incoming(Ringtone),
+    /// A call coming in, ringing with the user's own sound file.
+    IncomingFile(PathBuf),
     /// The other phone ringing.
     Ringback,
     /// The call ended, whoever ended it: played once.
@@ -76,6 +79,9 @@ impl Ringing {
         Duration::from_millis(match self {
             Self::Incoming(Ringtone::Kalimba) => 3_200,
             Self::Incoming(Ringtone::Guitar | Ringtone::Piano) => 3_600,
+            // The file's own length sets the round; this is only
+            // the floor before it is read.
+            Self::IncomingFile(_) => 3_600,
             Self::Ringback => 5_000,
             Self::Ended => 1_000,
         })
@@ -83,6 +89,21 @@ impl Ringing {
 
     /// One round, mono, at [`RATE`].
     pub(crate) fn samples(self) -> Vec<f32> {
+        if let Self::IncomingFile(file) = self {
+            // The user's file, read at the ring rate, cut at half
+            // a minute; a file that cannot be read rings with the
+            // default tone instead of silence.
+            return match sound_samples(&file, RATE) {
+                Ok(samples) if !samples.is_empty() => {
+                    samples.into_iter().take(RATE as usize * 30).collect()
+                }
+                Ok(_) => Ringing::Incoming(Ringtone::default()).samples(),
+                Err(error) => {
+                    tracing::warn!(%error, file = %file.display(), "could not read the custom ringtone; using the default");
+                    Ringing::Incoming(Ringtone::default()).samples()
+                }
+            };
+        }
         let mut sound = vec![0.0; seconds(self.every().as_secs_f32())];
         match self {
             Self::Incoming(Ringtone::Kalimba) => {
@@ -128,6 +149,8 @@ impl Ringing {
                 }
                 room(&mut sound, 0.25);
             }
+            // Read above; this arm only completes the match.
+            Self::IncomingFile(_) => return Ringing::Incoming(Ringtone::default()).samples(),
             // 425 Hz, the ringback tone of most of the world, for a second.
             // The telephone's own ringback: 425 Hz for a second, then four
             // of quiet, as phones in Brazil and most of the world ring.
@@ -173,13 +196,18 @@ impl Ringing {
     pub(crate) fn ring(self, cx: &App) -> Task<()> {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |_| {
+            let every = self.every();
             let sound: Arc<[f32]> = executor.spawn(async move { self.samples() }).await.into();
+            // A custom file rings for its own length, then a short
+            // quiet before the next round.
+            #[expect(clippy::cast_precision_loss, reason = "a ringtone's samples")]
+            let round = every.max(Duration::from_secs_f32(sound.len() as f32 / RATE_F32 + 0.5));
             loop {
                 let clip = Clip::play(&sound, RATE);
                 if let Err(error) = &clip {
                     tracing::warn!(%error, "could not ring");
                 }
-                executor.timer(self.every()).await;
+                executor.timer(round).await;
                 drop(clip);
             }
         })
@@ -352,7 +380,7 @@ mod tests {
     #[test]
     fn each_sound_fills_its_round_without_clipping() {
         for sound in every_sound() {
-            let samples = sound.samples();
+            let samples = sound.clone().samples();
             assert_eq!(
                 samples.len(),
                 super::seconds(sound.every().as_secs_f32()),
@@ -372,7 +400,7 @@ mod tests {
         // Each round dies away before the next starts, so rounds do not
         // pile up into a drone.
         for sound in every_sound() {
-            let samples = sound.samples();
+            let samples = sound.clone().samples();
             let tail = &samples[samples.len() * 9 / 10..];
             let loudest_tail = tail.iter().fold(0.0_f32, |most, s| most.max(s.abs()));
             assert!(loudest_tail < 0.1, "{sound:?} still at {loudest_tail}");

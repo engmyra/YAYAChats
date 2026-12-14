@@ -251,8 +251,14 @@ pub const PT_BR: Catalog = &[
     ("Looking for recordings…", "Procurando gravações…"),
     ("No recordings yet.", "Nenhuma gravação ainda."),
     ("Show in folder", "Mostrar na pasta"),
+    ("Open", "Abrir"),
     // Answering with a recorded message.
     ("Recorded message", "Mensagem gravada"),
+    ("Recorded MSG", "MSG gravada"),
+    (
+        "Answer with the recorded message, then hang up",
+        "Atender com a mensagem gravada e desligar",
+    ),
     (
         "Auto-answer, play, hang up. No group calls.",
         "Atende, toca e desliga. Sem chamadas em grupo.",
@@ -280,6 +286,21 @@ pub const PT_BR: Catalog = &[
         "Tocar esta mensagem para quem ligar",
     ),
     ("Keeping the message…", "Guardando a mensagem…"),
+    ("Custom ringtone", "Toque personalizado"),
+    ("Built-in ringtone", "Toque incorporado"),
+    ("Choose ringtone", "Escolher toque"),
+    ("Message files", "Arquivos de mensagem"),
+    ("Choose files…", "Escolher arquivos…"),
+    ("Use this", "Usar este"),
+    ("Playing this one", "Tocando este"),
+    (
+        "Recordings are in Media, links and docs, Recordings tab.",
+        "As gravações estão em Mídia, links e docs, aba Gravações.",
+    ),
+    (
+        "Auto-answer or Recorded MSG button. Play, hang up. No group calls.",
+        "Atende sozinho ou pelo botão MSG gravada. Toca e desliga. Sem chamadas em grupo.",
+    ),
 ];
 
 #[cfg(test)]

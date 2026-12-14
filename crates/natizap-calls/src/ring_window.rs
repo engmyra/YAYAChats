@@ -73,6 +73,7 @@ impl Render for RingWindow {
             .then(|| self.desk.read(cx).title(&ring.caller, cx));
         let in_call = self.desk.read(cx).call(cx).is_some();
         let silenced = self.desk.read(cx).ring_silenced();
+        let message = self.desk.read(cx).message_answerable();
         let picture = self
             .pictures
             .update(cx, |pictures, cx| pictures.picture(&shown, cx));
@@ -186,6 +187,22 @@ impl Render for RingWindow {
                             })),
                     ),
             )
+            .children(message.then(|| {
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("ring-window-message")
+                            .icon(Icon::Record)
+                            .label(cx.tr("Recorded MSG"))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Medium)
+                            .tooltip(cx.tr("Answer with the recorded message, then hang up"))
+                            .on_click(cx.listener(|ring, _, _, cx| {
+                                cx.stop_propagation();
+                                ring.desk.update(cx, CallDesk::answer_with_message);
+                            })),
+                    )
+            }))
             .child(
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

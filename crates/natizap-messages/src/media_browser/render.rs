@@ -14,7 +14,7 @@ use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
 use natizap_ui::motion::rise_in_after;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, dialog};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, dialog};
 
 use super::menu::{RIGHT, on_right_click};
 use super::select::{choose_click, select_box};
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::day::{month_heading, short_day};
 use crate::items::MediaView;
-use crate::library::{Library, SharedLink, Shelved};
+use crate::library::{Library, RecordingFile, SharedLink, Shelved};
 
 /// Lines that rise in one after another; the rest are off screen.
 const ENTERING_LINES: usize = 16;
@@ -151,41 +151,46 @@ impl MediaBrowser {
             .pb_3()
             .border_b_1()
             .border_color(rgb(theme.line))
-            .children(Tab::ALL.into_iter().map(|tab| {
-                let on = tab == self.tab;
-                let label: SharedString = match &library {
-                    Some(library) => {
-                        format!("{} {}", cx.tr(tab.label()), library.count(tab)).into()
-                    }
-                    None => cx.tr(tab.label()).into(),
-                };
-                div()
-                    .id(tab.label())
-                    .px_3()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .border_1()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .map(|chip| {
-                        if on {
-                            chip.bg(rgb(theme.accent))
-                                .border_color(rgb(theme.accent))
-                                .text_color(rgb(theme.accent_ink))
-                        } else {
-                            chip.border_color(rgb(theme.line))
-                                .text_color(rgb(theme.muted))
-                                .hover(|chip| chip.text_color(rgb(theme.text)))
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_tab(tab, window, cx);
-                    }))
-                    .child(label)
-            }))
+            .children(
+                Tab::ALL
+                    .into_iter()
+                    .filter(|tab| self.global || *tab != Tab::Recordings)
+                    .map(|tab| {
+                        let on = tab == self.tab;
+                        let label: SharedString = match &library {
+                            Some(library) => {
+                                format!("{} {}", cx.tr(tab.label()), library.count(tab)).into()
+                            }
+                            None => cx.tr(tab.label()).into(),
+                        };
+                        div()
+                            .id(tab.label())
+                            .px_3()
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .border_1()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .map(|chip| {
+                                if on {
+                                    chip.bg(rgb(theme.accent))
+                                        .border_color(rgb(theme.accent))
+                                        .text_color(rgb(theme.accent_ink))
+                                } else {
+                                    chip.border_color(rgb(theme.line))
+                                        .text_color(rgb(theme.muted))
+                                        .hover(|chip| chip.text_color(rgb(theme.text)))
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_tab(tab, window, cx);
+                            }))
+                            .child(label)
+                    }),
+            )
             .when(self.can_select(), |bar| {
                 bar.child(
                     div()
@@ -253,6 +258,7 @@ impl MediaBrowser {
                     (false, _, Tab::Docs) => "No documents yet",
                     (false, _, Tab::Links) => "No links yet",
                     (false, _, Tab::Starred) => "No starred messages",
+                    (false, _, Tab::Recordings) => "No recordings yet.",
                 }),
                 theme,
             );
@@ -370,6 +376,10 @@ fn render_line(
         Line::Starred(index) => library.starred.get(*index).map_or_else(
             || div().into_any_element(),
             |starred| super::starred::row(starred, browser, theme, cx),
+        ),
+        Line::Recording(index) => library.recordings.get(*index).map_or_else(
+            || div().into_any_element(),
+            |recording| recording_row(recording, theme, cx),
         ),
     }
 }
@@ -665,4 +675,84 @@ fn link(
         }
     })
     .into_any_element()
+}
+
+/// A call recording: its name, when and how big, opening in the
+/// system's player or showing in its folder.
+fn recording_row(recording: &RecordingFile, theme: Theme, cx: &App) -> AnyElement {
+    let when = chrono::DateTime::from_timestamp(recording.sent_at, 0)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a recording's size, said roughly"
+    )]
+    let size = if recording.bytes < 100_000 {
+        format!("{} KB", recording.bytes / 1_000)
+    } else {
+        format!("{:.1} MB", recording.bytes as f64 / 1_000_000.0)
+    };
+    let path = recording.path.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(theme.line))
+        .child(
+            svg()
+                .path(Icon::Record.path())
+                .size(px(18.0))
+                .flex_none()
+                .text_color(rgb(theme.muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.5))
+                        .child(recording.name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{when} · {size} · {}", recording.words)),
+                ),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "open-recording-{}",
+                recording.path.display()
+            )))
+            .label(cx.tr("Open"))
+            .variant(ButtonVariant::Secondary)
+            .size(ButtonSize::Small)
+            .on_click({
+                let path = path.clone();
+                move |_, _, cx| cx.open_with_system(&path)
+            }),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "show-recording-{}",
+                recording.path.display()
+            )))
+            .label(cx.tr("Show in folder"))
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Small)
+            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+        )
+        .into_any_element()
 }

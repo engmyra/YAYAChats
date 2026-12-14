@@ -12,18 +12,19 @@ use natizap_ui::{Button, ButtonVariant, Switch, Tr as _};
 use super::{CallSettings, note, row, section};
 
 impl CallSettings {
-    /// Asks for the audio file to play to callers, then keeps it.
+    /// Asks for custom audio files to play to callers — one or
+    /// several at once — then keeps them all to choose from.
     fn choose_message_file(&mut self, cx: &mut Context<Self>) {
         let desk = self.desk.clone();
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some(cx.tr("Play this message to callers").into()),
         });
         cx.spawn(async move |this, cx| {
-            let file = match picking.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+            let files = match picking.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => paths,
                 Ok(Ok(_)) | Err(_) => return,
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "could not ask for the recorded message");
@@ -31,7 +32,7 @@ impl CallSettings {
                 }
             };
             desk.update(cx, |desk, cx| {
-                desk.set_recorded_message_file(Some(file), cx);
+                desk.add_recorded_message_files(files, cx);
             });
             let _ = this.update(cx, |settings, cx| {
                 settings.message_note = None;
@@ -111,6 +112,7 @@ impl CallSettings {
         let desk = self.desk.read(cx);
         let on = desk.recorded_message();
         let file = desk.recorded_message_file().map(|file| file.to_owned());
+        let files: Vec<std::path::PathBuf> = desk.recorded_message_files().to_vec();
         let detail: SharedString = match &file {
             Some(file) => file.display().to_string().into(),
             None if on => cx
@@ -124,7 +126,7 @@ impl CallSettings {
         });
         let mut section = section(cx.tr("Recorded message"), theme)
             .child(note(
-                cx.tr("Auto-answer, play, hang up. No group calls."),
+                cx.tr("Auto-answer or Recorded MSG button. Play, hang up. No group calls."),
                 theme,
             ))
             .child(row(
@@ -137,7 +139,7 @@ impl CallSettings {
                 theme,
             ))
             .child(row(
-                cx.tr("Message file"),
+                cx.tr("Message files"),
                 detail,
                 div()
                     .flex()
@@ -149,7 +151,11 @@ impl CallSettings {
                             .variant(ButtonVariant::Ghost)
                             .on_click(cx.listener(move |settings, _, _, cx| {
                                 desk.update(cx, |desk, cx| {
-                                    desk.set_recorded_message_file(None, cx);
+                                    if let Some(file) =
+                                        desk.recorded_message_file().map(|f| f.to_owned())
+                                    {
+                                        desk.remove_recorded_message_file(&file, cx);
+                                    }
                                 });
                                 settings.message_note = None;
                                 cx.notify();
@@ -157,7 +163,7 @@ impl CallSettings {
                     }))
                     .child(
                         Button::new("choose-message-file")
-                            .label(cx.tr("Choose file…"))
+                            .label(cx.tr("Choose files…"))
                             .variant(ButtonVariant::Secondary)
                             .on_click(cx.listener(|settings, _, _, cx| {
                                 settings.choose_message_file(cx);
@@ -178,6 +184,56 @@ impl CallSettings {
                     ),
                 theme,
             ));
+        for kept in &files {
+            let active = file.as_deref() == Some(kept.as_path());
+            let name = kept.file_name().map_or_else(
+                || kept.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let detail: SharedString = if active {
+                format!("{} · {}", cx.tr("Playing this one"), kept.display()).into()
+            } else {
+                kept.display().to_string().into()
+            };
+            section = section.child(row(
+                name,
+                detail,
+                div()
+                    .flex()
+                    .gap_2()
+                    .children((!active).then(|| {
+                        let desk = self.desk.clone();
+                        let kept = kept.clone();
+                        Button::new(gpui::SharedString::from(format!(
+                            "use-message-{}",
+                            kept.display()
+                        )))
+                        .label(cx.tr("Use this"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            desk.update(cx, |desk, cx| {
+                                desk.set_recorded_message_file(Some(kept.clone()), cx);
+                            });
+                        }))
+                    }))
+                    .child({
+                        let desk = self.desk.clone();
+                        let kept = kept.clone();
+                        Button::new(gpui::SharedString::from(format!(
+                            "remove-message-{}",
+                            kept.display()
+                        )))
+                        .label(cx.tr("Remove"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            desk.update(cx, |desk, cx| {
+                                desk.remove_recorded_message_file(&kept, cx);
+                            });
+                        }))
+                    }),
+                theme,
+            ));
+        }
         if let Some(note_text) = &self.message_note {
             section = section.child(note(note_text.clone(), theme));
         }

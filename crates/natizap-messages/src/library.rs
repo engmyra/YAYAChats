@@ -25,6 +25,22 @@ pub(crate) struct Library {
     pub(crate) links: Vec<SharedLink>,
     /// Messages this account starred, newest first.
     pub(crate) starred: Vec<Starred>,
+    /// Call recordings, newest first: only in the all-chats
+    /// browser, read from the recordings folder.
+    pub(crate) recordings: Vec<RecordingFile>,
+}
+
+/// A call recording file.
+#[derive(Debug, Clone)]
+pub(crate) struct RecordingFile {
+    pub(crate) path: PathBuf,
+    /// Its file name, to show and search by.
+    pub(crate) name: String,
+    /// The contact and date folders it sits in, to search by.
+    pub(crate) words: String,
+    /// When it was made, in Unix seconds.
+    pub(crate) sent_at: i64,
+    pub(crate) bytes: u64,
 }
 
 /// A message this account starred.
@@ -174,16 +190,21 @@ impl Library {
         excluded: &[ChatId],
         limit: usize,
         titles: &HashMap<ChatId, SharedString>,
+        recordings_folder: Option<&Path>,
     ) -> Self {
         let messages =
             MessageStore::open_reading(path).and_then(|store| store.library_all(excluded, limit));
-        match messages {
+        let mut library = match messages {
             Ok(messages) => Self::of(&messages, media_dir, true, titles),
             Err(error) => {
                 tracing::warn!(%error, "could not read every chat's media, docs and links");
                 Self::default()
             }
+        };
+        if let Some(folder) = recordings_folder {
+            library.recordings = recordings_in(folder);
         }
+        library
     }
 
     /// Sorts `messages`, newest first, onto the library's shelves.
@@ -379,5 +400,98 @@ mod tests {
     #[test]
     fn lists_a_link_written_twice_once() {
         assert_eq!(web_links("github.com, really, github.com").len(), 1);
+    }
+}
+
+/// The WAV recordings under `folder`, newest first, at most five
+/// hundred: contact and date folders deep, and no deeper. A header
+/// left stale by a writer that died is repaired, as the recordings
+/// list in Settings used to do, so the file opens in a player.
+///
+/// Blocks on the disk; run it off the UI thread.
+fn recordings_in(folder: &Path) -> Vec<RecordingFile> {
+    let mut found = Vec::new();
+    let mut walk = vec![(folder.to_owned(), 0_u8)];
+    while let Some((at, depth)) = walk.pop() {
+        let Ok(entries) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 3 {
+                    walk.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !path
+                .extension()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("wav"))
+            {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            repair_wav_header(&path, meta.len());
+            let sent_at = meta
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+            found.push(RecordingFile {
+                name: path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                words: path
+                    .strip_prefix(folder)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+                path,
+                sent_at,
+                bytes: meta.len(),
+            });
+        }
+    }
+    found.sort_by_key(|recording| std::cmp::Reverse(recording.sent_at));
+    found.truncate(500);
+    found
+}
+
+/// Rewrites a WAV header whose sizes do not match the file, keeping
+/// its sample rate; anything else is left alone.
+fn repair_wav_header(path: &Path, bytes: u64) {
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+    if bytes < 44 {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return;
+    };
+    let mut head = [0_u8; 44];
+    if file.read_exact(&mut head).is_err()
+        || &head[0..4] != b"RIFF"
+        || &head[8..12] != b"WAVE"
+        || &head[36..40] != b"data"
+    {
+        return;
+    }
+    let rate = u32::from_le_bytes(head[24..28].try_into().unwrap_or_default());
+    let said = u64::from(u32::from_le_bytes(
+        head[40..44].try_into().unwrap_or_default(),
+    ));
+    if rate == 0 || said == bytes - 44 {
+        return;
+    }
+    let data = u32::try_from(bytes - 44).unwrap_or(u32::MAX);
+    head[4..8].copy_from_slice(&(36_u32.saturating_add(data)).to_le_bytes());
+    head[40..44].copy_from_slice(&data.to_le_bytes());
+    if file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(&head).is_ok() {
+        tracing::info!(path = %path.display(), "repaired a recording's WAV header");
     }
 }

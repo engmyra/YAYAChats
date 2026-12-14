@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, EventEmitter, SharedString, Task};
-use natizap_playback::Clip;
+use natizap_playback::{Clip, sound_samples};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
 use natizap_protocol::{ChatId, PersonName, Protocol};
 use natizap_ui::Tr as _;
@@ -174,7 +174,7 @@ impl Notifier {
     /// How natizap notifies.
     #[must_use]
     pub fn preferences(&self) -> Preferences {
-        self.preferences
+        self.preferences.clone()
     }
 
     /// Changes how natizap notifies, and keeps the change on disk.
@@ -219,6 +219,12 @@ impl Notifier {
     /// Plays `tone`, so the user can hear it before choosing it.
     pub fn preview(&self, tone: Tone) {
         self.play(tone);
+    }
+
+    /// Plays the custom sound file, so the user can hear the file
+    /// they just chose.
+    pub fn preview_custom(&self) {
+        self.play(Tone::default());
     }
 
     /// Whether natizap's window is the one the user is using.
@@ -349,8 +355,8 @@ impl Notifier {
                     .is_silent(arrival, self.preferences.archived_mentions),
                 mentions_me = arrival.mentions_me,
                 open = self.quiet.is_open(arrival),
-                tone = ?self.quiet.tone_for(arrival, self.preferences),
-                popup = self.quiet.shows(arrival, self.preferences),
+                tone = ?self.quiet.tone_for(arrival, &self.preferences),
+                popup = self.quiet.shows(arrival, &self.preferences),
                 "message heard"
             );
         }
@@ -366,7 +372,7 @@ impl Notifier {
         // one shows its own box, as it would live.
         let (offline, live): (Vec<&Arrival>, Vec<&Arrival>) = arrivals
             .iter()
-            .filter(|arrival| self.quiet.shows(arrival, self.preferences))
+            .filter(|arrival| self.quiet.shows(arrival, &self.preferences))
             .partition(|arrival| {
                 arrival.offline
                     && !self
@@ -433,7 +439,7 @@ impl Notifier {
     fn chime(&mut self, arrivals: &[Arrival]) {
         let Some(tone) = arrivals
             .iter()
-            .find_map(|arrival| self.quiet.tone_for(arrival, self.preferences))
+            .find_map(|arrival| self.quiet.tone_for(arrival, &self.preferences))
         else {
             return;
         };
@@ -449,6 +455,53 @@ impl Notifier {
     }
 
     fn play(&self, tone: Tone) {
+        // The user's own sound file chimes instead of the built-in
+        // tone; a file that cannot be read falls back to the tone.
+        if let Some(file) = self.preferences.custom_sound.clone() {
+            let fallback = self
+                .tones
+                .iter()
+                .find(|(drawn, _)| *drawn == tone)
+                .map(|(_, samples)| Arc::clone(samples));
+            let playing = std::thread::Builder::new()
+                .name("natizap-chime".into())
+                .spawn(move || {
+                    let custom = sound_samples(&file, tone::RATE)
+                        .map(|samples| {
+                            samples
+                                .into_iter()
+                                .take(tone::RATE as usize * 10)
+                                .collect::<Vec<f32>>()
+                        })
+                        .ok()
+                        .filter(|samples| !samples.is_empty());
+                    let samples: Arc<[f32]> = match custom {
+                        Some(samples) => samples.into(),
+                        None => {
+                            tracing::warn!(
+                                file = %file.display(),
+                                "could not read the custom notification sound; using the tone"
+                            );
+                            match fallback {
+                                Some(samples) => samples,
+                                None => return,
+                            }
+                        }
+                    };
+                    match Clip::play(&samples, tone::RATE) {
+                        Ok(clip) => {
+                            std::thread::sleep(clip.length() + Duration::from_millis(150));
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not play the notification chime");
+                        }
+                    }
+                });
+            if let Err(error) = playing {
+                tracing::warn!(%error, "could not start the notification chime");
+            }
+            return;
+        }
         let Some(samples) = self
             .tones
             .iter()

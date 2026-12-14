@@ -9,7 +9,7 @@ use gpui::{AnyElement, App, Context, Pixels, Point, SharedString, WeakEntity, Wi
 use natizap_protocol::{ChatAction, ChatId};
 use natizap_ui::{Icon, Menu, Tr as _};
 
-use super::{ChatListView, ChatOpenedBeside, ChatOpenedInTab, Folder};
+use super::{ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, Folder};
 use crate::list::ChatRow;
 use questions::{ask, lock_password, pin_limit};
 
@@ -304,6 +304,15 @@ impl ChatListView {
                     let _ = view.update(cx, |this, cx| {
                         this.close_popup(cx);
                         cx.emit(ChatOpenedInTab(row.clone()));
+                    });
+                }
+            })
+            .action(Icon::Layout, cx.tr("Open in new window"), {
+                let (view, row) = (view.clone(), row.clone());
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        cx.emit(ChatOpenedInWindow(row.clone()));
                     });
                 }
             });

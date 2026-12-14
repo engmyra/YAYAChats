@@ -363,6 +363,13 @@ impl CallDesk {
         self.choices.ringtone
     }
 
+    /// The user's own ringtone file, when one is chosen instead
+    /// of a built-in ringtone.
+    #[must_use]
+    pub fn ringtone_file(&self) -> Option<&std::path::Path> {
+        self.choices.ringtone_file.as_deref()
+    }
+
     /// The devices calls use.
     #[must_use]
     pub fn devices(&self) -> &CallDevices {
@@ -399,8 +406,23 @@ impl CallDesk {
     /// it once to hear.
     pub fn set_ringtone(&mut self, ringtone: Ringtone, cx: &mut Context<Self>) {
         self.choices.ringtone = ringtone;
+        self.choices.ringtone_file = None;
         self.choices.write(self.settings.clone(), cx);
         self.preview = Some(Ringing::Incoming(ringtone).play_once(cx));
+        self.update_ringer(cx);
+        cx.notify();
+    }
+
+    /// Rings with the user's own sound `file` from now on (or back
+    /// to the built-in ringtone with `None`), keeping the choice
+    /// and playing it once to hear.
+    pub fn set_ringtone_file(&mut self, file: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        self.choices.ringtone_file = file.clone();
+        self.choices.write(self.settings.clone(), cx);
+        self.preview = Some(match file {
+            Some(file) => Ringing::IncomingFile(file).play_once(cx),
+            None => Ringing::Incoming(self.choices.ringtone).play_once(cx),
+        });
         self.update_ringer(cx);
         cx.notify();
     }

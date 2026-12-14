@@ -11,7 +11,7 @@
 //! mid-call.
 
 use std::collections::VecDeque;
-use std::io::{Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -329,6 +329,42 @@ pub(crate) struct RecordingFound {
     pub(crate) bytes: u64,
 }
 
+/// Puts a recording's WAV header right when its sizes do not match
+/// the file (the writer died before finishing it), keeping the
+/// sample rate the header already names. A file that is not a
+/// plain mono 16-bit WAV of ours is left alone.
+fn repair_header(path: &Path, bytes: u64) {
+    if bytes < 44 {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return;
+    };
+    let mut head = [0_u8; 44];
+    if file.read_exact(&mut head).is_err()
+        || &head[0..4] != b"RIFF"
+        || &head[8..12] != b"WAVE"
+        || &head[36..40] != b"data"
+    {
+        return;
+    }
+    let rate = u32::from_le_bytes(head[24..28].try_into().unwrap_or_default());
+    let said = u64::from(u32::from_le_bytes(
+        head[40..44].try_into().unwrap_or_default(),
+    ));
+    if rate == 0 || said == bytes - 44 {
+        return;
+    }
+    let samples = (bytes - 44) / 2;
+    if file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(&header(rate, samples)).is_ok() {
+        tracing::info!(path = %path.display(), "repaired a recording's WAV header");
+    }
+}
+
 /// The recordings under `folder`, newest first, at most fifty:
 /// contact and date folders deep, and no deeper.
 pub(crate) fn list(folder: &Path) -> Vec<RecordingFound> {
@@ -347,6 +383,11 @@ pub(crate) fn list(folder: &Path) -> Vec<RecordingFound> {
             } else if path.extension().is_some_and(|kind| kind == "wav")
                 && let Ok(meta) = entry.metadata()
             {
+                // A recording whose writer died before the final
+                // header (app closed mid-call) says the wrong length
+                // and some players refuse it; put the header right
+                // before it is listed or opened.
+                repair_header(&path, meta.len());
                 found.push(RecordingFound {
                     path,
                     at: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
@@ -362,7 +403,7 @@ pub(crate) fn list(folder: &Path) -> Vec<RecordingFound> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Recording, folder_name, header};
+    use super::{Recording, folder_name, header, repair_header};
 
     #[test]
     fn the_header_says_what_the_file_holds() {
@@ -395,6 +436,24 @@ mod tests {
             u32::from_le_bytes(header[40..44].try_into().unwrap()),
             32_000
         );
+    }
+
+    #[test]
+    fn a_stale_header_is_repaired_to_the_file() -> std::io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("natizap-rec-stale-{}.wav", std::process::id()));
+        let mut bytes = header(16_000, 0).to_vec();
+        bytes.extend_from_slice(&[0_u8; 3_200]);
+        std::fs::write(&path, &bytes)?;
+        repair_header(&path, u64::try_from(bytes.len()).unwrap_or(0));
+        let fixed = std::fs::read(&path)?;
+        std::fs::remove_file(&path)?;
+        assert_eq!(u32::from_le_bytes(fixed[40..44].try_into().unwrap()), 3_200);
+        assert_eq!(
+            u32::from_le_bytes(fixed[24..28].try_into().unwrap()),
+            16_000
+        );
+        Ok(())
     }
 
     #[test]

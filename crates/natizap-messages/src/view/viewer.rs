@@ -137,9 +137,13 @@ impl ConversationView {
         &mut self,
         excluded: Vec<ChatId>,
         starred: bool,
+        recordings_folder: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let library = self.log.read(cx).library_all(excluded, cx);
+        let library = self
+            .log
+            .read(cx)
+            .library_all(excluded, recordings_folder, cx);
         let tab = if starred { Tab::Starred } else { Tab::Media };
         let browser = cx.new(|cx| MediaBrowser::new_global("All chats".into(), library, tab, cx));
         self.open_browser(browser, cx);

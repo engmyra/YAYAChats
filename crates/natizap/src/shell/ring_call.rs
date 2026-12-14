@@ -13,7 +13,9 @@ use natizap_calls::RingWindow;
 use super::Shell;
 
 /// How big the floating ringing box is: who calls over its answers.
-const RING_SIZE: gpui::Size<gpui::Pixels> = size(px(420.0), px(96.0));
+// Wide enough for Silence, Recorded MSG and both answers beside
+// the caller's name.
+const RING_SIZE: gpui::Size<gpui::Pixels> = size(px(520.0), px(96.0));
 /// How far from the screen's corner, over the clock, it sits.
 const CORNER: gpui::Pixels = px(16.0);
 

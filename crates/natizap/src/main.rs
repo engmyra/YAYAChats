@@ -222,7 +222,7 @@ fn open_components_window(cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// The main window: it comes and goes, the features stay.
-fn main_window_options(cx: &App) -> WindowOptions {
+pub(crate) fn main_window_options(cx: &App) -> WindowOptions {
     window_options(
         "YAYAChats",
         size(px(1280.0), px(800.0)),

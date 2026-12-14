@@ -71,6 +71,10 @@ pub(crate) struct Shell {
     /// deleted at the next start) must not be called off by the
     /// still-linked session, only by linking again afterwards.
     logging_out: HashSet<AccountId>,
+    /// Accounts added but not linked yet (this run, or left over
+    /// from a cancelled add): no icon or card shows for them
+    /// until they connect, and leaving one removes it.
+    pending: HashSet<AccountId>,
 }
 
 /// An account and what the shell hears from it, which goes with it.
@@ -105,6 +109,11 @@ impl Shell {
             let _ = shell.update(cx, |shell, cx| shell.window_closed(closed, cx));
         })
         .detach();
+        let pending: HashSet<AccountId> = accounts
+            .iter()
+            .filter(|account| account.dir.id != AccountId::FIRST && account.known_empty())
+            .map(|account| account.dir.id)
+            .collect();
         let accounts = accounts
             .into_iter()
             .map(|account| Self::hear(account, cx))
@@ -127,6 +136,7 @@ impl Shell {
             ring: None,
             ring_dismissed: None,
             logging_out: HashSet::new(),
+            pending,
         };
         shell.refresh_cards(cx);
         shell
@@ -212,6 +222,7 @@ impl Shell {
                         shell.logging_out.remove(&id);
                     }
                     shell.refresh_cards(cx);
+                    shell.drop_cancelled(cx);
                 }
             }),
             cx.observe(&features.pictures, |shell, _, cx| shell.refresh_cards(cx)),
@@ -253,10 +264,23 @@ impl Shell {
     }
 
     fn refresh_cards(&mut self, cx: &mut App) {
-        let cards: Vec<_> = self
+        let all: Vec<_> = self
             .accounts
             .iter_mut()
             .map(|running| running.account.card(cx))
+            .collect();
+        // An added account shows only once it has connected: a
+        // pending one still waiting to link (no name, no number)
+        // gets no icon and no card. Once it links it stops being
+        // pending and shows like the others.
+        self.pending.retain(|id| {
+            all.iter().any(|card| {
+                card.id == *id && card.unlinked && card.name.is_none() && card.phone.is_none()
+            })
+        });
+        let cards: Vec<_> = all
+            .into_iter()
+            .filter(|card| !self.pending.contains(&card.id))
             .collect();
         // With more than one account, each one's notifications say
         // which account they are for.
@@ -293,6 +317,9 @@ impl Shell {
         self.shared
             .accounts
             .update(cx, |book, cx| book.set_active(id, cx));
+        // Leaving an account that was added but never linked is
+        // cancelling it: it goes, icon and folder alike.
+        self.drop_cancelled(cx);
         if let Some(window) = self.window {
             let _ = window.update(cx, |_, window, cx| {
                 window
@@ -317,12 +344,58 @@ impl Shell {
             }
         };
         let id = dir.id;
+        self.pending.insert(id);
         let account = Account::open(dir, &self.data_dir.join("models"), &self.shared, cx);
         let running = Self::hear(account, cx);
         self.accounts.push(running);
         self.refresh_cards(cx);
         self.switch_to(id, cx);
         self.show(None, cx);
+    }
+
+    /// Removes every pending account the window no longer shows
+    /// and that still has not linked: a cancelled add leaves no
+    /// placeholder icon behind, and its folder is marked to go at
+    /// the next start. The one on screen (its pairing code
+    /// showing) stays until the user leaves it or it links.
+    fn drop_cancelled(&mut self, cx: &mut App) {
+        let cancelled: Vec<AccountId> = self
+            .accounts
+            .iter()
+            .filter(|running| {
+                let id = running.account.dir.id;
+                id != self.active
+                    && self.pending.contains(&id)
+                    && running.account.known_empty()
+                    && matches!(
+                        running.account.features.session.read(cx).state(),
+                        natizap_session::SessionState::AwaitingPairing(_)
+                            | natizap_session::SessionState::PairingExpired
+                            | natizap_session::SessionState::LoggedOut
+                    )
+            })
+            .map(|running| running.account.dir.id)
+            .collect();
+        if cancelled.is_empty() {
+            return;
+        }
+        for id in &cancelled {
+            self.pending.remove(id);
+            if let Some(at) = self
+                .accounts
+                .iter()
+                .position(|running| running.account.dir.id == *id)
+            {
+                let Running { account, .. } = self.accounts.remove(at);
+                tracing::info!(account = id.number(), "cancelled added account removed");
+                if let Err(error) = forget_account(&account.dir) {
+                    tracing::error!(%error, "could not mark the cancelled account removed");
+                }
+            }
+        }
+        self.refresh_cards(cx);
+        self.reconcile_mini(cx);
+        self.reconcile_ring(cx);
     }
 
     /// Unlinks account `id` from its phone and deletes its data here.

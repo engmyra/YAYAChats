@@ -93,7 +93,7 @@ Each feature crate owns its GPUI views, logic and local cache together
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
 list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back; eight labels in total at most — making a ninth is refused with a message, a set already past eight is kept and scrolls, and none can be made until deletions bring it below eight; a pill's right-click menu moves it left or right among the pills, the arrangement is kept in `labels.conf` and sent to the phone for labels it holds), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, the block-all-incoming-calls choice (turned down unseen, filed as missed), devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place, and whether an incoming one-to-one call is answered by itself with a recorded message — chosen or recorded in the Calls settings, kept as `call-message.ogg` beside it — played to the caller in the microphone's place, the microphone itself never heard, then hung up; group calls are never answered this way, and a message file that cannot be read leaves the call ringing as usual), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+settings (a custom sound file may replace the built-in chime tones for messages and groups alike, falling back to the chosen tone when it cannot be read) and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone or a custom ringtone file in its place, falling back to the default tone when it cannot be read and ringing for the file's own length, the floating ringing box choice, the block-all-incoming-calls choice (turned down unseen, filed as missed), devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place, and whether an incoming one-to-one call is answered by itself with a recorded message — one of several custom audio files chosen (several at once) or recorded in the Calls settings, the kept list and the one played both in `calls.conf`, a recording kept as `call-message.ogg` beside it — played to the caller in the microphone's place, the microphone itself never heard, then hung up; with that automatic answering off, a ringing one-to-one call still offers a Recorded MSG button (ring card and floating box) that answers, plays the message and hangs up the same way, as long as a message file is chosen; group calls are never answered this way, and a message file that cannot be read leaves the call ringing as usual), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -117,15 +117,23 @@ stored choice naming natizap's own `media/` folder is never the
 download folder: it is ignored and dropped from the setting at
 startup, downloads go to the default `Downloads/YAYAChats`, and
 the root in use is noted in `yayachats.log` — and a
-copy of media this account sends (never view-once), forwarded
+copy of media this account sends (view-once included while the
+keep-view-once-sent setting is on, as it is by default; off keeps
+none, and turning it off removes nothing already kept), forwarded
 media included — fetched into `Sent` after acceptance when it was
 not downloaded here — is kept in the same chat and date's `Sent`
 once WhatsApp accepts it, under the picked file's own name, the
 account refreshed before the folder is decided and the exact
 `Sent` path, or any reason there is no copy, noted in
 `yayachats.log` (a press on own media already on disk also keeps
-its `Sent` copy) — stickers
-and view-once media stay in `media/` — and files in the older
+its `Sent` copy) — stickers stay in `media/`, as does view-once media
+that arrived or is sent with the keep setting off — Settings can
+move the download folder: this account's account/chat/date/
+`Download`-`Sent` folders move to the picked root as they are, a
+name already taken there is left in the old root and counted,
+never replaced, recorded `media_file`/`media_poster` paths are
+pointed at the moved files in one transaction, and the setting
+switches only after the move — and files in the older
 account/date/`Download`-or-`Sent`, account/chat/date, undated,
 number-named, pre-account or other-root folders keep being found
 where they are, never moved;
@@ -190,7 +198,12 @@ moves its pane there. Each pane holds its chats as tabs (the layout's
 in the pane's passing tab, which the next click takes over, until a
 message sent there (`MessageSent`) or a double click keeps it; the
 list's `ChatOpenedInTab` (a middle click, or Open in new tab) and Ctrl+T
-open a kept one beside it; only the tab shown is open in `MessageLog`, and a pane closes with
+open a kept one beside it; its `ChatOpenedInWindow` (Open in new window)
+opens a second main window on the same account with that chat open —
+the features are shared, each window keeps its own panes. Call
+recordings are listed in the all-chats media window's Recordings tab
+(Open / Show in folder, searched by contact and date folder), not in
+Settings; only the tab shown is open in `MessageLog`, and a pane closes with
 its last tab; the tab shown (a space's, in the title strip, likewise)
 is framed in the theme's accent, a passing one's frame fainter. A tab dragged out of its row moves to the pane it is let
 go in, or to one split off the edge it is let go on. The chat area holds
@@ -545,7 +558,12 @@ from `natizap-accounts`' `AccountDir`) and shares the rest among them
 `AppLock`, the notifications' `Focus`, the window's `Layout` and the accounts' `AccountBook`). The window shows one account: the rail lists
 the others with their unread chats, and the book's `AccountAsked` makes
 the `Shell` show another (a fresh `Root` on its features), add one to
-be linked, or unlink one and delete its folder at the next start. A
+be linked, or unlink one and delete its folder at the next start. An
+account added but not yet linked is pending: it gets no rail icon
+and no settings card until it connects, and leaving it (or finding
+it left over from a cancelled add, still unlinked and not shown)
+removes it and marks its folder to go at the next start, so a
+cancelled add leaves no not-connected placeholder. A
 notification or a call from an account not shown shows it.
 
 The backups' `Backups` write the data

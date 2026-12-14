@@ -1,10 +1,12 @@
 //! What the user chose about notifications, kept in a small text file of
 //! `key=value` lines so it reads back across versions.
 
+use std::path::PathBuf;
+
 use crate::Tone;
 
 /// How natizap notifies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preferences {
     /// Messages in chats with one person.
     pub messages: Alert,
@@ -21,6 +23,10 @@ pub struct Preferences {
     /// user or replies to one of their messages. Off keeps archived
     /// chats silent, as before.
     pub archived_mentions: bool,
+    /// A sound file the user chose: it chimes instead of the
+    /// built-in tones, for messages and groups alike. A file that
+    /// cannot be read falls back to the chosen tone.
+    pub custom_sound: Option<PathBuf>,
 }
 
 impl Default for Preferences {
@@ -32,6 +38,7 @@ impl Default for Preferences {
             popups: true,
             previews: true,
             archived_mentions: false,
+            custom_sound: None,
         }
     }
 }
@@ -86,6 +93,9 @@ impl Preferences {
                         preferences.groups.tone = tone;
                     }
                 }
+                ("custom_sound", _) if !value.is_empty() => {
+                    preferences.custom_sound = Some(PathBuf::from(value));
+                }
                 _ => {}
             }
         }
@@ -93,11 +103,11 @@ impl Preferences {
     }
 
     /// The file's text.
-    pub(crate) fn format(self) -> String {
+    pub(crate) fn format(&self) -> String {
         let on = |on: bool| if on { "on" } else { "off" };
         format!(
             "messages={}\nmessages_tone={}\ngroups={}\ngroups_tone={}\nother_chats={}\n\
-             popups={}\npreviews={}\narchived_mentions={}\n",
+             popups={}\npreviews={}\narchived_mentions={}\ncustom_sound={}\n",
             on(self.messages.sound),
             self.messages.tone.key(),
             on(self.groups.sound),
@@ -106,6 +116,9 @@ impl Preferences {
             on(self.popups),
             on(self.previews),
             on(self.archived_mentions),
+            self.custom_sound
+                .as_deref()
+                .map_or_else(String::new, |file| file.display().to_string()),
         )
     }
 }
@@ -130,6 +143,7 @@ mod tests {
             popups: true,
             previews: false,
             archived_mentions: true,
+            custom_sound: Some("/home/ana/chime.ogg".into()),
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
     }

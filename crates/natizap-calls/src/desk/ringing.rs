@@ -204,12 +204,15 @@ impl CallDesk {
                 .iter()
                 .any(|ring| self.aloud(ring) && !self.silenced.contains(&ring.id)) =>
             {
-                Some(Ringing::Incoming(self.choices.ringtone))
+                Some(match &self.choices.ringtone_file {
+                    Some(file) => Ringing::IncomingFile(file.clone()),
+                    None => Ringing::Incoming(self.choices.ringtone),
+                })
             }
             Some(Phase::Ringing) => Some(Ringing::Ringback),
             _ => None,
         };
-        if self.ringer.as_ref().map(|(tone, _)| *tone) == wanted {
+        if self.ringer.as_ref().map(|(tone, _)| tone.clone()) == wanted {
             return;
         }
         self.ringer = wanted.map(|tone| (tone, tone.ring(cx)));

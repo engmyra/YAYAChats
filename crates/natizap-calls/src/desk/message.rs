@@ -1,6 +1,8 @@
 //! Answering a call with a recorded message: when the choice is on
 //! and a message file is chosen, an incoming one-to-one call is
-//! answered by itself, the message is played to the caller in place
+//! answered by itself; with the choice off, the ringing call still
+//! offers a Recorded MSG button that answers it the same way by
+//! hand. Either way the message is played to the caller in place
 //! of the microphone, and the call hangs up once it has played.
 //! The microphone itself is never heard: silence goes out before
 //! the call is live and after the message, until the hang-up lands.
@@ -105,24 +107,94 @@ impl CallDesk {
         cx.notify();
     }
 
-    /// Keeps `file` as the message played, or none.
+    /// Keeps `file` as the message played, or none. A file kept
+    /// joins the list to choose from; none only stops playing,
+    /// the list stays.
     pub fn set_recorded_message_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(file) = &file
+            && !self.choices.recorded_message_files.contains(file)
+        {
+            self.choices.recorded_message_files.push(file.clone());
+        }
         self.choices.recorded_message_file = file;
         self.choices.write(self.settings.clone(), cx);
         cx.notify();
     }
 
-    /// Whether `ring` is answered with the recorded message: the
-    /// choice is on, a file is chosen, it is one-to-one (a group
-    /// never hears it), and no call is under way to interrupt.
-    fn message_wanted(&self, ring: &Ring) -> Option<PathBuf> {
-        if !self.choices.recorded_message || ring.group.is_some() {
+    /// Every message file kept to choose from: custom audio files
+    /// picked and ones recorded in the settings.
+    #[must_use]
+    pub fn recorded_message_files(&self) -> &[PathBuf] {
+        &self.choices.recorded_message_files
+    }
+
+    /// Adds custom audio `files` to the list, playing the first
+    /// one added. Files already kept are not added twice.
+    pub fn add_recorded_message_files(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut first = None;
+        for file in files {
+            if !self.choices.recorded_message_files.contains(&file) {
+                first.get_or_insert_with(|| file.clone());
+                self.choices.recorded_message_files.push(file);
+            }
+        }
+        if let Some(first) = first {
+            self.choices.recorded_message_file = Some(first);
+        }
+        self.choices.write(self.settings.clone(), cx);
+        cx.notify();
+    }
+
+    /// Takes `file` off the list; when it was the one played, the
+    /// next kept file plays instead, or none when the list ends.
+    /// The file itself is not deleted.
+    pub fn remove_recorded_message_file(&mut self, file: &Path, cx: &mut Context<Self>) {
+        self.choices
+            .recorded_message_files
+            .retain(|kept| kept != file);
+        if self.choices.recorded_message_file.as_deref() == Some(file) {
+            self.choices.recorded_message_file =
+                self.choices.recorded_message_files.first().cloned();
+        }
+        self.choices.write(self.settings.clone(), cx);
+        cx.notify();
+    }
+
+    /// Whether the ringing call can be answered with the recorded
+    /// message by hand: a file is chosen and it is one-to-one (a
+    /// group never hears it). The automatic choice being off does
+    /// not hide the button.
+    #[must_use]
+    pub fn message_answerable(&self) -> bool {
+        self.choices.recorded_message_file.is_some()
+            && self.rings.first().is_some_and(|ring| ring.group.is_none())
+    }
+
+    /// Answers the call ringing longest with the recorded message,
+    /// whether or not automatic answering is on: the message
+    /// plays, then the call hangs up. A file that cannot be read
+    /// leaves the call ringing, to answer or decline as usual.
+    pub fn answer_with_message(&mut self, cx: &mut Context<Self>) {
+        let Some(ring) = self.rings.first().cloned() else {
+            return;
+        };
+        self.answer_message(ring, true, cx);
+    }
+
+    /// Whether `ring` is answered with the recorded message: a
+    /// file is chosen, it is one-to-one (a group never hears it),
+    /// and either the automatic choice is on with no call under
+    /// way to interrupt, or the user pressed the button
+    /// (`by_hand`), which ends a call under way as Answer does.
+    fn message_wanted(&self, ring: &Ring, by_hand: bool) -> Option<PathBuf> {
+        if (!by_hand && !self.choices.recorded_message) || ring.group.is_some() {
             return None;
         }
-        if self
-            .call
-            .as_ref()
-            .is_some_and(|call| !matches!(call.phase, Phase::Ended(_)))
+        if !by_hand
+            && self
+                .call
+                .as_ref()
+                .is_some_and(|call| !matches!(call.phase, Phase::Ended(_)))
         {
             return None;
         }
@@ -133,7 +205,13 @@ impl CallDesk {
     /// read, if it still rings then. A file that cannot be read
     /// leaves the call ringing as usual, for the user to answer.
     pub(super) fn auto_answer_message(&mut self, ring: Ring, cx: &mut Context<Self>) {
-        let Some(file) = self.message_wanted(&ring) else {
+        self.answer_message(ring, false, cx);
+    }
+
+    /// Answers `ring` with the recorded message once its file is
+    /// read, if it still rings then.
+    fn answer_message(&mut self, ring: Ring, by_hand: bool, cx: &mut Context<Self>) {
+        let Some(file) = self.message_wanted(&ring, by_hand) else {
             return;
         };
         tracing::info!("answering with the recorded message");
@@ -164,7 +242,7 @@ impl CallDesk {
             let _ = this.update(cx, |desk, cx| {
                 // Still ringing, still wanted, nothing else under way.
                 if desk.rings.iter().any(|other| other.id == ring.id)
-                    && desk.message_wanted(&ring).is_some()
+                    && desk.message_wanted(&ring, by_hand).is_some()
                 {
                     desk.answer_ring(ring, Some(samples), cx);
                 }

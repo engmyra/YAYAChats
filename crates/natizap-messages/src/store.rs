@@ -786,6 +786,30 @@ impl MessageStore {
         }
         tx.commit()
     }
+
+    /// Points recorded media paths at where their files moved to
+    /// (the download folder was moved): each `(was, now)` rewrites
+    /// `media_file` and `media_poster` rows naming `was`, in one
+    /// transaction, so a message opens its file in the new folder.
+    /// How many rows changed.
+    pub(crate) fn repoint_media(
+        &mut self,
+        moved: &[(PathBuf, PathBuf)],
+    ) -> rusqlite::Result<usize> {
+        let tx = self.connection.transaction()?;
+        let mut changed = 0;
+        for (was, now) in moved {
+            for column in ["media_file", "media_poster"] {
+                changed += tx
+                    .prepare_cached(&format!(
+                        "UPDATE messages SET {column} = ?2 WHERE {column} = ?1"
+                    ))?
+                    .execute(params![was.to_string_lossy(), now.to_string_lossy()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
 }
 
 /// Keeps `reactor`'s reaction to `message_id` (`None` is this account), or

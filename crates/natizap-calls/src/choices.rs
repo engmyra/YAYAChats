@@ -20,6 +20,9 @@ const LOUDNESS: &str = "loudness.";
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Choices {
     pub(crate) ringtone: Ringtone,
+    /// A sound file the user chose to ring with instead of a
+    /// built-in ringtone; choosing a built-in clears it.
+    pub(crate) ringtone_file: Option<PathBuf>,
     /// A call ringing shows as a floating box over the clock instead
     /// of a system notification. On until the user turns it off.
     pub(crate) floating_ring: bool,
@@ -65,12 +68,17 @@ pub(crate) struct Choices {
     /// The audio file played as that message, chosen or recorded
     /// in the settings.
     pub(crate) recorded_message_file: Option<PathBuf>,
+    /// Every message file kept to choose from: custom audio files
+    /// the user picked and ones recorded here. The one above is
+    /// the one played; it is always in this list when set.
+    pub(crate) recorded_message_files: Vec<PathBuf>,
 }
 
 impl Default for Choices {
     fn default() -> Self {
         Self {
             ringtone: Ringtone::default(),
+            ringtone_file: None,
             floating_ring: true,
             block_calls: false,
             devices: CallDevices::default(),
@@ -88,6 +96,7 @@ impl Default for Choices {
             recording_announcement: None,
             recorded_message: false,
             recorded_message_file: None,
+            recorded_message_files: Vec::new(),
         }
     }
 }
@@ -137,6 +146,7 @@ impl Choices {
                         choices.ringtone = ringtone;
                     }
                 }
+                "ringtone_file" => choices.ringtone_file = Some(PathBuf::from(value)),
                 "microphone" => choices.devices.microphone = Some(value.to_owned()),
                 "speaker" => choices.devices.speaker = Some(value.to_owned()),
                 "camera" => choices.devices.camera = Some(value.to_owned()),
@@ -156,6 +166,12 @@ impl Choices {
                 "recorded_message_file" => {
                     choices.recorded_message_file = Some(PathBuf::from(value));
                 }
+                "recorded_message_files" => {
+                    let file = PathBuf::from(value);
+                    if !choices.recorded_message_files.contains(&file) {
+                        choices.recorded_message_files.push(file);
+                    }
+                }
                 _ => {
                     if let (Some(person), Ok(percent)) =
                         (key.strip_prefix(LOUDNESS), value.parse::<u16>())
@@ -167,11 +183,20 @@ impl Choices {
                 }
             }
         }
+        // A message file kept before the list existed joins it.
+        if let Some(file) = &choices.recorded_message_file
+            && !choices.recorded_message_files.contains(file)
+        {
+            choices.recorded_message_files.push(file.clone());
+        }
         choices
     }
 
     fn format(&self) -> String {
         let mut text = format!("ringtone={}\n", self.ringtone.key());
+        if let Some(file) = &self.ringtone_file {
+            let _ = writeln!(text, "ringtone_file={}", file.display());
+        }
         let _ = writeln!(
             text,
             "floating_ring={}",
@@ -231,6 +256,9 @@ impl Choices {
         if let Some(file) = &self.recorded_message_file {
             let _ = writeln!(text, "recorded_message_file={}", file.display());
         }
+        for file in &self.recorded_message_files {
+            let _ = writeln!(text, "recorded_message_files={}", file.display());
+        }
         for (person, loudness) in &self.loudness {
             if *loudness != Loudness::SENT {
                 let _ = writeln!(text, "{LOUDNESS}{person}={}", loudness.percent());
@@ -284,6 +312,7 @@ mod tests {
     fn reads_back_what_it_wrote() {
         let choices = Choices {
             ringtone: Ringtone::Guitar,
+            ringtone_file: Some("/home/ana/ring.mp3".into()),
             floating_ring: false,
             block_calls: true,
             devices: CallDevices {
@@ -308,6 +337,10 @@ mod tests {
             recording_announcement: Some("Recording = on".into()),
             recorded_message: true,
             recorded_message_file: Some("/home/ana/message.ogg".into()),
+            recorded_message_files: vec![
+                "/home/ana/message.ogg".into(),
+                "/home/ana/busy.mp3".into(),
+            ],
         };
         assert_eq!(Choices::parse(&choices.format()), choices);
     }

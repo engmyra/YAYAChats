@@ -9,9 +9,9 @@ use natizap_calendar::Calendar;
 use natizap_calls::{CallDesk, CallLog, CallWindow};
 use natizap_channels::ChannelBook;
 use natizap_chats::{
-    AllMediaRequested, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatPicker,
-    ChatRow, ChatSelected, ChatSwitcher, ChatsPicked, EarlierRequested, FilesDroppedOnChat,
-    HideChatsRequested, NewChatRequested, PickerDismissed,
+    AllMediaRequested, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
+    ChatOpenedInWindow, ChatPicker, ChatRow, ChatSelected, ChatSwitcher, ChatsPicked,
+    EarlierRequested, FilesDroppedOnChat, HideChatsRequested, NewChatRequested, PickerDismissed,
 };
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
@@ -221,6 +221,10 @@ impl Root {
             root.open_in_tab(row, cx);
         })
         .detach();
+        cx.subscribe(&chat_list, |root, _, ChatOpenedInWindow(row), cx| {
+            root.open_chat_window(row, cx);
+        })
+        .detach();
         // The camera icon at the left of the label pills opens the
         // same all-chats media window as the rail's media button.
         cx.subscribe(&chat_list, |root, _, _: &AllMediaRequested, cx| {
@@ -329,6 +333,46 @@ impl Root {
             focus_badge,
             opening: Some(Opening::start(cx)),
             locking,
+        }
+    }
+
+    /// Opens `row`'s chat in a window of its own: a second main
+    /// window on the same account, with that chat open. The
+    /// features are shared, so messages, calls and settings stay
+    /// one; each window keeps its own panes.
+    fn open_chat_window(&mut self, row: &ChatRow, cx: &mut Context<Self>) {
+        let features = Features {
+            shared: self.shared.clone(),
+            session: self.session.clone(),
+            chats: self.chats.clone(),
+            messages: self.messages.clone(),
+            pictures: self.pictures.clone(),
+            protocol: self.protocol.clone(),
+            notifier: self.notifier.clone(),
+            stickers: self.stickers.clone(),
+            status: self.status.clone(),
+            calls: self.calls.clone(),
+            calendar: self.calendar.clone(),
+            channels: self.channels.clone(),
+            communities: self.communities.clone(),
+            desk: self.desk.clone(),
+        };
+        let row = row.clone();
+        let options = crate::main_window_options(cx);
+        match cx.open_window(options, |window, cx| {
+            cx.new(|cx| {
+                let mut root = Root::new(features, window, cx);
+                root.history.visit(row.id.clone());
+                root.open_chat(&row, cx);
+                root
+            })
+        }) {
+            Ok(window) => {
+                let _ = window.update(cx, |_, window, _| window.activate_window());
+            }
+            Err(error) => {
+                tracing::error!(%error, "could not open the chat in a new window");
+            }
         }
     }
 

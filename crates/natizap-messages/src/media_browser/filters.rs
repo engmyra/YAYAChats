@@ -93,7 +93,11 @@ fn contact_choices<'a>(
 impl MediaBrowser {
     /// Whether any filter narrows the all-chats browser.
     pub(super) fn filtering(&self) -> bool {
-        self.global && (!self.contact_filter.is_empty() || self.kind_filter != KindFilter::All)
+        // Recordings are filed by contact folder name, not chat:
+        // the search covers them, the contact filter does not.
+        self.global
+            && self.tab != Tab::Recordings
+            && (!self.contact_filter.is_empty() || self.kind_filter != KindFilter::All)
     }
 
     /// Whether `chat`'s things show under the contact filter:
@@ -128,6 +132,7 @@ impl MediaBrowser {
                     .iter()
                     .map(|link| (&link.chat, &link.chat_title)),
             ),
+            Tab::Recordings => Vec::new(),
             Tab::Starred => contact_choices(
                 library
                     .starred
@@ -167,7 +172,7 @@ impl MediaBrowser {
     /// only: the contacts picker, the Media tab's kind chips,
     /// and clearing both filters.
     pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.global {
+        if !self.global || self.tab == Tab::Recordings {
             return None;
         }
         let theme = *cx.theme();

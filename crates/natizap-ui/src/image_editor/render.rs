@@ -47,7 +47,7 @@ impl Render for ImageEditor {
             .key_context("ImageEditor")
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &RedoEdit, _, cx| this.redo(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "escape" {
                     cx.stop_propagation();
@@ -91,8 +91,9 @@ impl Render for ImageEditor {
 
 impl ImageEditor {
     /// The question Escape or the close button asks when changes
-    /// were made. Backing out of it, by Escape, pressing outside
-    /// or Keep editing, keeps editing; Discard leaves.
+    /// were made: Save keeps them (as Done), Discard exits losing
+    /// them, and backing out of it, by Escape, pressing outside
+    /// or Keep editing, keeps editing.
     fn discard_dialog(&self, cx: &mut Context<Self>) -> Option<AlertDialog> {
         if !self.asking_discard {
             return None;
@@ -108,12 +109,25 @@ impl ImageEditor {
                 });
             }
         };
+        // Over the viewer layer the editor sits in: at the plain
+        // dialog priority the question was drawn under it, so the
+        // close button and Escape looked as if they did nothing.
         Some(
-            AlertDialog::new(cx.tr("Discard changes?"), keep.clone())
-                .description(cx.tr("The changes made to this photo will be lost."))
+            AlertDialog::new(cx.tr("Save changes?"), keep.clone())
+                .over()
+                .description(cx.tr("Save the changes, or exit and lose them."))
                 .action(cx.tr("Keep editing"), ButtonVariant::Ghost, keep)
-                .action(cx.tr("Discard"), ButtonVariant::Danger, move |_, cx| {
-                    let _ = editor.update(cx, |_, cx| Self::cancel(cx));
+                .action(cx.tr("Discard"), ButtonVariant::Danger, {
+                    let editor = editor.clone();
+                    move |_, cx| {
+                        let _ = editor.update(cx, |_, cx| Self::cancel(cx));
+                    }
+                })
+                .action(cx.tr("Save"), ButtonVariant::Primary, move |_, cx| {
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.asking_discard = false;
+                        editor.done(cx);
+                    });
                 }),
         )
     }

@@ -83,8 +83,9 @@ impl Root {
     /// shows.
     pub(super) fn browse_all_media(&mut self, starred: bool, cx: &mut Context<Self>) {
         let excluded: Vec<_> = self.chats.read(cx).locked_addresses().into_iter().collect();
+        let recordings = self.desk.read(cx).recording_folder_path();
         self.focused_view().update(cx, |conversation, cx| {
-            conversation.browse_all_media(excluded, starred, cx);
+            conversation.browse_all_media(excluded, starred, Some(recordings), cx);
         });
     }
 
