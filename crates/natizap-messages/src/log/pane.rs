@@ -58,12 +58,20 @@ impl MessageLog {
         self.threads.get(&pane)
     }
 
-    /// The chat on screen in `pane`, if any.
-    #[must_use]
     /// Store fallback/notice banners for this log's store.
     #[must_use]
     pub(crate) fn store_banners(&self) -> Vec<String> {
         crate::health::banners(&self.store_path)
+    }
+
+    /// The lines Copy diagnostics carries for this log's store:
+    /// its banners, then its recent health notes. The caller
+    /// scrubs identifiers out before they leave the app.
+    #[must_use]
+    pub fn diagnostics_lines(&self) -> Vec<String> {
+        let mut lines = crate::health::banners(&self.store_path);
+        lines.extend(crate::health::recent_notes(&self.store_path));
+        lines
     }
 
     pub fn open_chat(&self, pane: Pane) -> Option<&OpenChat> {

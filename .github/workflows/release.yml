@@ -154,8 +154,20 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # FFmpeg is built once per cache; a new key rebuilds it, as after
-          # its compiler flags change in .cargo/config.toml.
+          # its compiler flags change in .cargo/config.toml. The action
+          # keys the cache on the job, runner OS/arch, rustc version, the
+          # CARGO/CC/CXX/CMAKE/RUST environment and a hash of Cargo.toml /
+          # Cargo.lock / .cargo/config.toml, and restores on that key
+          # minus the lockfile hash, so a lockfile change still reuses
+          # most of the previous cache. It caches ~/.cargo (registry and
+          # git dependencies) and target/ dependency artifacts, prunes
+          # workspace crates and incremental artifacts, and sets
+          # CARGO_INCREMENTAL=0 for the rest of the job.
           key: ffmpeg-portable
+          # Save even when the job fails (the default is success only):
+          # a failed run has still compiled the dependencies, and the
+          # next run should not pay for them again.
+          cache-on-failure: true
 
       - name: Build
         run: cargo build --release --locked -p natizap
@@ -285,8 +297,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # FFmpeg is built once per cache; a new key rebuilds it, as after
-          # its compiler flags change in .cargo/config.toml.
-          key: ffmpeg-portable
+          # its compiler flags change in .cargo/config.toml. The action
+          # keys the cache on the job, runner OS/arch, rustc version, the
+          # CARGO/CC/CXX/CMAKE/RUST environment and a hash of Cargo.toml /
+          # Cargo.lock / .cargo/config.toml, and restores on that key
+          # minus the lockfile hash, so a lockfile change still reuses
+          # most of the previous cache. It caches ~/.cargo (registry and
+          # git dependencies) and target/ dependency artifacts, prunes
+          # workspace crates and incremental artifacts, and sets
+          # CARGO_INCREMENTAL=0 for the rest of the job. The v2 suffix
+          # starts a fresh cache: the old one also held the dev-profile
+          # artifacts of a debug Check all crates, which the release
+          # check below no longer makes, and an exact-key hit is never
+          # re-saved, so the dead half would have stayed forever.
+          key: ffmpeg-portable-v2
+          # Save even when the job fails (the default is success only).
+          # Check all crates is meant to fail with the whole error list;
+          # without this, exactly those runs saved nothing and every fix
+          # round recompiled every dependency from cold.
+          cache-on-failure: true
 
       # Every crate checked, all errors grouped by file in one report,
       # before the release build: `cargo build` stops at the first
@@ -294,12 +323,22 @@ jobs:
       # crate. This fails the job with the whole list at once; the
       # report is the run's check-all-errors artifact and step summary.
       # One architecture is enough: the errors are the same.
+      # Checked in the release profile, the one Build uses, so both steps
+      # share target/release: the native dependencies (FFmpeg, whisper,
+      # SQLite) are compiled once per run and once per cache instead of
+      # once per profile, and the cache holds one profile's dependency
+      # artifacts instead of two, which keeps it further from the 10 GB
+      # per-repository cache limit and its evictions. Dependency rmeta
+      # from the check does not spare Build their code generation, but
+      # the build-script output does carry over. The trade-off: code
+      # behind #[cfg(debug_assertions)] is not checked here; it is the
+      # release build's errors this step exists to list.
       - name: Check all crates
         if: matrix.arch == 'x86_64'
         shell: pwsh
         run: |
           $env:PATH = "C:\msys64\usr\bin;$env:PATH"
-          python scripts/check_all.py --locked
+          python scripts/check_all.py --locked --release
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && matrix.arch == 'x86_64'
@@ -406,8 +445,20 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # FFmpeg is built once per cache; a new key rebuilds it, as after
-          # its compiler flags change in .cargo/config.toml.
+          # its compiler flags change in .cargo/config.toml. The action
+          # keys the cache on the job, runner OS/arch, rustc version, the
+          # CARGO/CC/CXX/CMAKE/RUST environment and a hash of Cargo.toml /
+          # Cargo.lock / .cargo/config.toml, and restores on that key
+          # minus the lockfile hash, so a lockfile change still reuses
+          # most of the previous cache. It caches ~/.cargo (registry and
+          # git dependencies) and target/ dependency artifacts, prunes
+          # workspace crates and incremental artifacts, and sets
+          # CARGO_INCREMENTAL=0 for the rest of the job.
           key: ffmpeg-portable
+          # Save even when the job fails (the default is success only):
+          # a failed run has still compiled the dependencies, and the
+          # next run should not pay for them again.
+          cache-on-failure: true
 
       - name: Build
         run: cargo build --release --locked -p natizap

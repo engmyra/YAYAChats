@@ -249,6 +249,19 @@ impl StorageSettings {
             );
             if !chat.locked {
                 let (key, name) = (chat.key.clone(), title);
+                // Pressing Clean up opens the preview at once: the
+                // cleanup section sits far below this list, so only
+                // scoping to the chat there looked like nothing
+                // happened and no confirmation ever showed.
+                let files = report.cleanup(self.cleanup_days, Some(&chat.key), Self::now());
+                let what = format!(
+                    "{} · {}",
+                    fill(
+                        cx.tr("Older than {days} days"),
+                        &[("days", &self.cleanup_days.to_string())],
+                    ),
+                    name
+                );
                 line = line.child(
                     Button::new(SharedString::from(format!("storage-clean-{index}")))
                         .label(cx.tr("Clean up…"))
@@ -256,6 +269,7 @@ impl StorageSettings {
                         .selected(scoped)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.cleanup_chat = Some((key.clone(), name.clone()));
+                            this.confirm = Some(Confirm::Cleanup(files.clone(), what.clone()));
                             cx.notify();
                         })),
                 );

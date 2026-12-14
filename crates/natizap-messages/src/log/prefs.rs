@@ -311,6 +311,15 @@ pub(super) struct ChatPrefs {
     pub(super) media_copies: Option<PathBuf>,
     /// The language messages are translated into.
     pub(super) translate_target: TranslateTarget,
+    /// Messages translate by Microsoft's free online service, the
+    /// text leaving the computer, instead of by the local models.
+    /// On unless turned off: the models are a 308 MB download and
+    /// translate Arabic badly, which is why online is the default.
+    pub(super) online_translate: bool,
+    /// The user has been told online translation sends message text
+    /// to Microsoft and agreed: the first manual translation asks,
+    /// and auto-translate sends nothing online before that.
+    pub(super) online_translate_seen: bool,
     /// Chats whose incoming messages translate on their own, by address.
     pub(super) auto_translate: HashSet<String>,
     /// Smart reply chips are offered over the composer.
@@ -336,6 +345,8 @@ impl Default for ChatPrefs {
             auto_download: AutoDownload::default(),
             media_copies: None,
             translate_target: TranslateTarget::default(),
+            online_translate: true,
+            online_translate_seen: false,
             auto_translate: HashSet::new(),
             smart_replies: true,
             smart_replies_off: HashSet::new(),
@@ -407,6 +418,10 @@ impl ChatPrefs {
                         .find(|target| target.key() == value)
                 })
                 .unwrap_or_default(),
+            // On unless turned off, files written before it existed too.
+            online_translate: value("online_translate").is_none_or(|value| value != "off"),
+            online_translate_seen: value("online_translate_seen")
+                .is_some_and(|value| value == "on"),
             auto_translate: chats("auto_translate"),
             // On unless turned off, files written before it existed too.
             smart_replies: value("smart_replies").is_none_or(|value| value != "off"),
@@ -441,7 +456,7 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\ntranslate_target={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\ntranslate_target={}\nonline_translate={}\nonline_translate_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
@@ -454,6 +469,12 @@ impl ChatPrefs {
                 .as_deref()
                 .map_or_else(String::new, |folder| folder.display().to_string()),
             self.translate_target.key(),
+            if self.online_translate { "on" } else { "off" },
+            if self.online_translate_seen {
+                "on"
+            } else {
+                "off"
+            },
             chats(&self.auto_translate),
             if self.smart_replies { "on" } else { "off" },
             chats(&self.smart_replies_off),
@@ -502,6 +523,8 @@ mod tests {
             },
             media_copies: Some(PathBuf::from("/home/ana/WhatsApp files=all")),
             translate_target: TranslateTarget::Arabic,
+            online_translate: false,
+            online_translate_seen: true,
             auto_translate: ["5511@s.whatsapp.net".to_owned()].into(),
             smart_replies: false,
             smart_replies_off: ["5522@s.whatsapp.net".to_owned()].into(),
@@ -525,6 +548,8 @@ mod tests {
                 auto_download: AutoDownload::default(),
                 media_copies: None,
                 translate_target: TranslateTarget::Auto,
+                online_translate: true,
+                online_translate_seen: false,
                 auto_translate: HashSet::new(),
                 smart_replies: true,
                 smart_replies_off: HashSet::new(),

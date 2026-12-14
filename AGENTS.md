@@ -93,7 +93,7 @@ Each feature crate owns its GPUI views, logic and local cache together
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
 list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, whether translation is online — Microsoft's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -350,7 +350,7 @@ default for everyone who never opened the automatic-download
 setting, not only new installs, so say so where data cost
 matters, and a written setting is never changed) and `StorageSettings`
 (what downloaded attachments take per chat and type, the largest files,
-duplicates and cleaning up old media; every deletion asks first with
+duplicates and cleaning up old media, a chat's Clean up opening its preview at once and an empty preview saying so; duplicates are grouped by content hash off the UI thread, previewed by group count, reclaimable size and sample paths, and deleting the copies keeps one per group — the copy in the current `Download`/`Sent` layout when there is one, else a recorded one, else the newest — then rescans and reports what went; every deletion asks first with
 the count, size and what goes, and reports what went, what was already
 missing and what could not; deleting a file clears its recorded path and remembers the
 message as forgotten, so it can be downloaded again when asked for
@@ -362,7 +362,13 @@ row's right click, a post is saved from the viewer's save button,
 and the kept copies show in the status pane's Saved statuses
 gallery, opening in its own viewer with show-in-folder and delete), the accounts'
 `AccountSettings`, the agents' `AgentSettings`, the backups'
-`BackupSettings` and the lock's `LockSettings`, and
+`BackupSettings`, the lock's `LockSettings` and `natizap-ui`'s
+`AboutSettings` (the version, and Copy diagnostics: version, build,
+system, the shown account's store banners and recent store notes and
+the recent tail of `yayachats.log`, built off the UI thread with chat
+addresses, phone numbers and the home folder scrubbed out and no
+message contents; the same button sits on the message-store banner
+in the conversation, whose text asks for it), and
 your avatar opens the contacts' `OwnProfile` in place of the chat list,
 which emits `OwnProfileClosed` to go back. Its Status button shows the
 status' `StatusPane` there instead; the pane's `StatusOpened` and the chat
@@ -626,7 +632,7 @@ organizing rule of the codebase.
 | `natizap-speech`   | shared  | Speech to text on this computer: whisper.cpp and its model. |
 | `natizap-spelling` | shared  | Spelling checked on this computer: Hunspell dictionaries, pt-BR and en. |
 | `natizap-ocr`      | shared  | Text read from photos on this computer, so search finds them: ocrs. |
-| `natizap-translate` | shared | Messages translated on this computer: OPUS-MT models run by candle. |
+| `natizap-translate` | shared | Messages translated online by Microsoft's free service (no key, text leaves the computer) or on this computer by OPUS-MT models run by candle. |
 | `natizap-ui`       | shared  | Theme, fonts, icons, window frame and the component library. |
 | `natizap-themes`   | feature | Native and user-made themes, the one in use, and their editor. |
 | `natizap-tray`     | feature | The tray icon that reopens or quits natizap.             |

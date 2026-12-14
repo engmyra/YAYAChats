@@ -8,7 +8,10 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, MouseMoveEvent, Pixels, Point, Window, div, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, Modifiers, MouseButton, MouseMoveEvent, Pixels, Point, Window, div,
+    px, rgb,
+};
 use natizap_protocol::{ChatAction, ChatId};
 use natizap_ui::theme::Theme;
 use natizap_ui::{Button, ButtonVariant, Icon, Tr as _, fill};
@@ -91,7 +94,25 @@ impl ChatListView {
     /// The press let go: the watching ends. A swipe that fired
     /// keeps its moment, so the click the release may still make
     /// is not taken as a press on the row.
-    pub(super) fn swipe_up(&mut self) {
+    pub(super) fn swipe_up(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A fast flick may release before any move was seen:
+        // judge the release position before ending the watch.
+        if let Some(swipe) = &self.swipe
+            && !swipe.settled
+        {
+            let chat = swipe.chat.clone();
+            let event = MouseMoveEvent {
+                position: at,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            };
+            self.swipe_move(&chat, &event, window, cx);
+        }
         self.swipe = None;
     }
 

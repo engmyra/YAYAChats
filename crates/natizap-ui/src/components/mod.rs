@@ -1,5 +1,6 @@
 //! natizap's component library, one module per component.
 
+pub(crate) mod about;
 pub(crate) mod alert;
 pub(crate) mod alert_dialog;
 pub(crate) mod badge;

@@ -1,5 +1,6 @@
-//! Translating a message on this computer: its menu offers it, the first
-//! time asks before downloading the models, and the translation shows
+//! Translating a message: its menu offers it, the first time asks —
+//! before message text goes to Microsoft's free online service, or
+//! before the local models download — and the translation shows
 //! under the message, which a click puts back as written.
 
 use gpui::prelude::*;
@@ -50,7 +51,10 @@ impl ConversationView {
         menu.action(Icon::Translate, cx.tr("Translate"), move |_, cx| {
             let _ = view.update(cx, |view, cx| {
                 let into = view.tongue_for(&text, cx);
-                if view.log.read(cx).translation_megabytes(into) == 0 {
+                let log = view.log.read(cx);
+                let asks_first = (log.online_translate() && !log.online_translate_seen())
+                    || log.translation_megabytes(into) > 0;
+                if !asks_first {
                     view.close_message_popup(cx);
                     view.translate(id.to_string(), text.clone(), cx);
                 } else {
@@ -119,7 +123,8 @@ impl ConversationView {
             .update(cx, |log, cx| log.translate(id, text, into, cx));
     }
 
-    /// Asks before downloading the translation models.
+    /// Asks first: before message text goes online, or before the
+    /// local models download.
     pub(super) fn translate_dialog(&self, bubble: &Bubble, cx: &mut Context<Self>) -> AlertDialog {
         let view = cx.weak_entity();
         let close = {
@@ -128,11 +133,30 @@ impl ConversationView {
                 let _ = view.update(cx, ConversationView::close_message_popup);
             }
         };
+        let (id, text) = (bubble.id.to_string(), text_of(bubble).unwrap_or_default());
+        if self.log.read(cx).online_translate() {
+            return AlertDialog::new(cx.tr("Translate online?"), close.clone())
+                .description(cx.tr(concat!(
+                    "YAYAChats sends this message's text to Microsoft's free translation ",
+                    "service — no key, no 308 MB model download, and much better Arabic. ",
+                    "The text leaves your computer, and the free service may rate-limit. ",
+                    "Results are kept here, so each message is sent once. Turn online ",
+                    "translation off in Settings to translate only on this computer."
+                )))
+                .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)
+                .action(cx.tr("Translate"), ButtonVariant::Primary, move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.close_message_popup(cx);
+                        view.log
+                            .update(cx, |log, cx| log.mark_online_translate_seen(cx));
+                        view.translate(id.clone(), text.clone(), cx);
+                    });
+                });
+        }
         let megabytes = self
             .log
             .read(cx)
-            .translation_megabytes(self.tongue_for(&text_of(bubble).unwrap_or_default(), cx));
-        let (id, text) = (bubble.id.to_string(), text_of(bubble).unwrap_or_default());
+            .translation_megabytes(self.tongue_for(&text, cx));
         AlertDialog::new(cx.tr("Translate on this computer?"), close.clone())
             .description(fill(
                 cx.tr(

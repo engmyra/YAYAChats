@@ -425,10 +425,15 @@ impl RenderOnce for Menu {
             let flipped = flyout.flipped;
             let flyout_panel = div()
                 .id("menu-flyout")
-                // The gap is padding inside the hover area, not a
-                // bare corridor the pointer falls through.
-                .when(flipped, |panel| panel.pr(px(FLYOUT_GAP)))
-                .when(!flipped, |panel| panel.pl(px(FLYOUT_GAP)))
+                // Absolute beside the main panel: in flow, a tall
+                // flyout (Labels) grew the anchored pair and the
+                // snap-to-window clamp dragged the main menu up.
+                // Now the pair is the main menu alone, anchored
+                // where clicked, and the flyout scrolls itself.
+                .absolute()
+                .top_0()
+                .when(flipped, |panel| panel.right_full().pr(px(FLYOUT_GAP)))
+                .when(!flipped, |panel| panel.left_full().pl(px(FLYOUT_GAP)))
                 .pt(px(level.max(0.0)))
                 // The bridge around the panel (gap and room above)
                 // keeps it; leaving bridge and panel hides it once
@@ -446,11 +451,18 @@ impl RenderOnce for Menu {
                 // The panel itself reports the pointer on it (its rows
                 // included): it occludes this wrapper, so the wrapper
                 // alone reads a choice touched as the flyout left.
-                .child(panel(flyout.menu.entries, theme, tracker.as_ref(), true));
+                .child(
+                    div()
+                        .id("menu-flyout-scroll")
+                        .max_h((window.viewport_size().height - px(16.0)).max(px(120.0)))
+                        .overflow_y_scroll()
+                        .child(panel(flyout.menu.entries, theme, tracker.as_ref(), true)),
+                );
             (flyout_panel, flipped)
         });
         let mut pair = div()
             .id("menu")
+            .relative()
             .flex()
             .items_start()
             // Pressing outside both panels dismisses; a press on either

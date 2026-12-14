@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, FontWeight, SharedString, Window, div, px, rgb};
 
 use crate::components::button::{Button, ButtonVariant};
-use crate::components::dialog::dialog;
+use crate::components::dialog::{dialog, dialog_over};
 use crate::theme::ActiveTheme as _;
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -21,6 +21,8 @@ pub struct AlertDialog {
     body: Option<AnyElement>,
     actions: Vec<(SharedString, ButtonVariant, Handler)>,
     on_dismiss: Handler,
+    /// Draw over another dialog already showing.
+    over: bool,
 }
 
 impl std::fmt::Debug for AlertDialog {
@@ -43,7 +45,16 @@ impl AlertDialog {
             body: None,
             actions: Vec::new(),
             on_dismiss: Rc::new(on_dismiss),
+            over: false,
         }
+    }
+
+    /// Draw over another dialog already showing, for a question
+    /// asked from inside one (a settings page, say).
+    #[must_use]
+    pub fn over(mut self) -> Self {
+        self.over = true;
+        self
     }
 
     /// A line explaining what the answers do.
@@ -120,6 +131,11 @@ impl RenderOnce for AlertDialog {
                         },
                     )),
             );
-        dialog(window, panel, move |window, cx| dismiss(window, cx), theme)
+        if self.over {
+            dialog_over(window, panel, move |window, cx| dismiss(window, cx), theme)
+                .into_any_element()
+        } else {
+            dialog(window, panel, move |window, cx| dismiss(window, cx), theme).into_any_element()
+        }
     }
 }

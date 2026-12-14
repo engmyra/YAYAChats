@@ -61,6 +61,9 @@ impl ConversationView {
                 .bg(rgb(theme.pane))
                 .border_l_1()
                 .border_color(rgb(theme.line))
+                // Presses on the panel are the panel's: without
+                // this they fell through to bubble icons behind.
+                .occlude()
                 .child(
                     div()
                         .flex()

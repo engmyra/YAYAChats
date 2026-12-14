@@ -45,16 +45,43 @@ impl CallDesk {
     /// going. The first time, the consent note is asked first and
     /// nothing records until it is agreed to.
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
-        // Panic isolation at the button: Record must never close the app.
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.toggle_recording_inner(cx);
-        }))
-        .is_err()
+        self.guard_recording("toggle", cx, |desk, cx| desk.toggle_recording_inner(cx));
+    }
+
+    /// Runs a recording action panic-isolated: Record must never
+    /// close the app, and a panic names itself in the log and the
+    /// dialog instead of a bare "internal error".
+    fn guard_recording(
+        &mut self,
+        what: &str,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(self, cx)))
         {
-            self.fail_recording(
-                "Recording hit an internal error and was stopped. The call is still going; please try Record again.".into(),
-                cx,
-            );
+            let why = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            tracing::error!(%why, what, "call recording panicked");
+            natizap_ui::log_note(&format!("call recording panic in {what}: {why}"));
+            self.record_question = None;
+            // A panic after the recording already started (e.g.
+            // announcing it) must not claim it stopped.
+            if self
+                .call
+                .as_ref()
+                .is_none_or(|call| call.recording.is_none())
+            {
+                self.fail_recording(
+                    format!(
+                        "Recording hit an internal error ({why}) and was stopped. The call is still going; please try Record again."
+                    ),
+                    cx,
+                );
+            }
         }
     }
 
@@ -115,17 +142,7 @@ impl CallDesk {
     /// The user agreed to record: their answers are kept and the
     /// recording starts.
     pub(crate) fn agree_to_recording(&mut self, cx: &mut Context<Self>) {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.agree_to_recording_inner(cx);
-        }))
-        .is_err()
-        {
-            self.record_question = None;
-            self.fail_recording(
-                "Recording hit an internal error and was stopped. The call is still going; please try Record again.".into(),
-                cx,
-            );
-        }
+        self.guard_recording("agree", cx, |desk, cx| desk.agree_to_recording_inner(cx));
     }
 
     fn agree_to_recording_inner(&mut self, cx: &mut Context<Self>) {
@@ -193,10 +210,19 @@ impl CallDesk {
                 );
                 return;
             }
-            Err(_) => {
+            Err(payload) => {
                 audio.stop_recording();
+                let why = payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_owned());
+                tracing::error!(%why, "call recording start panicked");
+                natizap_ui::log_note(&format!("call recording panic in start: {why}"));
                 self.fail_recording(
-                    "Recording hit an internal error and was stopped. The call is still going; please try Record again.".into(),
+                    format!(
+                        "Recording hit an internal error ({why}) and was stopped. The call is still going; please try Record again."
+                    ),
                     cx,
                 );
                 return;
@@ -267,7 +293,7 @@ impl CallDesk {
     /// turned off, its announcement, as a hand-started one.
     pub(super) fn maybe_auto_record(&mut self, cx: &mut Context<Self>) {
         if self.choices.auto_record {
-            self.start_recording(cx);
+            self.guard_recording("auto-record", cx, |desk, cx| desk.start_recording(cx));
         }
     }
 

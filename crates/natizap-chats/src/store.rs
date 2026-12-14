@@ -66,13 +66,13 @@ const MIGRATIONS: &[&str] = &[
     // the cache; only a pairing whose JID differs from the owner's
     // does, after a whole-file backup, and a relink of the same
     // account keeps everything.
-    "CREATE TABLE owner (
+    "CREATE TABLE IF NOT EXISTS owner (
         jid TEXT PRIMARY KEY
     );",
     // A different account whose pairing could not back up and clear
     // this cache: kept so a later start/reconnect retries instead
     // of seeding that account over the previous account's chats.
-    "CREATE TABLE owner_blocked (
+    "CREATE TABLE IF NOT EXISTS owner_blocked (
         jid TEXT PRIMARY KEY
     );",
 ];

@@ -245,6 +245,9 @@ fn render_bubble(
     div()
         .id(bubble.id.clone())
         .group("bubble")
+        // Keyboard input must not clear the hover Ctrl+C reads:
+        // the C keydown itself suppressed it before handling.
+        .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
         .on_hover({
             let (view, id) = (view.clone(), bubble.id.clone());
             move |hovered: &bool, _, cx| {

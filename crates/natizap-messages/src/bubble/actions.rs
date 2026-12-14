@@ -16,8 +16,10 @@ use crate::view::ConversationView;
 pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>, cx: &App) -> Div {
     div()
         .flex()
-        .invisible()
-        .group_hover("bubble", Styled::visible)
+        // Opacity, not invisible: hidden paint registers no
+        // hitboxes, so the first click after a keypress was lost.
+        .opacity(0.0)
+        .group_hover("bubble", |style| style.opacity(1.0))
         .child(
             hover_button("react", Icon::Emoji, cx.tr("React")).on_click({
                 let (view, id) = (view.clone(), bubble.id.clone());

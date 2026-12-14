@@ -59,6 +59,7 @@ const PT_BR: Catalog = &[
     ("Agents", "Agentes"),
     ("Privacy", "Privacidade"),
     ("Tray", "Bandeja"),
+    ("About", "Sobre"),
     (
         "Pick a chat to read it here",
         "Escolha uma conversa para ler aqui",

@@ -199,14 +199,14 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN media_forgotten INTEGER;",
     // Photo drafts: files staged and kept for later, indexed here and
     // copied under `drafts/<id>/` beside the store.
-    "CREATE TABLE photo_drafts (
+    "CREATE TABLE IF NOT EXISTS photo_drafts (
         id TEXT PRIMARY KEY,
         chat TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         as_document INTEGER NOT NULL,
         view_once INTEGER NOT NULL
      );
-     CREATE TABLE photo_draft_files (
+     CREATE TABLE IF NOT EXISTS photo_draft_files (
         draft_id TEXT NOT NULL,
         place INTEGER NOT NULL,
         name TEXT NOT NULL,
@@ -218,7 +218,7 @@ const MIGRATIONS: &[&str] = &[
     // into, so each is translated once. The column is `into_lang`, not
     // `into`: INTO is reserved in SQLite and a table using it fails to
     // create, which broke opening the whole store in batch 6.
-    "CREATE TABLE translations (
+    "CREATE TABLE IF NOT EXISTS translations (
         message_id TEXT NOT NULL,
         into_lang TEXT NOT NULL,
         from_lang TEXT,
@@ -229,11 +229,11 @@ const MIGRATIONS: &[&str] = &[
     // no device part. LoggedOut never clears; only a pairing whose
     // JID differs from the owner's does (after backup), so a relink
     // of the same account keeps everything.
-    "CREATE TABLE owner (jid TEXT PRIMARY KEY);",
+    "CREATE TABLE IF NOT EXISTS owner (jid TEXT PRIMARY KEY);",
     // Different account whose history could not be backed up and
     // cleared: kept so a later start/reconnect retries the claim
     // instead of seeding over the previous account's rows.
-    "CREATE TABLE owner_blocked (jid TEXT PRIMARY KEY);",
+    "CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
 ];
 
 /// Every table holding one account's data: what a different
@@ -256,6 +256,13 @@ const ACCOUNT_TABLES: &[&str] = &[
     "photo_drafts",
     "translations",
 ];
+
+/// A migration whose table/column/index a differently numbered
+/// build already created: safe to skip, the schema is there.
+fn already_applied(error: &rusqlite::Error) -> bool {
+    let text = error.to_string();
+    text.contains("already exists") || text.contains("duplicate column")
+}
 
 /// How claiming the store for a paired account went.
 #[derive(Debug)]
@@ -466,10 +473,50 @@ impl MessageStore {
         let version: i64 = migrating.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let applied = usize::try_from(version).unwrap_or(0);
         for (from, migration) in MIGRATIONS.iter().enumerate().skip(applied) {
-            migrating.execute_batch(migration)?;
+            // Version skew: a build whose migration list numbered
+            // differently may already have applied a later table or
+            // column while user_version still points before it
+            // (owner already exists). That step is done, not fatal:
+            // skip it and move the version on. The file and its
+            // history are never deleted or rebuilt.
+            match migrating.execute_batch(migration) {
+                Ok(()) => {}
+                Err(error) if already_applied(&error) => {
+                    tracing::warn!(%error, from, "migration already applied, skipping");
+                }
+                Err(error) => return Err(error),
+            }
             migrating.execute_batch(&format!("PRAGMA user_version = {};", from + 1))?;
         }
         migrating.commit()?;
+        // Same skew the other way: version past these tables
+        // without having them.
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS photo_drafts (
+                id TEXT PRIMARY KEY,
+                chat TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                as_document INTEGER NOT NULL,
+                view_once INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS photo_draft_files (
+                draft_id TEXT NOT NULL,
+                place INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                stored TEXT NOT NULL,
+                caption TEXT NOT NULL,
+                PRIMARY KEY (draft_id, place)
+             );
+             CREATE TABLE IF NOT EXISTS translations (
+                message_id TEXT NOT NULL,
+                into_lang TEXT NOT NULL,
+                from_lang TEXT,
+                text TEXT NOT NULL,
+                PRIMARY KEY (message_id, into_lang)
+             );
+             CREATE TABLE IF NOT EXISTS owner (jid TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
+        )?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         // WAL + NORMAL: a sync flood does not fsync every slice.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
@@ -486,17 +533,19 @@ impl MessageStore {
                 MessageChange::Received(message) | MessageChange::Sending(message) => {
                     insert(&tx, message)?;
                 }
-                MessageChange::Edited { chat, id, text } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2",
-                    )?
-                    .execute(params![chat.as_str(), id, text])?;
+                // By id alone, like Pinned/Starred: the chat may
+                // be filed under its other address (LID vs phone),
+                // and matching the named chat left the own bubble
+                // standing after delete-for-everyone (and its echo).
+                MessageChange::Edited { id, text, .. } => {
+                    tx.prepare_cached("UPDATE messages SET text = ?2, edited = 1 WHERE id = ?1")?
+                        .execute(params![id, text])?;
                 }
-                MessageChange::Deleted { chat, id } => {
+                MessageChange::Deleted { id, .. } => {
                     tx.prepare_cached(
-                        "UPDATE messages SET text = NULL, deleted = 1 WHERE chat = ?1 AND id = ?2",
+                        "UPDATE messages SET text = NULL, deleted = 1 WHERE id = ?1",
                     )?
-                    .execute(params![chat.as_str(), id])?;
+                    .execute(params![id])?;
                 }
                 MessageChange::Removed { chat, id } => forget::remove(&tx, chat, id)?,
                 MessageChange::Accepted {

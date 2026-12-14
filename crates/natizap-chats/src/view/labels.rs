@@ -219,7 +219,10 @@ impl ChatListView {
                         let (clicked, menued) = (name.clone(), name.clone());
                         div()
                             .id(SharedString::from(format!("label-{name}")))
-                            .flex_none()
+                            // Eight pills shrink/truncate to fit
+                            // the row instead of running past it.
+                            .flex_1()
+                            .min_w_0()
                             .max_w(px(132.0))
                             .px_3()
                             .h(px(28.0))

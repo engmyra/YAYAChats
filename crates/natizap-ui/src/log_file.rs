@@ -67,6 +67,138 @@ pub fn note(message: &str) {
     }
 }
 
+/// The app version, as the workspace declares it: what About
+/// shows and diagnostics carry.
+#[must_use]
+pub fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// A report the user can paste into a bug report: version, build,
+/// system, `extra` lines (the store banners and recent store
+/// notes the caller knows), and the log's recent tail. No message
+/// contents are ever in the log, and identifiers that can slip
+/// into it — chat addresses, phone numbers, the home folder —
+/// are scrubbed out. Reads the log file, so call it off the UI
+/// thread.
+#[must_use]
+pub fn diagnostics_text(extra: &[String]) -> String {
+    let mut text = format!(
+        "YAYAChats {} (build {})\nSystem: {} {}\n",
+        app_version(),
+        option_env!("YAYACHATS_BUILD").unwrap_or("unknown"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    if !extra.is_empty() {
+        text.push_str("\nStore:\n");
+        for line in extra {
+            text.push_str(&scrub(line));
+            text.push('\n');
+        }
+    }
+    text.push_str("\nRecent log (yayachats.log):\n");
+    let path = LOG_PATH.lock().ok().and_then(|held| held.clone());
+    match path.and_then(|path| std::fs::read_to_string(path).ok()) {
+        Some(log) => {
+            for line in tail_lines(&log, 80) {
+                text.push_str(&scrub(line));
+                text.push('\n');
+            }
+        }
+        None => text.push_str("(no log file yet)\n"),
+    }
+    text
+}
+
+/// The last `count` lines of `text`, oldest first.
+fn tail_lines(text: &str, count: usize) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].to_vec()
+}
+
+/// `line` with obvious identifiers removed: the home folder,
+/// chat addresses (`…@s.whatsapp.net`, `…@lid`, `…@g.us`, …),
+/// other `name@host` addresses, and long runs of digits (phone
+/// numbers). Dates, times and sizes stay.
+fn scrub(line: &str) -> String {
+    let mut text = line.to_owned();
+    for var in ["HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(var)
+            && home.len() > 1
+        {
+            text = text.replace(&home, "~");
+            text = text.replace(&home.replace('\\', "/"), "~");
+        }
+    }
+    scrub_digit_runs(&scrub_addresses(&text))
+}
+
+/// Long digit runs (nine or more, a phone number's shape) become
+/// `<number>`; shorter runs — dates, counts, sizes — stay.
+fn scrub_digit_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut digits = String::new();
+    for ch in text.chars().chain(std::iter::once('\0')) {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        if digits.len() >= 9 {
+            out.push_str("<number>");
+        } else {
+            out.push_str(&digits);
+        }
+        digits.clear();
+        if ch != '\0' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// `local@host` shapes become `<chat>` for WhatsApp's hosts and
+/// `<address>` for the rest.
+fn scrub_addresses(text: &str) -> String {
+    const CHAT_HOSTS: [&str; 6] = [
+        "s.whatsapp.net",
+        "lid",
+        "g.us",
+        "newsletter",
+        "broadcast",
+        "c.us",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('@') {
+        let host_end = rest[at + 1..]
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-'))
+            .map_or(rest.len(), |end| at + 1 + end);
+        let host = &rest[at + 1..host_end];
+        if host.is_empty() || !host.contains('.') && !CHAT_HOSTS.contains(&host) {
+            out.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+            continue;
+        }
+        // The local part: the word right before the `@`.
+        let before = &rest[..at];
+        let local_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '+')))
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+        out.push_str(&before[..local_start]);
+        out.push_str(if CHAT_HOSTS.contains(&host) {
+            "<chat>"
+        } else {
+            "<address>"
+        });
+        rest = &rest[host_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Appends `line` (a newline is added) to the log at `path`,
 /// rotating it to `<name>.log.1` first when it has reached
 /// [`LOG_CAP`]. Best effort: a log that cannot be written never
@@ -104,6 +236,40 @@ fn append(path: &Path, line: &str, synced: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrubbing_takes_addresses_and_numbers_but_keeps_the_rest() {
+        assert_eq!(
+            scrub("2026-12-14 17:20 store fallback for 260971234567@s.whatsapp.net"),
+            "2026-12-14 17:20 store fallback for <chat>"
+        );
+        assert_eq!(
+            scrub("chat 123456789012345@lid failed"),
+            "chat <chat> failed"
+        );
+        assert_eq!(
+            scrub("group 120207123456789012@g.us, mail ana@example.com"),
+            "group <chat>, mail <address>"
+        );
+        assert_eq!(
+            scrub("call +260971234567 dropped after 90s, 3 files"),
+            "call +<number> dropped after 90s, 3 files"
+        );
+        assert_eq!(
+            scrub("startup +1234ms: window shown"),
+            "startup +1234ms: window shown"
+        );
+    }
+
+    #[test]
+    fn diagnostics_carry_version_system_and_scrubbed_extra_lines() {
+        let text = diagnostics_text(&["banner for 260971234567@s.whatsapp.net".into()]);
+        assert!(text.contains(&format!("YAYAChats {}", app_version())));
+        assert!(text.contains(std::env::consts::OS));
+        assert!(text.contains("banner for <chat>"));
+        assert!(!text.contains("260971234567"));
+        assert_eq!(tail_lines("a\nb\nc", 2), ["b", "c"]);
+    }
 
     #[test]
     fn appending_past_the_cap_rotates_the_old_log_aside() {

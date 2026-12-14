@@ -38,15 +38,46 @@ impl StorageSettings {
                 if groups.is_empty() {
                     section = section.child(note(cx.tr("No duplicates found."), theme));
                 }
-                for group in groups {
-                    let names: Vec<String> = group
+                let waste: u64 = groups.iter().map(DuplicateGroup::waste).sum();
+                let extras: usize = groups
+                    .iter()
+                    .map(|group| group.files.len().saturating_sub(1))
+                    .sum();
+                if !groups.is_empty() {
+                    section = section.child(note(
+                        fill(
+                            cx.tr("{groups} duplicate groups · {count} extra copies · \
+                                 {size} can be freed. The first path in each group is kept."),
+                            &[
+                                ("groups", &groups.len().to_string()),
+                                ("count", &extras.to_string()),
+                                ("size", &file_size(waste)),
+                            ],
+                        ),
+                        theme,
+                    ));
+                }
+                // Cap the list: hundreds of groups would bury the
+                // rest of the page; the confirmation still counts
+                // and deletes every group, shown or not.
+                for group in groups.iter().take(50) {
+                    let paths: Vec<String> = group
                         .files
                         .iter()
-                        .map(|file| format!("{} ({})", file.name(), chat_name(file, cx)))
+                        .map(|file| file.path.display().to_string())
                         .collect();
                     section = section.child(row(
                         format!("{} × {}", group.files.len(), file_size(group.size)),
-                        names.join(", "),
+                        paths.join(", "),
+                        theme,
+                    ));
+                }
+                if groups.len() > 50 {
+                    section = section.child(note(
+                        fill(
+                            cx.tr("and {count} more"),
+                            &[("count", &(groups.len() - 50).to_string())],
+                        ),
                         theme,
                     ));
                 }
@@ -56,23 +87,39 @@ impl StorageSettings {
                         theme,
                     ));
                 }
-                let waste: u64 = groups.iter().map(DuplicateGroup::waste).sum();
-                if waste > 0 {
-                    section = section.child(
-                        div().px_5().py_2().child(
-                            Button::new("storage-delete-duplicates")
-                                .label(fill(
-                                    cx.tr("Delete copies, keep one ({size})"),
-                                    &[("size", &file_size(waste))],
-                                ))
-                                .variant(ButtonVariant::Secondary)
+                section = section.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_5()
+                        .py_2()
+                        .when(waste > 0, |line| {
+                            line.child(
+                                Button::new("storage-delete-duplicates")
+                                    .label(fill(
+                                        cx.tr("Delete copies, keep one ({size})"),
+                                        &[("size", &file_size(waste))],
+                                    ))
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm = Some(Confirm::Duplicates);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("storage-find-duplicates-again")
+                                .label(cx.tr(if self.hashing {
+                                    "Looking for duplicates…"
+                                } else {
+                                    "Find duplicates"
+                                }))
+                                .variant(ButtonVariant::Ghost)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm = Some(Confirm::Duplicates);
-                                    cx.notify();
+                                    this.find_duplicates(cx);
                                 })),
                         ),
-                    );
-                }
+                );
             }
         }
         section
@@ -151,27 +198,42 @@ impl StorageSettings {
                 ),
                 theme,
             ));
-        if !files.is_empty() {
-            let what = format!(
-                "{} · {}",
-                fill(
-                    cx.tr("Older than {days} days"),
-                    &[("days", &self.cleanup_days.to_string())],
-                ),
-                scope
-            );
-            section = section.child(
-                div().px_5().py_2().child(
-                    Button::new("storage-cleanup-delete")
-                        .label(cx.tr("Delete these files…"))
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm = Some(Confirm::Cleanup(files.clone(), what.clone()));
-                            cx.notify();
-                        })),
-                ),
-            );
+        // A preview of the first files, so what would go is named
+        // before the confirmation, not only counted.
+        for file in files.iter().take(5) {
+            section = section.child(note(
+                format!("{} ({})", file.name(), file_size(file.size)),
+                theme,
+            ));
         }
+        if files.len() > 5 {
+            section = section.child(note(
+                fill(
+                    cx.tr("and {count} more"),
+                    &[("count", &(files.len() - 5).to_string())],
+                ),
+                theme,
+            ));
+        }
+        let what = format!(
+            "{} · {}",
+            fill(
+                cx.tr("Older than {days} days"),
+                &[("days", &self.cleanup_days.to_string())],
+            ),
+            scope
+        );
+        section = section.child(
+            div().px_5().py_2().child(
+                Button::new("storage-cleanup-delete")
+                    .label(cx.tr("Delete these files…"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm = Some(Confirm::Cleanup(files.clone(), what.clone()));
+                        cx.notify();
+                    })),
+            ),
+        );
         section
     }
 
@@ -200,14 +262,17 @@ impl StorageSettings {
                 vec![file.clone()],
             ),
             Confirm::Duplicates => {
-                let copies: Vec<_> = self
+                let (groups, copies): (usize, Vec<_>) = self
                     .duplicates
                     .as_ref()
                     .map(|(groups, _)| {
-                        groups
-                            .iter()
-                            .flat_map(|group| group.files.iter().skip(1).cloned())
-                            .collect()
+                        (
+                            groups.len(),
+                            groups
+                                .iter()
+                                .flat_map(|group| group.files.iter().skip(1).cloned())
+                                .collect(),
+                        )
                     })
                     .unwrap_or_default();
                 (
@@ -221,8 +286,12 @@ impl StorageSettings {
                             ),
                         ],
                     ),
-                    cx.tr("One copy of each duplicated file is kept.")
-                        .to_owned(),
+                    fill(
+                        cx.tr("{groups} duplicate groups. One copy of each is kept, \
+                             in its Download or Sent folder when there is one. \
+                             These copies go:"),
+                        &[("groups", &groups.to_string())],
+                    ),
                     copies,
                 )
             }
@@ -238,10 +307,19 @@ impl StorageSettings {
                 files.clone(),
             ),
         };
+        // Duplicate copies are named by path: two copies often
+        // share a name, and which folders lose theirs is the point.
+        let by_path = matches!(confirm, Confirm::Duplicates);
         let mut lines: Vec<String> = files
             .iter()
             .take(8)
-            .map(|file| format!("{} ({})", file.name(), file_size(file.size)))
+            .map(|file| {
+                if by_path {
+                    format!("{} ({})", file.path.display(), file_size(file.size))
+                } else {
+                    format!("{} ({})", file.name(), file_size(file.size))
+                }
+            })
             .collect();
         if files.len() > lines.len() {
             lines.push(fill(
@@ -249,8 +327,24 @@ impl StorageSettings {
                 &[("count", &(files.len() - lines.len()).to_string())],
             ));
         }
+        if files.is_empty() {
+            // Nothing matches: say so in the window the press
+            // promised, instead of the press doing nothing. Only
+            // the cleanup preview can be empty; the others are
+            // offered only when there is something to delete.
+            return Some(
+                AlertDialog::new(cx.tr("Nothing to clean up"), close.clone())
+                    .over()
+                    .description(format!(
+                        "{what}\n{}",
+                        cx.tr("No downloaded files this old are kept here, so nothing would be deleted. Pick a shorter time under Clean up old media to take newer files.")
+                    ))
+                    .action(cx.tr("OK"), ButtonVariant::Primary, close),
+            );
+        }
         Some(
             AlertDialog::new(title, close.clone())
+                .over()
                 .description(format!(
                     "{what}\n{}",
                     cx.tr(
@@ -335,6 +429,7 @@ impl StorageSettings {
                 ),
                 close.clone(),
             )
+            .over()
             .description(description)
             .body(
                 div()

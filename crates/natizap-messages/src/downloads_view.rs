@@ -243,13 +243,13 @@ impl Render for DownloadSettings {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_2()
                     .px_5()
                     .pt_3()
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
@@ -258,36 +258,47 @@ impl Render for DownloadSettings {
                             )),
                     )
                     .child(
-                        Button::new("pause-all-downloads")
-                            .label(cx.tr("Pause all"))
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| {
-                                pause_log.update(cx, |log, cx| log.pause_all_downloads(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("resume-all-downloads")
-                            .label(cx.tr("Resume all"))
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| {
-                                resume_log.update(cx, |log, cx| log.resume_all_downloads(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("retry-failed-downloads")
-                            .label(cx.tr("Retry failed"))
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| {
-                                retry_log.update(cx, |log, cx| log.retry_all_downloads(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("clear-failed-downloads")
-                            .label(cx.tr("Clear failed"))
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| {
-                                clear_log.update(cx, |log, cx| log.clear_failed_downloads(cx));
-                            }),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("pause-all-downloads")
+                                    .label(cx.tr("Pause all"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(move |_, _, cx| {
+                                        pause_log
+                                            .update(cx, |log, cx| log.pause_all_downloads(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("resume-all-downloads")
+                                    .label(cx.tr("Resume all"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(move |_, _, cx| {
+                                        resume_log
+                                            .update(cx, |log, cx| log.resume_all_downloads(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("retry-failed-downloads")
+                                    .label(cx.tr("Retry failed"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(move |_, _, cx| {
+                                        retry_log
+                                            .update(cx, |log, cx| log.retry_all_downloads(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("clear-failed-downloads")
+                                    .label(cx.tr("Clear failed"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(move |_, _, cx| {
+                                        clear_log
+                                            .update(cx, |log, cx| log.clear_failed_downloads(cx));
+                                    }),
+                            ),
                     ),
             )
             .child(

@@ -213,7 +213,7 @@ impl Render for PhotoEdit {
                 .child(
                     // The picture's own room, bounded on every side:
                     // fitted inside it (never at the photo's own
-                    // size), capped both ways, and clipped, so it
+                    // size) and clipped, so it
                     // cannot exceed the editor's borders or slide
                     // under the preview bar, however big it is.
                     div()
@@ -236,8 +236,6 @@ impl Render for PhotoEdit {
                                         .h_full()
                                         .min_w_0()
                                         .min_h_0()
-                                        .max_w(px(880.0))
-                                        .max_h(px(620.0))
                                         .relative()
                                         .overflow_hidden()
                                         .child(

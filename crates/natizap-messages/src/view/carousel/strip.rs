@@ -32,7 +32,8 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
     let tiles = shelf.iter().enumerate().rev().map(|(index, item)| {
         let current = carousel.at() == Some(index);
         let video = item.media.fetch.kind == ContentKind::Video;
-        let picture = item.tile_picture(carousel.made.get(&index));
+        let picture = item.strip_picture(carousel.made.get(&index));
+        let downloaded = item.downloaded;
         let shown = picture.is_some();
         div()
             .id(SharedString::from(format!(
@@ -72,6 +73,27 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
                     .size(px(18.0))
                     .text_color(rgb(theme.muted))
                     .into_any_element(),
+            })
+            .when(!downloaded, |tile| {
+                // Clear not-downloaded mark over the preview.
+                tile.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size(px(18.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_tl_md()
+                        .bg(rgb(theme.accent))
+                        .child(
+                            svg()
+                                .path(Icon::Download.path())
+                                .size(px(11.0))
+                                .text_color(rgb(theme.accent_ink)),
+                        ),
+                )
             })
             .when(video && shown, |tile| {
                 tile.child(

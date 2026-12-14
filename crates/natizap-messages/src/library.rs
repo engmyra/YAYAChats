@@ -104,6 +104,22 @@ impl Shelved {
     /// made since the library was read), else the preview that came with
     /// the message. Never the original, which would be decoded at full
     /// size for a tile.
+    /// What the viewer's strip shows: the tile picture, else the
+    /// preview that came with the message even before download,
+    /// so the strip is pictures, not camera placeholders. The
+    /// browser keeps its no-thumb rule via `tile_picture`.
+    pub(crate) fn strip_picture(&self, made: Option<&PathBuf>) -> Option<ImageSource> {
+        self.tile_picture(made)
+            .or_else(|| self.media.preview.clone().map(Into::into))
+            .or_else(|| {
+                self.media
+                    .poster
+                    .clone()
+                    .filter(|poster| poster.exists())
+                    .map(Into::into)
+            })
+    }
+
     pub(crate) fn tile_picture(&self, made: Option<&PathBuf>) -> Option<ImageSource> {
         if !self.downloaded {
             return None;

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState,
-    Pixels, Point, SharedString, Window, div, px, rgb,
+    AnyView, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    ListAlignment, ListState, Pixels, Point, SharedString, Window, div, px, rgb,
 };
 use natizap_playback::Recorder;
 use natizap_profiles::ProfilePictures;
@@ -14,7 +14,10 @@ use natizap_protocol::{ChatId, ContentKind, Reply};
 use natizap_spelling::Spelling;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{ContextClicked, DateTimePicker, FilesPasted, PhotoEdit, Submitted, TextInput};
+use natizap_ui::{
+    Button, ButtonVariant, ContextClicked, DateTimePicker, FilesPasted, PhotoEdit, Submitted,
+    TextInput,
+};
 
 use crate::authors::Tint;
 
@@ -703,6 +706,36 @@ impl Render for ConversationView {
         };
         let pinned = log.pinned(self.pane).cloned();
         let banners = log.store_banners();
+        // Each store banner carries the Copy diagnostics button
+        // its text asks for, so the report is one press away
+        // where the warning shows.
+        let banner_rows: Vec<Div> = banners
+            .into_iter()
+            .enumerate()
+            .map(|(index, reason)| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(theme.raised))
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .text_sm()
+                    .text_color(rgb(theme.text))
+                    .child(div().flex_1().min_w_0().child(reason))
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "store-banner-diagnostics-{index}"
+                        )))
+                        .label(cx.tr("Copy diagnostics"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
+                    )
+            })
+            .collect();
         let agent = chat
             .addresses
             .iter()
@@ -747,9 +780,17 @@ impl Render for ConversationView {
             .flex()
             .flex_col()
             .bg(rgb(theme.pane))
+            // The replies panel sits beside the conversation,
+            // not over its messages: reserve its strip.
+            .when(self.thread.is_some(), |pane| pane.pr(px(340.0)))
             .map(|pane| self.takes_files(pane, cx))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &FindInChat, window, cx| this.open_find(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &natizap_ui::text_input::Copy, _, cx| {
+                    this.copy_shortcut(cx);
+                }),
+            )
             .on_action(cx.listener(|this, action, _, cx| this.reply_earlier(action, cx)))
             .on_action(cx.listener(|this, action, _, cx| this.reply_later(action, cx)))
             .on_action(cx.listener(|this, action, _, cx| this.copy_chosen(action, cx)))
@@ -797,18 +838,7 @@ impl Render for ConversationView {
                     pane.child(self.under_glass(header, messages, pinned, cx))
                 }
             })
-            .children(banners.into_iter().map(|reason| {
-                div()
-                    .w_full()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(theme.raised))
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
-                    .text_sm()
-                    .text_color(rgb(theme.text))
-                    .child(reason)
-            }))
+            .children(banner_rows)
             .children(self.typing_note(cx))
             .child(match self.marking_bar(cx) {
                 Some(bar) => bar.into_any_element(),
@@ -839,6 +869,23 @@ impl Render for ConversationView {
 }
 
 impl ConversationView {
+    /// Copies the diagnostics report (version, system, this
+    /// store's banners and notes, the log's tail, identifiers
+    /// scrubbed) to the clipboard, building it off the UI thread
+    /// because it reads the log file.
+    pub(crate) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let extra = self.log.read(cx).diagnostics_lines();
+        let building = cx.background_spawn(async move { natizap_ui::diagnostics_text(&extra) });
+        cx.spawn(async move |this, cx| {
+            let text = building.await;
+            let _ = this.update(cx, |this, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                this.show_copied(cx);
+            });
+        })
+        .detach();
+    }
+
     /// Calls the open chat back, with the camera on (`video`) or not, as a
     /// call's bubble does when clicked; a group's call rings its members.
     pub(crate) fn call_back(&mut self, video: bool, cx: &mut Context<Self>) {

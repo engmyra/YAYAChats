@@ -1,6 +1,8 @@
-//! Messages translated on this computer: OPUS-MT's Marian models, run on
-//! the CPU by `candle`, downloaded once into natizap's models folder when
-//! the user first asks for a translation.
+//! Messages translated two ways: online by Microsoft's free service
+//! ([`OnlineTranslator`], no key and no download, the text leaving
+//! the computer), or on this computer by OPUS-MT's Marian models,
+//! run on the CPU by `candle` and downloaded once into natizap's
+//! models folder when the user first asks for a local translation.
 //!
 //! One model turns any language (Arabic among them) into English; a
 //! second turns English into Portuguese, and a third into Arabic, so
@@ -11,7 +13,10 @@
 //! the UI thread.
 
 mod marian;
+mod online;
 mod pieces;
+
+pub use online::OnlineTranslator;
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Read as _, Write as _};
@@ -40,6 +45,14 @@ pub enum TranslateError {
     /// A model does not load or run.
     #[error("the translation model failed: {0}")]
     Model(String),
+    /// The free online service could not translate.
+    #[error("online translation failed: {0}")]
+    Online(String),
+    /// The online service refused the token carried; a fresh one
+    /// may work, so this is retried inside [`OnlineTranslator`]
+    /// before it is ever reported.
+    #[error("online translation was refused")]
+    OnlineRefused,
 }
 
 /// A language messages are translated into: the interface's.
@@ -51,6 +64,16 @@ pub enum Tongue {
 }
 
 impl Tongue {
+    /// Its code, as kept translations and the online service name it.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Portuguese => "pt",
+            Self::English => "en",
+            Self::Arabic => "ar",
+        }
+    }
+
     fn lang(self) -> Lang {
         match self {
             Self::Portuguese => Lang::Por,

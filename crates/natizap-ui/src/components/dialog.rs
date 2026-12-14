@@ -16,6 +16,28 @@ pub fn dialog(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     theme: Theme,
 ) -> impl IntoElement {
+    dialog_at(window, content, on_dismiss, theme, 2)
+}
+
+/// Like [`dialog`], but over another dialog already showing (the
+/// settings window, say): a question asked from inside it must not
+/// be drawn under it.
+pub fn dialog_over(
+    window: &Window,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    theme: Theme,
+) -> impl IntoElement {
+    dialog_at(window, content, on_dismiss, theme, 5)
+}
+
+fn dialog_at(
+    window: &Window,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    theme: Theme,
+    priority: usize,
+) -> impl IntoElement {
     let viewport = window.viewport_size();
     deferred(
         anchored().position(point(px(0.0), px(0.0))).child(fade_in(
@@ -33,5 +55,5 @@ pub fn dialog(
                 .child(rise_in("dialog-in", div().child(content), 14.0)),
         )),
     )
-    .with_priority(2)
+    .with_priority(priority)
 }

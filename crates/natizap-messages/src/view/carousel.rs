@@ -35,6 +35,8 @@ const TOP_BAR: f32 = 56.0;
 const SIDE: f32 = 72.0;
 /// How far an item slides in from the side it comes from.
 const SLIDE: f32 = 80.0;
+/// Width of the scanned-text panel beside the stage.
+const SCAN_PANEL: f32 = 360.0;
 
 /// The carousel landed on a downloaded video; the app answers with a
 /// player through [`ConversationView::show_player`].
@@ -47,6 +49,17 @@ pub struct PlayRequested {
 }
 
 impl EventEmitter<PlayRequested> for ConversationView {}
+
+/// The room the stage really has: the window less the scan
+/// panel while it shows, so the photo fits beside it instead
+/// of pushing the panel off the right edge.
+fn stage_viewport(carousel: &Carousel, window: &Window) -> gpui::Size<gpui::Pixels> {
+    let mut viewport = window.viewport_size();
+    if carousel.scan.is_some() {
+        viewport.width = (viewport.width - px(SCAN_PANEL)).max(px(0.0));
+    }
+    viewport
+}
 
 impl ConversationView {
     /// Opens `media` in the carousel, among the open chat's photos and
@@ -408,7 +421,7 @@ impl ConversationView {
             div()
                 .id("carousel-scan-panel")
                 .flex_none()
-                .w(px(360.0))
+                .w(px(SCAN_PANEL))
                 .min_h_0()
                 .flex()
                 .flex_col()
@@ -486,6 +499,19 @@ impl ConversationView {
             .id("carousel")
             .track_focus(&carousel.focus)
             .on_key_down(cx.listener(|this, event, _, cx| this.carousel_key(event, cx)))
+            // Arrow keys as actions too: a focused field's Left/
+            // Right binding otherwise eats them before key-down.
+            // While the scan text field edits, it keeps them.
+            .on_action(
+                cx.listener(|this, _: &natizap_ui::text_input::Left, _, cx| {
+                    this.step_carousel(Toward::Older, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &natizap_ui::text_input::Right, _, cx| {
+                    this.step_carousel(Toward::Newer, cx);
+                }),
+            )
             .w(viewport.width)
             .h(viewport.height)
             .flex()
@@ -686,7 +712,7 @@ impl ConversationView {
                 )
             }))
             .when(media.fetch.kind == ContentKind::Photo, |bar| {
-                let geometry = zoom::Geometry::of(&media, window.viewport_size());
+                let geometry = zoom::Geometry::of(&media, stage_viewport(carousel, window));
                 let percent = (carousel.zoom.scale * 100.0).round() as i32;
                 bar.child(
                     bar_button("carousel-zoom-out", Icon::Minus, cx.tr("Zoom out")).on_click(
@@ -763,6 +789,7 @@ impl ConversationView {
         div()
             .id("carousel-stage")
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .relative()
             .flex()
@@ -803,7 +830,7 @@ impl ConversationView {
                 .map(Into::into)
                 .or_else(|| media.preview.clone().map(Into::into)),
         };
-        let geometry = zoom::Geometry::of(media, window.viewport_size());
+        let geometry = zoom::Geometry::of(media, stage_viewport(carousel, window));
         if failure.is_none()
             && let (Some(source), false) = (&source, video)
         {
@@ -983,29 +1010,50 @@ fn bar_button(id: &'static str, icon: Icon, tooltip: &'static str) -> Button {
 /// The button stepping `toward` a neighbor, at its side of the stage;
 /// nothing at the end of the chat's photos and videos.
 fn side_button(carousel: &Carousel, toward: Toward, cx: &mut Context<ConversationView>) -> Div {
+    let theme = *cx.theme();
     let (id, icon, tooltip) = match toward {
-        Toward::Older => ("carousel-older", Icon::ChevronLeft, "Previous (←)"),
-        Toward::Newer => ("carousel-newer", Icon::ChevronRight, "Next (→)"),
+        Toward::Older => ("carousel-older", Icon::ChevronLeft, "Previous (\u{2190})"),
+        Toward::Newer => ("carousel-newer", Icon::ChevronRight, "Next (\u{2192})"),
     };
+    let can = carousel.can_step(toward);
     let side = div().absolute().top_0().bottom_0().flex().items_center();
     let side = match toward {
         Toward::Older => side.left_4(),
         Toward::Newer => side.right_4(),
     };
-    side.when(carousel.can_step(toward), |side| {
-        side.child(
-            Button::new(id)
-                .icon(icon)
-                .variant(ButtonVariant::Secondary)
-                .size(ButtonSize::Large)
-                .round()
-                .tooltip(cx.tr(tooltip))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
+    // Always shown (dim at the ends), big accent disc over the
+    // photo, occluding so the stage's click-to-close and the
+    // photo's drag never take the press.
+    side.child(
+        div()
+            .id(id)
+            .size(px(48.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(theme.accent))
+            .border_1()
+            .border_color(rgb(theme.accent_ink))
+            .opacity(if can { 1.0 } else { 0.35 })
+            .when(can, |button| button.cursor_pointer())
+            .occlude()
+            .tooltip(natizap_ui::Tooltip::text(cx.tr(tooltip)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if can {
                     this.step_carousel(toward, cx);
-                })),
-        )
-    })
+                }
+            }))
+            .child(
+                svg()
+                    .path(icon.path())
+                    .size(px(26.0))
+                    .text_color(rgb(theme.accent_ink)),
+            ),
+    )
 }
 
 #[cfg(test)]

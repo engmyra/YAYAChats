@@ -100,9 +100,8 @@ impl Render for OwnProfile {
                                                 ),
                                         )
                                 }),
-                            )
-                            .child(div().w_full().py_4().child(separator(theme)))
-                            .child(self.log_out_button(cx)),
+                            ), // Add/Log out live under Phone above;
+                               // a second copy here showed twice.
                     ),
             )
             .children(self.picture_menu(cx))

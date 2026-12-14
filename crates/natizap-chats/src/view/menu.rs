@@ -191,11 +191,11 @@ impl ChatListView {
                         let flipped =
                             at.x + menu.estimated_width() + px(4.0) + flyout.estimated_width()
                                 > room;
-                        let anchor = if flipped {
-                            point(at.x - flyout.estimated_width() - px(4.0), at.y)
-                        } else {
-                            *at
-                        };
+                        // The flyout hangs absolute beside the
+                        // menu (left when flipped), so the menu
+                        // itself always anchors at the click and
+                        // never jumps when a submenu opens.
+                        let anchor = *at;
                         let (view, chat, at, submenu) =
                             (cx.weak_entity(), chat.clone(), *at, *submenu);
                         menu.flyout(flyout, flipped, move |_, cx| {

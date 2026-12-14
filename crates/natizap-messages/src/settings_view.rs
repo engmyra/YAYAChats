@@ -512,10 +512,24 @@ impl Render for ChatSettings {
             .child(heading(cx.tr("Quick replies"), theme))
             .child(self.quick_replies(cx))
             .child(heading(cx.tr("Translation"), theme))
+            .child(setting(
+                cx.tr("Online translation"),
+                cx.tr(
+                    "Free Microsoft service, no key and no 308 MB download, much better \
+                     Arabic. Message text is sent to Microsoft; off, messages translate \
+                     only on this computer, after a model download.",
+                ),
+                Switch::new("online-translate", self.log.read(cx).online_translate()).on_toggle({
+                    let log = self.log.clone();
+                    move |on, _, cx| log.update(cx, |log, cx| log.set_online_translate(on, cx))
+                }),
+                theme,
+            ))
             .child(setting_stacked(
                 cx.tr("Translate into"),
                 cx.tr(
-                    "On this computer, after a one-time model download.                      Auto-translate a chat from its menu.",
+                    "Auto-translate a chat from its menu. Results are kept, so each \
+                     message is translated once.",
                 ),
                 self.translate_targets(cx),
                 theme,

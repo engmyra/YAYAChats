@@ -245,11 +245,9 @@ impl ChannelFeed {
         let room = window.viewport_size().width - px(8.0);
         let flipped =
             open.at.x + menu.estimated_width() + px(4.0) + flyout.estimated_width() > room;
-        let anchor = if flipped {
-            point(open.at.x - flyout.estimated_width() - px(4.0), open.at.y)
-        } else {
-            open.at
-        };
+        // Flyout hangs absolute beside the menu; anchor stays
+        // at the click so the menu never jumps.
+        let anchor = open.at;
         // Hiding the flyout once the pointer moves away from it and
         // its parent, only while this menu is still the one showing,
         // so a hide counting down cannot close a flyout opened since.

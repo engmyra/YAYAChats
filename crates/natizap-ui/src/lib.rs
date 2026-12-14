@@ -42,6 +42,7 @@ pub use assets::{Assets, Icon, PICTURE_FONTS, load_fonts};
 pub use avatar::{avatar, name_color, name_tint, status_ring};
 pub use blur::{BlurMode, blur_bar, blur_disc};
 pub use call_length::call_length;
+pub use components::about::AboutSettings;
 pub use components::alert::{Alert, AlertTone};
 pub use components::alert_dialog::AlertDialog;
 pub use components::badge::{BadgeTone, badge, count_label, verified_seal};
@@ -83,7 +84,8 @@ pub use input::{FilesPasted, Submitted, TextInput};
 pub use input_keys::bind_text_input_keys;
 pub use input_marks::ContextClicked;
 pub use log_file::{
-    LOG_CAP, append_log_line, append_log_line_synced, note as log_note, set_log_path,
+    LOG_CAP, app_version, append_log_line, append_log_line_synced, diagnostics_text,
+    note as log_note, set_log_path,
 };
 pub use photo_edit::{EditClosed, EditSend, PhotoEdit};
 pub use pictures::{PictureSize, pictures};
@@ -93,5 +95,5 @@ pub use zoom::{Vec2, Zoom};
 /// The actions a [`TextInput`] answers to, for a view that must catch one
 /// before the field does, e.g. arrows moving through a list it opened.
 pub mod text_input {
-    pub use crate::input_keys::{Down, Submit, Up};
+    pub use crate::input_keys::{Copy, Down, Left, Right, Submit, Up};
 }

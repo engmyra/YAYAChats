@@ -66,6 +66,10 @@ impl CallDesk {
             begin,
         } = call;
         let incoming = begin.incoming();
+        // A previous call's recording error/question never
+        // reappears over this call.
+        self.record_error = None;
+        self.record_question = None;
         self.arrange_new_call(video.is_some());
         self.serial += 1;
         let serial = self.serial;

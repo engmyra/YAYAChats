@@ -31,22 +31,31 @@ impl ConversationView {
                 cx.stop_propagation();
             }
         } else if keystroke.key == "c" && keystroke.modifiers.secondary(cx) {
-            // Selected text first, then the marked bubbles, then the
-            // bubble under the pointer: its text or caption whole.
-            if let Some(selected) = self.selected_text(cx) {
-                cx.write_to_clipboard(ClipboardItem::new_string(selected));
-                cx.stop_propagation();
-            } else if !self.composer.read(cx).selection().is_empty() {
-                // The composer's own selection copies as usual.
-            } else if self.marking.is_some() {
-                self.copy_marked(cx);
-                self.show_copied(cx);
-                cx.stop_propagation();
-            } else if let Some(text) = self.hovered_bubble_text(cx) {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.show_copied(cx);
-                cx.stop_propagation();
-            }
+            self.copy_shortcut(cx);
+        }
+    }
+
+    /// Ctrl+C: highlighted text inside a bubble first, then the
+    /// marked bubbles, then the bubble under the pointer whole.
+    /// Reached as the composer's Copy action too: with the
+    /// composer focused the shortcut is a bound action, which
+    /// propagates here when the composer has no selection, and
+    /// never arrives as a key-down.
+    pub(super) fn copy_shortcut(&mut self, cx: &mut Context<Self>) {
+        if let Some(selected) = self.selected_text(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            self.show_copied(cx);
+            cx.stop_propagation();
+        } else if !self.composer.read(cx).selection().is_empty() {
+            // The composer's own selection copies as usual.
+        } else if self.marking.is_some() {
+            self.copy_marked(cx);
+            self.show_copied(cx);
+            cx.stop_propagation();
+        } else if let Some(text) = self.hovered_bubble_text(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.show_copied(cx);
+            cx.stop_propagation();
         }
     }
 

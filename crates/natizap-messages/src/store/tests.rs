@@ -781,3 +781,26 @@ fn old_store_migrates_forward_keeping_rows() -> rusqlite::Result<()> {
     assert_eq!(store.owner_jid()?, None);
     Ok(())
 }
+
+#[test]
+fn owner_table_already_exists_opens_and_keeps_rows() -> rusqlite::Result<()> {
+    // Live bug: a differently numbered build created `owner`
+    // while user_version still pointed before it, so init died
+    // with "table owner already exists" and chats looked empty.
+    let connection = Connection::open_in_memory()?;
+    let upto = MIGRATIONS.len() - 2;
+    for migration in &MIGRATIONS[..upto] {
+        connection.execute_batch(migration)?;
+    }
+    connection.execute_batch(
+        "CREATE TABLE owner (jid TEXT PRIMARY KEY);
+         INSERT INTO owner VALUES ('111@s.whatsapp.net');
+         INSERT INTO messages (chat, id, from_me, sent_at, kind, edited, deleted, delivery, text)
+         VALUES ('1@lid', 'old', 0, 10, 'Text', 0, 0, 'sent', 'kept');",
+    )?;
+    connection.execute_batch(&format!("PRAGMA user_version = {upto};"))?;
+    let store = MessageStore::init(connection)?;
+    assert_eq!(store.latest(&[ChatId::new("1@lid")], 10)?.len(), 1);
+    assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
+    Ok(())
+}

@@ -421,8 +421,7 @@ pub(crate) fn duplicates(files: &[StoredFile]) -> (Vec<DuplicateGroup>, bool) {
             }
         }
         for mut copies in by_hash.into_values().filter(|copies| copies.len() > 1) {
-            // Keep the oldest: the one a chat has pointed at longest.
-            copies.sort_by_key(|file| file.at);
+            copies.sort_by(|a, b| keep_first(a).cmp(&keep_first(b)));
             groups.push(DuplicateGroup {
                 size,
                 files: copies,
@@ -431,6 +430,24 @@ pub(crate) fn duplicates(files: &[StoredFile]) -> (Vec<DuplicateGroup>, bool) {
     }
     groups.sort_by_key(|group| std::cmp::Reverse(group.waste()));
     (groups, capped)
+}
+
+/// Which copy of a duplicated file is kept, best first: one in the
+/// current `Download`/`Sent` layout over an older or stray folder,
+/// then one a message records over an unrecorded stray (deleting
+/// the recorded one would clear its message's path), then the
+/// newest. The path breaks ties so the choice is stable.
+fn keep_first(file: &StoredFile) -> (bool, bool, std::cmp::Reverse<i64>, PathBuf) {
+    let in_layout = file
+        .path
+        .components()
+        .any(|part| part.as_os_str() == "Download" || part.as_os_str() == "Sent");
+    (
+        !in_layout,
+        file.message_id.is_none(),
+        std::cmp::Reverse(file.at),
+        file.path.clone(),
+    )
 }
 
 fn hash(path: &Path) -> Option<Vec<u8>> {
@@ -559,6 +576,38 @@ mod tests {
         assert!(outcome.failures.is_empty());
         assert!(!kept.exists());
         assert!(!still.exists());
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn duplicates_group_by_content_and_keep_the_layout_copy() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("natizap-duplicates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let layout = root.join("Family").join("2026-12-14").join("Download");
+        let stray = root.join("old");
+        std::fs::create_dir_all(&layout)?;
+        std::fs::create_dir_all(&stray)?;
+        let kept = layout.join("photo.jpg");
+        let extra = stray.join("photo (1).jpg");
+        let different = stray.join("other.jpg");
+        std::fs::write(&kept, b"same-bytes")?;
+        std::fs::write(&extra, b"same-bytes")?;
+        std::fs::write(&different, b"other-byte")?;
+        let mut old_layout = stored(kept.clone(), 10);
+        old_layout.at = 100;
+        let mut new_stray = stored(extra, 10);
+        new_stray.at = 200;
+        new_stray.message_id = Some("recorded".into());
+        let mut locked = stored(different, 10);
+        locked.locked = true;
+
+        let (groups, capped) = duplicates(&[new_stray, old_layout, locked]);
+
+        assert!(!capped);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].files.len(), 2);
+        assert_eq!(groups[0].files[0].path, kept);
+        assert_eq!(groups[0].waste(), 10);
         std::fs::remove_dir_all(&root)
     }
 

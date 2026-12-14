@@ -20,8 +20,8 @@ use natizap_themes::ThemeSettings;
 use natizap_tray::TraySettings;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{
-    BadgeTone, Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed, SettingsPage,
-    SettingsWindow, avatar, badge, count_label, rail_avatar,
+    AboutSettings, BadgeTone, Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed,
+    SettingsPage, SettingsWindow, avatar, badge, count_label, rail_avatar,
 };
 
 use super::brand::mark;
@@ -238,6 +238,7 @@ impl Root {
                 chats.locked_addresses(),
             )
         };
+        let diagnostics = messages.read(cx).diagnostics_lines();
         let pages = vec![
             SettingsPage::new(
                 Icon::Palette,
@@ -402,6 +403,15 @@ impl Root {
                 "Keep running after close (near the clock)",
                 "tray close minimise",
             )]),
+            SettingsPage::new(
+                Icon::Summary,
+                "About",
+                cx.new(|_| AboutSettings::new(diagnostics)),
+            )
+            .searchable(&[
+                ("About", "version build"),
+                ("Copy diagnostics", "diagnostics log report bug crash copy"),
+            ]),
         ];
         let settings = cx.new(|cx| match shown {
             Some(shown) => SettingsWindow::new_showing(pages, shown, cx),

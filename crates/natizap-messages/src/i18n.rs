@@ -190,9 +190,34 @@ pub const PT_BR: Catalog = &[
     ("Show smart replies here", "Mostrar respostas rápidas aqui"),
     ("Translation", "Tradução"),
     ("Translate into", "Traduzir para"),
+    ("Online translation", "Tradução online"),
     (
-        "On this computer, after a one-time model download. Auto-translate a chat from its menu.",
-        "Neste computador, após baixar o modelo uma vez. Traduza uma conversa automaticamente pelo menu dela.",
+        "Free Microsoft service, no key and no 308 MB download, much better \
+         Arabic. Message text is sent to Microsoft; off, messages translate \
+         only on this computer, after a model download.",
+        "Serviço gratuito da Microsoft, sem chave e sem baixar 308 MB, árabe \
+         muito melhor. O texto das mensagens é enviado à Microsoft; desligado, \
+         as mensagens são traduzidas só neste computador, após baixar o modelo.",
+    ),
+    (
+        "Auto-translate a chat from its menu. Results are kept, so each \
+         message is translated once.",
+        "Traduza uma conversa automaticamente pelo menu dela. Os resultados \
+         ficam guardados, então cada mensagem é traduzida uma vez.",
+    ),
+    ("Translate online?", "Traduzir online?"),
+    (
+        "YAYAChats sends this message's text to Microsoft's free translation \
+         service — no key, no 308 MB model download, and much better Arabic. \
+         The text leaves your computer, and the free service may rate-limit. \
+         Results are kept here, so each message is sent once. Turn online \
+         translation off in Settings to translate only on this computer.",
+        "O YAYAChats envia o texto desta mensagem ao serviço gratuito de \
+         tradução da Microsoft — sem chave, sem baixar 308 MB de modelo e com \
+         árabe muito melhor. O texto sai do seu computador e o serviço gratuito \
+         pode limitar o uso. Os resultados ficam guardados aqui, então cada \
+         mensagem é enviada uma vez. Desligue a tradução online nas \
+         Configurações para traduzir só neste computador.",
     ),
     ("Auto (Arabic / English)", "Automático (árabe / inglês)"),
     ("Interface language", "Idioma da interface"),
@@ -231,6 +256,7 @@ pub const PT_BR: Catalog = &[
     ("Copy selection", "Copiar seleção"),
     ("Copy", "Copiar"),
     ("Copied", "Copiado"),
+    ("Copy diagnostics", "Copiar diagnósticos"),
     // The composer's right-click menu.
     ("Cut", "Recortar"),
     ("Paste", "Colar"),
@@ -734,14 +760,33 @@ pub const PT_BR: Catalog = &[
         "{count} arquivos, {size}, seriam apagados. As mensagens ficam e podem ser baixadas de novo.",
     ),
     ("Delete these files…", "Apagar estes arquivos…"),
+    ("Nothing to clean up", "Nada para limpar"),
+    (
+        "No downloaded files this old are kept here, so nothing \
+         would be deleted. Pick a shorter time under Clean up \
+         old media to take newer files.",
+        "Nenhum arquivo baixado tão antigo está guardado aqui, então nada \
+         seria apagado. Escolha um tempo menor em Limpar mídia antiga \
+         para apagar arquivos mais novos.",
+    ),
     ("Delete {name} ({size})?", "Apagar {name} ({size})?"),
     (
         "Delete {count} duplicate copies ({size})?",
         "Apagar {count} cópias duplicadas ({size})?",
     ),
     (
-        "One copy of each duplicated file is kept.",
-        "Uma cópia de cada arquivo duplicado é mantida.",
+        "{groups} duplicate groups · {count} extra copies · \
+         {size} can be freed. The first path in each group is kept.",
+        "{groups} grupos duplicados · {count} cópias extras · \
+         {size} podem ser liberados. O primeiro caminho de cada grupo é mantido.",
+    ),
+    (
+        "{groups} duplicate groups. One copy of each is kept, \
+         in its Download or Sent folder when there is one. \
+         These copies go:",
+        "{groups} grupos duplicados. Uma cópia de cada um é mantida, \
+         na pasta Download ou Sent quando houver uma. \
+         Estas cópias serão apagadas:",
     ),
     ("and {count} more", "e mais {count}"),
     (

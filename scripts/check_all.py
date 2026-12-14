@@ -17,8 +17,10 @@ GitHub step summary get the grouped one-line list.
 
 Exit status is 1 when any crate failed, 0 when all checked clean.
 
-Usage: python scripts/check_all.py [--locked] [package ...]
-With no packages named, every workspace package is checked.
+Usage: python scripts/check_all.py [--locked] [--release] [package ...]
+With no packages named, every workspace package is checked. --release
+checks in the release profile, as CI does so the check shares the
+release build's target directory and native dependencies.
 """
 
 import json
@@ -44,12 +46,14 @@ def workspace_packages():
     return [p["name"] for p in meta["packages"] if p["id"] in members]
 
 
-def check_package(name, locked):
+def check_package(name, locked, release):
     """One crate's errors: {(file, line, col, code, message): rendered}."""
     cmd = ["cargo", "check", "-p", name, "--all-targets",
            "--message-format=json"]
     if locked:
         cmd.append("--locked")
+    if release:
+        cmd.append("--release")
     env = dict(os.environ, CARGO_TERM_COLOR="never")
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
     errors = {}
@@ -88,6 +92,7 @@ def check_package(name, locked):
 
 def main(argv):
     locked = "--locked" in argv
+    release = "--release" in argv
     named = [a for a in argv if not a.startswith("-")]
     packages = named or workspace_packages()
 
@@ -96,7 +101,7 @@ def main(argv):
     total_warnings = 0
     for name in packages:
         print(f"check {name} ...", flush=True)
-        code, errors, warnings = check_package(name, locked)
+        code, errors, warnings = check_package(name, locked, release)
         total_warnings += warnings
         for key, rendered in errors.items():
             all_errors.setdefault(key, rendered)

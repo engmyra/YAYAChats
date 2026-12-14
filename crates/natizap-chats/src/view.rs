@@ -1,8 +1,8 @@
 use chrono::Local;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths, FontWeight,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString,
+    AnyView, App, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString,
     UniformListScrollHandle, Window, div, px, relative, rgb, rgba, svg, uniform_list,
 };
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
@@ -554,6 +554,7 @@ impl ChatListView {
                         let choosing = this.choosing();
                         let swiped_id = row.id.clone();
                         let moved_id = row.id.clone();
+                        let drag_moved_id = row.id.clone();
                         // Only a row something hides on tracks the
                         // pointer, so an unblurred list never redraws
                         // for a hover.
@@ -613,10 +614,20 @@ impl ChatListView {
                                         this.swipe_move(&moved_id, event, window, cx);
                                     },
                                 ))
+                                // The row's own chat drag starts at
+                                // 2px and stops mouse-move reaching
+                                // the swipe tracker; drag moves are
+                                // capture-phase and hover-free, so
+                                // the swipe still sees the gesture.
+                                .on_drag_move::<DraggedChat>(cx.listener(
+                                    move |this, event: &DragMoveEvent<DraggedChat>, window, cx| {
+                                        this.swipe_move(&drag_moved_id, &event.event, window, cx);
+                                    },
+                                ))
                                 .on_mouse_up(
                                     MouseButton::Left,
-                                    cx.listener(|this, _: &MouseUpEvent, _, _| {
-                                        this.swipe_up();
+                                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                                        this.swipe_up(event.position, window, cx);
                                     }),
                                 )
                                 .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
