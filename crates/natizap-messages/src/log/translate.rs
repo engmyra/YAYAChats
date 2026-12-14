@@ -1,4 +1,4 @@
-//! Messages translated online by Microsoft's free service, or on
+//! Messages translated online by Google's free service, or on
 //! this computer by the local models when online is turned off (or
 //! fails and the models are already downloaded). Online is the
 //! default: no 308 MB download and far better Arabic, at the price
@@ -57,7 +57,7 @@ pub(crate) enum Translation {
 pub(crate) enum TranslateFailure {
     /// The free online service rate-limited (HTTP 429).
     RateLimited,
-    /// The free online service refused, even with a fresh token.
+    /// The free online service refused the request.
     Refused,
     /// The free online service failed otherwise; its detail.
     Online(String),
@@ -104,7 +104,7 @@ impl TranslateFailure {
 pub(super) struct Translating {
     models: TranslationModels,
     loaded: Arc<Mutex<Option<Translator>>>,
-    /// The online translator, kept for its token; its lock also
+    /// The online translator; its lock also
     /// queues online translations one at a time, so auto-translating
     /// a chat does not burst at the free service.
     online: Arc<Mutex<OnlineTranslator>>,
@@ -210,7 +210,7 @@ impl MessageLog {
     }
 
     /// Whether the user has been told online translation sends
-    /// message text to Microsoft and agreed.
+    /// message text to Google and agreed.
     pub(crate) fn online_translate_seen(&self) -> bool {
         self.prefs.online_translate_seen
     }

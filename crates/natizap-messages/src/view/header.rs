@@ -51,8 +51,8 @@ pub struct HeaderNotes {
 
 /// How far down the messages start, so the first clears the glass over
 /// them: the header, and the find and pinned bars when they show.
-pub(super) fn top_inset(finding: bool, pinned: bool) -> Pixels {
-    let mut inset = GAP + HEADER_HEIGHT + GAP;
+pub(super) fn top_inset(finding: bool, pinned: bool, contact_filter: f32) -> Pixels {
+    let mut inset = GAP + HEADER_HEIGHT + GAP + contact_filter;
     if finding {
         inset += FIND_HEIGHT + GAP;
     }
@@ -70,10 +70,15 @@ impl ConversationView {
         header: Stateful<Div>,
         messages: impl IntoElement,
         pinned: Option<Pinned>,
+        title: &SharedString,
         cx: &mut Context<Self>,
     ) -> Div {
         let glass = [
             Some(header.into_any_element()),
+            self.contact_filter_bar(title, cx)
+                .map(IntoElement::into_any_element),
+            self.contact_picker(title, cx)
+                .map(IntoElement::into_any_element),
             self.find_bar(cx).map(IntoElement::into_any_element),
             pinned.map(|pinned| self.pinned_bar(&pinned, cx).into_any_element()),
             self.summary_card(cx).map(IntoElement::into_any_element),
@@ -128,6 +133,7 @@ pub(super) fn header(
     notes: Option<&HeaderNotes>,
     pane_buttons: Option<Div>,
     blurred: bool,
+    filtering: bool,
     cx: &mut Context<ConversationView>,
 ) -> Stateful<Div> {
     let theme = *cx.theme();
@@ -176,6 +182,17 @@ pub(super) fn header(
                             this.browse_starred(addresses.clone(), title.clone(), cx);
                         }))
                 })
+                .child(
+                    Button::new("chat-contact-filter")
+                        .icon(Icon::Sliders)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .selected(filtering)
+                        .tooltip(cx.tr("Filter by contact"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_contact_filter(window, cx);
+                        })),
+                )
                 .child(
                     Button::new("chat-search")
                         .icon(Icon::Search)

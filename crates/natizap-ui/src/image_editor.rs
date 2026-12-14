@@ -55,6 +55,11 @@ const CORNER_REACH: f32 = 16.0;
 pub(crate) const TOP_BAR: f32 = 60.0;
 pub(crate) const STAGE_MARGIN: f32 = 24.0;
 pub(crate) const TOOLS_BAR: f32 = 94.0;
+/// The stage never grows past this, however large the window: the
+/// photo stays a working size with its bars in reach, and the Done
+/// preview uses the same box so it does not jump larger.
+pub(crate) const STAGE_MAX_W: f32 = 1040.0;
+pub(crate) const STAGE_MAX_H: f32 = 620.0;
 
 /// The colors lines and words are drawn in. They are the photo's content,
 /// not the interface's, so they stay the same whatever theme is in use.
@@ -491,14 +496,12 @@ impl ImageEditor {
         }
     }
 
-    /// Escape drops the words being written, answers the discard
-    /// question by keeping the changes, or else leaves the editor,
-    /// asking first when changes were made.
+    /// Escape answers the discard question by keeping the changes,
+    /// or else leaves the editor at once when nothing was changed
+    /// and asks first only when changes were made (words being
+    /// written count as a change, an empty writing field does not).
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.asking_discard) {
-            window.focus(&self.focus, cx);
-            cx.notify();
-        } else if self.writing.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
         } else {

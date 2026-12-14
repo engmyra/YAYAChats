@@ -119,6 +119,9 @@ candle-transformers = "0.11"
 whatlang = "0.18"
 ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+# The tensor and rectangle types ocrs hands back, named by natizap-ocr.
+rten-imageproc = "0.28"
+rten-tensor = "0.28"
 spellbook = "0.4"
 # Unpack the Linux archive an update to an unpacked natizap comes in;
 # flate2 is already in the tree.

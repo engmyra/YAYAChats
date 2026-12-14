@@ -95,6 +95,33 @@ impl CallDesk {
         self.choices.floating_ring && self.rings.iter().any(|ring| self.aloud(ring))
     }
 
+    /// Silences the ringtone for the calls ringing now, or lets it
+    /// ring again: the floating box stays either way, and a call
+    /// that comes later rings as usual.
+    pub fn toggle_ring_silence(&mut self, cx: &mut Context<Self>) {
+        if self.ring_silenced() {
+            for ring in &self.rings {
+                self.silenced.remove(&ring.id);
+            }
+        } else {
+            for ring in &self.rings {
+                self.silenced.insert(ring.id.clone());
+            }
+        }
+        self.update_ringer(cx);
+        cx.notify();
+    }
+
+    /// Whether every call ringing now is silenced.
+    #[must_use]
+    pub fn ring_silenced(&self) -> bool {
+        !self.rings.is_empty()
+            && self
+                .rings
+                .iter()
+                .all(|ring| self.silenced.contains(&ring.id))
+    }
+
     /// Whether the floating ringing box is chosen over a system
     /// notification.
     #[must_use]
@@ -118,8 +145,16 @@ impl CallDesk {
     /// Rings when a call comes in with none under way, or while the other
     /// phone rings; is quiet otherwise.
     pub(super) fn update_ringer(&mut self, cx: &Context<Self>) {
+        // A silenced call that stopped ringing forgets its silence,
+        // so nothing silences a later call by accident.
+        self.silenced
+            .retain(|id| self.rings.iter().any(|ring| &ring.id == id));
         let wanted = match self.call.as_ref().map(|call| &call.phase) {
-            None if self.rings.iter().any(|ring| self.aloud(ring)) => {
+            None if self
+                .rings
+                .iter()
+                .any(|ring| self.aloud(ring) && !self.silenced.contains(&ring.id)) =>
+            {
                 Some(Ringing::Incoming(self.choices.ringtone))
             }
             Some(Phase::Ringing) => Some(Ringing::Ringback),

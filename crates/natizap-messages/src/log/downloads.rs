@@ -371,6 +371,24 @@ impl MessageLog {
             && !self.fetching.contains_key(&fetch.message_id)
             && let Some(file) = self.saved_file(&fetch)
         {
+            // Own media already on disk (sent from here, or fetched
+            // before the Sent layout) used to settle here and never
+            // reach its Sent folder. A press on it now also keeps
+            // the Sent copy; a background look (Keep) does not, so
+            // showing the chat cannot pile up numbered copies.
+            if then != Then::Keep && fetch.origin.from_me {
+                let sent_copy = self.sent_copy(
+                    &fetch.origin.chat,
+                    fetch.sent_at,
+                    fetch.kind,
+                    fetch.view_once,
+                    Some(file.clone()),
+                    Some(fetch.save_name()),
+                    cx,
+                );
+                cx.background_spawn(async move { sent_copy.keep() })
+                    .detach();
+            }
             self.fetching.insert(fetch.message_id.clone(), vec![then]);
             self.saved(fetch.kind, &fetch.message_id, &file, sound, None, cx);
             return;

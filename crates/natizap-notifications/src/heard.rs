@@ -108,18 +108,40 @@ impl Quiet {
             preferences.messages
         };
         let alerted = arrival.alert.is_some();
+        let breakthrough = self.breaks_through(arrival, preferences.archived_mentions);
         let silenced = !(alert.sound || alerted)
             || self.is_silent(arrival, preferences.archived_mentions)
-            || self.focused && (self.is_open(arrival) || !(preferences.other_chats || alerted));
+            || self.focused
+                && (self.is_open(arrival) || !(preferences.other_chats || breakthrough));
         (!silenced).then_some(alert.tone)
     }
 
-    /// Whether `arrival` shows in the system's notifications: only while
-    /// natizap is in the background, never for silent chats.
+    /// Whether `arrival` shows in the system's notifications: while
+    /// natizap is in the background, and also in use when the message
+    /// breaks through a muted or archived chat (an alert word, or a
+    /// mention with the mentions setting on) and its chat is not the
+    /// one on screen — the box, not only the chime. Never for silent
+    /// chats.
     pub(crate) fn shows(&self, arrival: &Arrival, preferences: Preferences) -> bool {
         preferences.popups
-            && !self.focused
             && !self.is_silent(arrival, preferences.archived_mentions)
+            && (!self.focused
+                || (self.breaks_through(arrival, preferences.archived_mentions)
+                    && !self.is_open(arrival)))
+    }
+
+    /// Whether `arrival` is one that notifies despite its chat being
+    /// muted or archived: it holds an alert word, or it mentions the
+    /// user in a muted or archived group with the mentions setting on.
+    pub(crate) fn breaks_through(&self, arrival: &Arrival, archived_mentions: bool) -> bool {
+        arrival.alert.is_some()
+            || (archived_mentions
+                && arrival.group
+                && arrival.mentions_me
+                && arrival
+                    .chat
+                    .iter()
+                    .any(|id| self.muted.contains(id) || self.archived.contains(id)))
     }
 
     /// Whether `arrival`'s chat is muted, snoozed or archived, or kept
@@ -138,14 +160,18 @@ impl Quiet {
         if arrival.alert.is_some() {
             return hushed && !self.alerts_through_focus;
         }
-        if hushed || arrival.chat.iter().any(|id| self.muted.contains(id)) {
+        if hushed {
             return true;
         }
-        // An archived chat stays silent; with the setting on, a group
-        // message that mentions the user or replies to them gets
-        // through. Archived one-to-one chats stay silent either way.
-        arrival.chat.iter().any(|id| self.archived.contains(id))
-            && !(archived_mentions && arrival.group && arrival.mentions_me)
+        // A muted or archived chat stays silent; with the setting on, a
+        // group message that mentions the user or replies to them gets
+        // through either. One-to-one chats stay silent either way.
+        let mentioned = archived_mentions && arrival.group && arrival.mentions_me;
+        arrival
+            .chat
+            .iter()
+            .any(|id| self.muted.contains(id) || self.archived.contains(id))
+            && !mentioned
     }
 
     pub(crate) fn is_open(&self, arrival: &Arrival) -> bool {
@@ -384,10 +410,42 @@ pub(crate) mod tests {
         assert!(hushed.tone_for(&mention, on).is_some());
         assert!(hushed.shows(&mention, on));
         assert!(!hushed.shows(&arrival(&[GROUP]), on));
-        // A muted chat stays silent even for a mention.
+        // A muted chat's mention gets through too, with the setting on;
+        // without it, muted stays silent even for a mention.
         let muted = quiet(false, &[], &[GROUP]);
-        let mut muted = muted;
-        muted.archived = [ChatId::new(GROUP)].into();
-        assert!(!muted.shows(&mention, on));
+        assert!(muted.shows(&mention, on));
+        assert!(muted.tone_for(&mention, on).is_some());
+        assert!(!muted.shows(&mention, Preferences::default()));
+    }
+    #[test]
+    fn breakthrough_shows_the_box_while_in_use() {
+        // App focused, another chat open: an alert word in a muted
+        // group and a mention in an archived group show the
+        // notification box, not only the chime.
+        let on = Preferences {
+            archived_mentions: true,
+            other_chats: false,
+            ..Preferences::default()
+        };
+        let mut quiet = quiet(true, &[PERSON], &[GROUP]);
+        assert!(quiet.shows(&alerted(&[GROUP]), on));
+        assert!(quiet.tone_for(&alerted(&[GROUP]), on).is_some());
+        quiet.muted.clear();
+        quiet.archived = [ChatId::new(GROUP)].into();
+        let mention = Arrival {
+            mentions_me: true,
+            ..arrival(&[GROUP])
+        };
+        assert!(quiet.shows(&mention, on));
+        assert!(quiet.tone_for(&mention, on).is_some());
+        // A plain message in use still shows no box, and the chat on
+        // screen never boxes, alert word or not.
+        assert!(!quiet.shows(&arrival(&[OTHER]), on));
+        let open = quiet(true, &[GROUP], &[GROUP]);
+        assert!(!open.shows(&alerted(&[GROUP]), on));
+        // Snoozed still wins over the box.
+        let mut snoozed = quiet(true, &[PERSON], &[GROUP]);
+        snoozed.snoozed = [ChatId::new(GROUP)].into();
+        assert!(!snoozed.shows(&alerted(&[GROUP]), on));
     }
 }

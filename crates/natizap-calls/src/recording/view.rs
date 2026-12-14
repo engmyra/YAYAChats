@@ -1,5 +1,5 @@
 //! Recording as the call's views draw it: its switch beside the
-//! other controls, the red dot, clock and live voice meters that
+//! other controls, the red dot, clock and live voice waveform that
 //! say it is going and both sides are being heard — always, on
 //! every view, so a call never records silently — and the consent
 //! note asked before the first one.
@@ -38,11 +38,11 @@ pub(crate) fn record_button(
         .on_click(on_click)
 }
 
-/// The red dot, how long the recording has gone and a live meter
-/// for each side — the microphone, then the other end — while it
-/// goes; nothing otherwise. Drawn wherever the call shows,
-/// controls or not, so recording is never silent, and the meters
-/// moving are the sign the voice is really in the file. When
+/// The red dot, how long the recording has gone and a live
+/// waveform for each side — the microphone, then the other end —
+/// while it goes; nothing otherwise. Drawn wherever the call
+/// shows, controls or not, so recording is never silent, and the
+/// bars walking are the sign the voice is really in the file. When
 /// neither side has carried voice for a while it says so, instead
 /// of leaving a silent recording to be found afterwards.
 pub(crate) fn recording_badge(call: &CallShown, cx: &App) -> Option<Div> {
@@ -64,18 +64,19 @@ pub(crate) fn recording_badge(call: &CallShown, cx: &App) -> Option<Div> {
             .text_color(rgb(theme.alert))
             .child(div().size(px(8.0)).rounded_full().bg(rgb(theme.alert)))
             .child(clock(recording.seconds))
-            .child(voice_meter(Icon::Mic, recording.microphone, theme))
-            .child(voice_meter(Icon::Volume, recording.speaker, theme))
+            .child(voice_wave(Icon::Mic, &recording.microphone_wave, theme))
+            .child(voice_wave(Icon::Volume, &recording.speaker_wave, theme))
             .when(recording.silent, |badge| {
                 badge.child(div().flex_none().child(cx.tr("No sound")))
             }),
     )
 }
 
-/// One side's voice as five rising bars beside its mark, as many
-/// lit as the level earns: the sign that side is being heard.
-fn voice_meter(mark: Icon, level: f32, theme: Theme) -> Div {
-    let lit = lit_bars(level);
+/// One side's voice as a voice note's bars beside its mark: the
+/// recent peaks walking left, the newest at the right, tall with
+/// the voice and resting as dots in silence — the sign that side
+/// is really being heard, not just that recording is on.
+fn voice_wave(mark: Icon, wave: &[f32], theme: Theme) -> Div {
     div()
         .flex()
         .flex_none()
@@ -89,37 +90,36 @@ fn voice_meter(mark: Icon, level: f32, theme: Theme) -> Div {
                 .text_color(rgb(theme.muted)),
         )
         .child(
-            div().flex().items_end().gap(px(1.0)).h(px(12.0)).children(
-                [3.0, 5.0, 7.0, 9.0, 12.0]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, height)| {
-                        div()
-                            .w(px(3.0))
-                            .h(px(height))
-                            .rounded(px(1.0))
-                            .bg(rgb(if index < lit { theme.mint } else { theme.line }))
-                    }),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(1.0))
+                .h(px(18.0))
+                .children(wave.iter().map(|level| {
+                    div()
+                        .w(px(3.0))
+                        .h(px(bar_height(*level)))
+                        .rounded(px(1.5))
+                        .bg(rgb(if *level >= 0.02 {
+                            theme.mint
+                        } else {
+                            theme.line
+                        }))
+                })),
         )
 }
 
-/// How many of the five bars a peak `level`, as a share of full
-/// scale, lights: read on a decibel scale from -45 dBFS, so quiet
-/// speech still moves the meter and only a shout fills it.
-fn lit_bars(level: f32) -> usize {
+/// How tall a waveform bar for peak `level`, as a share of full
+/// scale, stands: read on a decibel scale from -45 dBFS, so quiet
+/// speech still raises bars and only a shout fills the strip.
+/// Silence is a dot.
+fn bar_height(level: f32) -> f32 {
     if level <= 0.0 {
-        return 0;
+        return 3.0;
     }
     let decibels = 20.0 * level.min(1.0).log10();
-    match decibels {
-        above if above > -9.0 => 5,
-        above if above > -18.0 => 4,
-        above if above > -27.0 => 3,
-        above if above > -36.0 => 2,
-        above if above > -45.0 => 1,
-        _ => 0,
-    }
+    let share = ((decibels + 45.0) / 45.0).clamp(0.0, 1.0);
+    3.0 + share * 15.0
 }
 
 /// The consent note asked before the first recording: what is
@@ -218,18 +218,17 @@ pub(crate) fn recording_dialog(desk: &Entity<CallDesk>, cx: &App) -> Option<Aler
 
 #[cfg(test)]
 mod tests {
-    use super::lit_bars;
+    use super::bar_height;
 
     #[test]
-    fn the_meter_lights_with_the_voice_and_rests_in_silence() {
-        assert_eq!(lit_bars(0.0), 0);
-        // Room noise barely stirs it; ordinary speech peaks light
-        // the middle; only near full scale fills it.
-        assert_eq!(lit_bars(0.002), 0);
-        assert_eq!(lit_bars(0.01), 1);
-        assert_eq!(lit_bars(0.03), 2);
-        assert_eq!(lit_bars(0.1), 3);
-        assert_eq!(lit_bars(0.3), 4);
-        assert_eq!(lit_bars(1.0), 5);
+    fn the_bars_rise_with_the_voice_and_rest_as_dots() {
+        assert!((bar_height(0.0) - 3.0).abs() < f32::EPSILON);
+        // Room noise barely stirs it; ordinary speech peaks stand
+        // in the middle; only near full scale fills the strip.
+        assert!(bar_height(0.002) < 5.0);
+        assert!(bar_height(0.01) > bar_height(0.002));
+        assert!((9.0..13.0).contains(&bar_height(0.1)));
+        assert!(bar_height(0.3) > bar_height(0.1));
+        assert!((bar_height(1.0) - 18.0).abs() < f32::EPSILON);
     }
 }

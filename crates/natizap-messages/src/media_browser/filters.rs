@@ -1,0 +1,413 @@
+//! The all-chats browser's filters: which contacts' things show
+//! (only contacts who have something on the chosen tab, found by
+//! a search box and ticked several at a time) and, on the Media
+//! tab, whether photos, videos or both show.
+
+use std::collections::HashMap;
+
+use gpui::prelude::*;
+use gpui::{Context, Div, Focusable as _, FontWeight, SharedString, Window, div, px, rgb, svg};
+use natizap_protocol::{ChatId, ContentKind};
+use natizap_ui::Icon;
+use natizap_ui::Tr as _;
+use natizap_ui::theme::{ActiveTheme as _, Theme};
+
+use super::render::INSET;
+use super::select::select_box;
+use super::{MediaBrowser, Tab};
+
+/// Which of the Media tab's two kinds show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KindFilter {
+    All,
+    Images,
+    Videos,
+}
+
+impl KindFilter {
+    const ALL: [Self; 3] = [Self::All, Self::Images, Self::Videos];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Images => "Images",
+            Self::Videos => "Videos",
+        }
+    }
+
+    pub(super) fn keeps(self, kind: ContentKind) -> bool {
+        match self {
+            Self::All => matches!(kind, ContentKind::Photo | ContentKind::Video),
+            Self::Images => kind == ContentKind::Photo,
+            Self::Videos => kind == ContentKind::Video,
+        }
+    }
+}
+
+/// One contact who has something on the chosen tab, and how much.
+struct ContactChoice {
+    chat: ChatId,
+    title: SharedString,
+    count: usize,
+}
+
+/// The contacts in `items` (chat, chat title), each once with
+/// their count, by name: only contacts who have something, never
+/// the whole address book.
+fn contact_choices<'a>(
+    items: impl Iterator<Item = (&'a ChatId, &'a SharedString)>,
+) -> Vec<ContactChoice> {
+    let mut by_chat: HashMap<ChatId, ContactChoice> = HashMap::new();
+    for (chat, title) in items {
+        let choice = by_chat
+            .entry(chat.clone())
+            .or_insert_with(|| ContactChoice {
+                chat: chat.clone(),
+                title: if title.is_empty() {
+                    chat.phone_number()
+                        .unwrap_or_else(|| chat.as_str().to_owned())
+                        .into()
+                } else {
+                    title.clone()
+                },
+                count: 0,
+            });
+        choice.count += 1;
+    }
+    let mut choices: Vec<ContactChoice> = by_chat.into_values().collect();
+    choices.sort_by(|a, b| {
+        a.title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.chat.cmp(&b.chat))
+    });
+    choices
+}
+
+impl MediaBrowser {
+    /// Whether any filter narrows the all-chats browser.
+    pub(super) fn filtering(&self) -> bool {
+        self.global && (!self.contact_filter.is_empty() || self.kind_filter != KindFilter::All)
+    }
+
+    /// Whether `chat`'s things show under the contact filter:
+    /// every chat while none is ticked.
+    pub(super) fn contact_kept(&self, chat: &ChatId) -> bool {
+        !self.global || self.contact_filter.is_empty() || self.contact_filter.contains(chat)
+    }
+
+    /// The contacts who have something on the chosen tab (on
+    /// Media, of the kind the kind filter keeps), by name.
+    fn choices(&self) -> Vec<ContactChoice> {
+        let Some(library) = &self.library else {
+            return Vec::new();
+        };
+        match self.tab {
+            Tab::Media => contact_choices(
+                library
+                    .media
+                    .iter()
+                    .filter(|item| self.kind_filter.keeps(item.media.fetch.kind))
+                    .map(|item| (&item.chat, &item.chat_title)),
+            ),
+            Tab::Docs => contact_choices(
+                library
+                    .docs
+                    .iter()
+                    .map(|item| (&item.chat, &item.chat_title)),
+            ),
+            Tab::Links => contact_choices(
+                library
+                    .links
+                    .iter()
+                    .map(|link| (&link.chat, &link.chat_title)),
+            ),
+            Tab::Starred => contact_choices(
+                library
+                    .starred
+                    .iter()
+                    .map(|starred| (&starred.chat, &starred.chat_title)),
+            ),
+        }
+    }
+
+    fn toggle_contact_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.contact_panel = !self.contact_panel;
+        if self.contact_panel {
+            window.focus(&self.contact_search.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// The filter row under the tabs, in the all-chats browser
+    /// only: the contacts picker, the Media tab's kind chips,
+    /// and clearing both filters.
+    pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.global {
+            return None;
+        }
+        let theme = *cx.theme();
+        let ticked = self.contact_filter.len();
+        let contacts: SharedString = if ticked == 0 {
+            cx.tr("Contacts").into()
+        } else {
+            format!("{} · {ticked}", cx.tr("Contacts")).into()
+        };
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .px(px(INSET))
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    chip(
+                        "filter-contacts",
+                        contacts,
+                        self.contact_panel || ticked > 0,
+                        theme,
+                    )
+                    .child(
+                        svg()
+                            .path(
+                                if self.contact_panel {
+                                    Icon::ChevronUp
+                                } else {
+                                    Icon::ChevronDown
+                                }
+                                .path(),
+                            )
+                            .size(px(13.0)),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_contact_panel(window, cx);
+                    })),
+                )
+                .when(self.tab == Tab::Media, |bar| {
+                    bar.children(KindFilter::ALL.into_iter().map(|kind| {
+                        chip(
+                            kind.label(),
+                            cx.tr(kind.label()).into(),
+                            self.kind_filter == kind,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.kind_filter != kind {
+                                this.kind_filter = kind;
+                                this.arrange(cx);
+                            }
+                        }))
+                    }))
+                })
+                .when(self.filtering(), |bar| {
+                    bar.child(
+                        chip("clear-filters", cx.tr("Clear filters").into(), false, theme)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.contact_filter.clear();
+                                this.kind_filter = KindFilter::All;
+                                this.arrange(cx);
+                            })),
+                    )
+                }),
+        )
+    }
+
+    /// The contacts picker under the filter row: a search box,
+    /// then every contact who has something on this tab with a
+    /// checkbox and their count; several can be ticked.
+    pub(super) fn contact_picker(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.global || !self.contact_panel {
+            return None;
+        }
+        let theme = *cx.theme();
+        let query = self.contact_search.read(cx).text().trim().to_lowercase();
+        let shown: Vec<ContactChoice> = self
+            .choices()
+            .into_iter()
+            .filter(|choice| query.is_empty() || choice.title.to_lowercase().contains(&query))
+            .collect();
+        let shown_chats: Vec<ChatId> = shown.iter().map(|choice| choice.chat.clone()).collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px(px(INSET))
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.raised))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(280.0))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_full()
+                                .bg(rgb(theme.panel))
+                                .text_size(px(13.5))
+                                .child(
+                                    svg()
+                                        .path(Icon::Search.path())
+                                        .size(px(14.0))
+                                        .flex_none()
+                                        .text_color(rgb(theme.muted)),
+                                )
+                                .child(div().flex_1().min_w_0().child(self.contact_search.clone())),
+                        )
+                        .child(
+                            chip(
+                                "contacts-select-shown",
+                                cx.tr("Select all").into(),
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.contact_filter.extend(shown_chats.iter().cloned());
+                                    this.arrange(cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            chip(
+                                "contacts-clear",
+                                cx.tr("Clear").into(),
+                                !self.contact_filter.is_empty(),
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.contact_filter.is_empty() {
+                                    this.contact_filter.clear();
+                                    this.arrange(cx);
+                                }
+                            })),
+                        ),
+                )
+                .child(if shown.is_empty() {
+                    div()
+                        .py_2()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("No contacts match"))
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("contact-choices")
+                        .max_h(px(220.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(shown.into_iter().map(|choice| {
+                            let ticked = self.contact_filter.contains(&choice.chat);
+                            let chat = choice.chat.clone();
+                            div()
+                                .id(SharedString::from(format!(
+                                    "contact-filter-{}",
+                                    choice.chat.as_str()
+                                )))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1p5()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .hover(|row| row.bg(theme.hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.contact_filter.remove(&chat) {
+                                        this.contact_filter.insert(chat.clone());
+                                    }
+                                    this.arrange(cx);
+                                }))
+                                .child(select_box(ticked, theme))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.5))
+                                        .child(choice.title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.muted))
+                                        .child(choice.count.to_string()),
+                                )
+                        }))
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+/// A pill in the filter row, lit while it is the choice in force.
+fn chip(id: &'static str, label: SharedString, on: bool, theme: Theme) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(28.0))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_1()
+        .rounded_full()
+        .border_1()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .map(|chip| {
+            if on {
+                chip.bg(rgb(theme.accent))
+                    .border_color(rgb(theme.accent))
+                    .text_color(rgb(theme.accent_ink))
+            } else {
+                chip.border_color(rgb(theme.line))
+                    .text_color(rgb(theme.muted))
+                    .hover(|chip| chip.text_color(rgb(theme.text)))
+            }
+        })
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KindFilter, contact_choices};
+    use gpui::SharedString;
+    use natizap_protocol::{ChatId, ContentKind};
+
+    #[test]
+    fn lists_only_contacts_with_items_once_with_counts() {
+        let ana = ChatId::new("5511@s.whatsapp.net");
+        let bob = ChatId::new("5522@s.whatsapp.net");
+        let ana_name: SharedString = "Ana".into();
+        let bob_name: SharedString = "Bob".into();
+        let items = [(&ana, &ana_name), (&bob, &bob_name), (&ana, &ana_name)];
+        let choices = contact_choices(items.into_iter());
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].title.as_ref(), "Ana");
+        assert_eq!(choices[0].count, 2);
+        assert_eq!(choices[1].title.as_ref(), "Bob");
+        assert_eq!(choices[1].count, 1);
+    }
+
+    #[test]
+    fn kind_filter_keeps_only_its_kind() {
+        assert!(KindFilter::All.keeps(ContentKind::Photo));
+        assert!(KindFilter::All.keeps(ContentKind::Video));
+        assert!(KindFilter::Images.keeps(ContentKind::Photo));
+        assert!(!KindFilter::Images.keeps(ContentKind::Video));
+        assert!(KindFilter::Videos.keeps(ContentKind::Video));
+        assert!(!KindFilter::Videos.keeps(ContentKind::Photo));
+    }
+}

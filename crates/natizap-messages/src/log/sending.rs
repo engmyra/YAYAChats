@@ -265,18 +265,102 @@ impl MessageLog {
                         cx,
                     )
                 });
-                queued.push((local_id, forwarded.forward.clone(), sent_copy));
+                // A forward of media not downloaded here has no
+                // local file to copy; carry its reference so it can
+                // be fetched into Sent once WhatsApp accepts.
+                let fetch_after = match &sent_copy {
+                    Some(copy) if copy.needs_fetch() => forwarded
+                        .forward
+                        .media
+                        .clone()
+                        .map(|media| (forwarded.forward.kind, forwarded.view_once, media)),
+                    _ => None,
+                };
+                queued.push((local_id, forwarded.forward.clone(), sent_copy, fetch_after));
             }
             let inputs = self.inputs.clone();
             cx.spawn(async move |log, cx| {
-                for (local_id, forward, sent_copy) in queued {
+                for (local_id, forward, sent_copy, fetch_after) in queued {
                     let Ok(sending) = log.update(cx, |log, cx| {
                         log.protocol.read(cx).forward(&chat, forward, cx)
                     }) else {
                         return;
                     };
                     let accepted = sending.await;
-                    if accepted.is_ok()
+                    if let (Ok(sent), Some((kind, view_once, media))) = (&accepted, fetch_after) {
+                        // The forwarded file was not on this
+                        // computer, so no Sent copy could be decided
+                        // before sending. Fetch it now that WhatsApp
+                        // accepted the forward and keep it in this
+                        // chat's Sent folder, or log why not.
+                        let sent_id = sent.id.clone();
+                        let started = log.update(cx, |log, cx| {
+                            (
+                                log.protocol.read(cx).download(kind, media.clone(), cx),
+                                log.media_dir.clone(),
+                            )
+                        });
+                        match started {
+                            Ok((downloading, media_dir)) => match downloading.await {
+                                Ok(bytes) => {
+                                    let kept = media_dir.join(format!("{sent_id}-forwarded"));
+                                    let written = cx
+                                        .background_spawn(async move {
+                                            std::fs::create_dir_all(&media_dir)
+                                                .and_then(|()| std::fs::write(&kept, &bytes))
+                                                .map(|()| kept)
+                                        })
+                                        .await;
+                                    match written {
+                                        Ok(kept) => {
+                                            let name = media.file_name.clone().or_else(|| {
+                                                let extension = media
+                                                    .mime
+                                                    .as_deref()
+                                                    .and_then(|mime| mime.rsplit('/').next())
+                                                    .map(|part| {
+                                                        part.chars()
+                                                            .take_while(char::is_ascii_alphanumeric)
+                                                            .collect::<String>()
+                                                    })
+                                                    .filter(|part| !part.is_empty())
+                                                    .unwrap_or_else(|| "bin".to_owned());
+                                                Some(format!(
+                                                    "WhatsApp {} {sent_id}.{extension}",
+                                                    kind.label()
+                                                ))
+                                            });
+                                            if let Ok(sent_copy) = log.update(cx, |log, cx| {
+                                                log.sent_copy(
+                                                    &chat,
+                                                    sent_at,
+                                                    kind,
+                                                    view_once,
+                                                    Some(kept),
+                                                    name,
+                                                    cx,
+                                                )
+                                            }) {
+                                                cx.background_spawn(
+                                                    async move { sent_copy.keep() },
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                        Err(error) => natizap_ui::log_note(&format!(
+                                            "sent file not copied to the Sent folder: \
+                                             forwarded file could not be written: {error}"
+                                        )),
+                                    }
+                                }
+                                Err(error) => natizap_ui::log_note(&format!(
+                                    "sent file not copied to the Sent folder: \
+                                     forwarded file could not be fetched: {error}"
+                                )),
+                            },
+                            Err(_) => {}
+                        }
+                    } else if accepted.is_ok()
                         && let Some(sent_copy) = sent_copy
                     {
                         cx.background_spawn(async move { sent_copy.keep() }).await;

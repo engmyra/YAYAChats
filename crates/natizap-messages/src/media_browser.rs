@@ -21,6 +21,9 @@ use crate::library::{Library, SharedLink, Shelved, Starred};
 use crate::thumbs;
 use natizap_protocol::ChatId;
 
+use filters::KindFilter;
+
+mod filters;
 mod menu;
 mod render;
 mod select;
@@ -143,6 +146,13 @@ pub(crate) struct MediaBrowser {
     library: Option<Arc<Library>>,
     tab: Tab,
     search: Entity<TextInput>,
+    /// The all-chats filters: the contacts ticked in the picker
+    /// (empty keeps every chat), whether the picker is open, its
+    /// search field, and the Media tab's photo/video choice.
+    contact_filter: HashSet<ChatId>,
+    contact_panel: bool,
+    contact_search: Entity<TextInput>,
+    kind_filter: KindFilter,
     lines: Arc<[Line]>,
     list: ListState,
     /// Whether the search field took the keyboard yet: it does at the
@@ -205,6 +215,8 @@ impl MediaBrowser {
     ) -> Self {
         let search = cx.new(|cx| TextInput::new("Search", cx));
         cx.observe(&search, |this, _, cx| this.arrange(cx)).detach();
+        let contact_search = cx.new(|cx| TextInput::new("Search contacts", cx));
+        cx.observe(&contact_search, |_, _, cx| cx.notify()).detach();
         let reading = cx.spawn(async move |this, cx| {
             let library = library.await;
             let _ = this.update(cx, |this, cx| {
@@ -225,6 +237,10 @@ impl MediaBrowser {
             library: None,
             tab,
             search,
+            contact_filter: HashSet::new(),
+            contact_panel: false,
+            contact_search,
+            kind_filter: KindFilter::All,
             lines: Arc::from([]),
             list: ListState::new(0, ListAlignment::Top, px(800.0)),
             focused: false,
@@ -282,7 +298,11 @@ impl MediaBrowser {
         let lines = match self.tab {
             Tab::Media => lay_out(
                 &library.media,
-                |item| matches(&item.words),
+                |item| {
+                    matches(&item.words)
+                        && self.contact_kept(&item.chat)
+                        && self.kind_filter.keeps(item.media.fetch.kind)
+                },
                 |items| {
                     items
                         .chunks(COLUMNS)
@@ -292,27 +312,29 @@ impl MediaBrowser {
             ),
             Tab::Docs => lay_out(
                 &library.docs,
-                |item| matches(&item.words),
+                |item| matches(&item.words) && self.contact_kept(&item.chat),
                 |items| items.iter().map(|&index| Line::Doc(index)).collect(),
             ),
             Tab::Links => lay_out(
                 &library.links,
                 |link| {
-                    matches(&format!(
-                        "{} {} {}",
-                        link.shown, link.message, link.chat_title
-                    ))
+                    self.contact_kept(&link.chat)
+                        && matches(&format!(
+                            "{} {} {}",
+                            link.shown, link.message, link.chat_title
+                        ))
                 },
                 |items| items.iter().map(|&index| Line::Link(index)).collect(),
             ),
             Tab::Starred => lay_out(
                 &library.starred,
                 |starred| {
-                    matches(&format!(
-                        "{} {}",
-                        starred.summary.read(|text| cx.tr(text)),
-                        starred.chat_title
-                    ))
+                    self.contact_kept(&starred.chat)
+                        && matches(&format!(
+                            "{} {}",
+                            starred.summary.read(|text| cx.tr(text)),
+                            starred.chat_title
+                        ))
                 },
                 |items| items.iter().map(|&index| Line::Starred(index)).collect(),
             ),

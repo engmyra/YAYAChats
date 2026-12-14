@@ -53,7 +53,11 @@ pub fn samples(path: &Path, rate: u32) -> Result<Vec<f32>, MediaFileError> {
             }
             let mut mono = frame::Audio::empty();
             resampler.run(&heard, &mut mono)?;
-            out.extend_from_slice(&mono.plane::<f32>(0)[..mono.samples()]);
+            // The plane can hold fewer samples than the frame
+            // claims on a damaged file; slicing to the claim
+            // panicked and took the app down with the note.
+            let plane = mono.plane::<f32>(0);
+            out.extend_from_slice(&plane[..mono.samples().min(plane.len())]);
         }
         Ok(())
     };

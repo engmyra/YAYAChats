@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyView, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListState, Pixels, Point, SharedString, Window, div, px, rgb,
+    KeyDownEvent, ListAlignment, ListState, Pixels, Point, SharedString, Window, div, px, rgb,
 };
 use natizap_playback::Recorder;
 use natizap_profiles::ProfilePictures;
@@ -40,6 +40,7 @@ mod backdrop;
 mod blur;
 mod carousel;
 mod composer;
+mod contact_filter;
 mod dictating;
 mod drafts;
 mod drop;
@@ -214,6 +215,8 @@ pub struct ConversationView {
     carousel: Option<Carousel>,
     /// The search in the open chat, while its bar shows.
     find: Option<find::Find>,
+    /// Only some people's messages showing, while its bar shows.
+    contact_filter: Option<contact_filter::ContactFilter>,
     /// The messages the list shows, to keep its place when they change.
     shown_items: Arc<[Item]>,
     /// The list is scrolled up, away from the latest messages.
@@ -456,6 +459,7 @@ impl ConversationView {
             viewing: None,
             carousel: None,
             find: None,
+            contact_filter: None,
             shown_items: Arc::from([]),
             away_from_end: false,
             chat_menu: None,
@@ -533,6 +537,7 @@ impl ConversationView {
             self.refresh_photo_drafts(cx);
             self.browsing = None;
             self.find = None;
+            self.contact_filter = None;
             self.voices.stop();
             self.stop_note(cx);
             self.discard_note(cx);
@@ -549,6 +554,7 @@ impl ConversationView {
                 self.pending_drop = Some((chat, paths));
             }
         }
+        let items = self.contact_filtered(items);
         self.refill(items, same_chat);
         self.auto_translate_open(cx);
         self.keep_going(cx);
@@ -701,6 +707,8 @@ impl ConversationView {
             || self.later_at.is_some()
         {
             self.close_popups(cx);
+        } else if self.contact_filter_back(cx) {
+            // The contact picker, then the filter itself, closed.
         } else if self.end_marking(cx)
             || self.selection.take().is_some()
             || self.replying.take().is_some()
@@ -782,7 +790,11 @@ impl Render for ConversationView {
             .addresses
             .iter()
             .find_map(|address| self.agents.get(address).cloned());
-        let inset = top_inset(self.find.is_some(), pinned.is_some());
+        let inset = top_inset(
+            self.find.is_some(),
+            pinned.is_some(),
+            self.contact_filter_inset(&chat.title, cx),
+        );
         let messages = self.message_list(&chat.id, inset, window, cx);
         // The privacy blur's area: hovering it reveals what it hides,
         // and its cover sits over the messages while they are blurred.
@@ -811,6 +823,7 @@ impl Render for ConversationView {
             self.header_notes.as_ref(),
             buttons,
             self.blur.name_hidden(),
+            self.filtering_by_contact(),
             cx,
         );
         let header = self.dragging_pane(header, chat.title.clone());
@@ -826,6 +839,18 @@ impl Render for ConversationView {
             // not over its messages: reserve its strip.
             .when(self.thread.is_some(), |pane| pane.pr(px(340.0)))
             .map(|pane| self.takes_files(pane, cx))
+            // Ctrl+C with bubble text highlighted copies that text,
+            // caught on the way down before the composer's own Copy
+            // action can take the shortcut (or lose it): the
+            // highlighted stretch is what the user means.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.key == "c" && key.modifiers.secondary(cx) && this.selected_text(cx).is_some()
+                {
+                    cx.stop_propagation();
+                    this.copy_shortcut(cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &FindInChat, window, cx| this.open_find(window, cx)))
             .on_action(
@@ -877,7 +902,7 @@ impl Render for ConversationView {
                             ),
                     )
                 } else {
-                    pane.child(self.under_glass(header, messages, pinned, cx))
+                    pane.child(self.under_glass(header, messages, pinned, &chat.title, cx))
                 }
             })
             .children(banner_rows)

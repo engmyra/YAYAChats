@@ -38,6 +38,19 @@ pub enum SpeechError {
     Whisper(#[from] whisper_rs::WhisperError),
     #[error("the speech model's path is not valid text")]
     Path,
+    #[error("the speech model crashed inside: {0}")]
+    Panicked(String),
+    #[error("there is no sound to transcribe")]
+    Silence,
+}
+
+/// The panic's words, for an error a person can be shown.
+fn panic_words(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|words| (*words).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no words".to_owned())
 }
 
 /// The speech model, kept in a folder of the user's data.
@@ -58,7 +71,13 @@ impl SpeechModel {
     /// Whether the model is on disk, ready to use.
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.path.is_file()
+        // A file merely present is not the model: a truncated
+        // copy left by an interrupted install or a disk error
+        // once counted as ready, and whisper then took the
+        // whole process down reading it. The real model is
+        // about 148 MB; anything far under that is downloaded
+        // again instead of trusted.
+        std::fs::metadata(&self.path).is_ok_and(|meta| meta.len() > 100 * 1024 * 1024)
     }
 
     /// Downloads the model, checking it, unless it is there already.
@@ -126,10 +145,22 @@ impl SpeechModel {
         static QUIET: Once = Once::new();
         // whisper.cpp logs to the terminal; its lines go to tracing instead.
         QUIET.call_once(whisper_rs::install_logging_hooks);
-        let path = self.path.to_str().ok_or(SpeechError::Path)?;
-        let context = WhisperContext::new_with_params(path, WhisperContextParameters::default())?;
-        let state = context.create_state()?;
-        Ok(Listener { state })
+        let path = self.path.to_str().ok_or(SpeechError::Path)?.to_owned();
+        // whisper.cpp is native code: a broken model or an
+        // unsupported processor can panic through the binding
+        // instead of returning an error, and an uncaught panic
+        // on a background task ends the whole app with no
+        // dialog. Caught here, it is an ordinary failure the
+        // caller can show. (A native abort still cannot be
+        // caught; the caller's synced log breadcrumb before
+        // this call is the evidence then.)
+        std::panic::catch_unwind(move || {
+            let context =
+                WhisperContext::new_with_params(&path, WhisperContextParameters::default())?;
+            let state = context.create_state()?;
+            Ok(Listener { state })
+        })
+        .map_err(|payload| SpeechError::Panicked(panic_words(&*payload)))?
     }
 }
 
@@ -206,7 +237,20 @@ impl Listener {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
         params.set_print_special(false);
-        self.state.full(params, samples)?;
+        if samples.is_empty()
+            || samples
+                .iter()
+                .all(|sample| !sample.is_finite() || *sample == 0.0)
+        {
+            return Err(SpeechError::Silence);
+        }
+        let clean: Vec<f32> = samples
+            .iter()
+            .map(|sample| if sample.is_finite() { *sample } else { 0.0 })
+            .collect();
+        let state = &mut self.state;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.full(params, &clean)))
+            .map_err(|payload| SpeechError::Panicked(panic_words(&*payload)))??;
         let mut text = String::new();
         for segment in self.state.as_iter() {
             text.push_str(&segment.to_str_lossy()?);

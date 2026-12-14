@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::theme::ActiveTheme as _;
 use crate::{AlertDialog, Button, ButtonVariant, Icon, Tr as _};
+use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
     Bounds, Context, Corners, Div, FontWeight, Hsla, KeyDownEvent, MouseButton, PathBuilder,
@@ -30,15 +31,50 @@ impl Render for ImageEditor {
                 tracing::debug!(%error, "could not free an edited photo");
             }
         }
+        // The editor takes the keyboard as it opens and keeps it,
+        // so Escape, Ctrl+Z and Ctrl+Y always reach it; a text
+        // field inside it (words, watermark) keeps it while used.
+        let field_focused = self
+            .writing
+            .as_ref()
+            .is_some_and(|writing| writing.input.focus_handle(cx).is_focused(window))
+            || self.watermark.focus_handle(cx).is_focused(window);
+        if !field_focused && !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         div()
             .track_focus(&self.focus)
             .key_context("ImageEditor")
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &RedoEdit, _, cx| this.redo(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
+                let key = &event.keystroke;
+                if key.key == "escape" {
                     cx.stop_propagation();
                     this.escape(window, cx);
+                } else if key.modifiers.secondary(cx)
+                    && this.writing.is_none()
+                    && !this.watermark.focus_handle(cx).is_focused(window)
+                {
+                    // Ctrl+Z undoes, Ctrl+Y (or Ctrl+Shift+Z) redoes,
+                    // handled here as well as by the bound actions so
+                    // they work wherever the keyboard rests in the
+                    // editor.
+                    match key.key.as_str() {
+                        "z" if key.modifiers.shift => {
+                            cx.stop_propagation();
+                            this.redo(cx);
+                        }
+                        "z" => {
+                            cx.stop_propagation();
+                            this.undo(cx);
+                        }
+                        "y" => {
+                            cx.stop_propagation();
+                            this.redo(cx);
+                        }
+                        _ => {}
+                    }
                 }
             }))
             .size_full()
@@ -100,7 +136,7 @@ impl ImageEditor {
                     .icon(Icon::Close)
                     .variant(ButtonVariant::Ghost)
                     .round()
-                    .tooltip(cx.tr("Cancel"))
+                    .tooltip(cx.tr("Close"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_cancel(cx))),
             )
             .child(
@@ -121,9 +157,9 @@ impl ImageEditor {
                 div().opacity(faded(self.can_undo())).child(
                     Button::new("undo-edit")
                         .icon(Icon::Undo)
+                        .label(cx.tr("Undo").to_owned())
                         .variant(ButtonVariant::Ghost)
-                        .round()
-                        .tooltip(cx.tr("Undo"))
+                        .tooltip(cx.tr("Undo (Ctrl+Z)"))
                         .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                 ),
             )
@@ -131,9 +167,9 @@ impl ImageEditor {
                 div().opacity(faded(self.can_redo())).child(
                     Button::new("redo-edit")
                         .icon(Icon::Redo)
+                        .label(cx.tr("Redo").to_owned())
                         .variant(ButtonVariant::Ghost)
-                        .round()
-                        .tooltip(cx.tr("Redo"))
+                        .tooltip(cx.tr("Redo (Ctrl+Y)"))
                         .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
                 ),
             )
@@ -165,15 +201,26 @@ impl ImageEditor {
         let aspect = self.aspect;
         let overlay = self.overlay();
         div()
-            .id("edit-stage")
-            .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(super::STAGE_MARGIN))
+            .child(
+                div()
+            .id("edit-stage")
+            .relative()
+            .w_full()
+            .h_full()
+            .max_w(px(super::STAGE_MAX_W))
+            .max_h(px(super::STAGE_MAX_H))
             // The photo is fitted to this room and clipped to it, so
-            // it can never paint over the bars above or below.
+            // it can never paint over the bars above or below. The
+            // room itself is capped, so a large window does not
+            // make the photo huge.
             .overflow_hidden()
-            .m(px(super::STAGE_MARGIN))
             .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
@@ -222,7 +269,8 @@ impl ImageEditor {
                 )
                 .size_full(),
             )
-            .children(self.writing_field())
+            .children(self.writing_field()),
+            )
     }
 
     /// What the overlay draws this frame, copied out of the editor.

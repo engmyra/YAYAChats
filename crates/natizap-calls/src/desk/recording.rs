@@ -231,7 +231,7 @@ impl CallDesk {
         self.record_error = None;
         tracing::info!(path = %path.display(), "call recording started");
         // Redrawn several times a second while recording, so the
-        // voice meters move with the speech they measure; the
+        // voice waveform walks with the speech it measures; the
         // clock rides along.
         let ticking = cx.spawn(async move |this, cx| {
             let timer = cx.background_executor().clone();
@@ -312,6 +312,8 @@ impl CallDesk {
             seconds: recording.since.elapsed().as_secs(),
             microphone: levels.microphone,
             speaker: levels.speaker,
+            microphone_wave: levels.microphone_wave,
+            speaker_wave: levels.speaker_wave,
             silent: levels.silent,
         })
     }

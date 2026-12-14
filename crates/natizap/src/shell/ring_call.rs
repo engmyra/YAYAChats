@@ -1,7 +1,8 @@
 //! A call ringing as a floating box over the clock, instead of a
-//! system notification: who calls, and Answer and Decline, above
-//! every other window. It goes when the ringing ends, answered,
-//! declined or gone, and the main window is left as it is.
+//! system notification: who calls, Silence, and Answer and Decline,
+//! above every other window. It goes when the ringing ends, answered,
+//! declined or gone, and the main window is left as it is. Dragging
+//! it moves it, and where it rests is kept for the next call.
 
 use gpui::{
     AppContext as _, Bounds, Context, WindowBounds, WindowHandle, WindowKind, point, px, size,
@@ -12,7 +13,7 @@ use natizap_calls::RingWindow;
 use super::Shell;
 
 /// How big the floating ringing box is: who calls over its answers.
-const RING_SIZE: gpui::Size<gpui::Pixels> = size(px(360.0), px(96.0));
+const RING_SIZE: gpui::Size<gpui::Pixels> = size(px(420.0), px(96.0));
 /// How far from the screen's corner, over the clock, it sits.
 const CORNER: gpui::Pixels = px(16.0);
 
@@ -66,9 +67,10 @@ impl Shell {
         self.open_ring(account, ring, desk, pictures, cx);
     }
 
-    /// Opens the floating ringing box for `account`'s call, in the
-    /// primary screen's bottom right corner, over the clock and
-    /// clear of the taskbar.
+    /// Opens the floating ringing box for `account`'s call, where
+    /// the user last left it, or in the primary screen's bottom
+    /// right corner, over the clock and clear of the taskbar, the
+    /// first time.
     fn open_ring(
         &mut self,
         account: AccountId,
@@ -86,19 +88,10 @@ impl Shell {
         options.focus = false;
         options.is_resizable = false;
         options.is_minimizable = false;
-        let origin = cx
-            .primary_display()
-            .map_or(point(CORNER, CORNER), |display| {
-                let area = display.visible_bounds();
-                point(
-                    area.right() - RING_SIZE.width - CORNER,
-                    area.bottom() - RING_SIZE.height - CORNER,
-                )
-            });
+        let origin = Self::ring_origin(&desk, cx);
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, RING_SIZE)));
         match cx.open_window(options, |window, cx| {
-            let _ = window;
-            cx.new(|cx| RingWindow::new(desk, pictures, cx))
+            cx.new(|cx| RingWindow::new(desk, pictures, window, cx))
         }) {
             Ok(window) => {
                 self.ring = Some(RingCall {
@@ -109,6 +102,33 @@ impl Shell {
             }
             Err(error) => tracing::error!(?error, "could not open the floating ringing box"),
         }
+    }
+
+    /// Where the floating ringing box opens: where the user left
+    /// it, while a screen still holds it, else the primary screen's
+    /// corner, clear of the taskbar.
+    fn ring_origin(
+        desk: &gpui::Entity<natizap_calls::CallDesk>,
+        cx: &gpui::App,
+    ) -> gpui::Point<gpui::Pixels> {
+        if let Some((x, y)) = desk.read(cx).ring_place() {
+            let place = Bounds::new(point(px(x), px(y)), RING_SIZE);
+            let on_screen = cx
+                .displays()
+                .iter()
+                .any(|display| place.intersects(&display.visible_bounds()));
+            if on_screen {
+                return place.origin;
+            }
+        }
+        cx.primary_display()
+            .map_or(point(CORNER, CORNER), |display| {
+                let area = display.visible_bounds();
+                point(
+                    area.right() - RING_SIZE.width - CORNER,
+                    area.bottom() - RING_SIZE.height - CORNER,
+                )
+            })
     }
 
     fn close_ring(&mut self, cx: &mut gpui::App) {

@@ -84,9 +84,25 @@ impl MessageLog {
         }
         let chat = self.chat_title(&fetch.origin.chat);
         let Some(folder) = self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me) else {
+            if fetch.origin.from_me {
+                // Own media fetched again belongs in Sent; when no
+                // folder can be named it stays in the media folder,
+                // and the log says why instead of silence.
+                natizap_ui::log_note(
+                    "sent file not copied to the Sent folder: no Sent folder could be named \
+                     (download root or account name/number unknown), kept in the media folder",
+                );
+            }
             return fetch.path_in(&self.media_dir);
         };
-        free_name(&folder, &fetch.save_name())
+        let target = free_name(&folder, &fetch.save_name());
+        if fetch.origin.from_me {
+            natizap_ui::log_note(&format!(
+                "own media downloading into the Sent folder: {}",
+                target.display()
+            ));
+        }
+        target
     }
 
     /// The chat's `Sent` folder for a message sent at `sent_at`,
@@ -349,6 +365,17 @@ pub(super) enum SentCopy {
 }
 
 impl SentCopy {
+    /// Whether no copy was decided only because the file is not on
+    /// this computer yet (a forward of undownloaded media): the
+    /// caller can fetch it once WhatsApp accepts the forward and
+    /// decide again, instead of the Sent copy being lost.
+    pub(super) fn needs_fetch(&self) -> bool {
+        matches!(
+            self,
+            Self::Skip("the file is not downloaded on this computer")
+        )
+    }
+
     /// Makes the copy, or logs why there is none. Blocking file
     /// work: run off the UI thread. A failed copy only logs; the
     /// message itself is already sent.
@@ -357,6 +384,13 @@ impl SentCopy {
             Self::Copy { kept, folder, name } => match copy_sent(kept, folder, name) {
                 Ok(target) => {
                     tracing::info!(path = %target.display(), "sent file kept in the Sent folder");
+                    // tracing goes to a console a Windows release
+                    // does not have; the log file is where a report
+                    // can confirm the exact Sent path.
+                    natizap_ui::log_note(&format!(
+                        "sent file kept in the Sent folder: {}",
+                        target.display()
+                    ));
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -365,10 +399,17 @@ impl SentCopy {
                         folder = %folder.display(),
                         "sent file not copied to the Sent folder"
                     );
+                    natizap_ui::log_note(&format!(
+                        "sent file not copied to the Sent folder {}: {error}",
+                        folder.display()
+                    ));
                 }
             },
             Self::Skip(reason) => {
                 tracing::warn!(reason, "sent file not copied to the Sent folder");
+                natizap_ui::log_note(&format!(
+                    "sent file not copied to the Sent folder: {reason}"
+                ));
             }
         }
     }
@@ -595,6 +636,20 @@ mod tests {
         assert_eq!(copy_sent(&first, &folder, "photo.jpg")?, first);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 2);
         std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn only_an_undownloaded_forward_asks_to_be_fetched_into_sent() {
+        assert!(SentCopy::Skip("the file is not downloaded on this computer").needs_fetch());
+        assert!(!SentCopy::Skip("view-once media is never kept").needs_fetch());
+        assert!(
+            !SentCopy::Copy {
+                kept: PathBuf::from("/kept.jpg"),
+                folder: PathBuf::from("/chosen/Mahmoud/Family/2026-12-14/Sent"),
+                name: "IMG_1234.jpg".into(),
+            }
+            .needs_fetch()
+        );
     }
 
     #[test]

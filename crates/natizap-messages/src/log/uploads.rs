@@ -33,6 +33,13 @@ impl MessageLog {
             let reply = reply.take();
             let media_dir = self.media_dir.clone();
             let (id, origin_chat) = (local_id.clone(), chat.clone());
+            // The picked file's own name: a photo's outgoing name
+            // is empty, so without this its Sent copy was named
+            // after the local message id and could not be found
+            // by the name the user sent.
+            let picked_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
             cx.spawn(async move |this, cx| {
                 let prepared = cx
                     .background_spawn(async move {
@@ -65,7 +72,16 @@ impl MessageLog {
                 match prepared {
                     Ok((outgoing, kept)) => {
                         let _ = this.update(cx, |log, cx| {
-                            log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
+                            log.send_prepared(
+                                chat,
+                                local_id,
+                                sent_at,
+                                reply,
+                                outgoing,
+                                kept,
+                                picked_name,
+                                cx,
+                            );
                         });
                     }
                     Err(error) => {
@@ -124,7 +140,16 @@ impl MessageLog {
             match prepared {
                 Ok((outgoing, kept)) => {
                     let _ = this.update(cx, |log, cx| {
-                        log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
+                        log.send_prepared(
+                            chat,
+                            local_id,
+                            sent_at,
+                            reply,
+                            outgoing,
+                            kept,
+                            Some("WhatsApp voice note.ogg".to_owned()),
+                            cx,
+                        );
                     });
                 }
                 Err(error) => {
@@ -165,7 +190,16 @@ impl MessageLog {
             match prepared {
                 Ok((outgoing, kept)) => {
                     let _ = this.update(cx, |log, cx| {
-                        log.send_prepared(chat, local_id, sent_at, reply, outgoing, kept, cx);
+                        log.send_prepared(
+                            chat,
+                            local_id,
+                            sent_at,
+                            reply,
+                            outgoing,
+                            kept,
+                            Some("WhatsApp video note.mp4".to_owned()),
+                            cx,
+                        );
                     });
                 }
                 Err(error) => {
@@ -191,6 +225,7 @@ impl MessageLog {
         reply: Option<Reply>,
         outgoing: Outgoing,
         kept: PathBuf,
+        picked_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let mut message = outgoing_message(&chat, &local_id, sent_at, reply.as_ref());
@@ -218,7 +253,7 @@ impl MessageLog {
             outgoing.kind,
             outgoing.view_once,
             Some(kept),
-            outgoing.file_name.clone(),
+            outgoing.file_name.clone().or(picked_name),
             cx,
         );
         let sending = self

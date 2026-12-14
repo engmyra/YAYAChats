@@ -49,11 +49,12 @@ impl NotificationSettings {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(
-                        cx.tr("A message with one of these words or phrases chimes and \
+                    .child(cx.tr(
+                        "An incoming message with one of these words or phrases chimes and \
                          notifies even in a muted or archived chat. Snoozed and \
-                         locked chats stay silent. Case and accents do not matter."),
-                    ),
+                         locked chats stay silent. Your own sent messages never alert. \
+                         Case and accents do not matter.",
+                    )),
             )
             .when(!words.words().is_empty(), |section| {
                 section.child(

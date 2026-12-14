@@ -148,6 +148,33 @@ impl ChatList {
         true
     }
 
+    /// Moves the label called `name` one place left (-1) or right
+    /// (+1) among the pills. The new order is kept here at once;
+    /// labels the phone already holds are sent their new places,
+    /// so its lists arrange the same way. A label the phone does
+    /// not hold yet is not created there just for moving: it goes
+    /// with the right place when it is first sent.
+    pub(crate) fn move_label(&mut self, name: &str, step: isize, cx: &mut Context<Self>) {
+        let Some(neighbour) = self.labels.move_label(name, step) else {
+            return;
+        };
+        let mut pushes = Vec::new();
+        if self.labels.sync() {
+            for moved in [name, neighbour.as_str()] {
+                let known = self
+                    .labels
+                    .get(moved)
+                    .is_some_and(|label| label.remote.is_some());
+                if known {
+                    pushes.extend(self.pushes_for(moved, false));
+                }
+            }
+        }
+        self.keep_labels();
+        cx.notify();
+        self.push(pushes, cx);
+    }
+
     /// Deletes a label here and, when synced, on the phone.
     pub(crate) fn remove_label(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(label) = self.labels.remove(name) else {

@@ -67,6 +67,58 @@ pub fn note(message: &str) {
     }
 }
 
+/// [`note`], but appended and synced on the caller's thread
+/// before it returns: a breadcrumb before work that might take
+/// the whole process down with it (a native speech or media
+/// library aborting), so the log's last line names the stage
+/// reached. Few and off the UI thread only; key events use
+/// [`note`].
+pub fn note_synced(message: &str) {
+    let path = LOG_PATH.lock().ok().and_then(|held| held.clone());
+    let Some(path) = path else {
+        return;
+    };
+    append_log_line_synced(
+        &path,
+        &format!(
+            "{} {message}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        ),
+    );
+}
+
+/// Sends every panic to `yayachats.log`, synced, before the
+/// previous hook runs: a Windows release has no console, so a
+/// panic that ends the process otherwise leaves no evidence at
+/// all — the window simply vanishes. The line names the thread,
+/// the place and the panic's words; no message contents are in
+/// any of those. Installed once, at startup, after
+/// [`set_log_path`].
+pub fn install_panic_log() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let words = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|words| (*words).to_owned())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no words".to_owned());
+            let place = info.location().map_or_else(
+                || "unknown place".to_owned(),
+                |place| format!("{}:{}:{}", place.file(), place.line(), place.column()),
+            );
+            note_synced(&format!(
+                "panic: thread {} at {place}: {words}",
+                thread.name().unwrap_or("unnamed")
+            ));
+            previous(info);
+        }));
+    });
+}
+
 /// The app version, as the workspace declares it: what About
 /// shows and diagnostics carry.
 #[must_use]

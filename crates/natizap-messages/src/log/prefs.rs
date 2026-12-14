@@ -311,14 +311,17 @@ pub(super) struct ChatPrefs {
     pub(super) media_copies: Option<PathBuf>,
     /// The language messages are translated into.
     pub(super) translate_target: TranslateTarget,
-    /// Messages translate by Microsoft's free online service, the
+    /// Messages translate by Google's free online service, the
     /// text leaving the computer, instead of by the local models.
     /// On unless turned off: the models are a 308 MB download and
     /// translate Arabic badly, which is why online is the default.
     pub(super) online_translate: bool,
     /// The user has been told online translation sends message text
-    /// to Microsoft and agreed: the first manual translation asks,
-    /// and auto-translate sends nothing online before that.
+    /// to Google and agreed: the first manual translation asks,
+    /// and auto-translate sends nothing online before that. Kept
+    /// under its own key: agreeing to Microsoft, the provider
+    /// before, is not agreeing to Google, so the question is asked
+    /// once more after the change.
     pub(super) online_translate_seen: bool,
     /// Chats whose incoming messages translate on their own, by address.
     pub(super) auto_translate: HashSet<String>,
@@ -420,7 +423,7 @@ impl ChatPrefs {
                 .unwrap_or_default(),
             // On unless turned off, files written before it existed too.
             online_translate: value("online_translate").is_none_or(|value| value != "off"),
-            online_translate_seen: value("online_translate_seen")
+            online_translate_seen: value("online_translate_google_seen")
                 .is_some_and(|value| value == "on"),
             auto_translate: chats("auto_translate"),
             // On unless turned off, files written before it existed too.
@@ -456,7 +459,7 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\ntranslate_target={}\nonline_translate={}\nonline_translate_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
@@ -535,6 +538,9 @@ mod tests {
             smart_templates_custom: true,
         };
         assert_eq!(ChatPrefs::parse(&prefs.format()), prefs);
+        // Agreeing to Microsoft, the old provider, does not agree
+        // to Google: the old key reads back as not asked yet.
+        assert!(!ChatPrefs::parse("online_translate_seen=on\n").online_translate_seen);
         // Files written before the backdrop existed.
         assert_eq!(
             ChatPrefs::parse("typing=faces\n"),

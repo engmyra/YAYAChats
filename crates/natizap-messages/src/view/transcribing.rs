@@ -105,8 +105,9 @@ pub(crate) fn transcript_block(
         Transcript::Fetching => block(cx.tr("Downloading the speech model…").into())
             .italic()
             .into_any_element(),
-        Transcript::Failed => {
-            block(cx.tr("Could not transcribe this note").into()).into_any_element()
+        Transcript::Failed(reason) => {
+            block(format!("{}: {reason}", cx.tr("Could not transcribe this note")).into())
+                .into_any_element()
         }
     })
 }

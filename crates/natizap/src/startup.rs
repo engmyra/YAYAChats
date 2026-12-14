@@ -34,6 +34,9 @@ pub(crate) fn begin(data_dir: &Path) {
     let _ = std::fs::create_dir_all(data_dir);
     *lock(&LOG_PATH) = Some(data_dir.join("yayachats.log"));
     natizap_ui::set_log_path(data_dir.join("yayachats.log"));
+    // From here a panic anywhere leaves a synced line in the
+    // log instead of the window simply vanishing.
+    natizap_ui::install_panic_log();
     let exe = std::env::current_exe()
         .map_or_else(|_| "unknown".to_owned(), |exe| exe.display().to_string());
     note(&format!(

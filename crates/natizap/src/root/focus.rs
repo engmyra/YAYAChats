@@ -29,6 +29,8 @@ impl Root {
                     .collect();
                 let through = chats.read(cx).addresses_of(&ids);
                 list.update(cx, |list, cx| list.set_let_through(through, cx));
+                // The rail's moon lights with it.
+                cx.notify();
             }
         };
         tell(cx);

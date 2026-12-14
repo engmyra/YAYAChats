@@ -264,6 +264,12 @@ pub(crate) fn selectable(
             };
             let _ = down_view.update(cx, |view, cx| view.select_text(Some(selection), cx));
         })
+        .on_mouse_up(MouseButton::Left, {
+            let view = view.clone();
+            move |_, window, cx| {
+                let _ = view.update(cx, |view, cx| view.focus_composer(window, cx));
+            }
+        })
         // The message under the pointer moves the selection's end: to the
         // character level with the pointer, or, over the rest of the
         // bubble (its quote, its time), to the start or end of its text.

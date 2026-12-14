@@ -113,7 +113,7 @@ pub struct CallShown {
     /// The other end spoke in the last second.
     pub speaking: bool,
     /// The recording going, while it is: the red dot, clock and
-    /// voice meters every view draws, so it never records silently
+    /// voice waveform every view draws, so it never records silently
     /// and the user can see both sides are really being heard.
     pub recording: Option<RecordingShown>,
 }
@@ -127,6 +127,10 @@ pub struct RecordingShown {
     pub microphone: f32,
     /// The other end's level right now, as a share of full scale.
     pub speaker: f32,
+    /// Each side's recent peaks, oldest first: the scrolling
+    /// waveform's bars beside each side's mark.
+    pub microphone_wave: [f32; crate::recording::WAVE_BARS],
+    pub speaker_wave: [f32; crate::recording::WAVE_BARS],
     /// Neither side has carried voice for a while: the recording
     /// may be capturing silence.
     pub silent: bool,
@@ -234,6 +238,10 @@ pub struct CallDesk {
     serial: u64,
     /// The ringing sound, while something rings.
     ringer: Option<(Ringing, Task<()>)>,
+    /// Calls ringing whose ringtone the user silenced from the
+    /// floating box, by call id: the box stays, the sound goes, and
+    /// the next call rings as usual.
+    silenced: HashSet<String>,
     /// The ringtone and devices chosen.
     choices: Choices,
     /// Where the choices are kept.
@@ -325,6 +333,7 @@ impl CallDesk {
             call: None,
             serial: 0,
             ringer: None,
+            silenced: HashSet::new(),
             hush: None,
             choices: Choices::default(),
             settings,

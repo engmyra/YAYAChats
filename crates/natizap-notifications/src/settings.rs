@@ -189,15 +189,16 @@ impl Setting {
             Self::Popups => (
                 "System notifications",
                 "While YAYAChats is in the background, show new messages in the \
-                 system's notifications.",
+                 system's notifications. Alert words and muted or archived \
+                 mentions show one even while it is in use.",
             ),
             Self::Previews => (
                 "Show message preview",
                 "Show what the message says in the notification, not just who sent it.",
             ),
             Self::ArchivedMentions => (
-                "Archived chats: notify only when mentioned",
-                "Archived chats stay silent, except an archived group that                  mentions you or replies to your message. Archived                  one-to-one chats stay silent.",
+                "Muted and archived chats: notify only when mentioned",
+                "Muted and archived chats stay silent, except a group that                  mentions you or replies to your message, which shows a                  notification and chimes. One-to-one chats stay silent.",
             ),
         }
     }

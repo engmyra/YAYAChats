@@ -1,4 +1,4 @@
-//! Messages translated two ways: online by Microsoft's free service
+//! Messages translated two ways: online by Google's free service
 //! ([`OnlineTranslator`], no key and no download, the text leaving
 //! the computer), or on this computer by OPUS-MT's Marian models,
 //! run on the CPU by `candle` and downloaded once into natizap's
@@ -53,9 +53,9 @@ pub enum TranslateError {
     /// online failures, so callers can say so.
     #[error("the free translation service is rate-limiting; try again later")]
     OnlineRateLimited,
-    /// The online service refused the token carried; a fresh one
-    /// may work, so this is retried inside [`OnlineTranslator`]
-    /// before it is ever reported.
+    /// The online service refused the request (HTTP 401/403),
+    /// as it does when it wants a browser check no library call
+    /// can pass; waiting is the remedy.
     #[error("online translation was refused")]
     OnlineRefused,
 }

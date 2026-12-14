@@ -80,6 +80,16 @@ pub const PT_BR: Catalog = &[
         "Uma chamada recebida aparece como uma caixa sobre o relógio, com Atender e Recusar, em vez de uma notificação",
     ),
     ("Answer", "Atender"),
+    ("Silence", "Silenciar"),
+    ("Silenced", "Silenciado"),
+    (
+        "Silence the ringtone; the box stays",
+        "Silenciar o toque; a caixa fica",
+    ),
+    (
+        "Silenced — press to ring again",
+        "Silenciado — pressione para tocar de novo",
+    ),
     ("Incoming video call", "Chamada de vídeo recebida"),
     ("Incoming voice call", "Ligação de voz recebida"),
     (

@@ -515,8 +515,8 @@ impl Render for ChatSettings {
             .child(setting(
                 cx.tr("Online translation"),
                 cx.tr(
-                    "Free Microsoft service, no key and no 308 MB download, much better \
-                     Arabic. Message text is sent to Microsoft; off, messages translate \
+                    "Free Google service, no key and no 308 MB download, much better \
+                     Arabic. Message text is sent to Google; off, messages translate \
                      only on this computer, after a model download.",
                 ),
                 Switch::new("online-translate", self.log.read(cx).online_translate()).on_toggle({

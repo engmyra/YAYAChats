@@ -21,8 +21,10 @@ pub(crate) enum Transcript {
     /// The model is listening.
     Working,
     Done(String),
-    /// The model could not make it out, or could not run.
-    Failed,
+    /// The model could not make it out, or could not run; the
+    /// reason, shown under the note instead of the app simply
+    /// vanishing or failing silently.
+    Failed(String),
 }
 
 impl MessageLog {
@@ -70,12 +72,43 @@ impl MessageLog {
         let speech = self.speech.clone();
         let language = self.speech_language().code();
         let heard = cx.background_spawn(async move {
-            speech.download().map_err(|error| error.to_string())?;
-            let samples = natizap_playback::sound_samples(&file, SAMPLE_RATE)
-                .map_err(|error| error.to_string())?;
-            speech
-                .transcribe(&samples, language)
-                .map_err(|error| error.to_string())
+            // Synced breadcrumbs before each native stage: if
+            // whisper or FFmpeg aborts the whole process (no
+            // panic, no dialog, the window just goes), the
+            // log's last line names the stage it died in.
+            // Sizes and counts only, never the note's words.
+            let crumb = |stage: &str| {
+                natizap_ui::log_note_synced(&format!("transcribe: {stage}"));
+            };
+            let work = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crumb("downloading the speech model if needed");
+                speech.download().map_err(|error| error.to_string())?;
+                crumb("decoding the voice note");
+                let samples = natizap_playback::sound_samples(&file, SAMPLE_RATE)
+                    .map_err(|error| error.to_string())?;
+                crumb(&format!(
+                    "listening: {} samples, language {}",
+                    samples.len(),
+                    language.unwrap_or("auto")
+                ));
+                let text = speech
+                    .transcribe(&samples, language)
+                    .map_err(|error| error.to_string())?;
+                crumb("done");
+                Ok(text)
+            }));
+            match work {
+                Ok(heard) => heard,
+                Err(payload) => {
+                    let words = payload
+                        .downcast_ref::<&str>()
+                        .map(|words| (*words).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "no words".to_owned());
+                    crumb(&format!("panic caught: {words}"));
+                    Err(format!("it crashed inside: {words}"))
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let heard = heard.await;
@@ -89,7 +122,8 @@ impl MessageLog {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "voice note not transcribed");
-                    log.set_transcript(&message_id, Transcript::Failed, cx);
+                    natizap_ui::log_note_synced(&format!("transcribe: failed: {error}"));
+                    log.set_transcript(&message_id, Transcript::Failed(error), cx);
                 }
             });
         })

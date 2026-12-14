@@ -12,8 +12,11 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
 
 use super::ConversationView;
 
-/// How often the recording's clock is redrawn.
-const TICK: Duration = Duration::from_millis(250);
+/// How often the recording's clock and waveform are redrawn: a
+/// bar a tenth of a second, as [`Recorder::wave`] hands them.
+const TICK: Duration = Duration::from_millis(100);
+/// Bars in the recording bar's live waveform.
+const WAVE_BARS: usize = 36;
 /// How long the reason the microphone would not record stays shown.
 const PROBLEM_SHOWN: Duration = Duration::from_secs(8);
 /// How long the copied confirmation stays shown.
@@ -170,13 +173,20 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The composer while recording: throw it away, how long it is, send.
+    /// The composer while recording: throw it away, the red dot
+    /// and clock, the voice walking as a voice note's bars — the
+    /// sign the microphone really hears it, resting as dots in
+    /// silence — and send.
     pub(super) fn recording_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let seconds = self
             .recorder
             .as_ref()
             .map_or(0, |recorder| recorder.elapsed().as_secs());
+        let wave = self
+            .recorder
+            .as_ref()
+            .map_or_else(|| vec![0.0; WAVE_BARS], |recorder| recorder.wave(WAVE_BARS));
         div()
             .flex()
             .items_center()
@@ -204,9 +214,21 @@ impl ConversationView {
                     )))
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .text_color(rgb(theme.muted))
-                            .child(cx.tr("Recording")),
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .h(px(24.0))
+                            .children(wave.iter().map(|level| {
+                                div()
+                                    .w(px(3.0))
+                                    .h(px(wave_bar_height(*level)))
+                                    .rounded(px(1.5))
+                                    .bg(rgb(if *level >= 0.02 {
+                                        theme.mint
+                                    } else {
+                                        theme.line
+                                    }))
+                            })),
                     ),
             )
             .child(
@@ -217,5 +239,31 @@ impl ConversationView {
                     .tooltip(cx.tr("Send"))
                     .on_click(cx.listener(|this, _, _, cx| this.finish_recording(true, cx))),
             )
+    }
+}
+
+/// How tall a waveform bar for peak `level`, as a share of full
+/// scale, stands: read on a decibel scale from -45 dBFS, so quiet
+/// speech still raises bars and only a shout fills the strip.
+/// Silence is a dot.
+fn wave_bar_height(level: f32) -> f32 {
+    if level <= 0.0 {
+        return 3.0;
+    }
+    let decibels = 20.0 * level.min(1.0).log10();
+    let share = ((decibels + 45.0) / 45.0).clamp(0.0, 1.0);
+    3.0 + share * 21.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wave_bar_height;
+
+    #[test]
+    fn the_bars_rise_with_the_voice_and_rest_as_dots() {
+        assert!((wave_bar_height(0.0) - 3.0).abs() < f32::EPSILON);
+        assert!(wave_bar_height(0.002) < 6.0);
+        assert!((12.0..18.0).contains(&wave_bar_height(0.1)));
+        assert!((wave_bar_height(1.0) - 24.0).abs() < f32::EPSILON);
     }
 }

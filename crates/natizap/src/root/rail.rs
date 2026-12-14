@@ -13,8 +13,8 @@ use natizap_layout::StartupSettings;
 use natizap_lock::LockSettings;
 use natizap_mcp::AgentSettings;
 use natizap_messages::{ChatSettings, DownloadSettings, StorageSettings};
-use natizap_notifications::FocusSettings;
 use natizap_notifications::NotificationSettings;
+use natizap_notifications::{Focus, FocusSettings};
 use natizap_status::StatusSettings;
 use natizap_themes::ThemeSettings;
 use natizap_tray::TraySettings;
@@ -112,19 +112,22 @@ impl Root {
                         root.show_place(place, window, cx);
                     })),
             );
+            // Archived sits directly under Chats, the list it filters.
+            if place == Place::Chats {
+                rail = rail.top(
+                    Button::new("rail-archive")
+                        .icon(Icon::Archive)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .selected(self.place == Place::Chats && archive_shown && !on_profile)
+                        .tooltip("Archived")
+                        .on_click(cx.listener(|root, _, window, cx| {
+                            root.show_place(Place::Chats, window, cx);
+                            root.chat_list.update(cx, |list, cx| list.show_archive(cx));
+                        })),
+                );
+            }
         }
-        rail = rail.top(
-            Button::new("rail-archive")
-                .icon(Icon::Archive)
-                .variant(ButtonVariant::Ghost)
-                .round()
-                .selected(self.place == Place::Chats && archive_shown && !on_profile)
-                .tooltip("Archived")
-                .on_click(cx.listener(|root, _, window, cx| {
-                    root.show_place(Place::Chats, window, cx);
-                    root.chat_list.update(cx, |list, cx| list.show_archive(cx));
-                })),
-        );
         rail = rail.top(
             Button::new("rail-starred")
                 .icon(Icon::Star)
@@ -142,6 +145,34 @@ impl Root {
                 .on_click(cx.listener(|root, _, _, cx| root.browse_all_media(false, cx))),
         );
         rail = self.other_accounts(rail, cx);
+        let focus = self.shared.focus.read(cx);
+        let dnd_tooltip = if focus.is_on() {
+            match focus.ends() {
+                Some(ends) => format!(
+                    "Do not disturb on · until {} · click to turn off, right-click for schedule",
+                    ends.format("%H:%M")
+                ),
+                None => {
+                    "Do not disturb on · click to turn off, right-click for schedule".to_owned()
+                }
+            }
+        } else {
+            "Do not disturb off · click to turn on, right-click for schedule".to_owned()
+        };
+        rail = rail.bottom(
+            Button::new("rail-dnd")
+                .icon(Icon::Moon)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .selected(focus.is_on())
+                .tooltip(dnd_tooltip)
+                .on_click(cx.listener(|root, _, _, cx| {
+                    root.shared.focus.update(cx, Focus::toggle);
+                }))
+                .on_right_click(cx.listener(|root, _, _, cx| {
+                    root.open_settings_showing(Some("Do not disturb"), cx);
+                })),
+        );
         rail = rail.bottom(
             Button::new("rail-settings")
                 .icon(Icon::Settings)

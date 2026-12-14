@@ -2,8 +2,10 @@
 //! left opening the all-chats media window: a dot in the label's color,
 //! its name and how many unread messages its chats hold; clicking one
 //! shows only its chats, the `+` makes a new label, and a right click
-//! on a pill offers editing or deleting it. A chat's own labels are
-//! put on and taken off in the Labels submenu of its right-click menu.
+//! on a pill offers editing it, moving it left or right among the
+//! pills (the arrangement is kept), or deleting it. A chat's own
+//! labels are put on and taken off in the Labels submenu of its
+//! right-click menu.
 //! The labels themselves live in the chat list, synced with the
 //! phone's lists; a synced pill says so in its tooltip.
 
@@ -18,7 +20,7 @@ use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, Tooltip, Tr as _, fill}
 
 use super::ChatListView;
 use super::menu::{ChatPopup, Submenu};
-use crate::labels::Label;
+use crate::labels::{Label, MAX_LABELS};
 
 /// The user asked for the all-chats media, links and docs window,
 /// from the camera icon at the left of the label pills; the app
@@ -28,8 +30,10 @@ pub struct AllMediaRequested;
 
 impl EventEmitter<AllMediaRequested> for ChatListView {}
 
-/// How many label pills show at once; the rest scroll in.
-const VISIBLE_LABELS: usize = 8;
+/// How many label pills show at once; the rest scroll in. The same
+/// eight as the total cap ([`MAX_LABELS`]): only a set from before
+/// the cap, or the phone's, ever scrolls.
+const VISIBLE_LABELS: usize = MAX_LABELS;
 
 /// The first shown label, kept so the window of [`VISIBLE_LABELS`]
 /// never runs past the end (and is the start while all fit).
@@ -238,9 +242,9 @@ impl ChatListView {
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .tooltip(Tooltip::text(cx.tr(if label.remote.is_some() {
-                                "Synced with your phone · right click edits the label"
+                                "Synced with your phone · right click edits or moves the label"
                             } else {
-                                "Right click edits the label"
+                                "Right click edits or moves the label"
                             })))
                             .map(|pill| {
                                 if on {
@@ -324,9 +328,19 @@ impl ChatListView {
                     .rounded_full()
                     .cursor_pointer()
                     .text_size(px(17.0))
-                    .text_color(rgb(theme.muted))
+                    // At the cap the `+` dims and says why; pressing
+                    // it still opens the dialog, which says the same.
+                    .text_color(rgb(if total >= MAX_LABELS {
+                        theme.line
+                    } else {
+                        theme.muted
+                    }))
                     .hover(|plus| plus.text_color(rgb(theme.text)).bg(rgb(theme.raised)))
-                    .tooltip(Tooltip::text(cx.tr("New label")))
+                    .tooltip(Tooltip::text(cx.tr(if total >= MAX_LABELS {
+                        "Maximum 8 labels — delete one to add another"
+                    } else {
+                        "New label"
+                    })))
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.new_label(None, window, cx);
                     }))
@@ -389,7 +403,13 @@ impl ChatListView {
             ),
             LabelForm::Edit(_) => ("Edit label", "Rename it, or pick another color.", "Save"),
         };
-        let hint = if self.label_bad {
+        // At the total cap a new label is refused whatever name is
+        // typed, so the dialog says that from the start instead of
+        // blaming the name; editing is never capped.
+        let full = matches!(form, LabelForm::New) && !self.list.read(cx).labels().can_add();
+        let hint = if full {
+            "Maximum 8 labels. Delete one before adding another."
+        } else if self.label_bad {
             "That name is taken, or empty. Pick another."
         } else {
             hint
@@ -441,7 +461,7 @@ impl ChatListView {
                         div()
                             .px_2()
                             .text_size(px(12.5))
-                            .text_color(rgb(if self.label_bad {
+                            .text_color(rgb(if self.label_bad || full {
                                 theme.alert
                             } else {
                                 theme.muted
@@ -606,14 +626,52 @@ impl ChatListView {
                 });
             }
         };
-        self.dismissable_menu(cx)
-            .action(Icon::Edit, cx.tr("Edit label"), editing)
-            .danger(Icon::Trash, cx.tr("Delete label"), move |_, cx| {
-                let _ = view.update(cx, |view, cx| {
-                    view.popup = Some(ChatPopup::DeleteLabel(name.clone()));
-                    cx.notify();
-                });
-            })
+        // Where the pill sits decides which moves are offered: the
+        // first label cannot go left, the last cannot go right.
+        let (at, total) = {
+            let labels = &self.list.read(cx).labels().all;
+            (
+                labels.iter().position(|label| label.name == name),
+                labels.len(),
+            )
+        };
+        let menu = self
+            .dismissable_menu(cx)
+            .action(Icon::Edit, cx.tr("Edit label"), editing);
+        let menu = match at {
+            Some(0) | None => menu.disabled_action(Icon::ChevronLeft, cx.tr("Move left")),
+            Some(_) => {
+                let (view, name) = (view.clone(), name.clone());
+                menu.action(Icon::ChevronLeft, cx.tr("Move left"), move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.popup = None;
+                        let list = view.list.clone();
+                        list.update(cx, |list, cx| list.move_label(&name, -1, cx));
+                        cx.notify();
+                    });
+                })
+            }
+        };
+        let menu = match at {
+            Some(at) if at + 1 < total => {
+                let (view, name) = (view.clone(), name.clone());
+                menu.action(Icon::ChevronRight, cx.tr("Move right"), move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.popup = None;
+                        let list = view.list.clone();
+                        list.update(cx, |list, cx| list.move_label(&name, 1, cx));
+                        cx.notify();
+                    });
+                })
+            }
+            _ => menu.disabled_action(Icon::ChevronRight, cx.tr("Move right")),
+        };
+        menu.danger(Icon::Trash, cx.tr("Delete label"), move |_, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.popup = Some(ChatPopup::DeleteLabel(name.clone()));
+                cx.notify();
+            });
+        })
     }
 
     /// Asking before a label goes, with every assignment of it.

@@ -117,7 +117,7 @@ impl ConversationView {
         let theme = *cx.theme();
         let shown = self.attachments(theme, cx);
         let log = self.log.read(cx);
-        let items = log.shared_items(self.pane);
+        let items = self.contact_filtered(log.shared_items(self.pane));
         let pictures = self.pictures.clone();
         // A community's announcements read as a column down the middle, as
         // on the phone.

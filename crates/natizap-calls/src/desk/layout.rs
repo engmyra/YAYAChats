@@ -161,6 +161,28 @@ impl CallDesk {
         }));
     }
 
+    /// Where the user left the floating ringing box, as screen
+    /// coordinates, if they have moved it.
+    #[must_use]
+    pub fn ring_place(&self) -> Option<(f32, f32)> {
+        self.choices.ring_place
+    }
+
+    /// Keeps the floating ringing box at `place`, for the next calls
+    /// and the next runs, once it rests there: a drag sets dozens.
+    pub fn set_ring_place(&mut self, place: (f32, f32), cx: &mut Context<Self>) {
+        if self.choices.ring_place == Some(place) {
+            return;
+        }
+        self.choices.ring_place = Some(place);
+        self.keeping = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |desk, cx| desk.choices.write(desk.settings.clone(), cx));
+        }));
+    }
+
     /// Keeps the docked call's height and the floating picture's width,
     /// once the user has let go of them, for the next runs.
     pub fn keep_sizes(&mut self, cx: &mut Context<Self>) {

@@ -1,5 +1,5 @@
 //! Translating a message: its menu offers it, the first time asks —
-//! before message text goes to Microsoft's free online service, or
+//! before message text goes to Google's free online service, or
 //! before the local models download — and the translation shows
 //! under the message, which a click puts back as written.
 
@@ -137,7 +137,7 @@ impl ConversationView {
         if self.log.read(cx).online_translate() {
             return AlertDialog::new(cx.tr("Translate online?"), close.clone())
                 .description(cx.tr(concat!(
-                    "YAYAChats sends this message's text to Microsoft's free translation ",
+                    "YAYAChats sends this message's text to Google's free translation ",
                     "service — no key, no 308 MB model download, and much better Arabic. ",
                     "The text leaves your computer, and the free service may rate-limit. ",
                     "Results are kept here, so each message is sent once. Turn online ",

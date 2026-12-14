@@ -31,6 +31,12 @@ pub(crate) use phone::{PhoneAssign, PhoneEdit};
 /// The kind number of a custom list (`LabelEditAction.ListType`).
 const CUSTOM: i32 = 5;
 
+/// The most labels there may be in total. Making one past this is
+/// refused here; labels already past it (made before the cap, or
+/// arrived from the phone) are kept and shown, and no new one can
+/// be made until deletions bring the total below the cap.
+pub(crate) const MAX_LABELS: usize = 8;
+
 /// One label: what it is called, which palette color its dot wears,
 /// and what the phone calls it, once it knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,11 +270,19 @@ impl Labels {
         self.all.iter().find(|label| label.name == name)
     }
 
+    /// Whether another label may be made: the total is below
+    /// [`MAX_LABELS`]. At or past the cap (an older set, or the
+    /// phone's), deletions must bring it below first.
+    pub(crate) fn can_add(&self) -> bool {
+        self.all.len() < MAX_LABELS
+    }
+
     /// Adds a label called `name` wearing `color`; `false` when the name
-    /// is empty, holds a tab, or is taken already.
+    /// is empty, holds a tab, is taken already, or the total is
+    /// already at [`MAX_LABELS`].
     pub(crate) fn add(&mut self, name: &str, color: &'static str) -> bool {
         let name = name.trim();
-        if name.is_empty() || name.contains('\t') || self.get(name).is_some() {
+        if name.is_empty() || name.contains('\t') || self.get(name).is_some() || !self.can_add() {
             return false;
         }
         self.all.push(Label {
@@ -324,6 +338,34 @@ impl Labels {
             }
         }
         true
+    }
+
+    /// Moves the label called `name` one place left (`step` -1) or
+    /// right (+1) among the pills, swapping with its neighbour.
+    /// The order is the order of `all`, which `save` writes and
+    /// `load` reads back, so the arrangement survives a restart.
+    /// Both labels are stamped and every phone-known label's order
+    /// is renumbered to its place, so the phone is sent the new
+    /// arrangement. Hands back the neighbour it swapped with, or
+    /// `None` at the end it already sits at (or for no such label).
+    pub(crate) fn move_label(&mut self, name: &str, step: isize) -> Option<String> {
+        let at = self.all.iter().position(|label| label.name == name)?;
+        let to = at.checked_add_signed(step)?;
+        if to >= self.all.len() {
+            return None;
+        }
+        let neighbour = self.all[to].name.clone();
+        self.all.swap(at, to);
+        let now = now_ms();
+        for (place, label) in self.all.iter_mut().enumerate() {
+            if place == at || place == to {
+                label.updated_ms = now;
+            }
+            if let Some(remote) = &mut label.remote {
+                remote.order = i32::try_from(place).ok();
+            }
+        }
+        Some(neighbour)
     }
 
     /// Puts the label called `name` on `chat`.
@@ -534,6 +576,72 @@ mod tests {
         // Keeping the name while only the color changes is allowed.
         assert!(labels.rename("Family", "Family", LABEL_COLORS[3].0));
         assert_eq!(labels.all[0].color, LABEL_COLORS[3].0);
+    }
+
+    #[test]
+    fn eight_labels_in_total_and_no_ninth_until_one_goes() {
+        let mut labels = Labels::default();
+        for at in 0..MAX_LABELS {
+            assert!(labels.add(&format!("L{at}"), LABEL_COLORS[0].0));
+        }
+        assert!(!labels.can_add());
+        assert!(!labels.add("Ninth", LABEL_COLORS[0].0));
+        assert_eq!(labels.all.len(), MAX_LABELS);
+        // One deleted: room again.
+        assert!(labels.remove("L0").is_some());
+        assert!(labels.can_add());
+        assert!(labels.add("Ninth", LABEL_COLORS[0].0));
+    }
+
+    #[test]
+    fn a_set_already_past_eight_is_kept_but_grows_no_more() {
+        // As loaded from before the cap, or arrived from the phone:
+        // nine labels, all kept.
+        let mut labels = Labels::default();
+        for at in 0..=MAX_LABELS {
+            labels.all.push(Label {
+                name: format!("L{at}"),
+                color: LABEL_COLORS[0].0,
+                remote: None,
+                updated_ms: 0,
+            });
+        }
+        assert_eq!(labels.all.len(), MAX_LABELS + 1);
+        assert!(!labels.add("New", LABEL_COLORS[0].0));
+        // Deleting down to eight is not enough; below eight is.
+        assert!(labels.remove("L0").is_some());
+        assert!(!labels.can_add());
+        assert!(!labels.add("New", LABEL_COLORS[0].0));
+        assert!(labels.remove("L1").is_some());
+        assert!(labels.can_add());
+        assert!(labels.add("New", LABEL_COLORS[0].0));
+    }
+
+    #[test]
+    fn moving_a_label_swaps_it_and_the_order_is_kept() {
+        let mut labels = Labels::default();
+        for name in ["VIP", "Work", "Family"] {
+            assert!(labels.add(name, LABEL_COLORS[0].0));
+        }
+        // The ends refuse to move further out.
+        assert_eq!(labels.move_label("VIP", -1), None);
+        assert_eq!(labels.move_label("Family", 1), None);
+        assert_eq!(labels.move_label("Nope", 1), None);
+        // Right, then left again, swapping with the neighbour named.
+        assert_eq!(labels.move_label("VIP", 1).as_deref(), Some("Work"));
+        let names: Vec<&str> = labels.all.iter().map(|label| label.name.as_str()).collect();
+        assert_eq!(names, ["Work", "VIP", "Family"]);
+        assert_eq!(labels.move_label("VIP", 1).as_deref(), Some("Family"));
+        assert_eq!(labels.move_label("VIP", -1).as_deref(), Some("Family"));
+        let names: Vec<&str> = labels.all.iter().map(|label| label.name.as_str()).collect();
+        assert_eq!(names, ["Work", "VIP", "Family"]);
+        // Saved and read back, the arrangement stands.
+        let path = std::env::temp_dir().join("yayachats-labels-reorder-test.conf");
+        labels.save(&path);
+        let loaded = Labels::load(&path);
+        let names: Vec<&str> = loaded.all.iter().map(|label| label.name.as_str()).collect();
+        assert_eq!(names, ["Work", "VIP", "Family"]);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

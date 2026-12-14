@@ -83,5 +83,10 @@ pub fn hotkeys() -> Vec<Hotkey> {
             "Redo a change to a photo",
             RedoEdit,
         ),
+        Hotkey::new(
+            Shortcut::new("secondary-y"),
+            "Redo a change to a photo",
+            RedoEdit,
+        ),
     ]
 }

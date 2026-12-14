@@ -212,11 +212,11 @@ pub const PT_BR: Catalog = &[
     ("Translate into", "Traduzir para"),
     ("Online translation", "Tradução online"),
     (
-        "Free Microsoft service, no key and no 308 MB download, much better \
-         Arabic. Message text is sent to Microsoft; off, messages translate \
+        "Free Google service, no key and no 308 MB download, much better \
+         Arabic. Message text is sent to Google; off, messages translate \
          only on this computer, after a model download.",
-        "Serviço gratuito da Microsoft, sem chave e sem baixar 308 MB, árabe \
-         muito melhor. O texto das mensagens é enviado à Microsoft; desligado, \
+        "Serviço gratuito do Google, sem chave e sem baixar 308 MB, árabe \
+         muito melhor. O texto das mensagens é enviado ao Google; desligado, \
          as mensagens são traduzidas só neste computador, após baixar o modelo.",
     ),
     (
@@ -227,13 +227,13 @@ pub const PT_BR: Catalog = &[
     ),
     ("Translate online?", "Traduzir online?"),
     (
-        "YAYAChats sends this message's text to Microsoft's free translation \
+        "YAYAChats sends this message's text to Google's free translation \
          service — no key, no 308 MB model download, and much better Arabic. \
          The text leaves your computer, and the free service may rate-limit. \
          Results are kept here, so each message is sent once. Turn online \
          translation off in Settings to translate only on this computer.",
         "O YAYAChats envia o texto desta mensagem ao serviço gratuito de \
-         tradução da Microsoft — sem chave, sem baixar 308 MB de modelo e com \
+         tradução do Google — sem chave, sem baixar 308 MB de modelo e com \
          árabe muito melhor. O texto sai do seu computador e o serviço gratuito \
          pode limitar o uso. Os resultados ficam guardados aqui, então cada \
          mensagem é enviada uma vez. Desligue a tradução online nas \
@@ -467,7 +467,6 @@ pub const PT_BR: Catalog = &[
     ("Sending", "Enviando"),
     ("Undo", "Desfazer"),
     ("Record a voice message", "Gravar mensagem de voz"),
-    ("Recording", "Gravando"),
     ("Record a video message", "Gravar mensagem de vídeo"),
     ("Recording a video message", "Gravando mensagem de vídeo"),
     ("Opening the camera…", "Abrindo a câmera…"),
@@ -535,6 +534,16 @@ pub const PT_BR: Catalog = &[
     // Searching.
     ("Search", "Pesquisar"),
     ("Search in this chat", "Pesquisar nesta conversa"),
+    // Filtering a chat by who wrote.
+    ("Filter by contact", "Filtrar por contato"),
+    ("Contacts", "Contatos"),
+    ("Search contacts", "Pesquisar contatos"),
+    ("All contacts", "Todos os contatos"),
+    (
+        "Show only these people's messages",
+        "Mostrar só as mensagens destas pessoas",
+    ),
+    ("Nobody matches", "Ninguém corresponde"),
     ("Searching…", "Pesquisando…"),
     ("No results", "Nenhum resultado"),
     ("{at} of {total}", "{at} de {total}"),
@@ -578,6 +587,15 @@ pub const PT_BR: Catalog = &[
     ("No links yet", "Nenhum link ainda"),
     ("No starred messages", "Nenhuma mensagem favorita"),
     ("Not downloaded", "Não baixado"),
+    ("Contacts", "Contatos"),
+    ("Search contacts", "Pesquisar contatos"),
+    ("Images", "Imagens"),
+    ("Clear filters", "Limpar filtros"),
+    (
+        "Nothing matches the filters",
+        "Nada corresponde aos filtros",
+    ),
+    ("No contacts match", "Nenhum contato corresponde"),
     ("Open", "Abrir"),
     ("Open link", "Abrir link"),
     ("Copy link", "Copiar link"),

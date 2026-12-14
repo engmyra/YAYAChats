@@ -74,6 +74,7 @@ pub struct Button {
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     on_press: Option<PressHandler>,
+    on_right_click: Option<PressHandler>,
 }
 
 impl std::fmt::Debug for Button {
@@ -99,6 +100,7 @@ impl Button {
             tooltip: None,
             on_click: None,
             on_press: None,
+            on_right_click: None,
         }
     }
 
@@ -158,6 +160,17 @@ impl Button {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    /// What a right press does, e.g. opening the settings behind a
+    /// quick toggle. The press is the button's own.
+    #[must_use]
+    pub fn on_right_click(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_right_click = Some(Box::new(handler));
         self
     }
 
@@ -243,6 +256,12 @@ impl RenderOnce for Button {
                 }
             })
             .when_some(self.on_click, |button, handler| button.on_click(handler))
+            .when_some(self.on_right_click, |button, handler| {
+                button.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                    cx.stop_propagation();
+                    handler(event, window, cx);
+                })
+            })
             .when_some(self.icon, |button, icon| {
                 button.child(
                     svg()

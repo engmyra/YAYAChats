@@ -92,8 +92,8 @@ Each feature crate owns its GPUI views, logic and local cache together
 (colocation); `natizap-ui` holds only components that several features
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
-list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, whether translation is online — Microsoft's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back; eight labels in total at most — making a ninth is refused with a message, a set already past eight is kept and scrolls, and none can be made until deletions bring it below eight; a pill's right-click menu moves it left or right among the pills, the arrangement is kept in `labels.conf` and sent to the phone for labels it holds), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
+settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -114,9 +114,13 @@ account name or number is known;
 chat downloads land under the account's name or number, the
 chat's name, the message's date and `Download` inside it, and a
 copy of media this account sends (never view-once), forwarded
-media included, is kept in the same chat and date's `Sent` once
-WhatsApp accepts it, the account refreshed before the folder is
-decided and any reason there is no copy logged — stickers
+media included — fetched into `Sent` after acceptance when it was
+not downloaded here — is kept in the same chat and date's `Sent`
+once WhatsApp accepts it, under the picked file's own name, the
+account refreshed before the folder is decided and the exact
+`Sent` path, or any reason there is no copy, noted in
+`yayachats.log` (a press on own media already on disk also keeps
+its `Sent` copy) — stickers
 and view-once media stay in `media/` — and files in the older
 account/date/`Download`-or-`Sent`, account/chat/date, undated,
 number-named, pre-account or other-root folders keep being found
@@ -221,20 +225,27 @@ outside both panels closes them; clearing or deleting it emits `ChatForgotten`, 
 answers with `MessageLog::forget`, closing the chat if it was open. Photos and videos open in the
 conversation's carousel, whose bar offers Scan text on a photo: the
 words are read on this computer with the same `natizap-ocr` models
-photo search uses (asking before their one download), shown selectable
+photo search uses (asking before their one download; ocrs finds the
+lines and reads Latin, PaddleOCR's Arabic recognition model reads
+Arabic lines, the fitting reading kept per line), shown selectable
 in a side panel with Copy all, never for what opens only once; its
 bar and right-click menu (and a photo
 message's menu) offer Edit and Edit and resend: `natizap-ui`'s photo
 editor (crop, rotate/flip/straighten, filters and adjustment sliders,
 pen, shapes, highlight, text, emoji stamps, numbered markers, mosaic,
 eraser, eyedropper, border, watermark, export size/format/quality,
-undo/redo/reset over every step) over the window, then a preview bar
+undo/redo/reset over every step, labelled Undo/Redo buttons and
+Ctrl+Z/Ctrl+Y, the stage capped at 1040x620 so a large window does
+not make the photo huge, the close X and Escape leaving at once
+when nothing changed and asking only when edits were made) over
+the window, then a preview bar
 to send the edited copy as a new photo through the attach preview,
 save it as `yayachats-edited-<date>` or copy it, the original
 untouched, the edited copy fitted and clipped inside the editor's
-own frame at the size it was edited at (top bar, stage margin and a
-tools-height bar under it holding Back to editing, Send where it
-can, Save as, Copy image and Close), never grown over the whole
+own frame at the size it was edited at (top bar with its close X,
+the same capped stage, and a tools-height bar under it holding
+Back to editing, Send where it can, Save as, Copy image, Undo,
+Redo and Close; Escape closes the preview), never grown over the whole
 window (a channel photo's
 editor likewise, its picture bounded inside the editor and the
 preview); Edit and resend skips the bar straight to the attach
@@ -295,12 +306,15 @@ never replaced) and the chosen links as `links.txt` into a folder
 the user picks, and Copy links copies the chosen addresses. The
 rail's media button, and the camera icon at the left of the
 label pills over the chat list, open the same window over every
-chat of the account shown (the rail's star button under Archived
+chat of the account shown (the rail's star button under Calendar
 opens it on its Starred tab, and a star in a chat's header opens
 that chat's own window on Starred), downloaded files only (links
 and starred messages all show; locked chats are left out
 altogether), each thing
-naming its chat and searchable by it, with the same Select,
+naming its chat and searchable by it, filterable by contact
+(only contacts who have something on the tab, found by a search
+box and ticked several at a time) and, on Media, by images or
+videos, with the same Select,
 Download selected and Save selected to…. A group's profile runs the group
 for its admins (name, description, picture, members, rules, invite link,
 join requests, and group tools: member list CSV (name, number as
@@ -485,6 +499,11 @@ then the settings, the chat list's menu, choosing and search, a
 profile, and last the active tab. Leaving the photo editor by Escape
 or its close button asks first when changes were made; backing out of
 that question keeps editing.
+The conversation header's filter button narrows the open chat to the
+ticked people's messages alone: its Contacts picker lists everyone
+who wrote in the loaded messages with their counts, searched and
+ticked several at once, nothing ticked shows everyone, and Escape
+closes the picker first, then the filter.
 
 With no chat open, the binary shows its own empty state for the place
 the rail shows (`natizap-ui`'s `empty_state`) instead of the
@@ -564,15 +583,17 @@ draw (`Root::tell_blur`); tab titles hide with the names.
 A chat snoozed from its menu (`ChatList::set_snoozed`, on this computer
 only) leaves the list for the Snoozed folder and stays silent until it
 wakes on its own; the lock outranks a snooze and an archived chat stays
-archived. Archived chats stay silent unless the archived-mentions
-setting is on, when a group message mentioning or replying to the user
-notifies; alert words still notify there, never through a snooze. Exporting a chat asks its format (text, page, both, or one
+archived. Muted and archived chats stay silent unless the
+archived-mentions setting is on, when a group message mentioning or
+replying to the user notifies with the notification box and a chime,
+even while the window is in use and the chat is not on screen; alert
+words notify the same way there, never through a snooze. Exporting a chat asks its format (text, page, both, or one
 zip with the attachments), whether attachments go too and how far back;
 only what is on this computer goes, and a locked chat cannot be
 exported.
 
 The notifications' `Focus` is Do Not Disturb: turned on by hand for a
-while (Ctrl+Alt+D, or its settings page) or by a weekly schedule. While
+while (Ctrl+Alt+D, the rail's moon, or its settings page) or by a weekly schedule. The moon is lit while it holds and says until when; a click toggles it, a right-click opens its settings page for the schedule and the chats let through. While
 it holds, the binary hands every account's `Notifier` and `CallDesk` the
 chats let through, by every address they go by (`Notifier::set_hushed`,
 `CallDesk::set_hushed`): the rest neither chime nor notify, and their
@@ -649,8 +670,8 @@ organizing rule of the codebase.
 | `natizap-profiles` | shared  | Profile pictures: fetched on sight, cached on disk, made to upload. |
 | `natizap-speech`   | shared  | Speech to text on this computer: whisper.cpp and its model. |
 | `natizap-spelling` | shared  | Spelling checked on this computer: Hunspell dictionaries, pt-BR and en. |
-| `natizap-ocr`      | shared  | Text read from photos on this computer, so search finds them: ocrs. |
-| `natizap-translate` | shared | Messages translated online by Microsoft's free service (no key, text leaves the computer) or on this computer by OPUS-MT models run by candle. |
+| `natizap-ocr`      | shared  | Text read from photos on this computer, so search finds them: ocrs detection and Latin recognition, PaddleOCR Arabic recognition. |
+| `natizap-translate` | shared | Messages translated online by Google's free service (no key, text leaves the computer) or on this computer by OPUS-MT models run by candle. |
 | `natizap-ui`       | shared  | Theme, fonts, icons, window frame and the component library. |
 | `natizap-themes`   | feature | Native and user-made themes, the one in use, and their editor. |
 | `natizap-tray`     | feature | The tray icon that reopens or quits natizap.             |
@@ -837,7 +858,13 @@ unnecessary. If it must stay, comment on the external reason.
   unrepresentable; prefer `&str`/`&[T]` in parameters and owned types in
   return values; avoid needless `clone`.
 - **Logging:** use `tracing`, not `println!`/`eprintln!` (except CLI output
-  that is the program's actual product).
+  that is the program's actual product). A panic anywhere is written,
+  synced, to `yayachats.log` by the hook installed at startup, and work
+  that hands sound or pictures to a native library (whisper, FFmpeg)
+  notes a synced breadcrumb before each stage and catches panics into
+  an error the user is shown: a native abort cannot be caught, so the
+  log's last line must name the stage it died in, and the window must
+  never simply vanish with no evidence and no dialog.
 - **Async:** do not block inside async code; use the runtime's facilities.
 - **Dependencies:** add one only when it earns its weight; prefer well
   maintained crates; enable only the features you use.

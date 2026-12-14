@@ -21,6 +21,7 @@ use chrono::Local;
 mod levels;
 mod view;
 
+pub(crate) use levels::WAVE_BARS;
 use levels::{Heard, RecordingLevels, frame_peak};
 
 pub(crate) use view::{record_button, recording_badge, recording_dialog};
@@ -85,7 +86,8 @@ impl Recording {
         })
     }
 
-    /// How loud each side is right now, for the views' meters.
+    /// How loud each side is right now, and its recent peaks, for
+    /// the views' waveform.
     pub(crate) fn levels(&self) -> RecordingLevels {
         self.heard
             .lock()

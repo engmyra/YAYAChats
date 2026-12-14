@@ -37,6 +37,10 @@ pub(crate) struct Choices {
     /// coordinates, which a screen left of or above the main one makes
     /// negative.
     pub(crate) mini_place: Option<(f32, f32)>,
+    /// Where the user left the floating ringing box, as screen
+    /// coordinates, which a screen left of or above the main one makes
+    /// negative.
+    pub(crate) ring_place: Option<(f32, f32)>,
     /// The folder recordings go into, if one was chosen for them;
     /// else the download folder, else natizap's data folder.
     pub(crate) recording_folder: Option<PathBuf>,
@@ -65,6 +69,7 @@ impl Default for Choices {
             docked_height: None,
             floating_width: None,
             mini_place: None,
+            ring_place: None,
             recording_folder: None,
             auto_record: false,
             recording_note_seen: false,
@@ -126,6 +131,7 @@ impl Choices {
                 "docked_height" => choices.docked_height = length(value),
                 "floating_width" => choices.floating_width = length(value),
                 "mini_call" => choices.mini_place = place(value),
+                "ring_call" => choices.ring_place = place(value),
                 "recording_folder" => choices.recording_folder = Some(PathBuf::from(value)),
                 "auto_record" => choices.auto_record = value == "yes",
                 "recording_note_seen" => choices.recording_note_seen = value == "yes",
@@ -178,6 +184,9 @@ impl Choices {
         }
         if let Some((x, y)) = self.mini_place {
             let _ = writeln!(text, "mini_call={x},{y}");
+        }
+        if let Some((x, y)) = self.ring_place {
+            let _ = writeln!(text, "ring_call={x},{y}");
         }
         if let Some(folder) = &self.recording_folder {
             let _ = writeln!(text, "recording_folder={}", folder.display());
@@ -260,6 +269,7 @@ mod tests {
             docked_height: Some(240.0),
             floating_width: Some(416.0),
             mini_place: Some((-120.0, 48.0)),
+            ring_place: Some((1400.0, 820.0)),
             recording_folder: Some("/home/ana/Calls".into()),
             auto_record: true,
             recording_note_seen: true,

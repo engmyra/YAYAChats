@@ -1,6 +1,7 @@
 //! The text of messages on screen: selecting it, copying it with the
 //! keyboard, and lighting up the link under the pointer.
 
+use gpui::prelude::*;
 use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, SharedString, Window};
 use natizap_ui::{TextInput, Tr as _};
 
@@ -136,6 +137,13 @@ impl ConversationView {
             Item::Bubble(bubble) if bubble.id.as_ref() == id => bubble.copyable_text(),
             _ => None,
         })
+    }
+
+    /// Puts the keyboard back in the composer after selecting
+    /// bubble text, so Ctrl+C reaches the conversation instead of
+    /// wherever the press left the focus.
+    pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.composer.focus_handle(cx), cx);
     }
 
     /// Selects text in messages, or nothing.

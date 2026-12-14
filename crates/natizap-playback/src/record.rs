@@ -106,6 +106,21 @@ impl Recorder {
         self.started.elapsed()
     }
 
+    /// The microphone's recent peaks, oldest first, one bar per
+    /// tenth of a second ending now: the live waveform a recording
+    /// bar draws, so the voice shows while it is recorded. Peaks
+    /// are shares of full scale; silence is zeroes.
+    #[must_use]
+    pub fn wave(&self, bars: usize) -> Vec<f32> {
+        let samples = self.samples.lock().unwrap_or_else(PoisonError::into_inner);
+        wave_peaks(
+            &samples,
+            self.channels,
+            (self.rate / 10).max(1) as usize,
+            bars,
+        )
+    }
+
     /// What was heard so far, the microphone still listening: e.g. for
     /// dictation to write it down as it is said.
     #[must_use]
@@ -166,6 +181,28 @@ impl Heard {
             .map(|frame| frame.iter().sum::<f32>() / channels)
             .collect()
     }
+}
+
+/// The peaks of the last `bars` stretches of `bucket_frames`
+/// frames in `interleaved`, oldest first, left-padded with
+/// silence before the recording is that long.
+fn wave_peaks(interleaved: &[f32], channels: usize, bucket_frames: usize, bars: usize) -> Vec<f32> {
+    if bars == 0 {
+        return Vec::new();
+    }
+    let bucket = bucket_frames.max(1) * channels.max(1);
+    let mut peaks = vec![0.0; bars];
+    let tail = &interleaved[interleaved.len().saturating_sub(bucket * bars)..];
+    for (index, stretch) in tail.chunks(bucket).enumerate() {
+        // The newest stretch is the last bar, however short the
+        // recording still is.
+        let at = bars - tail.len().div_ceil(bucket) + index;
+        peaks[at] = stretch
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+            .min(1.0);
+    }
+    peaks
 }
 
 /// Encodes `heard` as an Opus voice note at `path`.
@@ -313,6 +350,16 @@ mod tests {
         assert_eq!(heard.samples_at(48_000).len(), 8);
         assert_eq!(heard.samples_at(16_000).len(), 2);
         assert_eq!(heard.samples_at(96_000).len(), 16);
+    }
+
+    #[test]
+    fn the_live_wave_shows_recent_peaks_and_pads_with_silence() {
+        // Two buckets of four frames: a loud word, then quiet.
+        let samples = [0.0, 0.5, -0.25, 0.0, 0.01, 0.0, 0.0, -0.02];
+        assert_eq!(wave_peaks(&samples, 1, 4, 4), vec![0.0, 0.0, 0.5, 0.02]);
+        // Only the newest bars are kept once it runs long.
+        assert_eq!(wave_peaks(&samples, 1, 4, 1), vec![0.02]);
+        assert_eq!(wave_peaks(&[], 1, 4, 3), vec![0.0, 0.0, 0.0]);
     }
 
     #[test]

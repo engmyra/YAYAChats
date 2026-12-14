@@ -361,10 +361,18 @@ impl Notifier {
     /// Shows `arrivals` in the system's notifications, as far as they
     /// deserve it.
     fn notify(&mut self, arrivals: &[Arrival], cx: &mut Context<Self>) {
+        // Queued-while-offline messages get one summary box, except a
+        // breakthrough (alert word, or a muted/archived mention): that
+        // one shows its own box, as it would live.
         let (offline, live): (Vec<&Arrival>, Vec<&Arrival>) = arrivals
             .iter()
             .filter(|arrival| self.quiet.shows(arrival, self.preferences))
-            .partition(|arrival| arrival.offline);
+            .partition(|arrival| {
+                arrival.offline
+                    && !self
+                        .quiet
+                        .breaks_through(arrival, self.preferences.archived_mentions)
+            });
         if self.preferences.previews {
             self.remember(&live, cx);
         }

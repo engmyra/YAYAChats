@@ -63,7 +63,11 @@ impl Render for MediaBrowser {
             // Escape cancels choosing first; pressed again, it
             // reaches the dialog and closes the browser.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.selecting {
+                if event.keystroke.key == "escape" && this.contact_panel {
+                    cx.stop_propagation();
+                    this.contact_panel = false;
+                    cx.notify();
+                } else if event.keystroke.key == "escape" && this.selecting {
                     cx.stop_propagation();
                     this.toggle_selecting(cx);
                 }
@@ -71,6 +75,8 @@ impl Render for MediaBrowser {
             .text_color(rgb(theme.text))
             .child(self.header(cx))
             .child(self.toolbar(cx))
+            .children(self.filter_bar(cx))
+            .children(self.contact_picker(cx))
             .children(self.selection_bar(cx))
             .child(self.body(cx));
         let panel = panel.children(self.menu(cx));
@@ -237,12 +243,13 @@ impl MediaBrowser {
         if self.lines.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
             return notice(
-                cx.tr(match (searching, self.tab) {
-                    (true, _) => "Nothing matches the search",
-                    (false, Tab::Media) => "No photos or videos yet",
-                    (false, Tab::Docs) => "No documents yet",
-                    (false, Tab::Links) => "No links yet",
-                    (false, Tab::Starred) => "No starred messages",
+                cx.tr(match (searching, self.filtering(), self.tab) {
+                    (_, true, _) => "Nothing matches the filters",
+                    (true, _, _) => "Nothing matches the search",
+                    (false, _, Tab::Media) => "No photos or videos yet",
+                    (false, _, Tab::Docs) => "No documents yet",
+                    (false, _, Tab::Links) => "No links yet",
+                    (false, _, Tab::Starred) => "No starred messages",
                 }),
                 theme,
             );

@@ -86,6 +86,8 @@ pub const PT_BR: Catalog = &[
     ("Edit label", "Editar etiqueta"),
     ("Edit labels", "Editar etiquetas"),
     ("Delete label", "Apagar etiqueta"),
+    ("Move left", "Mover para a esquerda"),
+    ("Move right", "Mover para a direita"),
     ("Delete the label {name}?", "Apagar a etiqueta {name}?"),
     (
         "Chats keep everything else; only the label goes.",
@@ -94,8 +96,8 @@ pub const PT_BR: Catalog = &[
     ("Create", "Criar"),
     ("Save", "Salvar"),
     (
-        "Synced with your phone · right click edits the label",
-        "Sincronizada com o celular · clique direito edita a etiqueta",
+        "Synced with your phone · right click edits or moves the label",
+        "Sincronizada com o celular · clique direito edita ou move a etiqueta",
     ),
     (
         "Sync labels with phone",
@@ -118,8 +120,8 @@ pub const PT_BR: Catalog = &[
         "Enviar etiquetas ao celular agora",
     ),
     (
-        "Right click edits the label",
-        "Clique direito edita a etiqueta",
+        "Right click edits or moves the label",
+        "Clique direito edita ou move a etiqueta",
     ),
     (
         "Rename it, or pick another color.",
@@ -128,6 +130,14 @@ pub const PT_BR: Catalog = &[
     (
         "That name is taken, or empty. Pick another.",
         "Esse nome já existe, ou está vazio. Escolha outro.",
+    ),
+    (
+        "Maximum 8 labels. Delete one before adding another.",
+        "Máximo de 8 etiquetas. Apague uma antes de adicionar outra.",
+    ),
+    (
+        "Maximum 8 labels — delete one to add another",
+        "Máximo de 8 etiquetas — apague uma para adicionar outra",
     ),
     (
         "Then put it on chats from their right-click menu.",
