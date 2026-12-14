@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, Focusable as _, SharedString, Window, div, px, rgb, svg};
+use gpui::{
+    Context, Div, Entity, Focusable as _, KeyDownEvent, SharedString, Window, div, px, rgb, svg,
+};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonVariant, Icon, TextInput, fill};
@@ -282,7 +284,7 @@ impl ConversationView {
                 .rounded_full()
                 .bg(theme.glass_fill())
                 .map(|bar: Div| theme.glass(bar))
-                .capture_key_down(cx.listener(|this, event, _, cx| {
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         this.contact_filter_back(cx);
                         cx.stop_propagation();

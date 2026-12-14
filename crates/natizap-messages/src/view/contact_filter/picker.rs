@@ -2,7 +2,7 @@
 //! wrote with a checkbox and their count, Select all and Clear.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, SharedString, Stateful, div, px, rgb, svg};
+use gpui::{Context, Div, KeyDownEvent, SharedString, Stateful, div, px, rgb, svg};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon, fill};
@@ -79,7 +79,7 @@ impl ConversationView {
                 .rounded(px(16.0))
                 .bg(theme.glass_fill())
                 .map(|panel: Div| theme.glass(panel))
-                .capture_key_down(cx.listener(|this, event, _, cx| {
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         this.contact_filter_back(cx);
                         cx.stop_propagation();
