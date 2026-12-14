@@ -427,20 +427,20 @@ pub(crate) mod tests {
             other_chats: false,
             ..Preferences::default()
         };
-        let mut quiet = quiet(true, &[PERSON], &[GROUP]);
-        assert!(quiet.shows(&alerted(&[GROUP]), on));
-        assert!(quiet.tone_for(&alerted(&[GROUP]), on).is_some());
-        quiet.muted.clear();
-        quiet.archived = [ChatId::new(GROUP)].into();
+        let mut hushed = quiet(true, &[PERSON], &[GROUP]);
+        assert!(hushed.shows(&alerted(&[GROUP]), on));
+        assert!(hushed.tone_for(&alerted(&[GROUP]), on).is_some());
+        hushed.muted.clear();
+        hushed.archived = [ChatId::new(GROUP)].into();
         let mention = Arrival {
             mentions_me: true,
             ..arrival(&[GROUP])
         };
-        assert!(quiet.shows(&mention, on));
-        assert!(quiet.tone_for(&mention, on).is_some());
+        assert!(hushed.shows(&mention, on));
+        assert!(hushed.tone_for(&mention, on).is_some());
         // A plain message in use still shows no box, and the chat on
         // screen never boxes, alert word or not.
-        assert!(!quiet.shows(&arrival(&[OTHER]), on));
+        assert!(!hushed.shows(&arrival(&[OTHER]), on));
         let open = quiet(true, &[GROUP], &[GROUP]);
         assert!(!open.shows(&alerted(&[GROUP]), on));
         // Snoozed still wins over the box.

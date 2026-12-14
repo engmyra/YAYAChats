@@ -2,7 +2,9 @@
 //! keyboard, and lighting up the link under the pointer.
 
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, SharedString, Window};
+use gpui::{
+    App, ClipboardItem, Context, Focusable as _, KeyDownEvent, Pixels, Point, SharedString, Window,
+};
 use natizap_ui::{TextInput, Tr as _};
 
 use super::ConversationView;

@@ -281,7 +281,7 @@ impl ConversationView {
                 .gap_2()
                 .rounded_full()
                 .bg(theme.glass_fill())
-                .map(|bar| theme.glass(bar))
+                .map(|bar: Div| theme.glass(bar))
                 .capture_key_down(cx.listener(|this, event, _, cx| {
                     if event.keystroke.key == "escape" {
                         this.contact_filter_back(cx);

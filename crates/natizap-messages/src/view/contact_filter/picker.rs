@@ -2,7 +2,7 @@
 //! wrote with a checkbox and their count, Select all and Clear.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, SharedString, div, px, rgb, svg};
+use gpui::{Context, Div, SharedString, Stateful, div, px, rgb, svg};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon, fill};
@@ -14,7 +14,7 @@ use super::{PICKER_ROWS, ROW_HEIGHT};
 impl ConversationView {
     /// The Contacts picker under the bar: search, everyone who
     /// wrote with a checkbox and their count, Select all and Clear.
-    pub(super) fn contact_picker(
+    pub(in super::super) fn contact_picker(
         &self,
         title: &SharedString,
         cx: &mut Context<Self>,
@@ -25,7 +25,7 @@ impl ConversationView {
             return None;
         }
         let shown = self.shown_senders(title, cx);
-        let rows: Vec<Div> = shown
+        let rows: Vec<Stateful<Div>> = shown
             .iter()
             .map(|sender| {
                 let chosen = filter.chosen.contains(&sender.key);
@@ -78,7 +78,7 @@ impl ConversationView {
                 .flex_col()
                 .rounded(px(16.0))
                 .bg(theme.glass_fill())
-                .map(|panel| theme.glass(panel))
+                .map(|panel: Div| theme.glass(panel))
                 .capture_key_down(cx.listener(|this, event, _, cx| {
                     if event.keystroke.key == "escape" {
                         this.contact_filter_back(cx);
