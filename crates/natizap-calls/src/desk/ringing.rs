@@ -1,4 +1,5 @@
-//! Calls ringing here: they come and go, each with a system notification,
+//! Calls ringing here: they come and go, each with a floating box over
+//! the clock, or a system notification while that is turned off,
 //! and the ringtone or the ringback plays while something rings. During Do
 //! Not Disturb a call from a chat not let through shows only in the
 //! window, without a sound.
@@ -61,7 +62,7 @@ impl CallDesk {
                         .to_owned(),
                     ),
                 };
-                if self.aloud(&ring) {
+                if self.aloud(&ring) && !self.choices.floating_ring {
                     cx.show_system_notification(SystemNotification {
                         tag: ring.caller.as_str().to_owned().into(),
                         title,
@@ -83,6 +84,29 @@ impl CallDesk {
             }
         }
         self.update_ringer(cx);
+        cx.notify();
+    }
+
+    /// Whether a ringing call shows as the floating box: the choice
+    /// is on and a call rings out loud (Do Not Disturb keeps it in
+    /// the window only, as before).
+    #[must_use]
+    pub fn floating_ring_wanted(&self) -> bool {
+        self.choices.floating_ring && self.rings.iter().any(|ring| self.aloud(ring))
+    }
+
+    /// Whether the floating ringing box is chosen over a system
+    /// notification.
+    #[must_use]
+    pub fn floating_ring(&self) -> bool {
+        self.choices.floating_ring
+    }
+
+    /// Chooses the floating ringing box, or system notifications
+    /// again, keeping the choice.
+    pub fn set_floating_ring(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.choices.floating_ring = on;
+        self.choices.write(self.settings.clone(), cx);
         cx.notify();
     }
 

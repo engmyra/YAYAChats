@@ -20,6 +20,9 @@ const LOUDNESS: &str = "loudness.";
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Choices {
     pub(crate) ringtone: Ringtone,
+    /// A call ringing shows as a floating box over the clock instead
+    /// of a system notification. On until the user turns it off.
+    pub(crate) floating_ring: bool,
     pub(crate) devices: CallDevices,
     /// How loud people play, by address; as sent for everyone else.
     pub(crate) loudness: BTreeMap<String, Loudness>,
@@ -55,6 +58,7 @@ impl Default for Choices {
     fn default() -> Self {
         Self {
             ringtone: Ringtone::default(),
+            floating_ring: true,
             devices: CallDevices::default(),
             loudness: BTreeMap::new(),
             ring_card: None,
@@ -109,6 +113,7 @@ impl Choices {
             .filter(|(_, value)| !value.is_empty())
         {
             match key {
+                "floating_ring" => choices.floating_ring = value == "yes",
                 "ringtone" => {
                     if let Some(ringtone) = Ringtone::from_key(value) {
                         choices.ringtone = ringtone;
@@ -144,6 +149,11 @@ impl Choices {
 
     fn format(&self) -> String {
         let mut text = format!("ringtone={}\n", self.ringtone.key());
+        let _ = writeln!(
+            text,
+            "floating_ring={}",
+            if self.floating_ring { "yes" } else { "no" }
+        );
         let devices = &self.devices;
         for (key, device) in [
             ("microphone", &devices.microphone),
@@ -235,6 +245,7 @@ mod tests {
     fn reads_back_what_it_wrote() {
         let choices = Choices {
             ringtone: Ringtone::Guitar,
+            floating_ring: false,
             devices: CallDevices {
                 microphone: Some("pulseaudio:alsa_input.usb-fifine.mono".into()),
                 speaker: None,

@@ -5,6 +5,7 @@
 
 mod mini_call;
 mod replying;
+mod ring_call;
 
 use std::collections::HashSet;
 use std::net::TcpStream;
@@ -59,6 +60,12 @@ pub(crate) struct Shell {
     mini: Option<mini_call::MiniCall>,
     /// The floating call was closed by hand for the call under way.
     mini_dismissed: bool,
+    /// The floating ringing box over the clock, while a call rings
+    /// and the choice is on.
+    ring: Option<ring_call::RingCall>,
+    /// The ringing call whose box was closed by hand; it stays away
+    /// until that ringing ends.
+    ring_dismissed: Option<String>,
     /// Accounts the user explicitly logged out in this run and that
     /// have not finished unlinking: their logged-out mark (data
     /// deleted at the next start) must not be called off by the
@@ -117,6 +124,8 @@ impl Shell {
             main_visibility_watch: None,
             mini: None,
             mini_dismissed: false,
+            ring: None,
+            ring_dismissed: None,
             logging_out: HashSet::new(),
         };
         shell.refresh_cards(cx);
@@ -161,7 +170,10 @@ impl Shell {
             }),
             // The floating call follows the call: answered while the
             // window is away it floats, ended it goes.
-            cx.observe(&features.desk, |shell, _, cx| shell.reconcile_mini(cx)),
+            cx.observe(&features.desk, |shell, _, cx| {
+                shell.reconcile_mini(cx);
+                shell.reconcile_ring(cx);
+            }),
             // Recordings land beside the downloads: the desk is told the
             // download folder and the account's number whenever either
             // changes.
@@ -560,6 +572,19 @@ impl Shell {
     /// The window went: with it, whatever the user was looking at, so
     /// every message notifies again.
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
+        if self
+            .ring
+            .as_ref()
+            .is_some_and(|ring| ring.window.window_id() == closed)
+        {
+            // Closed by hand, not by the shell: the box stays away
+            // for this ringing. One the shell closed was already
+            // taken, so it never lands here.
+            if let Some(ring) = self.ring.take() {
+                self.ring_dismissed = Some(ring.ring);
+            }
+            return;
+        }
         if self
             .mini
             .as_ref()

@@ -93,7 +93,7 @@ Each feature crate owns its GPUI views, logic and local cache together
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
 list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+settings and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone, the floating ringing box choice, devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place), `conversation.conf` for chat settings (the translation target, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -368,7 +368,12 @@ contacts are, and the chat list who has a status
 (`CallLog`) emits `CallsFiled` for the calls it files, which the binary
 hands to `MessageLog::file_calls` so each shows in its chat. The calls'
 `CallDesk` lives in the `Shell` with the other features, so a call goes
-on with the window closed; its `CallRang` opens a closed window. The
+on with the window closed; its `CallRang` opens a closed window. A call ringing shows as the
+calls' `RingWindow`, a small always-on-top box over the clock with
+who calls and Answer and Decline, instead of a system notification
+and without opening the main window, unless that choice is turned
+off in the Calls settings; it goes when the ringing ends, and Do Not
+Disturb still keeps a hushed call in the window only. The
 conversation emits `CallRequested` from its header, voice or video,
 which the binary answers with `CallDesk::place`. The binary draws the
 desk's `CallBar` floating over the chats column (the column moves down clear of it during a call), and its `RingCard`

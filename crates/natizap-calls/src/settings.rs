@@ -462,7 +462,19 @@ impl Render for CallSettings {
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("What a call coming in rings with. Choosing one plays it.")),
             )
-            .child(div().flex().flex_wrap().gap_2().children(chips));
+            .child(div().flex().flex_wrap().gap_2().children(chips))
+            .child(row(
+                cx.tr("Floating call box"),
+                cx.tr(
+                    "A call ringing shows as a box over the clock, with Answer and Decline, instead of a notification",
+                )
+                .into(),
+                Switch::new("floating-ring", self.desk.read(cx).floating_ring()).on_toggle({
+                    let desk = self.desk.clone();
+                    move |on, _, cx| desk.update(cx, |desk, cx| desk.set_floating_ring(on, cx))
+                }),
+                theme,
+            ));
         let devices = match self.listed.take() {
             Some(listed) => {
                 let sections = [

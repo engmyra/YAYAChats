@@ -74,6 +74,11 @@ pub const PT_BR: Catalog = &[
     ("Muted for you", "Silenciada para você"),
     // A call ringing.
     ("Decline", "Recusar"),
+    ("Floating call box", "Caixa flutuante de chamada"),
+    (
+        "A call ringing shows as a box over the clock, with Answer and Decline, instead of a notification",
+        "Uma chamada recebida aparece como uma caixa sobre o relógio, com Atender e Recusar, em vez de uma notificação",
+    ),
     ("Answer", "Atender"),
     ("Incoming video call", "Chamada de vídeo recebida"),
     ("Incoming voice call", "Ligação de voz recebida"),

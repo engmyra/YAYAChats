@@ -123,6 +123,10 @@ impl Held for RingCard {
 impl Render for RingCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        // The floating box over the clock carries it instead.
+        if self.desk.read(cx).floating_ring_wanted() {
+            return div().into_any_element();
+        }
         let Some(ring) = self.desk.read(cx).ringing().cloned() else {
             return div().into_any_element();
         };
