@@ -3,8 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyView, Context, Entity, EventEmitter, FontWeight, KeyDownEvent, SharedString, Window, div,
-    px, rgb, svg,
+    AnyView, Context, Entity, EventEmitter, Focusable as _, FontWeight, KeyDownEvent, SharedString,
+    Window, div, px, rgb, svg,
 };
 
 use crate::TextInput;
