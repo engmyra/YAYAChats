@@ -16,6 +16,8 @@ use super::ConversationView;
 const TICK: Duration = Duration::from_millis(250);
 /// How long the reason the microphone would not record stays shown.
 const PROBLEM_SHOWN: Duration = Duration::from_secs(8);
+/// How long the copied confirmation stays shown.
+const COPIED_SHOWN: Duration = Duration::from_secs(2);
 
 impl ConversationView {
     /// Send while there is text, else a microphone that starts recording.
@@ -99,10 +101,43 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// Confirms a bubble's text or caption reached the clipboard,
+    /// shown a while above the composer.
+    pub(crate) fn show_copied(&mut self, cx: &mut Context<Self>) {
+        self.copied = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Why the microphone or the camera would not record, while it is
-    /// shown.
+    /// shown; else the copied confirmation, while it is.
     pub(super) fn mic_problem(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = *cx.theme();
+        if self.mic_problem.is_none() && self.copied {
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(
+                        svg()
+                            .path(Icon::Check.path())
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(rgb(theme.muted)),
+                    )
+                    .child(cx.tr("Copied")),
+            );
+        }
         let problem = self.mic_problem.clone()?;
         Some(
             div()

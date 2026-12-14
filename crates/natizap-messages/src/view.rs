@@ -223,6 +223,8 @@ pub struct ConversationView {
     recorder: Option<Recorder>,
     /// Why the microphone would not record, shown for a while.
     mic_problem: Option<SharedString>,
+    /// A bubble's text was just copied, shown for a while.
+    copied: bool,
     dictation: Dictation,
     /// The favorite stickers to pick from, as the app hands them over.
     sticker_picker: Option<AnyView>,
@@ -452,6 +454,7 @@ impl ConversationView {
             thumbnail_generation: 0,
             recorder: None,
             mic_problem: None,
+            copied: false,
             dictation: Dictation::default(),
             sticker_picker: None,
             favorite_stickers: HashSet::new(),

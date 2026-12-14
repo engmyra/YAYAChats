@@ -188,6 +188,17 @@ impl Bubble {
         }
     }
 
+    /// The text or caption a Copy button puts on the clipboard, when
+    /// the message has any.
+    pub(crate) fn copyable_text(&self) -> Option<String> {
+        match &self.body {
+            Body::Content {
+                text: Some(text), ..
+            } if !text.text.trim().is_empty() => Some(text.text.to_string()),
+            _ => None,
+        }
+    }
+
     /// Whether it can be sent on: only content is; a deleted message or a
     /// call has nothing to send, and WhatsApp never lets what opens only
     /// once go further.

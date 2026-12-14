@@ -249,7 +249,9 @@ sound off rather than losing the sticker. Every text field
 word, triple click a line, dragging past its edge still extends) and
 opens its own right-click Copy/Cut/Paste/Select all/Delete menu; the
 composer's owner menu (corrections, formatting) replaces that one. A double click anywhere in a message's row, the empty space beside the bubble included, replies to it (controls and links keep their own double clicks, and bulk-select marking wins over it), as its
-Reply action does. A message with replies carries a replies-count chip under it and a View replies menu action, opening a local thread panel that gathers the message and every loaded message quoting it, directly or through another reply; replying from the panel quotes the thread's message as an ordinary WhatsApp reply, so the phone sees a normal reply and no thread exists outside this computer. Links keep their own clicks, and a thumbnail's
+Reply action does; hovering a bubble also offers Copy beside its
+react button when it has text or a caption, confirming with a brief
+Copied note over the composer. A message with replies carries a replies-count chip under it and a View replies menu action, opening a local thread panel that gathers the message and every loaded message quoting it, directly or through another reply; replying from the panel quotes the thread's message as an ordinary WhatsApp reply, so the phone sees a normal reply and no thread exists outside this computer. Links keep their own clicks, and a thumbnail's
 single click waits a beat to tell the two apart. `MessageLog`
 also emits `ForwardRequested`, which the binary answers with the chats'
 `ChatPicker`, handing the chosen chats back to `MessageLog::forward`. The

@@ -2,7 +2,7 @@
 //! under the pointer, the quick reactions, and the reactions it got.
 
 use gpui::prelude::*;
-use gpui::{App, Div, Stateful, WeakEntity, div, px, rgb};
+use gpui::{App, ClipboardItem, Div, Stateful, WeakEntity, div, px, rgb};
 use natizap_ui::theme::Theme;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tr as _};
 
@@ -10,8 +10,9 @@ use super::QUICK_REACTIONS;
 use crate::items::Bubble;
 use crate::view::ConversationView;
 
-/// React, reply and forward buttons, shown while the pointer is over the
-/// bubble; forward only for what the message menu would forward.
+/// React, copy, reply and forward buttons, shown while the pointer is
+/// over the bubble; copy only for a message with text or a caption,
+/// forward only for what the message menu would forward.
 pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>, cx: &App) -> Div {
     div()
         .flex()
@@ -25,6 +26,15 @@ pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>
                 }
             }),
         )
+        .when_some(bubble.copyable_text(), |actions, text| {
+            actions.child(hover_button("copy", Icon::Copy, cx.tr("Copy")).on_click({
+                let view = view.clone();
+                move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    let _ = view.update(cx, ConversationView::show_copied);
+                }
+            }))
+        })
         .child(
             hover_button("reply", Icon::Reply, cx.tr("Reply")).on_click({
                 let (view, bubble) = (view.clone(), bubble.clone());

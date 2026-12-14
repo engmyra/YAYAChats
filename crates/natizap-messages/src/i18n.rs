@@ -229,6 +229,7 @@ pub const PT_BR: Catalog = &[
     ("Edit", "Editar"),
     ("Copy selection", "Copiar seleção"),
     ("Copy", "Copiar"),
+    ("Copied", "Copiado"),
     // The composer's right-click menu.
     ("Cut", "Recortar"),
     ("Paste", "Colar"),
