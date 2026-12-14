@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::{App, ClipboardItem, Div, Stateful, WeakEntity, div, px, rgb};
 use natizap_ui::theme::Theme;
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tr as _};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tooltip, Tr as _};
 
 use super::QUICK_REACTIONS;
 use crate::items::Bubble;
@@ -125,7 +125,15 @@ pub(super) fn quick_reactions(
         )
 }
 
-pub(super) fn reaction_chips(bubble: &Bubble, theme: Theme) -> Div {
+/// Reaction chips under a bubble; pressing the chip holding this
+/// account's own reaction takes that reaction back, other people's
+/// chips do nothing.
+pub(super) fn reaction_chips(
+    bubble: &Bubble,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> Div {
     div()
         .on_mouse_down(gpui::MouseButton::Left, |event, _, cx| {
             if event.click_count >= 2 {
@@ -135,13 +143,30 @@ pub(super) fn reaction_chips(bubble: &Bubble, theme: Theme) -> Div {
         .flex()
         .gap_1()
         .children(bubble.reactions.iter().map(|chip| {
+            let mine = bubble.my_reaction.as_deref() == Some(chip.emoji.as_ref());
+            let emoji = chip.emoji.clone();
             div()
+                .id(format!("reaction-{}-{}", bubble.id, chip.emoji))
+                .when(mine, |chip_view| {
+                    chip_view
+                        .cursor_pointer()
+                        .bg(rgb(theme.raised))
+                        .tooltip(Tooltip::text(cx.tr("Remove reaction")))
+                        .on_click({
+                            let (view, bubble) = (view.clone(), bubble.clone());
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.react(&bubble, &emoji, cx);
+                                });
+                            }
+                        })
+                })
                 .flex()
                 .items_center()
                 .gap_1()
                 .px_1p5()
                 .rounded_full()
-                .bg(rgb(theme.panel))
+                .when(!mine, |chip_view| chip_view.bg(rgb(theme.panel)))
                 .border_1()
                 .border_color(rgb(theme.line))
                 .text_size(px(13.0))

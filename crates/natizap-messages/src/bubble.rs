@@ -213,7 +213,7 @@ fn render_bubble(
             }
         })
         .when(!bubble.reactions.is_empty(), |message| {
-            message.child(reaction_chips(bubble, theme))
+            message.child(reaction_chips(bubble, view, theme, cx))
         });
     // The hover and reaction buttons keep their own double clicks:
     // they are not the row's reply.

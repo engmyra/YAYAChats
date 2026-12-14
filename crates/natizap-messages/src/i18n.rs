@@ -127,6 +127,7 @@ pub const PT_BR: Catalog = &[
     ("Forwarded many times", "Encaminhada com frequência"),
     ("Community admin", "Admin da comunidade"),
     ("React", "Reagir"),
+    ("Remove reaction", "Remover reação"),
     ("Reply", "Responder"),
     ("Replies", "Respostas"),
     ("1 reply", "1 resposta"),
