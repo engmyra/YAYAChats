@@ -294,21 +294,34 @@ impl MessageLog {
                         // accepted the forward and keep it in this
                         // chat's Sent folder, or log why not.
                         let sent_id = sent.id.clone();
+                        // The fetched forward is written straight
+                        // into this chat's Sent folder (a sticker's
+                        // Sent/Stickers), not AppData with a copy
+                        // after it; the media folder only while no
+                        // Sent folder can be named yet.
                         let started = log.update(cx, |log, cx| {
+                            let name = media
+                                .file_name
+                                .clone()
+                                .unwrap_or_else(|| format!("WhatsApp {} {sent_id}", kind.label()));
                             (
                                 log.protocol.read(cx).download(kind, media.clone(), cx),
+                                log.sent_target(&chat, sent_at, kind, view_once, &name, cx),
                                 log.media_dir.clone(),
                             )
                         });
                         match started {
-                            Ok((downloading, media_dir)) => match downloading.await {
+                            Ok((downloading, sent_target, media_dir)) => match downloading.await {
                                 Ok(bytes) => {
-                                    let kept = media_dir.join(format!("{sent_id}-forwarded"));
+                                    let kept = sent_target.unwrap_or_else(|| {
+                                        media_dir.join(format!("{sent_id}-forwarded"))
+                                    });
                                     let written = cx
                                         .background_spawn(async move {
-                                            std::fs::create_dir_all(&media_dir)
-                                                .and_then(|()| std::fs::write(&kept, &bytes))
-                                                .map(|()| kept)
+                                            if let Some(folder) = kept.parent() {
+                                                std::fs::create_dir_all(folder)?;
+                                            }
+                                            std::fs::write(&kept, &bytes).map(|()| kept)
                                         })
                                         .await;
                                     match written {
@@ -412,6 +425,18 @@ impl MessageLog {
             text: String::new(),
             sent_at,
         });
+        // A sent sticker is kept like any sent file: a copy in
+        // the chat's Sent/Stickers once WhatsApp accepts it, not
+        // only the favorite's file in AppData.
+        let sent_copy = self.sent_copy(
+            &chat,
+            sent_at,
+            ContentKind::Sticker,
+            false,
+            file.clone(),
+            Some("WhatsApp Sticker.webp".to_owned()),
+            cx,
+        );
         let sending = self
             .protocol
             .read(cx)
@@ -421,13 +446,16 @@ impl MessageLog {
             let change = match sending.await {
                 // Gone up again when its link had expired: it now lives
                 // somewhere else.
-                Ok(sent) => MessageChange::Accepted {
-                    chat,
-                    local_id,
-                    id: sent.id,
-                    media: Some(sent.media),
-                    secret: None,
-                },
+                Ok(sent) => {
+                    sent_copy.keep();
+                    MessageChange::Accepted {
+                        chat,
+                        local_id,
+                        id: sent.id,
+                        media: Some(sent.media),
+                        secret: None,
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, "sticker not sent");
                     MessageChange::Rejected { chat, local_id }
@@ -464,6 +492,7 @@ pub(super) fn outgoing_message(
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         extra: None,
         forwarding: None,

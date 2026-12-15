@@ -71,6 +71,7 @@ pub struct Button {
     size: ButtonSize,
     round: bool,
     selected: bool,
+    highlighted: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     on_press: Option<PressHandler>,
@@ -97,6 +98,7 @@ impl Button {
             size: ButtonSize::default(),
             round: false,
             selected: false,
+            highlighted: false,
             tooltip: None,
             on_click: None,
             on_press: None,
@@ -146,6 +148,15 @@ impl Button {
         self
     }
 
+    /// Clearly on, in the accent with its ink, however quiet its
+    /// variant: for a toggle whose state must be seen at a glance,
+    /// e.g. the rail's Do Not Disturb moon while it holds.
+    #[must_use]
+    pub fn highlighted(mut self, highlighted: bool) -> Self {
+        self.highlighted = highlighted;
+        self
+    }
+
     /// Names the button on hover; icon-only buttons need one.
     #[must_use]
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
@@ -192,14 +203,21 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
-        let (background, ink, hover) = match self.variant {
-            ButtonVariant::Primary => (Some(theme.accent), theme.accent_ink, None),
-            ButtonVariant::Secondary => (Some(theme.raised), theme.text, Some(theme.line)),
-            ButtonVariant::Ghost => (None, theme.muted, Some(theme.raised)),
-            ButtonVariant::Danger => (Some(theme.alert), theme.text, None),
+        let (background, ink, hover) = if self.highlighted {
+            // Clearly on: the accent itself, not a faint lens.
+            (Some(theme.accent), theme.accent_ink, None)
+        } else {
+            match self.variant {
+                ButtonVariant::Primary => (Some(theme.accent), theme.accent_ink, None),
+                ButtonVariant::Secondary => (Some(theme.raised), theme.text, Some(theme.line)),
+                ButtonVariant::Ghost => (None, theme.muted, Some(theme.raised)),
+                ButtonVariant::Danger => (Some(theme.alert), theme.text, None),
+            }
         };
         // A chosen ghost button is lit: a lens of glass, its ink bright.
-        let lit = self.selected.then_some(hover).flatten();
+        let lit = (!self.highlighted && self.selected)
+            .then_some(hover)
+            .flatten();
         let ink = if lit.is_some() { theme.text } else { ink };
         let height = self.size.height();
         let icon_only = self.label.is_none();

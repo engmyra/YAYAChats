@@ -4,7 +4,7 @@
 //! and the other shortcuts here act on it: copy, react, star, forward and
 //! delete.
 
-use gpui::{ClipboardItem, Context, Pixels, Point, SharedString};
+use gpui::{ClipboardItem, Context, Pixels, Point, SharedString, Window};
 
 use super::ConversationView;
 use crate::items::{Body, Bubble, Item};
@@ -23,6 +23,7 @@ impl ConversationView {
         &mut self,
         bubble: &Bubble,
         position: Point<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Only a link or mention in this bubble, with the pointer
@@ -37,20 +38,30 @@ impl ConversationView {
         }
         self.hovered_link = None;
         self.cancel_thumbnail();
-        self.reply_to(bubble, cx);
+        self.reply_to(bubble, window, cx);
     }
 
-    pub(super) fn reply_earlier(&mut self, _: &ReplyEarlier, cx: &mut Context<Self>) {
-        self.step_reply(true, cx);
+    pub(super) fn reply_earlier(
+        &mut self,
+        _: &ReplyEarlier,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_reply(true, window, cx);
     }
 
-    pub(super) fn reply_later(&mut self, _: &ReplyLater, cx: &mut Context<Self>) {
-        self.step_reply(false, cx);
+    pub(super) fn reply_later(
+        &mut self,
+        _: &ReplyLater,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_reply(false, window, cx);
     }
 
     /// Makes the reply go to the message before (`earlier`) or after the
     /// one replied to now; past the latest, no reply is left.
-    fn step_reply(&mut self, earlier: bool, cx: &mut Context<Self>) {
+    fn step_reply(&mut self, earlier: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current = self
             .replying
             .as_ref()
@@ -70,7 +81,7 @@ impl ConversationView {
         match next {
             Some(bubble) => {
                 let id: SharedString = bubble.id.clone();
-                self.reply_to(&bubble, cx);
+                self.reply_to(&bubble, window, cx);
                 self.go_to_message(&id, cx);
             }
             None if !earlier => {
@@ -178,7 +189,7 @@ mod tests {
         .into_iter()
         .filter_map(|item| match item {
             Item::Bubble(bubble) => Some(*bubble),
-            Item::Day(_) => None,
+            Item::Day(_) | Item::PinnedNotice(_) => None,
         })
         .collect()
     }

@@ -2,7 +2,9 @@
 //! filter button opens a bar under it, its Contacts picker lists
 //! everyone who wrote in the messages loaded so far with how many
 //! each wrote, and ticking people narrows the conversation to their
-//! messages alone. Nothing ticked shows everyone, as before.
+//! messages alone. Nothing ticked shows everyone, as before. A press
+//! anywhere outside the bar and its picker collapses the picker list
+//! (the bar and whoever is ticked stay), as Escape does first.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -82,6 +84,9 @@ fn narrowed(items: &[Item], chosen: &HashSet<String>) -> Vec<Item> {
     for item in items {
         match item {
             Item::Day(_) => day = Some(item.clone()),
+            // A pin entry is nobody's message: it waits outside
+            // the filter, with everyone showing again.
+            Item::PinnedNotice(_) => {}
             Item::Bubble(bubble) => {
                 if sender_key(bubble).is_some_and(|key| chosen.contains(&key)) {
                     if let Some(day) = day.take() {
@@ -119,6 +124,18 @@ impl ConversationView {
         if self.contact_filter.take().is_some() {
             self.refocus = true;
             self.refill_filtered(cx);
+        }
+    }
+
+    /// Collapses the picker list alone, keeping the bar and whoever
+    /// is ticked: a press anywhere outside the pair does this. The
+    /// press keeps its own click and focus, so nothing refocuses.
+    fn collapse_contact_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(filter) = self.contact_filter.as_mut()
+            && filter.picker
+        {
+            filter.picker = false;
+            cx.notify();
         }
     }
 
@@ -246,13 +263,38 @@ impl ConversationView {
             .collect()
     }
 
-    /// The bar under the header, while the filter is open: who it
-    /// shows, the picker toggle, Clear and Close.
-    pub(super) fn contact_filter_bar(
+    /// The bar and, while it is open, its picker, as one piece of
+    /// glass under the header, so a press anywhere outside the pair
+    /// collapses the picker list; a press on the bar (its Contacts
+    /// toggle, Clear, Close) or in the list is inside and keeps it.
+    pub(super) fn contact_filter_panel(
         &self,
         title: &SharedString,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let bar = self.contact_filter_bar(title, cx)?;
+        let picker_open = self
+            .contact_filter
+            .as_ref()
+            .is_some_and(|filter| filter.picker);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .when(picker_open, |panel| {
+                    panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.collapse_contact_picker(cx);
+                    }))
+                })
+                .child(bar)
+                .children(self.contact_picker(title, cx)),
+        )
+    }
+
+    /// The bar under the header, while the filter is open: who it
+    /// shows, the picker toggle, Clear and Close.
+    fn contact_filter_bar(&self, title: &SharedString, cx: &mut Context<Self>) -> Option<Div> {
         let theme = *cx.theme();
         let filter = self.contact_filter.as_ref()?;
         let chosen = filter.chosen.len();
@@ -304,7 +346,11 @@ impl ConversationView {
                         } else {
                             format!("{} · {chosen}", cx.tr("Contacts"))
                         })
-                        .icon(Icon::ChevronDown)
+                        .icon(if filter.picker {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        })
                         .variant(ButtonVariant::Ghost)
                         .selected(filter.picker)
                         .tooltip(cx.tr("Show only these people's messages"))
@@ -385,7 +431,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Bubble(bubble) => Some(bubble.id.as_ref()),
-                Item::Day(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) => None,
             })
             .collect();
         assert_eq!(ids, ["2"]);

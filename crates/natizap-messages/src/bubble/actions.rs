@@ -2,7 +2,7 @@
 //! under the pointer, the quick reactions, and the reactions it got.
 
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Div, Stateful, WeakEntity, div, px, rgb};
+use gpui::{App, ClipboardItem, Div, Stateful, WeakEntity, Window, div, px, rgb};
 use natizap_ui::theme::Theme;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tooltip, Tr as _};
 
@@ -40,7 +40,7 @@ pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>
         .child(
             hover_button("reply", Icon::Reply, cx.tr("Reply")).on_click({
                 let (view, bubble) = (view.clone(), bubble.clone());
-                move |_, _, cx| reply_to(&view, &bubble, cx)
+                move |_, window, cx| reply_to(&view, &bubble, window, cx)
             }),
         )
         .when(bubble.forwardable(), |actions| {
@@ -183,7 +183,12 @@ pub(super) fn reaction_chips(
         }))
 }
 
-fn reply_to(view: &WeakEntity<ConversationView>, bubble: &Bubble, cx: &mut App) {
+fn reply_to(
+    view: &WeakEntity<ConversationView>,
+    bubble: &Bubble,
+    window: &mut Window,
+    cx: &mut App,
+) {
     // The view is gone only while the window closes.
-    let _ = view.update(cx, |view, cx| view.reply_to(bubble, cx));
+    let _ = view.update(cx, |view, cx| view.reply_to(bubble, window, cx));
 }

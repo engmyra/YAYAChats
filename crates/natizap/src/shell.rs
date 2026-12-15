@@ -16,7 +16,7 @@ use natizap_accounts::{
     AccountAsked, AccountId, LogOutChoice, add_account, clear_logged_out, forget_account,
     mark_logged_out,
 };
-use natizap_calls::{CallDesk, CallRang};
+use natizap_calls::{CallDesk, CallRang, RingMessageRequested};
 use natizap_chats::ChatList;
 use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
 use natizap_protocol::ChatAction;
@@ -63,6 +63,9 @@ pub(crate) struct Shell {
     /// The floating ringing box over the clock, while a call rings
     /// and the choice is on.
     ring: Option<ring_call::RingCall>,
+    /// The reply box over the floating ringing box, while the user
+    /// answers it by message.
+    ring_reply: Option<ring_call::RingReplyCall>,
     /// The ringing call whose box was closed by hand; it stays away
     /// until that ringing ends.
     ring_dismissed: Option<String>,
@@ -134,11 +137,16 @@ impl Shell {
             mini: None,
             mini_dismissed: false,
             ring: None,
+            ring_reply: None,
             ring_dismissed: None,
             logging_out: HashSet::new(),
             pending,
         };
         shell.refresh_cards(cx);
+        // A placeholder left by a cancelled add in an earlier run
+        // may already know it is still pairing: remove it now
+        // rather than showing it until the next session change.
+        shell.drop_cancelled(cx);
         shell
     }
 
@@ -178,6 +186,14 @@ impl Shell {
                     shell.show(None, cx);
                 }
             }),
+            // Message on a ringing call, floating box or ring card:
+            // the small reply box over it.
+            cx.subscribe(
+                &features.desk,
+                move |shell, _, asked: &RingMessageRequested, cx| {
+                    shell.open_ring_reply(id, asked, cx);
+                },
+            ),
             // The floating call follows the call: answered while the
             // window is away it floats, ended it goes.
             cx.observe(&features.desk, |shell, _, cx| {
@@ -271,12 +287,15 @@ impl Shell {
             .collect();
         // An added account shows only once it has connected: a
         // pending one still waiting to link (no name, no number)
-        // gets no icon and no card. Once it links it stops being
-        // pending and shows like the others.
+        // gets no icon and no card. It stays pending through the
+        // session's Starting and Failed states too: at startup a
+        // leftover placeholder has not reached AwaitingPairing
+        // yet, and dropping it from pending there was what let
+        // its icon and card show. Only a known name or number,
+        // learned by linking, ends pending.
         self.pending.retain(|id| {
-            all.iter().any(|card| {
-                card.id == *id && card.unlinked && card.name.is_none() && card.phone.is_none()
-            })
+            all.iter()
+                .any(|card| card.id == *id && card.name.is_none() && card.phone.is_none())
         });
         let cards: Vec<_> = all
             .into_iter()
@@ -285,8 +304,12 @@ impl Shell {
         // With more than one account, each one's notifications say
         // which account they are for.
         let many = cards.len() > 1;
-        for (running, card) in self.accounts.iter().zip(&cards) {
-            let label = many.then(|| card.title("Account"));
+        for running in &self.accounts {
+            let label = cards
+                .iter()
+                .find(|card| card.id == running.account.dir.id)
+                .filter(|_| many)
+                .map(|card| card.title("Account"));
             running
                 .account
                 .features
@@ -323,7 +346,7 @@ impl Shell {
         if let Some(window) = self.window {
             let _ = window.update(cx, |_, window, cx| {
                 window
-                    .replace_root(cx, |window, cx| Root::new(features, window, cx))
+                    .replace_root(cx, |window, cx| Root::new(features, None, window, cx))
                     .update(cx, Root::skip_opening);
             });
         }
@@ -524,7 +547,7 @@ impl Shell {
             .ok_or_else(|| anyhow::anyhow!("the account shown is gone"))?;
         let options = main_window_options(cx);
         let window = cx.open_window(options, |window, cx| {
-            cx.new(|cx| Root::new(features, window, cx))
+            cx.new(|cx| Root::new(features, None, window, cx))
         })?;
         self.window = Some(window);
         // Minimizing and restoring both arrive as visibility: hidden
@@ -645,6 +668,16 @@ impl Shell {
     /// The window went: with it, whatever the user was looking at, so
     /// every message notifies again.
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
+        if self
+            .ring_reply
+            .as_ref()
+            .is_some_and(|reply| reply.window.window_id() == closed)
+        {
+            // Closed by hand, not by the shell: the call rings on,
+            // and Message opens a fresh box.
+            self.ring_reply = None;
+            return;
+        }
         if self
             .ring
             .as_ref()

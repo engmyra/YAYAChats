@@ -165,7 +165,9 @@ impl Root {
                 .icon(Icon::Moon)
                 .variant(ButtonVariant::Ghost)
                 .round()
-                .selected(focus.is_on())
+                // On is unmistakable: an accent circle, not the
+                // faint selected lens the other rail buttons wear.
+                .highlighted(focus.is_on())
                 .tooltip(dnd_tooltip)
                 .on_click(cx.listener(|root, _, _, cx| {
                     root.shared.focus.update(cx, Focus::toggle);
@@ -294,6 +296,10 @@ impl Root {
                 ("Play a sound", "ring chime"),
                 ("Alert words", "notify even in muted chats"),
                 ("Notifications", "message alerts"),
+                (
+                    "Show image preview",
+                    "message text contacts groups hide preview",
+                ),
             ]),
             SettingsPage::new(
                 Icon::Chats,
@@ -441,7 +447,10 @@ impl Root {
                 cx.new(|_| AboutSettings::new(diagnostics)),
             )
             .searchable(&[
-                ("About", "version build"),
+                (
+                    "About",
+                    "version build by author based natizap github license agpl copyright fork",
+                ),
                 ("Copy diagnostics", "diagnostics log report bug crash copy"),
             ]),
         ];

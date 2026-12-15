@@ -28,6 +28,7 @@ pub(crate) fn text_message(id: &str, sent_at: i64, from_me: bool, text: &str) ->
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         extra: None,
         forwarding: None,
@@ -62,6 +63,7 @@ pub(crate) fn chat_items(messages: &[Message]) -> Vec<Item> {
         &Addons {
             reactions: &HashMap::new(),
             votes: &HashMap::new(),
+            pin_notices: &[],
         },
         "Ana",
         &Members::default(),

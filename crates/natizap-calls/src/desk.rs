@@ -70,6 +70,22 @@ pub struct CallRang {
     pub caller: ChatId,
 }
 
+/// The user pressed Message on a ringing call, on the floating box
+/// or the ring card: open its reply box, as a phone offers. The
+/// ringtone is already silenced for the call, so writing is not done
+/// over it; closing the box leaves it silenced, and Silence lets it
+/// ring again. Sending declines this call and no other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RingMessageRequested {
+    /// The ringing call being answered.
+    pub ring: String,
+    /// The chat the reply goes to: the caller's, or the group's for
+    /// a group call, as the ringing box shows it.
+    pub chat: ChatId,
+    /// What that chat is called, for the reply box's head.
+    pub title: SharedString,
+}
+
 /// Where a call is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -291,6 +307,7 @@ impl std::fmt::Debug for CallDesk {
 }
 
 impl EventEmitter<CallRang> for CallDesk {}
+impl EventEmitter<RingMessageRequested> for CallDesk {}
 impl EventEmitter<RecordingAnnounced> for CallDesk {}
 
 impl CallDesk {
@@ -549,8 +566,17 @@ impl CallDesk {
 
     /// Turns down the call ringing longest.
     pub fn decline(&mut self, cx: &mut Context<Self>) {
-        let Some(ring) = self.rings.first().cloned() else {
-            return;
+        if let Some(ring) = self.rings.first().cloned() {
+            self.decline_ring(&ring.id, cx);
+        }
+    }
+
+    /// Turns down the ringing call `id`, and no other: a reply sent
+    /// for a call that already stopped ringing must not decline the
+    /// next one. Whether it was still ringing.
+    pub fn decline_ring(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(ring) = self.rings.iter().find(|ring| ring.id == id).cloned() else {
+            return false;
         };
         self.rings.retain(|other| other.id != ring.id);
         Self::dismiss_notification(&ring, cx);
@@ -558,6 +584,7 @@ impl CallDesk {
         logged(declined, "could not decline the call", cx);
         self.update_ringer(cx);
         cx.notify();
+        true
     }
 
     /// Ends the call under way.

@@ -10,7 +10,7 @@ use gpui::{Context, SystemNotification};
 use natizap_protocol::{CallOutcome, CallRecord, ChatId, Ring, RingChange};
 use natizap_ui::{Tr as _, fill};
 
-use super::{CallDesk, CallRang, Phase, logged};
+use super::{CallDesk, CallRang, Phase, RingMessageRequested, logged};
 use crate::ringtone::Ringing;
 
 impl CallDesk {
@@ -122,6 +122,25 @@ impl CallDesk {
         }
         self.update_ringer(cx);
         cx.notify();
+    }
+
+    /// Asks for the reply box for the call ringing longest, as a
+    /// phone's Message button does, silencing its ringtone first so
+    /// writing is not done over it.
+    pub fn reply_by_message(&mut self, cx: &mut Context<Self>) {
+        let Some(ring) = self.rings.first().cloned() else {
+            return;
+        };
+        if !self.ring_silenced() {
+            self.toggle_ring_silence(cx);
+        }
+        let chat = ring.group.clone().unwrap_or_else(|| ring.caller.clone());
+        let title = self.title(&chat, cx);
+        cx.emit(RingMessageRequested {
+            ring: ring.id,
+            chat,
+            title,
+        });
     }
 
     /// Whether every call ringing now is silenced.

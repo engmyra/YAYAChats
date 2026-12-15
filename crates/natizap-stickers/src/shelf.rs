@@ -1,5 +1,7 @@
 //! The favorite stickers: read from WhatsApp each time the connection comes
-//! up, kept on disk in between, with their files downloaded for showing.
+//! up, kept on disk in between, with their files downloaded for showing
+//! into the account's `Stickers` folder inside the chosen download
+//! folder (natizap's own media folder only while none can be named).
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -119,6 +121,23 @@ impl StickerShelf {
             linked: false,
             _tasks: [loading, refreshing, hearing],
         }
+    }
+
+    /// Keeps the favorites' files in `dir` from now on: the
+    /// download folder or the account folder inside it changed.
+    /// Files already there are found; the rest download there
+    /// instead of natizap's own media folder.
+    pub fn set_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if self.dir == dir {
+            return;
+        }
+        self.dir = dir;
+        for favorite in &mut self.favorites {
+            favorite.file =
+                Some(file_path_in(&self.dir, &favorite.sticker.hash)).filter(|file| file.exists());
+        }
+        self.fetch_missing(cx);
+        cx.notify();
     }
 
     /// The favorites, newest first, as the phone shows them.

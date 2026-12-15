@@ -403,7 +403,8 @@ mod tests {
     }
 }
 
-/// The WAV recordings under `folder`, newest first, at most five
+/// The recordings under `folder` (WAV voice, MP4 video), newest
+/// first, at most five
 /// hundred: contact and date folders deep, and no deeper. A header
 /// left stale by a writer that died is repaired, as the recordings
 /// list in Settings used to do, so the file opens in a player.
@@ -424,16 +425,20 @@ fn recordings_in(folder: &Path) -> Vec<RecordingFile> {
                 }
                 continue;
             }
-            if !path
-                .extension()
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("wav"))
-            {
+            if !path.extension().is_some_and(|kind| {
+                kind.eq_ignore_ascii_case("wav") || kind.eq_ignore_ascii_case("mp4")
+            }) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            repair_wav_header(&path, meta.len());
+            if path
+                .extension()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("wav"))
+            {
+                repair_wav_header(&path, meta.len());
+            }
             let sent_at = meta
                 .modified()
                 .ok()

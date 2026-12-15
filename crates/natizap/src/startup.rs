@@ -40,8 +40,9 @@ pub(crate) fn begin(data_dir: &Path) {
     let exe = std::env::current_exe()
         .map_or_else(|_| "unknown".to_owned(), |exe| exe.display().to_string());
     note(&format!(
-        "launch: YAYAChats {} build batch5-fix1 exe {} data {}",
+        "launch: YAYAChats {} build {} exe {} data {}",
         env!("CARGO_PKG_VERSION"),
+        option_env!("YAYACHATS_BUILD").unwrap_or("unknown"),
         exe,
         data_dir.display()
     ));

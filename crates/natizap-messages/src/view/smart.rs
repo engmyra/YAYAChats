@@ -42,7 +42,7 @@ impl ConversationView {
             .rev()
             .find_map(|item| match item {
                 Item::Bubble(bubble) => Some(bubble),
-                Item::Day(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) => None,
             });
         let Some(last) = last.filter(|bubble| !bubble.from_me) else {
             return Vec::new();

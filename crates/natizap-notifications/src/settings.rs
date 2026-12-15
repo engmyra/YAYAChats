@@ -205,6 +205,54 @@ impl NotificationSettings {
         .detach();
     }
 
+    /// The chats whose notification preview is hidden from their
+    /// menu, each liftable here.
+    fn preview_hidden(&self, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let hidden = self.notifier.read(cx).preview_hidden_titles();
+        let mut section = div().flex().flex_col().px_5().py_3().gap_2().child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Preview hidden for")),
+        );
+        if hidden.is_empty() {
+            section = section.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("None yet")),
+            );
+        }
+        for (chat, title) in hidden {
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "show-preview-{}",
+                            chat.as_str()
+                        )))
+                        .label(cx.tr("Remove"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(
+                                |preferences| {
+                                    preferences.preview_hidden.retain(|kept| kept != &chat);
+                                },
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+        }
+        section
+    }
+
     /// A setting that is on or off, with what it does below its name.
     fn switch_row(setting: Setting, on: bool, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
@@ -231,13 +279,11 @@ impl NotificationSettings {
                             .child(cx.tr(description)),
                     ),
             )
-            .child(
-                Switch::new(setting.text().0, on).on_toggle(move |on, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.change(|preferences| *setting.value(preferences) = on, cx);
-                    });
-                }),
-            )
+            .child(Switch::new(setting.id(), on).on_toggle(move |on, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.change(|preferences| *setting.value(preferences) = on, cx);
+                });
+            }))
     }
 }
 
@@ -246,7 +292,10 @@ impl NotificationSettings {
 enum Setting {
     OtherChats,
     Popups,
-    Previews,
+    ContactsText,
+    ContactsImage,
+    GroupsText,
+    GroupsImage,
     ArchivedMentions,
 }
 
@@ -256,7 +305,16 @@ impl Setting {
         match self {
             Self::OtherChats => ("Sounds for other chats", "Chime for other chats"),
             Self::Popups => ("System notifications", "System notifications"),
-            Self::Previews => ("Show message preview", "Show message text"),
+            Self::ContactsText => ("Contacts: show message text", "In notifications"),
+            Self::ContactsImage => (
+                "Contacts: show image preview",
+                "Photo and caption in notifications",
+            ),
+            Self::GroupsText => ("Groups: show message text", "In notifications"),
+            Self::GroupsImage => (
+                "Groups: show image preview",
+                "Photo and caption in notifications",
+            ),
             Self::ArchivedMentions => (
                 "Muted and archived chats: notify only when mentioned",
                 "Group mentions/replies only",
@@ -268,8 +326,24 @@ impl Setting {
         match self {
             Self::OtherChats => &mut preferences.other_chats,
             Self::Popups => &mut preferences.popups,
-            Self::Previews => &mut preferences.previews,
+            Self::ContactsText => &mut preferences.contacts_preview.text,
+            Self::ContactsImage => &mut preferences.contacts_preview.image,
+            Self::GroupsText => &mut preferences.groups_preview.text,
+            Self::GroupsImage => &mut preferences.groups_preview.image,
             Self::ArchivedMentions => &mut preferences.archived_mentions,
+        }
+    }
+
+    /// Its switch's name, apart from the others'.
+    fn id(self) -> &'static str {
+        match self {
+            Self::OtherChats => "other-chats",
+            Self::Popups => "popups",
+            Self::ContactsText => "contacts-text",
+            Self::ContactsImage => "contacts-image",
+            Self::GroupsText => "groups-text",
+            Self::GroupsImage => "groups-image",
+            Self::ArchivedMentions => "archived-mentions",
         }
     }
 }
@@ -325,11 +399,28 @@ impl Render for NotificationSettings {
             .child(div().px_5().py_1().child(separator(theme)))
             .child(Self::switch_row(Setting::Popups, preferences.popups, cx))
             .when(preferences.popups, |panel| {
-                panel.child(Self::switch_row(
-                    Setting::Previews,
-                    preferences.previews,
-                    cx,
-                ))
+                panel
+                    .child(Self::switch_row(
+                        Setting::ContactsText,
+                        preferences.contacts_preview.text,
+                        cx,
+                    ))
+                    .child(Self::switch_row(
+                        Setting::ContactsImage,
+                        preferences.contacts_preview.image,
+                        cx,
+                    ))
+                    .child(Self::switch_row(
+                        Setting::GroupsText,
+                        preferences.groups_preview.text,
+                        cx,
+                    ))
+                    .child(Self::switch_row(
+                        Setting::GroupsImage,
+                        preferences.groups_preview.image,
+                        cx,
+                    ))
+                    .child(self.preview_hidden(cx))
             })
             .child(div().px_5().py_1().child(separator(theme)))
             .child(Self::switch_row(

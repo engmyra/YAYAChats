@@ -307,7 +307,7 @@ impl ConversationView {
             &view,
             Icon::Plus,
             cx.tr("Insert image…").into(),
-            |_, window, cx| Self::attach(false, window, cx),
+            |_, window, cx| Self::attach(None, window, cx),
         );
         menu = Self::menu_entry(
             menu,

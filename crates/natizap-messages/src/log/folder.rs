@@ -6,21 +6,30 @@
 //! `Download` for what arrived and `Sent` for what this account
 //! sent, so their files can be found by who and when and outlive
 //! natizap's own data. That folder is the primary place, not a
-//! copy: the app reads, plays and opens the file from there. What is already in natizap's
-//! media folder, under the account's number, or in the other root
-//! (the default while a folder is chosen, and the other way round)
-//! stays there and keeps being found.
+//! copy: the app reads, plays and opens the file from there, and a
+//! file sent from here is written there first, not into natizap's
+//! media folder with a copy beside it. Stickers land in a
+//! `Stickers` folder inside their chat date's `Download` or `Sent`,
+//! their sound beside them; only what opens once and is not kept
+//! (a received view-once file, or a sent one with the keep setting
+//! off) stays in the media folder, to go when it is opened. What is
+//! already in natizap's media folder, under the account's number,
+//! or in the other root (the default while a folder is chosen, and
+//! the other way round) keeps being found where it is until a
+//! download-folder move reorganizes it into the new root.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{Local, TimeZone as _};
-use gpui::{AppContext as _, Context, Task};
-use natizap_protocol::{ChatId, ContentKind};
+use gpui::{AppContext as _, Context, SharedString, Task};
+use natizap_protocol::{ChatId, ContentKind, PersonName};
 
-use super::MessageLog;
+use super::{DownloadFolderChanged, MessageLog};
 use crate::export::file_name;
 use crate::media::Fetch;
-use crate::store::MessageStore;
+use crate::store::{MediaLocation, MessageStore};
 
 impl MessageLog {
     /// The folder downloads go into, if the user chose one. The
@@ -78,7 +87,7 @@ impl MessageLog {
     /// system's Downloads folder; nothing when neither the chosen
     /// folder nor a Downloads folder can be named, and downloads then
     /// stay in natizap's media folder.
-    pub(crate) fn download_root(&self) -> Option<PathBuf> {
+    pub fn download_root(&self) -> Option<PathBuf> {
         self.download_folder()
             .map(Path::to_owned)
             .or_else(default_download_root)
@@ -134,32 +143,39 @@ impl MessageLog {
                 root.display()
             ));
         }
+        self.note_download_folder(cx);
+    }
+
+    /// Tells whoever else keeps files in the download folder (the
+    /// favorite stickers) where it is now.
+    fn note_download_folder(&self, cx: &mut Context<Self>) {
+        cx.emit(DownloadFolderChanged {
+            root: self.download_root(),
+            account: self.account_folders.first().cloned(),
+        });
     }
 
     /// Where `fetch`'s file goes when it downloads: the chat's date
     /// folder's `Download` (or `Sent`, for this account's own media
-    /// fetched again), under its own name (the next free name when
-    /// one is taken, never replacing a file), or natizap's media
-    /// folder while no root or account folder is known. Stickers
-    /// are not files to keep, and what opens only once must not be
-    /// kept: both stay in the media folder.
+    /// fetched again; a sticker's inside `Stickers` there), under
+    /// its own name (the next free name when one is taken, never
+    /// replacing a file). Only what opens once and is not kept
+    /// stays in natizap's media folder, and so does a file while no
+    /// root or account folder can be named yet — the guard on the
+    /// chosen folder never covered those fallbacks, which is how
+    /// new files kept landing in AppData beside a chosen folder;
+    /// the log now says so instead of silence.
     pub(super) fn download_target(&self, fetch: &Fetch) -> PathBuf {
-        if fetch.kind == ContentKind::Sticker
-            || (fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent))
-        {
+        if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return fetch.path_in(&self.media_dir);
         }
         let chat = self.chat_title(&fetch.origin.chat);
-        let Some(folder) = self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me) else {
-            if fetch.origin.from_me {
-                // Own media fetched again belongs in Sent; when no
-                // folder can be named it stays in the media folder,
-                // and the log says why instead of silence.
-                natizap_ui::log_note(
-                    "sent file not copied to the Sent folder: no Sent folder could be named \
-                     (download root or account name/number unknown), kept in the media folder",
-                );
-            }
+        let Some(folder) = self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me, fetch.kind)
+        else {
+            natizap_ui::log_note(
+                "download kept in the media folder: no Download/Sent folder could be named \
+                 (download root or account name/number unknown yet)",
+            );
             return fetch.path_in(&self.media_dir);
         };
         let target = free_name(&folder, &fetch.save_name());
@@ -176,8 +192,69 @@ impl MessageLog {
     /// where a copy of what was sent is kept once WhatsApp accepts
     /// it; nothing while no root or account folder is known, and
     /// view-once media is copied there only while the keep setting is on.
-    pub(super) fn sent_folder(&self, chat: &ChatId, sent_at: i64) -> Option<PathBuf> {
-        self.kind_folder(&self.chat_title(chat), sent_at, true)
+    pub(super) fn sent_folder(
+        &self,
+        chat: &ChatId,
+        sent_at: i64,
+        kind: ContentKind,
+    ) -> Option<PathBuf> {
+        self.kind_folder(&self.chat_title(chat), sent_at, true, kind)
+    }
+
+    /// Where a file about to be sent is written first: its chat's
+    /// `Sent` folder (a sticker's `Sent/Stickers`) under `name`,
+    /// the next free name when one is taken, reserved by creating
+    /// it so two files sent at once under one name cannot land on
+    /// each other; the writer fills the reserved file. Nothing
+    /// while no folder can be named, or for view-once media the
+    /// keep setting says not to keep: the caller then writes
+    /// natizap's media folder, as before, and says so in the log.
+    /// Writing the sent file here, instead of in the media folder
+    /// with a copy made after acceptance, is what keeps new sent
+    /// files out of AppData.
+    pub(super) fn sent_target(
+        &mut self,
+        chat: &ChatId,
+        sent_at: i64,
+        kind: ContentKind,
+        view_once: bool,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        if view_once && !self.prefs.keep_view_once_sent {
+            return None;
+        }
+        self.refresh_own_account(cx);
+        let folder = self.sent_folder(chat, sent_at, kind)?;
+        std::fs::create_dir_all(&folder).ok()?;
+        let mut target = free_name(&folder, &file_name(name));
+        // Reserve the name: another file sent under it in the same
+        // moment must take the next free name, not overwrite this.
+        for _ in 0..100 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(_) => return Some(target),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    target = free_name(&folder, &file_name(name));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// Where a sticker's sound lives: beside the sticker file
+    /// itself, in its `Download/Stickers` or `Sent/Stickers`
+    /// folder once it downloads there, or beside the copy already
+    /// on disk wherever that is.
+    pub(super) fn sticker_sound_path(&self, fetch: &Fetch) -> Option<PathBuf> {
+        let base = self
+            .saved_file(fetch)
+            .unwrap_or_else(|| self.download_target(fetch));
+        fetch.sound_path_in(base.parent()?)
     }
 
     /// What keeping a copy of a file about to be sent to `chat`
@@ -206,9 +283,6 @@ impl MessageLog {
         if view_once && !self.prefs.keep_view_once_sent {
             return SentCopy::Skip("view-once media is not kept (setting off)");
         }
-        if kind == ContentKind::Sticker {
-            return SentCopy::Skip("stickers are not kept as files");
-        }
         let Some(kept) = kept else {
             return SentCopy::Skip("the file is not downloaded on this computer");
         };
@@ -222,7 +296,7 @@ impl MessageLog {
         if self.account_folders.is_empty() {
             return SentCopy::Skip("the account name and number are not known yet");
         }
-        let Some(folder) = self.sent_folder(chat, sent_at) else {
+        let Some(folder) = self.sent_folder(chat, sent_at, kind) else {
             return SentCopy::Skip("no Sent folder could be named");
         };
         let name = name
@@ -242,10 +316,16 @@ impl MessageLog {
     /// 1970 folder. Nothing while neither the account's name nor
     /// number is known yet, rather than mixing accounts in one
     /// folder.
-    fn kind_folder(&self, chat: &str, sent_at: i64, from_me: bool) -> Option<PathBuf> {
+    fn kind_folder(
+        &self,
+        chat: &str,
+        sent_at: i64,
+        from_me: bool,
+        kind: ContentKind,
+    ) -> Option<PathBuf> {
         let root = self.download_root()?;
         let account = self.account_folders.first()?;
-        Some(kind_folder(&root, account, chat, sent_at, from_me))
+        Some(kind_folder(&root, account, chat, sent_at, from_me, kind))
     }
 
     /// `fetch`'s file in a download root, once it downloaded there:
@@ -260,7 +340,6 @@ impl MessageLog {
     /// the path recorded when it downloaded.
     pub(super) fn in_download_folder(&self, fetch: &Fetch) -> Option<PathBuf> {
         if fetch.kind == ContentKind::Document
-            || fetch.kind == ContentKind::Sticker
             || (fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent))
         {
             return None;
@@ -271,6 +350,7 @@ impl MessageLog {
             &self.chat_title(&fetch.origin.chat),
             fetch.sent_at,
             fetch.origin.from_me,
+            fetch.kind,
             self.download_folder(),
         )
         .into_iter()
@@ -278,63 +358,138 @@ impl MessageLog {
         .find(|path| path.exists())
     }
 
-    /// Moves this account's download folders (account, then chat,
-    /// date, `Download`/`Sent`, as they are) from the root in use
-    /// to `new_root`, off the UI thread, and points the recorded
-    /// media paths in the store at the moved files, so messages
-    /// open them in the new folder. A file whose name is already
-    /// taken in the new folder is left where it is and counted,
-    /// never replaced. The setting switches to `new_root` once
-    /// the move succeeds; until then new downloads still go to
-    /// the old root.
+    /// Moves this account's files into `new_root`, off the UI
+    /// thread: the account/chat/date/`Download`-`Sent` folders
+    /// from the root in use as they are, and — reorganized into
+    /// that same shape by their recorded chat, date and direction
+    /// — the sent, downloaded and sticker files still in
+    /// natizap's own media folder, which earlier fallbacks left
+    /// there; a sticker's sound moves beside it, unrecorded media
+    /// files go to the account's `Unsorted` date folder, a
+    /// `media/sent` tree merges into the account folder and the
+    /// favorite stickers into the account's `Stickers`. Recorded
+    /// media paths in the store are pointed at the moved files in
+    /// one transaction, so messages open them in the new folder.
+    /// A name already taken in the new folder is never replaced:
+    /// the file takes the next free name beside it. What opens
+    /// once and is not kept stays where it is, counted as left.
+    /// The setting switches to `new_root` once the move succeeds
+    /// (picking the root already in use just sweeps the media
+    /// folder into it); until then new downloads still go to the
+    /// old root.
     pub(crate) fn move_download_folder(
         &mut self,
         new_root: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<MoveReport, String>> {
+        self.refresh_own_account(cx);
         let old_root = self.download_root();
         let accounts = self.account_folders.clone();
         let store_path = self.store_path.clone();
+        let media_dir = self.media_dir.clone();
+        let keep_view_once_sent = self.prefs.keep_view_once_sent;
+        let titles = self.titles.clone();
+        let names = self.names.clone();
+        let open_titles: HashMap<ChatId, String> = self
+            .threads
+            .values()
+            .flat_map(|thread| {
+                thread
+                    .open
+                    .addresses
+                    .iter()
+                    .map(|chat| (chat.clone(), thread.open.title.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         let own_media = is_own_media_folder(&new_root, &self.media_dir);
         let switching = new_root.clone();
         let moving = cx.background_spawn(async move {
-            let Some(old_root) = old_root else {
-                return Err("no download folder is in use to move from".to_owned());
-            };
             if own_media {
                 return Err("that is YAYAChats' own media folder".to_owned());
             }
-            if new_root == old_root
-                || new_root.starts_with(&old_root)
-                || old_root.starts_with(&new_root)
+            if let Some(old_root) = &old_root
+                && new_root != *old_root
+                && (new_root.starts_with(old_root) || old_root.starts_with(&new_root))
             {
                 return Err("choose a folder outside the current download folder".to_owned());
             }
-            if accounts.is_empty() {
+            let Some(account) = accounts.first().cloned() else {
                 return Err("the account name and number are not known yet".to_owned());
-            }
+            };
+            let chat_title = |chat: &ChatId| {
+                open_titles
+                    .get(chat)
+                    .cloned()
+                    .or_else(|| {
+                        titles
+                            .get(chat)
+                            .filter(|title| !title.is_empty())
+                            .map(SharedString::to_string)
+                    })
+                    .or_else(|| {
+                        names.get(chat).and_then(|name| {
+                            name.saved.clone().or_else(|| name.chosen.clone())
+                        })
+                    })
+                    .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
+                    .unwrap_or_else(|| chat.as_str().to_owned())
+            };
             let mut report = MoveReport::default();
             let mut moved = Vec::new();
-            for account in &accounts {
-                move_tree(
-                    &old_root.join(account),
-                    &new_root.join(account),
-                    &mut moved,
-                    &mut report,
-                );
+            if let Some(old_root) = &old_root
+                && *old_root != new_root
+            {
+                for account in &accounts {
+                    move_tree(
+                        &old_root.join(account),
+                        &new_root.join(account),
+                        &mut moved,
+                        &mut report,
+                    );
+                }
             }
+            // What earlier fallbacks left in AppData, reorganized
+            // by the store's own record of each file.
+            let mut store = MessageStore::open(&store_path).ok();
+            let locations = store
+                .as_ref()
+                .and_then(|store| store.media_locations().ok())
+                .unwrap_or_default();
+            let left_recorded = reorganize_recorded(
+                &media_dir,
+                &new_root,
+                &account,
+                &locations,
+                keep_view_once_sent,
+                &chat_title,
+                &mut moved,
+                &mut report,
+            );
+            sweep_unrecorded(
+                &media_dir,
+                &new_root,
+                &account,
+                &left_recorded,
+                &mut moved,
+                &mut report,
+            );
             if !moved.is_empty() {
-                match MessageStore::open(&store_path)
-                    .and_then(|mut store| store.repoint_media(&moved))
+                match store
+                    .as_mut()
+                    .map(|store| store.repoint_media(&moved))
                 {
-                    Ok(rows) => report.repointed = rows,
-                    Err(error) => {
+                    Some(Ok(rows)) => report.repointed = rows,
+                    Some(Err(error)) => {
                         tracing::warn!(%error, "could not point media paths at the moved folder");
+                    }
+                    None => {
+                        tracing::warn!("could not open the store to point media paths at the moved folder");
                     }
                 }
             }
             natizap_ui::log_note(&format!(
-                "download folder move to {}: {} files moved, {} left (name taken), {} failed, {} recorded paths updated",
+                "download folder move to {}: {} files moved, {} left, {} failed, {} recorded paths updated",
                 new_root.display(),
                 report.moved,
                 report.left,
@@ -361,11 +516,15 @@ impl MessageLog {
     /// connection, for its download folder.
     pub(super) fn refresh_own_account(&mut self, cx: &mut Context<Self>) {
         if let Some(me) = self.protocol.read(cx).me() {
+            let before = self.account_folders.first().cloned();
             self.account_folders = updated_account_folders(
                 &self.account_folders,
                 me.name.as_deref(),
                 Some(me.phone.as_str()),
             );
+            if self.account_folders.first().cloned() != before {
+                self.note_download_folder(cx);
+            }
         }
     }
 
@@ -397,7 +556,8 @@ impl MessageLog {
 pub(crate) struct MoveReport {
     /// Files moved into the new root.
     pub(crate) moved: usize,
-    /// Files left in the old root, their name already taken there.
+    /// Files left where they were on purpose (what opens once
+    /// and is not kept).
     pub(crate) left: usize,
     /// Files that could not be moved.
     pub(crate) failed: usize,
@@ -407,9 +567,11 @@ pub(crate) struct MoveReport {
 
 /// Moves every file under `from` to the same place under `to`,
 /// keeping the account/chat/date/`Download`-`Sent` shape. A name
-/// already taken in `to` is left in `from`, never replaced; a
-/// folder left empty is removed. Moved `(was, now)` pairs are
-/// gathered for the store's recorded paths.
+/// already taken in `to` is never replaced: the file takes the
+/// next free name beside it, so a move empties `from` instead of
+/// leaving conflicts behind. A folder left empty is removed.
+/// Moved `(was, now)` pairs are gathered for the store's
+/// recorded paths.
 fn move_tree(from: &Path, to: &Path, moved: &mut Vec<(PathBuf, PathBuf)>, report: &mut MoveReport) {
     let Ok(entries) = std::fs::read_dir(from) else {
         return;
@@ -420,20 +582,215 @@ fn move_tree(from: &Path, to: &Path, moved: &mut Vec<(PathBuf, PathBuf)>, report
     }
     for entry in entries.flatten() {
         let was = entry.path();
-        let now = to.join(entry.file_name());
+        let name = entry.file_name().to_string_lossy().into_owned();
         if was.is_dir() {
+            let now = to.join(&name);
+            let now = if now.exists() && !now.is_dir() {
+                free_name(to, &name)
+            } else {
+                now
+            };
             move_tree(&was, &now, moved, report);
-        } else if now.exists() {
-            report.left += 1;
-        } else if move_file(&was, &now) {
-            report.moved += 1;
-            moved.push((was, now));
         } else {
-            report.failed += 1;
+            let now = free_name(to, &name);
+            if move_file(&was, &now) {
+                report.moved += 1;
+                moved.push((was, now));
+            } else {
+                report.failed += 1;
+            }
         }
     }
     // Only succeeds when the folder is empty now.
     let _ = std::fs::remove_dir(from);
+}
+
+/// Moves the recorded media files still in natizap's own media
+/// folder into `new_root`, reorganized as new downloads land:
+/// account, chat, date, `Download` or `Sent` (a sticker's inside
+/// `Stickers`, its sound beside it), under the file's own name or
+/// the name a download of it would take, the next free name on a
+/// conflict, never replacing a file. What opens once and is not
+/// kept stays, and its path is returned so the unrecorded sweep
+/// leaves it too.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one move's parts, gathered by move_download_folder"
+)]
+fn reorganize_recorded(
+    media_dir: &Path,
+    new_root: &Path,
+    account: &str,
+    locations: &[MediaLocation],
+    keep_view_once_sent: bool,
+    chat_title: &dyn Fn(&ChatId) -> String,
+    moved: &mut Vec<(PathBuf, PathBuf)>,
+    report: &mut MoveReport,
+) -> HashSet<PathBuf> {
+    let mut left = HashSet::new();
+    let mut done = HashSet::new();
+    for location in locations {
+        let was = &location.file;
+        if !was.starts_with(media_dir) || !done.insert(was.clone()) {
+            continue;
+        }
+        if location.view_once && !(location.from_me && keep_view_once_sent) {
+            report.left += 1;
+            left.insert(was.clone());
+            continue;
+        }
+        if !was.is_file() {
+            continue;
+        }
+        let folder = kind_folder(
+            new_root,
+            account,
+            &chat_title(&location.chat),
+            location.sent_at,
+            location.from_me,
+            location.kind,
+        );
+        let name = location
+            .name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .map(file_name)
+            .unwrap_or_else(|| {
+                let id: String = location
+                    .id
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect();
+                let extension = was
+                    .extension()
+                    .map(|extension| extension.to_string_lossy().into_owned())
+                    .filter(|extension| !extension.is_empty())
+                    .unwrap_or_else(|| "bin".to_owned());
+                format!("WhatsApp {} {id}.{extension}", location.kind.label())
+            });
+        if std::fs::create_dir_all(&folder).is_err() {
+            report.failed += 1;
+            left.insert(was.clone());
+            continue;
+        }
+        let now = free_name(&folder, &name);
+        if move_file(was, &now) {
+            report.moved += 1;
+            moved.push((was.clone(), now));
+            if location.kind == ContentKind::Sticker {
+                move_sticker_sound(media_dir, &folder, &location.id, moved, report);
+            }
+        } else {
+            report.failed += 1;
+            left.insert(was.clone());
+        }
+    }
+    left
+}
+
+/// Moves a sticker's sound file (`<message>-sound.<ext>` in the
+/// media folder) beside the sticker's new home, next free name
+/// on a conflict.
+fn move_sticker_sound(
+    media_dir: &Path,
+    folder: &Path,
+    message_id: &str,
+    moved: &mut Vec<(PathBuf, PathBuf)>,
+    report: &mut MoveReport,
+) {
+    let id: String = message_id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let prefix = format!("{id}-sound.");
+    let Ok(entries) = std::fs::read_dir(media_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let was = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if was.is_file() && name.starts_with(&prefix) {
+            let now = free_name(folder, &name);
+            if move_file(&was, &now) {
+                report.moved += 1;
+                moved.push((was, now));
+            } else {
+                report.failed += 1;
+            }
+        }
+    }
+}
+
+/// Moves what the store does not record out of natizap's own
+/// media folder: loose media files (a sent file whose message
+/// was rejected, a forwarded copy, an orphan sticker) into the
+/// account's `Unsorted` folder by the file's own date, stickers
+/// in its `Stickers`; a `media/sent` tree merged into the
+/// account folder as it stands; and the favorite stickers
+/// (`media/stickers`) into the account's `Stickers`, where the
+/// shelf follows once the setting switches. Still posters and
+/// the other caches (`thumbs`, `maps`, `status`, `channels`)
+/// stay: they are made again from the files, not downloads.
+fn sweep_unrecorded(
+    media_dir: &Path,
+    new_root: &Path,
+    account: &str,
+    left_recorded: &HashSet<PathBuf>,
+    moved: &mut Vec<(PathBuf, PathBuf)>,
+    report: &mut MoveReport,
+) {
+    if let Ok(entries) = std::fs::read_dir(media_dir) {
+        for entry in entries.flatten() {
+            let was = entry.path();
+            if !was.is_file() || left_recorded.contains(&was) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with("-poster.jpg") {
+                continue;
+            }
+            let date = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .map(|modified| {
+                    chrono::DateTime::<Local>::from(modified)
+                        .format("%Y-%m-%d")
+                        .to_string()
+                })
+                .unwrap_or_else(|_| "Undated".to_owned());
+            let mut folder = new_root
+                .join(account)
+                .join("Unsorted")
+                .join(date)
+                .join("Download");
+            if name.ends_with(".webp") || name.contains("-sound.") {
+                folder.push("Stickers");
+            }
+            if std::fs::create_dir_all(&folder).is_err() {
+                report.failed += 1;
+                continue;
+            }
+            let now = free_name(&folder, &name);
+            if move_file(&was, &now) {
+                report.moved += 1;
+                moved.push((was, now));
+            } else {
+                report.failed += 1;
+            }
+        }
+    }
+    move_tree(
+        &media_dir.join("sent"),
+        &new_root.join(account),
+        moved,
+        report,
+    );
+    move_tree(
+        &media_dir.join("stickers"),
+        &new_root.join(account).join("Stickers"),
+        moved,
+        report,
+    );
 }
 
 /// Moves one file: renamed when the system allows, else copied,
@@ -453,18 +810,28 @@ fn move_file(was: &Path, now: &Path) -> bool {
     }
 }
 
-/// Whether `folder` is natizap's own media folder — this
-/// account's `media_dir`, anything inside it, or another
-/// account's or install's (`.../natizap/media`,
-/// `.../accounts/<n>/media`, anything inside those) — and so can
-/// never be the chosen download folder. A folder merely called
-/// `media` elsewhere is the user's to choose.
+/// Whether `folder` is natizap's own media folder or the data
+/// folder holding it — this account's `media_dir`, anything
+/// inside it, the folder above it (`.../natizap`,
+/// `.../accounts/<n>`, whose downloads would still land in
+/// AppData beside the stores), or another account's or install's
+/// (`.../natizap/media`, `.../accounts/<n>/media`, anything
+/// inside those) — and so can never be the chosen download
+/// folder. The guard once named only `media` itself, so picking
+/// the data folder passed it and downloads stayed in AppData. A
+/// folder merely called `media` elsewhere is the user's to
+/// choose.
 fn is_own_media_folder(folder: &Path, media_dir: &Path) -> bool {
-    if folder == media_dir || folder.starts_with(media_dir) {
+    if folder == media_dir
+        || folder.starts_with(media_dir)
+        || media_dir.parent().is_some_and(|data| folder == data)
+    {
         return true;
     }
     if let (Ok(folder), Ok(media)) = (folder.canonicalize(), media_dir.canonicalize())
-        && (folder == media || folder.starts_with(&media))
+        && (folder == media
+            || folder.starts_with(&media)
+            || media.parent().is_some_and(|data| folder == data))
     {
         return true;
     }
@@ -481,6 +848,10 @@ fn is_own_media_folder(folder: &Path, media_dir: &Path) -> bool {
         || parts
             .windows(3)
             .any(|three| three[0] == "accounts" && three[2] == "media")
+        || parts.last().is_some_and(|last| last == "natizap")
+        || (parts.len() >= 3
+            && parts[parts.len() - 3] == "natizap"
+            && parts[parts.len() - 2] == "accounts")
 }
 
 /// The default download root: `YAYAChats` in the system's Downloads
@@ -515,12 +886,13 @@ fn candidate_folders(
     chat: &str,
     sent_at: i64,
     from_me: bool,
+    kind: ContentKind,
     chosen: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut folders = Vec::new();
     for root in roots {
         for account in accounts {
-            let folder = kind_folder(root, account, chat, sent_at, from_me);
+            let folder = kind_folder(root, account, chat, sent_at, from_me, kind);
             if !folders.contains(&folder) {
                 folders.push(folder);
             }
@@ -570,13 +942,26 @@ fn download_folder(root: &Path, account: &str, chat: &str) -> PathBuf {
 /// folder, the chat's folder inside it, the message's local date
 /// inside that (or the chat's folder itself when the date cannot
 /// be read), then `Sent` for this account's own media or
-/// `Download` for what arrived.
-fn kind_folder(root: &Path, account: &str, chat: &str, sent_at: i64, from_me: bool) -> PathBuf {
-    dated(download_folder(root, account, chat), sent_at).join(if from_me {
+/// `Download` for what arrived, with a sticker's inside
+/// `Stickers` there so they do not bury the photos and files.
+fn kind_folder(
+    root: &Path,
+    account: &str,
+    chat: &str,
+    sent_at: i64,
+    from_me: bool,
+    kind: ContentKind,
+) -> PathBuf {
+    let folder = dated(download_folder(root, account, chat), sent_at).join(if from_me {
         "Sent"
     } else {
         "Download"
-    })
+    });
+    if kind == ContentKind::Sticker {
+        folder.join("Stickers")
+    } else {
+        folder
+    }
 }
 
 /// One kind of file's folder in the layout without the chat level:
@@ -812,11 +1197,14 @@ mod tests {
             &mut moved,
             &mut report,
         );
-        assert_eq!((report.moved, report.left, report.failed), (1, 1, 0));
+        // A name already taken is never replaced: the moved file
+        // takes the next free name and the old folder empties.
+        assert_eq!((report.moved, report.left, report.failed), (2, 0, 0));
         assert_eq!(std::fs::read(new.join("Sent").join("a.jpg"))?, b"a");
         assert_eq!(std::fs::read(new.join("Sent").join("b.jpg"))?, b"new b");
-        assert_eq!(std::fs::read(old.join("Sent").join("b.jpg"))?, b"old b");
-        assert_eq!(moved.len(), 1);
+        assert_eq!(std::fs::read(new.join("Sent").join("b (2).jpg"))?, b"old b");
+        assert!(!old.join("Sent").join("b.jpg").exists());
+        assert_eq!(moved.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
@@ -857,12 +1245,20 @@ mod tests {
             "Family / home",
             sent_at,
             false,
+            ContentKind::Photo,
         );
         assert_eq!(
             chosen,
             Path::new("/chosen/Mahmoud/Family _ home/2026-12-13/Download")
         );
-        let chosen_sent = kind_folder(Path::new("/chosen"), "Mahmoud", "Family", sent_at, true);
+        let chosen_sent = kind_folder(
+            Path::new("/chosen"),
+            "Mahmoud",
+            "Family",
+            sent_at,
+            true,
+            ContentKind::Photo,
+        );
         assert_eq!(
             chosen_sent,
             Path::new("/chosen/Mahmoud/Family/2026-12-13/Sent")
@@ -870,7 +1266,14 @@ mod tests {
         let default = default_root(Some(PathBuf::from("/home/ana/Downloads")), None)
             .expect("a Downloads folder was named");
         assert_eq!(default, Path::new("/home/ana/Downloads/YAYAChats"));
-        let default = kind_folder(&default, "+260971234567", "Family", sent_at, false);
+        let default = kind_folder(
+            &default,
+            "+260971234567",
+            "Family",
+            sent_at,
+            false,
+            ContentKind::Photo,
+        );
         assert_eq!(
             default,
             Path::new("/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download")
@@ -883,8 +1286,38 @@ mod tests {
         assert_eq!(default_root(None, None), None);
         // No date known: the kind folder in the chat's folder
         // itself, never 1970.
-        let undated = kind_folder(Path::new("/chosen"), "Mahmoud", "Family", 0, true);
+        let undated = kind_folder(
+            Path::new("/chosen"),
+            "Mahmoud",
+            "Family",
+            0,
+            true,
+            ContentKind::Photo,
+        );
         assert_eq!(undated, Path::new("/chosen/Mahmoud/Family/Sent"));
+        // Stickers land in Stickers inside Download or Sent.
+        assert_eq!(
+            kind_folder(
+                Path::new("/chosen"),
+                "Mahmoud",
+                "Family",
+                sent_at,
+                false,
+                ContentKind::Sticker
+            ),
+            Path::new("/chosen/Mahmoud/Family/2026-12-13/Download/Stickers")
+        );
+        assert_eq!(
+            kind_folder(
+                Path::new("/chosen"),
+                "Mahmoud",
+                "Family",
+                sent_at,
+                true,
+                ContentKind::Sticker
+            ),
+            Path::new("/chosen/Mahmoud/Family/2026-12-13/Sent/Stickers")
+        );
     }
 
     #[test]
@@ -919,6 +1352,16 @@ mod tests {
         assert!(is_own_media_folder(&media.join("channels"), media));
         assert!(is_own_media_folder(
             Path::new("/home/pc/AppData/Roaming/natizap/accounts/2/media"),
+            media
+        ));
+        // The data folder holding it too: picking it passed the
+        // old guard and downloads stayed in AppData.
+        assert!(is_own_media_folder(
+            Path::new("/home/pc/AppData/Roaming/natizap"),
+            media
+        ));
+        assert!(is_own_media_folder(
+            Path::new("/home/pc/AppData/Roaming/natizap/accounts/2"),
             media
         ));
         // The default and a folder the user really chose stand,
@@ -984,6 +1427,108 @@ mod tests {
     }
 
     #[test]
+    fn reorganizes_appdata_media_sent_and_stickers_into_the_new_root() -> std::io::Result<()> {
+        use chrono::TimeZone as _;
+
+        let sent_at = Local
+            .with_ymd_and_hms(2026, 12, 15, 9, 30, 0)
+            .single()
+            .expect("the test time exists")
+            .timestamp();
+        let root = std::env::temp_dir().join(format!("natizap-reorganize-{}", std::process::id()));
+        let media = root.join("AppData/natizap/media");
+        let new_root = root.join("chosen");
+        std::fs::create_dir_all(media.join("sent/Family/2026-12-15/Sent"))?;
+        std::fs::create_dir_all(media.join("stickers"))?;
+        // Recorded: a sent photo, a received sticker with its
+        // sound, and a received view-once photo that must stay.
+        std::fs::write(media.join("ABC.jpg"), b"sent")?;
+        std::fs::write(media.join("DEF.webp"), b"sticker")?;
+        std::fs::write(media.join("DEF-sound.ogg"), b"sound")?;
+        std::fs::write(media.join("GHI.jpg"), b"once")?;
+        // Unrecorded: a loose file, a poster cache, a sent tree
+        // file and a favorite sticker. A conflict waits in the
+        // destination for the sent photo's name.
+        std::fs::write(media.join("loose.pdf"), b"loose")?;
+        std::fs::write(media.join("ABC-poster.jpg"), b"poster")?;
+        std::fs::write(media.join("sent/Family/2026-12-15/Sent/old.jpg"), b"old")?;
+        std::fs::write(media.join("stickers/fav.webp"), b"fav")?;
+        let sent_folder = new_root.join("Mahmoud/Family/2026-12-15/Sent");
+        std::fs::create_dir_all(&sent_folder)?;
+        std::fs::write(sent_folder.join("WhatsApp Photo ABC.jpg"), b"taken")?;
+
+        let location = |id: &str, from_me: bool, kind: ContentKind, view_once: bool, file: &str| {
+            MediaLocation {
+                chat: ChatId::new("1@s.whatsapp.net"),
+                id: id.into(),
+                from_me,
+                sent_at,
+                kind,
+                view_once,
+                name: None,
+                file: media.join(file),
+            }
+        };
+        let locations = [
+            location("ABC", true, ContentKind::Photo, false, "ABC.jpg"),
+            location("DEF", false, ContentKind::Sticker, false, "DEF.webp"),
+            location("GHI", false, ContentKind::Photo, true, "GHI.jpg"),
+        ];
+        let mut moved = Vec::new();
+        let mut report = MoveReport::default();
+        let left = reorganize_recorded(
+            &media,
+            &new_root,
+            "Mahmoud",
+            &locations,
+            true,
+            &|_| "Family".to_owned(),
+            &mut moved,
+            &mut report,
+        );
+        sweep_unrecorded(&media, &new_root, "Mahmoud", &left, &mut moved, &mut report);
+
+        // Conflict renamed, never replaced; sticker and sound in
+        // Download/Stickers; view-once and poster left in AppData.
+        assert_eq!(
+            std::fs::read(sent_folder.join("WhatsApp Photo ABC.jpg"))?,
+            b"taken"
+        );
+        assert_eq!(
+            std::fs::read(sent_folder.join("WhatsApp Photo ABC (2).jpg"))?,
+            b"sent"
+        );
+        let stickers = new_root.join("Mahmoud/Family/2026-12-15/Download/Stickers");
+        assert_eq!(
+            std::fs::read(stickers.join("WhatsApp Sticker DEF.webp"))?,
+            b"sticker"
+        );
+        assert_eq!(std::fs::read(stickers.join("DEF-sound.ogg"))?, b"sound");
+        assert_eq!(std::fs::read(media.join("GHI.jpg"))?, b"once");
+        assert_eq!(std::fs::read(media.join("ABC-poster.jpg"))?, b"poster");
+        assert_eq!(report.left, 1);
+        assert_eq!(report.failed, 0);
+        // Sent tree merged, favorite in the account's Stickers,
+        // loose file unsorted by its own date.
+        assert_eq!(std::fs::read(sent_folder.join("old.jpg"))?, b"old");
+        assert_eq!(
+            std::fs::read(new_root.join("Mahmoud/Stickers/fav.webp"))?,
+            b"fav"
+        );
+        assert!(
+            moved.iter().any(
+                |(_, now)| now.starts_with(new_root.join("Mahmoud/Unsorted"))
+                    && now.ends_with("loose.pdf")
+            ),
+            "{moved:?}"
+        );
+        // Every moved pair is there for the store to repoint.
+        assert!(moved.iter().all(|(was, now)| !was.exists() && now.exists()));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
     fn looks_where_downloads_already_are() {
         use chrono::TimeZone as _;
 
@@ -1004,6 +1549,7 @@ mod tests {
                 "Family",
                 sent_at,
                 false,
+                ContentKind::Photo,
                 Some(Path::new("/chosen"))
             ),
             [
@@ -1036,7 +1582,15 @@ mod tests {
         // With no folder chosen there is no pre-account layout to
         // look in: a folder beside the accounts in the default root
         // is another account's, never this chat's.
-        let folders = candidate_folders(&roots[1..], &accounts, "Family", sent_at, true, None);
+        let folders = candidate_folders(
+            &roots[1..],
+            &accounts,
+            "Family",
+            sent_at,
+            true,
+            ContentKind::Photo,
+            None,
+        );
         // Own media is looked for in the chat's Sent first and the
         // chatless Sent after it, never in Download.
         assert_eq!(

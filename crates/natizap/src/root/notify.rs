@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, Entity, SharedString, Window};
-use natizap_chats::{ChatList, ChatRow};
+use natizap_chats::{ChatList, ChatListView, ChatRow, PreviewHiddenToggled};
 use natizap_messages::MessageLog;
 use natizap_notifications::Notifier;
 use natizap_protocol::ChatId;
@@ -89,6 +89,49 @@ impl Root {
                 notifier.set_names(names);
             });
         })
+        .detach();
+    }
+
+    /// Keeps the chat list told which chats hide their notification
+    /// preview, and hides or shows it from a chat's menu.
+    pub(super) fn follow_preview_hidden(
+        notifier: &Entity<Notifier>,
+        chats: &Entity<ChatList>,
+        chat_list: &Entity<ChatListView>,
+        cx: &mut Context<Self>,
+    ) {
+        let tell = {
+            let (notifier, chats, list) = (notifier.clone(), chats.clone(), chat_list.clone());
+            move |cx: &mut Context<Self>| {
+                let ids: HashSet<ChatId> = notifier
+                    .read(cx)
+                    .preferences()
+                    .preview_hidden
+                    .into_iter()
+                    .collect();
+                let hidden = chats.read(cx).addresses_of(&ids);
+                list.update(cx, |list, cx| list.set_preview_hidden(hidden, cx));
+            }
+        };
+        tell(cx);
+        let on_notifier = tell.clone();
+        cx.observe(notifier, move |_, _, cx| on_notifier(cx))
+            .detach();
+        cx.observe(chats, move |_, _, cx| tell(cx)).detach();
+        let hiding = notifier.clone();
+        cx.subscribe(
+            chat_list,
+            move |_, _, toggled: &PreviewHiddenToggled, cx| {
+                hiding.update(cx, |notifier, cx| {
+                    notifier.set_preview_hidden(
+                        &toggled.chat,
+                        &toggled.addresses,
+                        toggled.hidden,
+                        cx,
+                    );
+                });
+            },
+        )
         .detach();
     }
 

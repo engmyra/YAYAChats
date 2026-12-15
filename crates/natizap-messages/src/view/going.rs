@@ -28,6 +28,23 @@ impl ConversationView {
         }
     }
 
+    /// Goes to a pinned message, or the one a pin entry names:
+    /// scrolls to it when it shows, and when it is older than the
+    /// messages shown, shows the chat back to it first.
+    pub(crate) fn go_to_pinned(&mut self, id: &str, sent_at: Option<i64>, cx: &mut Context<Self>) {
+        if let Some(index) = self.position_of(id, cx) {
+            self.reveal(index, id, cx);
+        } else if let Some(sent_at) = sent_at
+            && let Some(chats) = self
+                .log
+                .read(cx)
+                .open_chat(self.pane)
+                .map(|chat| chat.addresses.clone())
+        {
+            self.go_to(SharedString::from(id.to_owned()), sent_at, chats, cx);
+        }
+    }
+
     /// Goes to the message `id`, sent at `sent_at` in the chat known by
     /// `chats`: opens that chat if another is open, shows it back far
     /// enough, scrolls to the message and lights it up.

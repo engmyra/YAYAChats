@@ -23,6 +23,7 @@ fn message(index: usize) -> Message {
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         extra: None,
         forwarding: None,

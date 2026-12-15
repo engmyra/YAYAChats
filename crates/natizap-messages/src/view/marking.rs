@@ -66,7 +66,7 @@ impl ConversationView {
                 .iter()
                 .filter_map(|item| match item {
                     Item::Bubble(bubble) => Some(bubble.id.clone()),
-                    Item::Day(_) => None,
+                    Item::Day(_) | Item::PinnedNotice(_) => None,
                 })
                 .collect()
         } else {

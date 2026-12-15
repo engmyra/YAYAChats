@@ -626,9 +626,9 @@ impl ConversationView {
             )
             .children(bubble.clone().map(|bubble| {
                 bar_button("carousel-reply", Icon::Reply, cx.tr("Reply")).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         this.close_carousel(cx);
-                        this.reply_to(&bubble, cx);
+                        this.reply_to(&bubble, window, cx);
                     },
                 ))
             }))

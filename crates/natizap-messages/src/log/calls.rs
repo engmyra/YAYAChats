@@ -86,6 +86,7 @@ fn message(
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         edited: false,
         deleted: false,

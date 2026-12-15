@@ -33,5 +33,6 @@ pub use view::{
     AllMediaRequested, ChatAt, ChatForgotten, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
     ChatOpenedInWindow, ChatSelected, ChatStep, DraggedChat, EarlierRequested, FilesDroppedOnChat,
     HideChatsRequested, LetThroughToggled, LockPasswordRequested, LockedChatsRequested,
-    NewChatRequested, NextChat, NextUnreadChat, PreviousChat, QueryChanged, StatusRequested,
+    NewChatRequested, NextChat, NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged,
+    StatusRequested,
 };

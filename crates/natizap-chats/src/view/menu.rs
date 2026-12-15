@@ -88,12 +88,35 @@ pub struct LetThroughToggled {
     pub let_through: bool,
 }
 
+/// The user hid a chat's notification preview from its menu, or
+/// stopped hiding it: its notifications then show neither the
+/// message's text nor a photo's preview, whatever the notification
+/// settings say for contacts or groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewHiddenToggled {
+    /// The chat.
+    pub chat: ChatId,
+    /// Every address it is known under.
+    pub addresses: Arc<[ChatId]>,
+    /// Whether its preview is hidden now.
+    pub hidden: bool,
+}
+
 impl ChatListView {
     /// Every address of the chats let through Do Not Disturb, so their
     /// menus offer to stop.
     pub fn set_let_through(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
         if self.let_through != chats {
             self.let_through = chats;
+            cx.notify();
+        }
+    }
+
+    /// Every address of the chats whose notification preview is
+    /// hidden, so their menus offer to show it again.
+    pub fn set_preview_hidden(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
+        if self.preview_hidden != chats {
+            self.preview_hidden = chats;
             cx.notify();
         }
     }
@@ -482,20 +505,47 @@ impl ChatListView {
         );
         let through = self.let_through.contains(&row.id);
         let (chat, title) = (row.id.clone(), row.title.clone());
-        menu.action(
+        let menu = menu.action(
             Icon::Moon,
             cx.tr(if through {
                 "Stop letting through Do not disturb"
             } else {
                 "Let through Do not disturb"
             }),
+            {
+                let view = view.clone();
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        cx.emit(LetThroughToggled {
+                            chat: chat.clone(),
+                            title: title.clone(),
+                            let_through: !through,
+                        });
+                    });
+                }
+            },
+        );
+        let hidden = row
+            .addresses
+            .iter()
+            .chain([&row.id])
+            .any(|address| self.preview_hidden.contains(address));
+        let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
+        menu.action(
+            Icon::Bell,
+            cx.tr(if hidden {
+                "Show notification preview"
+            } else {
+                "Hide notification preview"
+            }),
             move |_, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.close_popup(cx);
-                    cx.emit(LetThroughToggled {
+                    cx.emit(PreviewHiddenToggled {
                         chat: chat.clone(),
-                        title: title.clone(),
-                        let_through: !through,
+                        addresses: Arc::clone(&addresses),
+                        hidden: !hidden,
                     });
                 });
             },

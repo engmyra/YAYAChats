@@ -13,6 +13,24 @@ use natizap_ui::{Icon, Menu, Tr as _};
 
 use crate::feed::{ChannelFeed, QUICK_REACTIONS};
 use crate::media::{Then, file_name};
+use crate::store::Post;
+
+/// The post's words, when it has any worth copying or forwarding: a
+/// blank caption is neither.
+pub(crate) fn post_text(post: &Post) -> Option<String> {
+    post.text.clone().filter(|text| !text.trim().is_empty())
+}
+
+/// Whether the post can be sent on to chats: a deleted post has
+/// nothing to send, everything else forwards as a chat message does.
+pub(crate) fn forwardable(post: &Post) -> bool {
+    post.kind.is_some() || post_text(post).is_some()
+}
+
+/// Whether the post is a photo whose picture itself can be copied.
+pub(crate) fn copyable_image(post: &Post) -> bool {
+    post.kind == Some(ContentKind::Photo) && post.media.is_some()
+}
 
 /// The open post menu: which post, where it was clicked, and whether
 /// its reactions fly out beside it.
@@ -55,7 +73,11 @@ impl ChannelFeed {
     /// Asks the app to forward post `server_id` to chats the user
     /// picks, as a chat message forwards.
     pub(crate) fn forward_post(&mut self, server_id: u64, cx: &mut Context<Self>) {
-        let Some(post) = self.shown.iter().find(|post| post.server_id == server_id) else {
+        let Some(post) = self
+            .shown
+            .iter()
+            .find(|post| post.server_id == server_id && forwardable(post))
+        else {
             return;
         };
         let forward = Forward {
@@ -69,6 +91,22 @@ impl ChannelFeed {
             .file_of(server_id)
             .map(|path| path.to_owned());
         cx.emit(PostForwardRequested { forward, file });
+    }
+
+    /// Copies post `server_id`: its words when it has any, else a
+    /// photo's picture, downloading that first when it is not here.
+    /// The one copy the post's button makes; its menu offers the
+    /// words and the picture apart when it has both.
+    pub(crate) fn copy_post(&mut self, server_id: u64, cx: &mut Context<Self>) {
+        let Some(post) = self.shown.iter().find(|post| post.server_id == server_id) else {
+            return;
+        };
+        if let Some(text) = post_text(post) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        } else if copyable_image(post) {
+            self.book
+                .update(cx, |book, cx| book.download(server_id, Then::CopyImage, cx));
+        }
     }
 
     /// Asks where to save post `server_id`'s downloaded file, then
@@ -123,10 +161,11 @@ impl ChannelFeed {
         };
         let (has_media, text, own) = (
             post.media.is_some() && post.kind.is_some(),
-            post.text.clone().filter(|text| !text.trim().is_empty()),
+            post_text(post),
             post.own_reaction.clone(),
         );
-        let forwardable = post.kind.is_some() || text.is_some();
+        let forwardable = forwardable(post);
+        let image = copyable_image(post);
         let view = cx.weak_entity();
         let act = |then: Then| {
             let view = view.clone();
@@ -198,7 +237,7 @@ impl ChannelFeed {
                 );
             }
         }
-        if text.is_some() || link.is_some() {
+        if text.is_some() || image || link.is_some() {
             menu = menu.separator();
         }
         if let Some(text) = text {
@@ -210,6 +249,9 @@ impl ChannelFeed {
                     cx.notify();
                 });
             });
+        }
+        if image {
+            menu = menu.action(Icon::Copy, cx.tr("Copy image"), act(Then::CopyImage));
         }
         if let Some(link) = link {
             let view = view.clone();
@@ -268,5 +310,47 @@ impl ChannelFeed {
             .at(anchor)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use natizap_protocol::{ContentKind, Media};
+
+    use super::{copyable_image, forwardable, post_text};
+    use crate::store::Post;
+
+    fn post(kind: Option<ContentKind>, text: Option<&str>, media: bool) -> Post {
+        Post {
+            server_id: 1,
+            sent_at: 0,
+            kind,
+            text: text.map(str::to_owned),
+            media: media.then(Media::default),
+            reactions: Vec::new(),
+            own_reaction: None,
+            edited: false,
+        }
+    }
+
+    #[test]
+    fn a_deleted_post_copies_and_forwards_nothing() {
+        let deleted = post(None, None, false);
+        assert_eq!(post_text(&deleted), None);
+        assert!(!forwardable(&deleted));
+        assert!(!copyable_image(&deleted));
+    }
+
+    #[test]
+    fn words_and_a_photo_copy_and_forward() {
+        let words = post(Some(ContentKind::Text), Some("hello"), false);
+        assert_eq!(post_text(&words).as_deref(), Some("hello"));
+        assert!(forwardable(&words));
+        assert!(!copyable_image(&words));
+
+        let photo = post(Some(ContentKind::Photo), Some("  "), true);
+        assert_eq!(post_text(&photo), None);
+        assert!(forwardable(&photo));
+        assert!(copyable_image(&photo));
     }
 }

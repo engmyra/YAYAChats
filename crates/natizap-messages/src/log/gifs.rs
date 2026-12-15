@@ -61,17 +61,29 @@ impl MessageLog {
             text: String::new(),
             sent_at,
         });
+        let sent_copy = self.sent_copy(
+            &chat,
+            sent_at,
+            ContentKind::Video,
+            false,
+            file.clone(),
+            Some("WhatsApp GIF.mp4".to_owned()),
+            cx,
+        );
         let sending = self.protocol.read(cx).send_gif(&chat, media, file, cx);
         let inputs = self.inputs.clone();
         cx.background_spawn(async move {
             let change = match sending.await {
-                Ok(sent) => MessageChange::Accepted {
-                    chat,
-                    local_id,
-                    id: sent.id,
-                    media: Some(sent.media),
-                    secret: None,
-                },
+                Ok(sent) => {
+                    sent_copy.keep();
+                    MessageChange::Accepted {
+                        chat,
+                        local_id,
+                        id: sent.id,
+                        media: Some(sent.media),
+                        secret: None,
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, "GIF not sent");
                     MessageChange::Rejected { chat, local_id }

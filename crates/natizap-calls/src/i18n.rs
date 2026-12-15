@@ -101,6 +101,25 @@ pub const PT_BR: Catalog = &[
         "Calling you · answering ends your call",
         "Chamando você · atender encerra sua chamada",
     ),
+    // Replying to a ringing call by message.
+    ("Message", "Mensagem"),
+    (
+        "Reply by message and decline the call",
+        "Responder por mensagem e recusar a chamada",
+    ),
+    ("Sending declines the call", "Enviar recusa a chamada"),
+    (
+        "Can't talk right now. What's up?",
+        "Não posso falar agora. O que foi?",
+    ),
+    ("I'll call you right back.", "Já te ligo de volta."),
+    ("I'll call you later.", "Te ligo mais tarde."),
+    (
+        "Can't talk now. Call me later.",
+        "Não posso falar agora. Me liga mais tarde.",
+    ),
+    ("Write your own…", "Escreva a sua…"),
+    ("Send and decline", "Enviar e recusar"),
     // The shortcuts.
     ("Mute or unmute", "Desativar ou ativar microfone"),
     ("Turn the camera on or off", "Ligar ou desligar câmera"),
@@ -201,12 +220,14 @@ pub const PT_BR: Catalog = &[
     ("Record", "Gravar"),
     ("Cancel", "Cancelar"),
     (
-        "Both sides are recorded to a WAV file on this computer, with a red dot \
-         and a clock on screen while it goes. Recording someone may need their \
-         consent where you or they are: ask first if you are not sure.",
-        "Os dois lados são gravados em um arquivo WAV neste computador, com um ponto \
-         vermelho e um relógio na tela enquanto grava. Gravar alguém pode exigir o \
-         consentimento da pessoa onde você ou ela estiver: pergunte antes se não tiver certeza.",
+        "Both sides are recorded on this computer (voice as WAV, video as MP4 \
+         with sound), with a red dot and a clock on screen while it goes. \
+         Recording someone may need their consent where you or they are: ask \
+         first if you are not sure.",
+        "Os dois lados são gravados neste computador (voz em WAV, vídeo em MP4 \
+         com som), com um ponto vermelho e um relógio na tela enquanto grava. \
+         Gravar alguém pode exigir o consentimento da pessoa onde você ou ela \
+         estiver: pergunte antes se não tiver certeza.",
     ),
     (
         "Send them a message saying so",
@@ -219,8 +240,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Call recording", "Gravação de chamadas"),
     (
-        "May need consent. WAV, about 2 MB/min.",
-        "Pode precisar de consentimento. WAV, cerca de 2 MB/min.",
+        "May need consent. Voice WAV, video MP4 with sound.",
+        "Pode precisar de consentimento. Voz em WAV, vídeo em MP4 com som.",
     ),
     ("Record every call", "Gravar todas as chamadas"),
     (
@@ -254,7 +275,11 @@ pub const PT_BR: Catalog = &[
     ("Open", "Abrir"),
     // Answering with a recorded message.
     ("Recorded message", "Mensagem gravada"),
-    ("Recorded MSG", "MSG gravada"),
+    ("Reject with message", "Recusar com mensagem"),
+    (
+        "Reject: the caller hears the recorded message, then it hangs up",
+        "Recusar: quem ligou ouve a mensagem gravada e a chamada encerra",
+    ),
     (
         "Answer with the recorded message, then hang up",
         "Atender com a mensagem gravada e desligar",
@@ -298,8 +323,8 @@ pub const PT_BR: Catalog = &[
         "As gravações estão em Mídia, links e docs, aba Gravações.",
     ),
     (
-        "Auto-answer or Recorded MSG button. Play, hang up. No group calls.",
-        "Atende sozinho ou pelo botão MSG gravada. Toca e desliga. Sem chamadas em grupo.",
+        "Auto-answer, or Reject with message while it rings. Play, hang up. No group calls.",
+        "Atende sozinho, ou Recusar com mensagem enquanto toca. Toca e desliga. Sem chamadas em grupo.",
     ),
 ];
 

@@ -132,8 +132,16 @@ impl MessageLog {
             self.protocol
                 .read(cx)
                 .pin(&chat, message_id.clone(), from_me, sender, pin, cx);
-        let until = pin.map(|pin| Local::now().timestamp() + pin.seconds());
-        self.send_input(Input::from(MessageChange::Pinned { message_id, until }));
+        let now = Local::now().timestamp();
+        let until = pin.map(|pin| now + pin.seconds());
+        self.send_input(Input::from(MessageChange::Pinned {
+            chat,
+            message_id,
+            until,
+            at: now,
+            by_me: true,
+            actor: None,
+        }));
         cx.background_spawn(async move {
             if let Err(error) = pinning.await {
                 tracing::warn!(%error, "pin not sent");

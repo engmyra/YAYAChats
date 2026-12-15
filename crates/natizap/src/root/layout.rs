@@ -88,6 +88,31 @@ impl Root {
                 );
             return under_strip(strip, row).into_any_element();
         }
+        if self.chat_only.is_some() {
+            // A chat's own window: the title strip and the
+            // conversation alone — no rail, no chat list, no other
+            // places. The forward picker still opens over it, and a
+            // call docked over the chat still shows in its area.
+            let area = div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .px_3()
+                .pb_3();
+            return div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .child(strip_room(strip))
+                .child(self.chat_area(area, cx))
+                .children(self.profile_sheet(width, *cx.theme(), cx))
+                .children(self.picker.clone())
+                .into_any_element();
+        }
         let reconnecting = matches!(self.session.read(cx).state(), SessionState::Reconnecting);
         div()
             .size_full()

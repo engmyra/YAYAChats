@@ -49,6 +49,7 @@ mod tests {
             media_file: Some(PathBuf::from("/tmp/once.jpg")),
             media_poster: None,
             starred: false,
+            pinned_until: None,
             sender_phone: None,
             extra: None,
             forwarding: None,
@@ -68,6 +69,46 @@ mod tests {
         let (count, newest) = store.media(&chats, 10)?;
         assert_eq!((count, newest.len()), (0, 0));
         assert_eq!(store.library(&chats)?.len(), 0);
+        let kept = store.latest(&chats, 1)?.remove(0);
+        assert_eq!(kept.view_once, Some(ViewOnce::Sealed));
+        assert!(kept.media.is_some());
+        Ok(())
+    }
+
+    fn phone_placeholder() -> Message {
+        Message {
+            media: None,
+            media_file: None,
+            view_once: Some(ViewOnce::OnPhone),
+            ..sealed_photo()
+        }
+    }
+
+    #[test]
+    fn sealed_content_overwrites_the_phone_placeholder() -> rusqlite::Result<()> {
+        let mut store = MessageStore::in_memory()?;
+        let photo = sealed_photo();
+        let chats = [photo.chat.clone()];
+        // WhatsApp first tells linked devices only that a view-once
+        // message came; the content itself can still arrive after,
+        // live or with the history the phone resends.
+        store.apply(&[MessageChange::Received(phone_placeholder())])?;
+        store.apply(&[MessageChange::Received(photo)])?;
+
+        let kept = store.latest(&chats, 1)?.remove(0);
+        assert_eq!(kept.view_once, Some(ViewOnce::Sealed));
+        assert!(kept.media.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_phone_placeholder_never_downgrades_sealed_content() -> rusqlite::Result<()> {
+        let mut store = MessageStore::in_memory()?;
+        let photo = sealed_photo();
+        let chats = [photo.chat.clone()];
+        store.apply(&[MessageChange::Received(photo)])?;
+        store.apply(&[MessageChange::Received(phone_placeholder())])?;
+
         let kept = store.latest(&chats, 1)?.remove(0);
         assert_eq!(kept.view_once, Some(ViewOnce::Sealed));
         assert!(kept.media.is_some());

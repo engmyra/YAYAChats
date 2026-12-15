@@ -301,6 +301,7 @@ mod tests {
             media_file: file,
             media_poster: poster,
             starred: false,
+            pinned_until: None,
             sender_phone: None,
             extra: None,
             forwarding: None,

@@ -22,6 +22,7 @@ fn message(chat: &str, id: &str, sent_at: i64, text: &str) -> Message {
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         extra: None,
         forwarding: None,
@@ -287,27 +288,89 @@ fn a_sent_file_records_where_it_was_uploaded() -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn pin_change(chat: &str, id: &str, until: Option<i64>, at: i64) -> MessageChange {
+    MessageChange::Pinned {
+        chat: ChatId::new(chat),
+        message_id: id.into(),
+        until,
+        at,
+        by_me: true,
+        actor: None,
+    }
+}
+
 #[test]
-fn shows_a_pin_until_it_runs_out_or_is_undone() -> rusqlite::Result<()> {
+fn shows_every_pin_newest_first_until_it_runs_out_or_is_undone() -> rusqlite::Result<()> {
+    let mut store = MessageStore::in_memory()?;
+    let chat = ChatId::new("1@lid");
+    store.apply(&[
+        MessageChange::Received(message("1@lid", "a", 10, "plan")),
+        MessageChange::Received(message("1@lid", "b", 20, "list")),
+    ])?;
+    let pinned_ids = |store: &MessageStore, now| {
+        store
+            .pinned_messages(std::slice::from_ref(&chat), now)
+            .map(|pinned| {
+                pinned
+                    .iter()
+                    .map(|message| message.id.clone())
+                    .collect::<Vec<_>>()
+            })
+    };
+    // Two pins at once: the newer pin first, though it runs out
+    // sooner — the order the bar cycles them in.
+    store.apply(&[pin_change("1@lid", "a", Some(1_000), 100)])?;
+    store.apply(&[pin_change("1@lid", "b", Some(900), 200)])?;
+    assert_eq!(pinned_ids(&store, 500)?, ["b", "a"]);
+    // Each runs out on its own; the other stays.
+    assert_eq!(pinned_ids(&store, 950)?, ["a"]);
+    assert_eq!(pinned_ids(&store, 1_500)?, Vec::<String>::new());
+    // Unpinning one leaves the other standing.
+    store.apply(&[pin_change("1@lid", "b", None, 300)])?;
+    assert_eq!(pinned_ids(&store, 500)?, ["a"]);
+    // A stale replay of the pin b already lost changes nothing.
+    store.apply(&[pin_change("1@lid", "b", Some(900), 200)])?;
+    assert_eq!(pinned_ids(&store, 500)?, ["a"]);
+    Ok(())
+}
+
+#[test]
+fn a_pin_that_arrives_before_its_message_reaches_it() -> rusqlite::Result<()> {
+    let mut store = MessageStore::in_memory()?;
+    let chat = ChatId::new("1@lid");
+    store.apply(&[pin_change("1@lid", "a", Some(1_000), 100)])?;
+    store.apply(&[MessageChange::Received(message("1@lid", "a", 10, "plan"))])?;
+    let pinned = store.pinned_messages(std::slice::from_ref(&chat), 500)?;
+    assert_eq!(pinned.len(), 1);
+    assert!(store.latest(std::slice::from_ref(&chat), 1)?[0].is_pinned(500));
+    Ok(())
+}
+
+#[test]
+fn a_pin_leaves_one_system_entry_however_often_it_is_heard() -> rusqlite::Result<()> {
     let mut store = MessageStore::in_memory()?;
     let chat = ChatId::new("1@lid");
     store.apply(&[MessageChange::Received(message("1@lid", "a", 10, "plan"))])?;
-    let pinned_id = |store: &MessageStore, now| {
-        store
-            .pinned(std::slice::from_ref(&chat), now)
-            .map(|pinned| pinned.map(|message| message.id))
-    };
-    store.apply(&[MessageChange::Pinned {
-        message_id: "a".into(),
-        until: Some(1_000),
-    }])?;
-    assert_eq!(pinned_id(&store, 500)?.as_deref(), Some("a"));
-    assert_eq!(pinned_id(&store, 1_500)?, None);
-    store.apply(&[MessageChange::Pinned {
-        message_id: "a".into(),
-        until: None,
-    }])?;
-    assert_eq!(pinned_id(&store, 500)?, None);
+    store.apply(&[pin_change("1@lid", "a", Some(1_000), 100)])?;
+    // This computer's own pin echoed back a minute later, and a
+    // history replay of the same pin: still one entry.
+    store.apply(&[pin_change("1@lid", "a", Some(1_000), 160)])?;
+    store.apply(&[pin_change("1@lid", "a", Some(1_000), 100)])?;
+    let notices = store.pin_notices(std::slice::from_ref(&chat), 0)?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].message_id, "a");
+    assert!(notices[0].pinned && notices[0].by_me);
+    assert_eq!(notices[0].target_sent_at, Some(10));
+    // The unpin leaves its own entry after it.
+    store.apply(&[pin_change("1@lid", "a", None, 400)])?;
+    let notices = store.pin_notices(std::slice::from_ref(&chat), 0)?;
+    assert_eq!(notices.len(), 2);
+    assert!(!notices[1].pinned);
+    // Entries older than the window shown wait outside it.
+    assert_eq!(
+        store.pin_notices(std::slice::from_ref(&chat), 200)?.len(),
+        1
+    );
     Ok(())
 }
 

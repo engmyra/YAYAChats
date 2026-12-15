@@ -127,6 +127,7 @@ pub(super) fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
             .map(PathBuf::from)
             .filter(|_| shown),
         starred: row.get("starred")?,
+        pinned_until: row.get("pinned_until")?,
         sender_phone: row
             .get::<_, Option<String>>("sender_phone")?
             .map(|phone| ChatId::new(&phone)),

@@ -59,7 +59,7 @@ impl ConversationView {
             return;
         }
         if self.shown_chat.as_ref().map(SharedString::as_str) == Some(chat) {
-            self.stage(paths, false, window, cx);
+            self.stage(paths, None, window, cx);
         } else {
             self.pending_drop = Some((chat.to_owned().into(), paths));
         }
@@ -79,7 +79,7 @@ impl ConversationView {
             }),
         )
         .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
-            this.stage(dropped.paths().to_vec(), false, window, cx);
+            this.stage(dropped.paths().to_vec(), None, window, cx);
         }))
     }
 }

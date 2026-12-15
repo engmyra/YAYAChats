@@ -24,7 +24,7 @@ impl ConversationView {
             move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = view.update(cx, |this, cx| {
                     this.attach_at = None;
-                    Self::attach(as_document, window, cx);
+                    Self::attach(Some(as_document), window, cx);
                 });
             }
         };

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Entity};
 use natizap_accounts::{AccountBook, AccountCard, AccountDir, Known};
 use natizap_backup::Backups;
-use natizap_calls::CallDesk;
+use natizap_calls::{CallDesk, RecordingAnnounced};
 use natizap_channels::ChannelBook;
 use natizap_chats::{ChatList, FollowUpDue};
 use natizap_groups::CommunityBook;
@@ -128,6 +128,23 @@ impl Account {
             )
         });
         hush_while_focused(&shared.focus, &chats, &notifier, &desk, cx);
+        // A recording that starts tells the other end in their chat,
+        // when that choice is on: the desk announces, the messages
+        // send it as an ordinary message from here. Subscribed once
+        // per account, here, so a second window never sends it twice
+        // and it goes even with no window open.
+        let announcing = messages.clone();
+        cx.subscribe(&desk, move |_, announced: &RecordingAnnounced, cx| {
+            let (chat, text) = (announced.chat.clone(), announced.text.clone());
+            let sending = announcing.update(cx, |log, cx| log.send_to(chat, text, cx));
+            cx.spawn(async move |_| {
+                if let Err(error) = sending.await {
+                    tracing::warn!(%error, "the recording announcement could not be sent");
+                }
+            })
+            .detach();
+        })
+        .detach();
         let features = Features {
             shared: shared.clone(),
             session,

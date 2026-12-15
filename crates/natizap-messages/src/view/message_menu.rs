@@ -3,19 +3,14 @@
 use std::path::Path;
 
 use gpui::prelude::*;
-use gpui::{
-    App, ClipboardItem, Context, Pixels, Point, SharedString, WeakEntity, div, px, rgb, svg,
-};
+use gpui::{App, ClipboardItem, Context, Pixels, Point, SharedString, WeakEntity};
 use natizap_protocol::{ContentKind, PinFor};
 use natizap_ui::Tr as _;
-use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, fill};
 
 use super::ConversationView;
-use super::header::PINNED_HEIGHT;
 use super::thread::{replies_label, reply_count};
 use crate::items::{Body, Bubble, Item};
-use crate::log::Pinned;
 use crate::log::Translation;
 use crate::message::Delivery;
 
@@ -69,11 +64,9 @@ impl ConversationView {
         match self.message_popup.as_ref()? {
             MessagePopup::Menu(id, position) => {
                 let bubble = self.bubble(id, cx)?;
-                let pinned = self
-                    .log
-                    .read(cx)
-                    .pinned(self.pane)
-                    .is_some_and(|pinned| pinned.id == bubble.id);
+                // Pinned now, this bubble or a picture folded
+                // into its album: the menu offers Unpin.
+                let pinned = bubble.pinned;
                 // A sticker's or a GIF's own action comes first.
                 let start = self.with_favorite_sticker(Menu::new(), &bubble, cx);
                 let start = self.with_favorite_gif(start, &bubble, cx);
@@ -166,10 +159,10 @@ impl ConversationView {
         if !deleted {
             if taken {
                 let (replying, replied) = (view.clone(), bubble.clone());
-                menu = menu.action(Icon::Reply, cx.tr("Reply"), move |_, cx| {
+                menu = menu.action(Icon::Reply, cx.tr("Reply"), move |window, cx| {
                     let _ = replying.update(cx, |view, cx| {
                         view.close_message_popup(cx);
-                        view.reply_to(&replied, cx);
+                        view.reply_to(&replied, window, cx);
                     });
                 });
             }
@@ -358,57 +351,6 @@ impl ConversationView {
             );
         }
         dialog
-    }
-
-    /// The pinned message under the header; clicking it scrolls to the
-    /// message when it is among those loaded.
-    pub(super) fn pinned_bar(
-        &self,
-        pinned: &Pinned,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = *cx.theme();
-        let index = self
-            .log
-            .read(cx)
-            .items(self.pane)
-            .iter()
-            .position(|item| matches!(item, Item::Bubble(bubble) if bubble.id == pinned.id));
-        div()
-            .id("pinned")
-            .h(px(PINNED_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .mx_3()
-            .px_4()
-            .rounded_full()
-            .bg(theme.glass_fill())
-            .map(|bar| theme.glass(bar))
-            .text_size(px(13.5))
-            .when(index.is_some(), |bar| {
-                bar.cursor_pointer().hover(|bar| bar.bg(rgb(theme.raised)))
-            })
-            .on_click(cx.listener(move |this, _, _, _| {
-                if let Some(index) = index {
-                    this.messages.scroll_to_reveal_item(index);
-                }
-            }))
-            .child(
-                svg()
-                    .path(Icon::Pin.path())
-                    .size(px(15.0))
-                    .flex_none()
-                    .text_color(rgb(theme.muted)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme.text))
-                    .child(pinned.text.read(|text| cx.tr(text))),
-            )
     }
 
     pub(super) fn close_message_popup(&mut self, cx: &mut Context<Self>) {

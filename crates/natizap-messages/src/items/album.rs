@@ -51,6 +51,9 @@ pub(super) fn fold(
     senders: &Senders<'_>,
 ) {
     bubble.album.extend(media_view(message));
+    // A picture of the album pinned is the album pinned, for the
+    // pin mark its bubble wears.
+    bubble.pinned |= message.is_pinned(Local::now().timestamp());
     bubble.time = sent.format("%H:%M").to_string().into();
     bubble.delivery = message.delivery;
     if let (Some(text), Body::Content { text: caption, .. }) = (&message.text, &mut bubble.body) {

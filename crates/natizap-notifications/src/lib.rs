@@ -43,7 +43,7 @@ pub use alert_words::AlertWords;
 pub use focus::{Allowed, Clock, Focus, FocusBadge, FocusSettings, Lasting, Schedule};
 pub use i18n::PT_BR;
 pub use keys::{ToggleDoNotDisturb, hotkeys};
-pub use preferences::{Alert, Preferences};
+pub use preferences::{Alert, Preferences, Preview};
 pub use reply::{QuickReply, QuickReplyDismissed, QuickReplySent, ReplyLine, ReplyRequested};
 pub use settings::NotificationSettings;
 pub use tone::Tone;
@@ -186,6 +186,46 @@ impl Notifier {
         self.keep(cx);
     }
 
+    /// Hides `chat`'s notification preview, text and image alike,
+    /// whatever the choices for its kind say, or stops hiding it.
+    /// `addresses` is every address the chat is known under, so a
+    /// hiding kept under another of them is lifted too.
+    pub fn set_preview_hidden(
+        &mut self,
+        chat: &ChatId,
+        addresses: &[ChatId],
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut preferences = self.preferences.clone();
+        preferences
+            .preview_hidden
+            .retain(|kept| kept != chat && !addresses.contains(kept));
+        if hidden {
+            preferences.preview_hidden.push(chat.clone());
+        }
+        self.set_preferences(preferences, cx);
+    }
+
+    /// The chats whose notification preview is hidden, by the title
+    /// the chat list knows them under where it does, for the settings
+    /// list that lifts a hiding.
+    #[must_use]
+    pub fn preview_hidden_titles(&self) -> Vec<(ChatId, SharedString)> {
+        self.preferences
+            .preview_hidden
+            .iter()
+            .map(|chat| {
+                let title = self.directory.titles.get(chat).cloned().unwrap_or_else(|| {
+                    chat.phone_number()
+                        .unwrap_or_else(|| chat.as_str().to_owned())
+                        .into()
+                });
+                (chat.clone(), title)
+            })
+            .collect()
+    }
+
     /// The words that make a message notify even in a muted or archived
     /// chat.
     #[must_use]
@@ -297,9 +337,7 @@ impl Notifier {
     pub fn remind(&mut self, chat: &ChatId, summary: &str, cx: &mut Context<Self>) {
         let popup = self
             .directory
-            .reminder(chat, summary, self.preferences.previews, &|text| {
-                cx.tr(text)
-            });
+            .reminder(chat, summary, &self.preferences, &|text| cx.tr(text));
         cx.show_system_notification(responses::tagged(self.number, popup));
         let alert = if chat.is_group() {
             self.preferences.groups
@@ -379,12 +417,10 @@ impl Notifier {
                         .quiet
                         .breaks_through(arrival, self.preferences.archived_mentions)
             });
-        if self.preferences.previews {
-            self.remember(&live, cx);
-        }
+        self.remember(&live, cx);
         for popup in self
             .directory
-            .popups(&live, self.preferences.previews, &|text| cx.tr(text))
+            .popups(&live, &self.preferences, &|text| cx.tr(text))
         {
             cx.show_system_notification(responses::tagged(self.number, popup));
         }
@@ -406,12 +442,18 @@ impl Notifier {
         for arrival in arrivals {
             let (Some(chat), Some((title, line))) = (
                 arrival.chat.first(),
-                self.directory.quoted(arrival, &|text| cx.tr(text)),
+                self.directory
+                    .quoted(arrival, &self.preferences, &|text| cx.tr(text)),
             ) else {
                 continue;
             };
             let (kept_title, lines) = self.recent.entry(chat.clone()).or_default();
             *kept_title = title;
+            // A preview kept hidden quotes no line, as the
+            // notification showed none.
+            let Some(line) = line else {
+                continue;
+            };
             lines.push_back(line);
             if lines.len() > reply::KEPT_LINES {
                 lines.pop_front();

@@ -23,6 +23,7 @@ impl Root {
         layout: &Entity<Layout>,
         wiring: &Wiring,
         spelling: &Entity<Spelling>,
+        fresh: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Panes, Spaces) {
@@ -38,9 +39,8 @@ impl Root {
         cx.defer_in(window, |root, _, cx| root.open_kept_chats(cx));
         // Off (the default), the app starts with no chat open: the
         // kept tabs stay in the file, untouched, for if it is turned on.
-        let kept = layout
-            .read(cx)
-            .open_last_chat()
+        // A fresh window (a chat's own) likewise leaves them alone.
+        let kept = (!fresh && layout.read(cx).open_last_chat())
             .then(|| layout.read(cx).spaces().cloned())
             .flatten();
         let Some(kept) = kept else {
@@ -129,6 +129,11 @@ impl Root {
     /// next run: not while a gap between panes is dragged, nor before the
     /// tabs of the last run are back.
     pub(in crate::root) fn remember_panes(&self, cx: &mut Context<Self>) {
+        // A chat's own window never overwrites the main window's
+        // kept spaces with its one pane.
+        if self.chat_only.is_some() {
+            return;
+        }
         let waiting = std::iter::once(&self.panes)
             .chain(self.spaces.parked.iter().flatten())
             .any(|panes| !panes.waiting.is_empty());

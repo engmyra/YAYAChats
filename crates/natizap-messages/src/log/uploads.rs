@@ -34,36 +34,74 @@ impl MessageLog {
             let media_dir = self.media_dir.clone();
             let (id, origin_chat) = (local_id.clone(), chat.clone());
             // The picked file's own name: a photo's outgoing name
-            // is empty, so without this its Sent copy was named
+            // is empty, so without this its Sent file was named
             // after the local message id and could not be found
             // by the name the user sent.
             let picked_name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned());
+            // Where the sent file itself is written: the chat's
+            // Sent folder, decided now (the account refreshed
+            // first), not natizap's media folder with a copy made
+            // later. The kind is not known until the file is
+            // prepared, and no picked file is a sticker, so the
+            // folder is named for a photo and only its shape —
+            // account/chat/date/Sent — is used. View-once is
+            // decided by the preview's send-as, known already.
+            let sent_target = picked_name.as_deref().and_then(|name| {
+                self.sent_target(
+                    &chat,
+                    sent_at,
+                    ContentKind::Photo,
+                    send_as == SendAs::ViewOnce,
+                    name,
+                    cx,
+                )
+            });
+            if sent_target.is_none() && send_as != SendAs::ViewOnce {
+                natizap_ui::log_note(
+                    "sent file kept in the media folder: no Sent folder could be named \
+                     (download root or account name/number unknown yet)",
+                );
+            }
             cx.spawn(async move |this, cx| {
                 let prepared = cx
                     .background_spawn(async move {
                         let mut outgoing = prepare(&path, caption, send_as == SendAs::Document)
-                            .map_err(|error| error.to_string())?;
+                            .map_err(|error| {
+                                // The reserved Sent name goes with
+                                // the file that never was.
+                                if let Some(target) = &sent_target {
+                                    let _ = std::fs::remove_file(target);
+                                }
+                                error.to_string()
+                            })?;
                         outgoing.view_once = send_as == SendAs::ViewOnce;
-                        // The bubble shows and plays this copy, the very
-                        // bytes sent, from the start.
-                        let kept = Fetch {
-                            message_id: id.clone(),
-                            kind: outgoing.kind,
-                            sent_at: 0,
-                            view_once: false,
-                            media: describe(&outgoing),
-                            saved: None,
-                            origin: MediaOrigin {
-                                chat: origin_chat,
-                                message_id: id,
-                                from_me: true,
-                                sender: None,
-                            },
+                        // The bubble shows and plays this file, the very
+                        // bytes sent, from the start: in the chat's
+                        // Sent folder when one could be named, else
+                        // natizap's media folder.
+                        let kept = match sent_target {
+                            Some(target) => target,
+                            None => Fetch {
+                                message_id: id.clone(),
+                                kind: outgoing.kind,
+                                sent_at: 0,
+                                view_once: false,
+                                media: describe(&outgoing),
+                                saved: None,
+                                origin: MediaOrigin {
+                                    chat: origin_chat,
+                                    message_id: id,
+                                    from_me: true,
+                                    sender: None,
+                                },
+                            }
+                            .path_in(&media_dir),
+                        };
+                        if let Some(folder) = kept.parent() {
+                            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
                         }
-                        .path_in(&media_dir);
-                        std::fs::create_dir_all(&media_dir).map_err(|error| error.to_string())?;
                         std::fs::write(&kept, &outgoing.bytes)
                             .map_err(|error| error.to_string())?;
                         Ok::<_, String>((outgoing, kept))
@@ -110,11 +148,27 @@ impl MessageLog {
         };
         let media_dir = self.media_dir.clone();
         let id = local_id.clone();
+        // The recording itself lands in the chat's Sent folder,
+        // not AppData; the media folder only while no Sent folder
+        // can be named yet.
+        let sent_target = self.sent_target(
+            &chat,
+            sent_at,
+            ContentKind::VoiceMessage,
+            false,
+            "WhatsApp voice note.ogg",
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
-                    std::fs::create_dir_all(&media_dir).map_err(|error| error.to_string())?;
-                    let recorded = media_dir.join(format!("{id}.ogg"));
+                    let recorded = match sent_target {
+                        Some(target) => target,
+                        None => media_dir.join(format!("{id}.ogg")),
+                    };
+                    if let Some(folder) = recorded.parent() {
+                        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+                    }
                     let recording =
                         save_recording(&heard, &recorded).map_err(|error| error.to_string())?;
                     let bytes = std::fs::read(&recorded).map_err(|error| error.to_string())?;
@@ -177,11 +231,24 @@ impl MessageLog {
         };
         let media_dir = self.media_dir.clone();
         let id = local_id.clone();
+        let sent_target = self.sent_target(
+            &chat,
+            sent_at,
+            ContentKind::Video,
+            false,
+            "WhatsApp video note.mp4",
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
-                    std::fs::create_dir_all(&media_dir).map_err(|error| error.to_string())?;
-                    let recorded = media_dir.join(format!("{id}.mp4"));
+                    let recorded = match sent_target {
+                        Some(target) => target,
+                        None => media_dir.join(format!("{id}.mp4")),
+                    };
+                    if let Some(folder) = recorded.parent() {
+                        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+                    }
                     let outgoing =
                         video_note(&take, &recorded).map_err(|error| error.to_string())?;
                     Ok::<_, String>((outgoing, recorded))
@@ -242,11 +309,12 @@ impl MessageLog {
             sent_at,
         });
 
-        // A copy for the chat's Sent folder, kept only once
-        // WhatsApp accepts the file and never for view-once media:
-        // what opens only once must not be kept. Deciding it here
-        // refreshes the account first and names any reason there
-        // will be no copy, instead of dropping it silently.
+        // The file already sits in the chat's Sent folder (or,
+        // while none could be named, the media folder); this
+        // decides the Sent copy once WhatsApp accepts it, which
+        // for a file already there is that same file, and for a
+        // media-folder file copies it into Sent. Never for
+        // view-once media the keep setting says not to keep.
         let sent_copy = self.sent_copy(
             &chat,
             sent_at,

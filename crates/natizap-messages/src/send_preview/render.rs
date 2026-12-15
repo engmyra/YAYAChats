@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, FontWeight, ImageSource, ObjectFit, SharedString, Stateful, Window, div,
-    img, px, rgb, svg,
+    App, Context, Div, ExternalPaths, FontWeight, ImageSource, ObjectFit, SharedString, Stateful,
+    Window, div, img, px, rgb, svg,
 };
 use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
@@ -31,7 +31,30 @@ impl Render for SendPreview {
             return div().size_full().overflow_hidden().child(editor.clone());
         }
         let Some(file) = self.files.get(self.selected).cloned() else {
-            return div();
+            // Nothing staged — everything dropped was a folder, say:
+            // the reason and the way back, not a blank panel.
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_4()
+                .bg(rgb(theme.pane))
+                .children(self.problem.clone().map(|problem| {
+                    div()
+                        .max_w(px(480.0))
+                        .text_center()
+                        .text_color(rgb(theme.alert))
+                        .child(problem)
+                }))
+                .child(
+                    Button::new("close-empty-preview")
+                        .label(cx.tr("Cancel").to_owned())
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewClosed))),
+                );
         };
         div()
             .size_full()
@@ -39,7 +62,14 @@ impl Render for SendPreview {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(theme.pane))
-            .child(top_bar(&file, cx))
+            // More files of any type can be dropped on the preview
+            // itself; they join what is staged (the conversation
+            // underneath hears the same drop, and files already
+            // staged are skipped there).
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                this.add(dropped.paths().to_vec(), cx);
+            }))
+            .child(top_bar(&file, self.selected, cx))
             .child(
                 // The picture's own room, bounded on every side: it
                 // can never paint under the caption or the strip,
@@ -62,6 +92,16 @@ impl Render for SendPreview {
                             .child(big_preview(&file, cx)),
                     ),
             )
+            .children(self.problem.clone().map(|problem| {
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.alert))
+                    .bg(rgb(theme.pane))
+                    .child(problem)
+            }))
             .child(self.caption_bar(window, cx))
             // The strip is for choosing among files; one file needs
             // no strip (adding more lives in the caption bar then),
@@ -228,7 +268,7 @@ impl SendPreview {
 }
 
 /// Close, and the selected file's name and size.
-fn top_bar(file: &Staged, cx: &mut Context<SendPreview>) -> Div {
+fn top_bar(file: &Staged, selected: usize, cx: &mut Context<SendPreview>) -> Div {
     let theme = *cx.theme();
     div()
         .flex_none()
@@ -274,6 +314,20 @@ fn top_bar(file: &Staged, cx: &mut Context<SendPreview>) -> Div {
                     .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             )
         })
+        // Removing the shown file lives here too, not only on a
+        // thumbnail's corner: one file staged has no strip, and a
+        // file that cannot be sent (empty, past 2 GB) must be
+        // removable without discarding the rest.
+        .child(
+            Button::new("remove-file")
+                .icon(Icon::Trash)
+                .label(cx.tr("Remove").to_owned())
+                .variant(ButtonVariant::Secondary)
+                .tooltip(cx.tr("Remove this file"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.remove(selected, window, cx);
+                })),
+        )
 }
 
 /// The selected file, as large as fits: photos and video stills as

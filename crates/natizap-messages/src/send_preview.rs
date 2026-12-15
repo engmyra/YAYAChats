@@ -12,9 +12,9 @@ use gpui::{
 };
 use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
-use natizap_ui::{EditCancelled, EditDone, FilesPasted, ImageEditor, Submitted, TextInput};
+use natizap_ui::{EditCancelled, EditDone, FilesPasted, ImageEditor, Submitted, TextInput, fill};
 
-use natizap_outbox::kind_of;
+use natizap_outbox::{MAX_FILE_BYTES, kind_of};
 
 mod render;
 
@@ -92,6 +92,10 @@ pub(crate) struct SendPreview {
     view_once: bool,
     /// The selected photo, being edited.
     editing: Option<Entity<ImageEditor>>,
+    /// Why a file could not be added or sent, shown over the caption
+    /// bar; the staged files stay, so the user can remove the one
+    /// named and send the rest.
+    problem: Option<SharedString>,
 }
 
 impl EventEmitter<PreviewSent> for SendPreview {}
@@ -125,6 +129,7 @@ impl SendPreview {
             as_document,
             view_once: false,
             editing: None,
+            problem: None,
         };
         preview.add(paths, cx);
         if let Some(first) = preview.files.first_mut() {
@@ -221,9 +226,50 @@ impl SendPreview {
     /// [`MOST_FILES`], and reads their sizes and video stills off the UI
     /// thread.
     pub(crate) fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // Any file type is staged: photos, videos and sound as such,
+        // everything else (an .eml, an archive, a file with no
+        // extension) as a document. Only what is not a file at all —
+        // a folder dropped here, a path already gone — is turned
+        // away, and it is named rather than silently dropped.
+        let turned_away: Vec<String> = paths
+            .iter()
+            .filter(|path| !path.is_file())
+            .map(|path| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
         let staged: Vec<&Path> = self.files.iter().map(|file| file.path.as_path()).collect();
+        let mut wanted_paths: Vec<&Path> = Vec::new();
+        for path in &paths {
+            if path.is_file()
+                && !staged.contains(&path.as_path())
+                && !wanted_paths.contains(&path.as_path())
+            {
+                wanted_paths.push(path);
+            }
+        }
+        let wanted = wanted_paths.len();
         let fresh = admitted(&staged, paths);
+        let over_limit = self.files.len() + wanted > MOST_FILES && fresh.len() < wanted;
+        if let Some(name) = turned_away.first() {
+            self.problem =
+                Some(fill(cx.tr("Folders cannot be sent: {name}"), &[("name", name)]).into());
+        } else if over_limit {
+            self.problem = Some(
+                fill(
+                    cx.tr("Only {count} files can be sent at once"),
+                    &[("count", &MOST_FILES.to_string())],
+                )
+                .into(),
+            );
+        } else if !fresh.is_empty() {
+            self.problem = None;
+        }
         if fresh.is_empty() {
+            cx.notify();
             return;
         }
         for path in &fresh {
@@ -305,6 +351,33 @@ impl SendPreview {
         .detach();
     }
 
+    /// Sends what is staged as documents, or as media, from now on:
+    /// picking Document or Photos & videos again while the preview is
+    /// open changes how everything staged goes out, not only the
+    /// files just picked.
+    pub(crate) fn set_as_document(&mut self, as_document: bool, cx: &mut Context<Self>) {
+        if self.as_document == as_document {
+            return;
+        }
+        self.as_document = as_document;
+        if as_document {
+            self.view_once = false;
+        }
+        for file in &mut self.files {
+            file.kind = if as_document {
+                ContentKind::Document
+            } else {
+                kind_of(&file.path).0
+            };
+            if as_document {
+                file.still = None;
+                file.dimensions = None;
+            }
+        }
+        cx.emit(PreviewChanged);
+        cx.notify();
+    }
+
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index == self.selected || index >= self.files.len() {
             return;
@@ -320,6 +393,7 @@ impl SendPreview {
             return;
         }
         self.keep_caption(cx);
+        self.problem = None;
         self.files.remove(index);
         if self.files.is_empty() {
             cx.emit(PreviewDiscarded);
@@ -334,6 +408,33 @@ impl SendPreview {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
+        // Checked here, while the files are still staged: an empty
+        // file, one past WhatsApp's 2 GB ceiling or one that has gone
+        // since it was staged is named and kept in the preview to
+        // remove, instead of closing the preview and failing after.
+        for file in &self.files {
+            let problem = match std::fs::metadata(&file.path) {
+                Err(_) => Some(fill(
+                    cx.tr("{name} could not be read and cannot be sent. Remove it to send the rest."),
+                    &[("name", file.name.as_ref())],
+                )),
+                Ok(metadata) if metadata.len() == 0 => Some(fill(
+                    cx.tr("{name} is empty and cannot be sent. Remove it to send the rest."),
+                    &[("name", file.name.as_ref())],
+                )),
+                Ok(metadata) if metadata.len() > MAX_FILE_BYTES => Some(fill(
+                    cx.tr("{name} is larger than 2 GB and cannot be sent. Remove it to send the rest."),
+                    &[("name", file.name.as_ref())],
+                )),
+                Ok(_) => None,
+            };
+            if let Some(problem) = problem {
+                self.problem = Some(problem.into());
+                cx.notify();
+                return;
+            }
+        }
+        self.problem = None;
         self.keep_caption(cx);
         let files = self
             .files

@@ -39,7 +39,9 @@ pub use header::{HideChatsRequested, NewChatRequested};
 pub use labels::AllMediaRequested;
 use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
-pub use menu::{ChatForgotten, EarlierRequested, LetThroughToggled, LockPasswordRequested};
+pub use menu::{
+    ChatForgotten, EarlierRequested, LetThroughToggled, LockPasswordRequested, PreviewHiddenToggled,
+};
 use row::{Line, chat_row, folded_row};
 pub use searching::QueryChanged;
 pub use stepping::{ChatAt, ChatStep, NextChat, NextUnreadChat, PreviousChat};
@@ -62,6 +64,8 @@ pub struct ChatListView {
     lock_available: bool,
     /// Every address of the chats let through Do Not Disturb.
     let_through: HashSet<ChatId>,
+    /// Every address of the chats whose notification preview is hidden.
+    preview_hidden: HashSet<ChatId>,
     /// How far the list is scrolled, for its scrollbar.
     scroll: UniformListScrollHandle,
     /// The chats matching a search, above the messages holding it.
@@ -152,6 +156,7 @@ impl EventEmitter<FilesDroppedOnChat> for ChatListView {}
 impl EventEmitter<QueryChanged> for ChatListView {}
 impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
+impl EventEmitter<PreviewHiddenToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
 impl EventEmitter<LockPasswordRequested> for ChatListView {}
 
@@ -189,6 +194,7 @@ impl ChatListView {
             folder: Folder::Chats,
             lock_available: false,
             let_through: HashSet::new(),
+            preview_hidden: HashSet::new(),
             scroll: UniformListScrollHandle::new(),
             search_scroll: UniformListScrollHandle::new(),
             query: String::new(),

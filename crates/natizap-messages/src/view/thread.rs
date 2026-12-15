@@ -7,14 +7,17 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, div, px, rgb, svg};
-use natizap_protocol::Marked;
+use gpui::{AnyElement, Context, FontWeight, Hsla, MouseButton, SharedString, div, px, rgb, svg};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, Tr as _, fill};
+use natizap_ui::{BadgeTone, Button, ButtonVariant, Icon, Tr as _, badge, fill};
 
 use super::ConversationView;
 use super::text::author_name;
-use crate::items::{Body, Bubble, Item};
+use crate::items::{Bubble, Item};
+
+mod row;
+
+use row::row_body;
 
 /// The thread panel, while it shows: the message it gathers replies to.
 #[derive(Debug, Clone)]
@@ -129,10 +132,10 @@ impl ConversationView {
                             Button::new("reply-in-thread")
                                 .label(cx.tr("Reply in thread").to_owned())
                                 .icon(Icon::Reply)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     // An ordinary WhatsApp quote of the
                                     // root: the phone sees a normal reply.
-                                    this.reply_to(&root, cx);
+                                    this.reply_to(&root, window, cx);
                                 })),
                         )
                 }))
@@ -141,7 +144,10 @@ impl ConversationView {
     }
 
     /// One message in the thread panel: who and when over what it says;
-    /// the root is marked, and a click goes to the message.
+    /// a click goes to the message. The root — the message every reply
+    /// here answers — stands apart from its replies: an accent bar down
+    /// its left, the accent's faint tint behind it, and a Root badge
+    /// beside who wrote it, so it cannot be read as just the first reply.
     fn thread_row(
         &self,
         bubble: &Bubble,
@@ -159,8 +165,17 @@ impl ConversationView {
             .px_3()
             .py_2()
             .cursor_pointer()
-            .when(root, |row| row.bg(rgb(theme.raised)))
-            .hover(|row| row.bg(rgb(theme.raised)))
+            // Every row carries the bar's width, replies in nothing, so
+            // the root's accent bar does not shift its words sideways
+            // from the replies under it.
+            .border_l_4()
+            .border_color(if root {
+                Hsla::from(rgb(theme.accent))
+            } else {
+                Hsla::from(rgb(theme.accent)).opacity(0.0)
+            })
+            .when(root, |row| row.bg(theme.selection))
+            .when(!root, |row| row.hover(|row| row.bg(rgb(theme.raised))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -182,6 +197,9 @@ impl ConversationView {
                             .text_color(rgb(theme.text))
                             .child(author_name(bubble, chat, cx)),
                     )
+                    .when(root, |header| {
+                        header.child(badge(cx.tr("Root"), BadgeTone::Accent, theme))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -190,12 +208,7 @@ impl ConversationView {
                             .child(bubble.time.clone()),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(rgb(theme.muted))
-                    .child(line(bubble, cx)),
-            )
+            .child(row_body(bubble, theme, cx))
             .into_any_element()
     }
 }
@@ -280,23 +293,6 @@ pub(super) fn reply_counts(items: &[Item]) -> HashMap<SharedString, usize> {
             (replies > 0).then(|| (SharedString::from(id.to_owned()), replies))
         })
         .collect()
-}
-
-/// One line of what a thread row says.
-fn line(bubble: &Bubble, cx: &gpui::App) -> SharedString {
-    match &bubble.body {
-        Body::Deleted => cx.tr("This message was deleted").into(),
-        Body::Content { text, media, .. } => text
-            .as_ref()
-            .map(|text| Marked::parse(&text.text).text)
-            .or_else(|| media.map(|media| cx.tr(media).to_owned()))
-            .unwrap_or_default()
-            .into(),
-        Body::ViewOnce { kind, .. } => cx.tr(kind.label()).into(),
-        Body::Call { video, .. } => cx
-            .tr(if *video { "Video call" } else { "Voice call" })
-            .into(),
-    }
 }
 
 #[cfg(test)]

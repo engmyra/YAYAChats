@@ -27,6 +27,7 @@ fn message(sent_at: i64, from_me: bool, sender: Option<&str>) -> Message {
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         extra: None,
         forwarding: None,
@@ -41,6 +42,9 @@ fn layout(items: &[Item]) -> Vec<String> {
         .iter()
         .map(|item| match item {
             Item::Day(day) => format!("[{day}]"),
+            Item::PinnedNotice(notice) => {
+                format!("[pin {} {}]", notice.message_id, notice.pinned)
+            }
             Item::Bubble(bubble) => {
                 let side = if bubble.from_me { "me" } else { "them" };
                 let burst = if bubble.starts_burst { "+" } else { "" };
@@ -86,6 +90,7 @@ fn names_a_member_as_the_address_book_or_they_did() {
         &Addons {
             reactions: &HashMap::new(),
             votes: &HashMap::new(),
+            pin_notices: &[],
         },
         "",
         &members,
@@ -93,7 +98,7 @@ fn names_a_member_as_the_address_book_or_they_did() {
     .into_iter()
     .filter_map(|item| match item {
         Item::Bubble(bubble) => bubble.sender.map(|sender| sender.name.to_string()),
-        Item::Day(_) => None,
+        Item::Day(_) | Item::PinnedNotice(_) => None,
     })
     .collect();
     assert_eq!(names, ["Bruno Lima", "~ Carla"]);
@@ -116,6 +121,7 @@ fn names_a_member_from_their_other_messages_and_the_groups_numbers() {
         &Addons {
             reactions: &HashMap::new(),
             votes: &HashMap::new(),
+            pin_notices: &[],
         },
         "",
         &members,
@@ -123,7 +129,7 @@ fn names_a_member_from_their_other_messages_and_the_groups_numbers() {
     .into_iter()
     .filter_map(|item| match item {
         Item::Bubble(bubble) => bubble.sender,
-        Item::Day(_) => None,
+        Item::Day(_) | Item::PinnedNotice(_) => None,
     })
     .map(|author| {
         (
@@ -158,6 +164,7 @@ fn separates_days_and_groups_bursts_by_sender_and_time() {
             &Addons {
                 reactions: &HashMap::new(),
                 votes: &HashMap::new(),
+                pin_notices: &[],
             },
             "Ana",
             &Members::default(),
@@ -188,12 +195,13 @@ fn pictures(messages: &[Message]) -> Vec<(usize, Option<String>)> {
     let addons = Addons {
         reactions: &HashMap::new(),
         votes: &HashMap::new(),
+        pin_notices: &[],
     };
     items(messages, &addons, "Ana", &Members::default())
         .iter()
         .filter_map(|item| match item {
             Item::Bubble(bubble) => Some(bubble),
-            Item::Day(_) => None,
+            Item::Day(_) | Item::PinnedNotice(_) => None,
         })
         .map(|bubble| {
             let caption = match &bubble.body {
@@ -257,6 +265,7 @@ fn shows_whom_a_mention_names() {
     let addons = Addons {
         reactions: &HashMap::new(),
         votes: &HashMap::new(),
+        pin_notices: &[],
     };
     let shown = items(&[mention], &addons, "Group", &members);
     let text = shown.iter().find_map(|item| match item {
@@ -264,7 +273,7 @@ fn shows_whom_a_mention_names() {
             Body::Content { text, .. } => text.clone(),
             _ => None,
         },
-        Item::Day(_) => None,
+        Item::Day(_) | Item::PinnedNotice(_) => None,
     });
     let Some(text) = text else {
         panic!("the mention's bubble shows its text");
@@ -311,13 +320,14 @@ fn only_content_can_be_forwarded() {
     let addons = Addons {
         reactions: &HashMap::new(),
         votes: &HashMap::new(),
+        pin_notices: &[],
     };
     let shown = items(&[text, call, deleted], &addons, "Ana", &Members::default());
     let forwardable: Vec<(String, bool)> = shown
         .iter()
         .filter_map(|item| match item {
             Item::Bubble(bubble) => Some((bubble.id.to_string(), bubble.forwardable())),
-            Item::Day(_) => None,
+            Item::Day(_) | Item::PinnedNotice(_) => None,
         })
         .collect();
     assert_eq!(
@@ -328,4 +338,42 @@ fn only_content_can_be_forwarded() {
             ("3000".to_owned(), false),
         ]
     );
+}
+
+#[test]
+fn only_a_pinned_bubble_wears_the_pin_and_its_entry_stands_where_it_happened() {
+    let mut pinned = message(at(16, 10, 0), false, None);
+    pinned.pinned_until = Some(i64::MAX);
+    let mut expired = message(at(16, 10, 1), false, None);
+    expired.pinned_until = Some(1);
+    let plain = message(at(16, 10, 2), false, None);
+    let notice = PinNotice {
+        message_id: pinned.id.clone(),
+        at: at(16, 10, 3),
+        pinned: true,
+        by_me: true,
+        actor: None,
+        target_sent_at: Some(pinned.sent_at),
+    };
+    let addons = Addons {
+        reactions: &HashMap::new(),
+        votes: &HashMap::new(),
+        pin_notices: std::slice::from_ref(&notice),
+    };
+    let shown = items(
+        &[pinned, expired, plain],
+        &addons,
+        "Ana",
+        &Members::default(),
+    );
+    let marks: Vec<bool> = shown
+        .iter()
+        .filter_map(|item| match item {
+            Item::Bubble(bubble) => Some(bubble.pinned),
+            Item::Day(_) | Item::PinnedNotice(_) => None,
+        })
+        .collect();
+    assert_eq!(marks, [true, false, false]);
+    // The entry stands after the messages it followed.
+    assert!(matches!(shown.last(), Some(Item::PinnedNotice(_))));
 }

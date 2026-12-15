@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use natizap_protocol::ChatId;
+
 use crate::Tone;
 
 /// How natizap notifies.
@@ -17,8 +19,13 @@ pub struct Preferences {
     /// Whether messages show in the system's notifications while natizap
     /// is in the background.
     pub popups: bool,
-    /// Whether those notifications show what the message says.
-    pub previews: bool,
+    /// What a notification about a chat with one person may show.
+    pub contacts_preview: Preview,
+    /// What a notification about a group may show.
+    pub groups_preview: Preview,
+    /// Chats whose notifications show neither text nor image preview,
+    /// whatever the choices above say, in the order they were hidden.
+    pub preview_hidden: Vec<ChatId>,
     /// Whether an archived group still notifies when it mentions the
     /// user or replies to one of their messages. Off keeps archived
     /// chats silent, as before.
@@ -36,9 +43,29 @@ impl Default for Preferences {
             groups: Alert::default(),
             other_chats: true,
             popups: true,
-            previews: true,
+            contacts_preview: Preview::default(),
+            groups_preview: Preview::default(),
+            preview_hidden: Vec::new(),
             archived_mentions: false,
             custom_sound: None,
+        }
+    }
+}
+
+/// What a system notification may show of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preview {
+    /// The message's text.
+    pub text: bool,
+    /// A photo message's preview: that it is a photo, and its caption.
+    pub image: bool,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self {
+            text: true,
+            image: true,
         }
     }
 }
@@ -62,6 +89,27 @@ impl Default for Alert {
 }
 
 impl Preferences {
+    /// Whether a notification about the chat at `addresses` may show
+    /// what its message says: a photo's preview when `image`, else its
+    /// text, chosen apart for groups and chats with one person. A chat
+    /// the user hid the preview for shows neither, even when the
+    /// choice for its kind is on.
+    #[must_use]
+    pub fn shows_preview(&self, group: bool, image: bool, addresses: &[ChatId]) -> bool {
+        if addresses
+            .iter()
+            .any(|address| self.preview_hidden.contains(address))
+        {
+            return false;
+        }
+        let preview = if group {
+            self.groups_preview
+        } else {
+            self.contacts_preview
+        };
+        if image { preview.image } else { preview.text }
+    }
+
     /// Reads the file's `text`. Unknown lines, such as ones a newer version
     /// wrote, are skipped, and missing ones keep their default.
     pub(crate) fn parse(text: &str) -> Self {
@@ -81,7 +129,29 @@ impl Preferences {
                 ("groups", Some(on)) => preferences.groups.sound = on,
                 ("other_chats", Some(on)) => preferences.other_chats = on,
                 ("popups", Some(on)) => preferences.popups = on,
-                ("previews", Some(on)) => preferences.previews = on,
+                // The one preview choice older versions kept: it sets
+                // all four, and the finer lines below, written after
+                // it, win where they are present.
+                ("previews", Some(on)) => {
+                    preferences.contacts_preview = Preview {
+                        text: on,
+                        image: on,
+                    };
+                    preferences.groups_preview = Preview {
+                        text: on,
+                        image: on,
+                    };
+                }
+                ("contacts_text", Some(on)) => preferences.contacts_preview.text = on,
+                ("contacts_image", Some(on)) => preferences.contacts_preview.image = on,
+                ("groups_text", Some(on)) => preferences.groups_preview.text = on,
+                ("groups_image", Some(on)) => preferences.groups_preview.image = on,
+                ("preview_hidden", _) if !value.is_empty() => {
+                    let chat = ChatId::new(value);
+                    if !preferences.preview_hidden.contains(&chat) {
+                        preferences.preview_hidden.push(chat);
+                    }
+                }
                 ("archived_mentions", Some(on)) => preferences.archived_mentions = on,
                 ("messages_tone", _) => {
                     if let Some(tone) = Tone::from_key(value) {
@@ -105,27 +175,47 @@ impl Preferences {
     /// The file's text.
     pub(crate) fn format(&self) -> String {
         let on = |on: bool| if on { "on" } else { "off" };
-        format!(
+        // `previews` stays for older versions, on only while every
+        // finer choice is on, so one reading it never shows more
+        // than these choices allow.
+        let previews = self.contacts_preview.text
+            && self.contacts_preview.image
+            && self.groups_preview.text
+            && self.groups_preview.image;
+        let mut text = format!(
             "messages={}\nmessages_tone={}\ngroups={}\ngroups_tone={}\nother_chats={}\n\
-             popups={}\npreviews={}\narchived_mentions={}\ncustom_sound={}\n",
+             popups={}\npreviews={}\ncontacts_text={}\ncontacts_image={}\n\
+             groups_text={}\ngroups_image={}\narchived_mentions={}\ncustom_sound={}\n",
             on(self.messages.sound),
             self.messages.tone.key(),
             on(self.groups.sound),
             self.groups.tone.key(),
             on(self.other_chats),
             on(self.popups),
-            on(self.previews),
+            on(previews),
+            on(self.contacts_preview.text),
+            on(self.contacts_preview.image),
+            on(self.groups_preview.text),
+            on(self.groups_preview.image),
             on(self.archived_mentions),
             self.custom_sound
                 .as_deref()
                 .map_or_else(String::new, |file| file.display().to_string()),
-        )
+        );
+        for chat in &self.preview_hidden {
+            text.push_str("preview_hidden=");
+            text.push_str(chat.as_str());
+            text.push('\n');
+        }
+        text
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Alert, Preferences};
+    use natizap_protocol::ChatId;
+
+    use super::{Alert, Preferences, Preview};
     use crate::Tone;
 
     #[test]
@@ -141,7 +231,18 @@ mod tests {
             },
             other_chats: false,
             popups: true,
-            previews: false,
+            contacts_preview: Preview {
+                text: true,
+                image: false,
+            },
+            groups_preview: Preview {
+                text: false,
+                image: true,
+            },
+            preview_hidden: vec![
+                ChatId::new("5511900000001@s.whatsapp.net"),
+                ChatId::new("120363000000000001@g.us"),
+            ],
             archived_mentions: true,
             custom_sound: Some("/home/ana/chime.ogg".into()),
         };
@@ -154,5 +255,56 @@ mod tests {
         assert!(!preferences.groups.sound);
         assert_eq!(preferences.messages, Alert::default());
         assert!(preferences.other_chats);
+    }
+
+    #[test]
+    fn the_old_one_preview_choice_sets_all_four() {
+        let preferences = Preferences::parse("previews=off\n");
+        assert!(!preferences.shows_preview(false, false, &[]));
+        assert!(!preferences.shows_preview(false, true, &[]));
+        assert!(!preferences.shows_preview(true, false, &[]));
+        assert!(!preferences.shows_preview(true, true, &[]));
+        // A finer line after it wins for its own choice alone.
+        let preferences = Preferences::parse("previews=off\ngroups_image=on\n");
+        assert!(preferences.shows_preview(true, true, &[]));
+        assert!(!preferences.shows_preview(true, false, &[]));
+        assert!(!preferences.shows_preview(false, true, &[]));
+    }
+
+    #[test]
+    fn text_and_image_are_chosen_apart_for_contacts_and_groups() {
+        let preferences = Preferences {
+            contacts_preview: Preview {
+                text: true,
+                image: false,
+            },
+            groups_preview: Preview {
+                text: false,
+                image: true,
+            },
+            ..Preferences::default()
+        };
+        assert!(preferences.shows_preview(false, false, &[]));
+        assert!(!preferences.shows_preview(false, true, &[]));
+        assert!(!preferences.shows_preview(true, false, &[]));
+        assert!(preferences.shows_preview(true, true, &[]));
+    }
+
+    #[test]
+    fn a_hidden_chat_shows_neither_even_when_its_kind_may() {
+        let hidden = ChatId::new("5511900000001@s.whatsapp.net");
+        let preferences = Preferences {
+            preview_hidden: vec![hidden.clone()],
+            ..Preferences::default()
+        };
+        // Known by either of its addresses, text and image alike.
+        let addresses = [ChatId::new("1234@lid"), hidden];
+        assert!(!preferences.shows_preview(false, false, &addresses));
+        assert!(!preferences.shows_preview(false, true, &addresses));
+        assert!(preferences.shows_preview(
+            false,
+            false,
+            &[ChatId::new("5511900000002@s.whatsapp.net")]
+        ));
     }
 }

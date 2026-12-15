@@ -7,6 +7,7 @@ use gpui::{SharedString, SystemNotification, SystemNotificationAction};
 use natizap_protocol::{ChatId, PersonName};
 use natizap_ui::fill;
 
+use crate::Preferences;
 use crate::heard::Arrival;
 use crate::reply::ReplyLine;
 
@@ -42,13 +43,13 @@ pub(crate) struct Directory {
 
 impl Directory {
     /// The notifications for `arrivals`, one per chat, in the order the
-    /// chats first appear; each shows the chat's newest message, or only
-    /// that there is one when `previews` is off. `tr` reads their text in
-    /// the interface's language.
+    /// chats first appear; each shows the chat's newest message as far
+    /// as `preferences` let that kind of chat show it, or only that
+    /// there is one. `tr` reads their text in the interface's language.
     pub(crate) fn popups(
         &self,
         arrivals: &[&Arrival],
-        previews: bool,
+        preferences: &Preferences,
         tr: &dyn Fn(&'static str) -> &'static str,
     ) -> Vec<SystemNotification> {
         let (hidden, arrivals): (Vec<&Arrival>, Vec<&Arrival>) = arrivals
@@ -72,7 +73,7 @@ impl Directory {
         }
         chats
             .into_iter()
-            .map(|(arrival, count, alert)| self.popup(arrival, count, alert, previews, tr))
+            .map(|(arrival, count, alert)| self.popup(arrival, count, alert, preferences, tr))
             .chain((!hidden.is_empty()).then(|| nameless(hidden.len(), tr)))
             .collect()
     }
@@ -95,7 +96,7 @@ impl Directory {
         arrival: &Arrival,
         count: usize,
         alert: Option<&str>,
-        previews: bool,
+        preferences: &Preferences,
         tr: &dyn Fn(&'static str) -> &'static str,
     ) -> SystemNotification {
         let chat = self.chat_title(arrival, tr);
@@ -107,8 +108,10 @@ impl Directory {
         } else {
             chat
         };
-        // Says which word, so the user knows why a muted chat spoke up.
-        let title = match alert {
+        let shows = preferences.shows_preview(arrival.group, arrival.image, &arrival.chat);
+        // Says which word, so the user knows why a muted chat spoke
+        // up; a preview kept hidden keeps the word hidden too.
+        let title = match alert.filter(|_| shows) {
             Some(word) => fill(
                 tr("Alert: {word} · {chat}"),
                 &[("word", word), ("chat", &title)],
@@ -119,7 +122,7 @@ impl Directory {
             Some(account) => format!("{title} · {account}"),
             None => title,
         };
-        let body = if !previews {
+        let body = if !shows {
             tr("New message").to_owned()
         } else if arrival.group {
             format!("{}: {}", self.author_name(arrival, tr), arrival.summary)
@@ -147,29 +150,35 @@ impl Directory {
     }
 
     /// `arrival` as the reply window quotes it, under its chat's title;
-    /// `None` for a chat whose notifications say nothing.
+    /// `None` for a chat whose notifications say nothing. The line is
+    /// `None` where `preferences` keep this message's preview hidden,
+    /// so the reply window shows no more than the notification did.
     pub(crate) fn quoted(
         &self,
         arrival: &Arrival,
+        preferences: &Preferences,
         tr: &dyn Fn(&'static str) -> &'static str,
-    ) -> Option<(String, ReplyLine)> {
+    ) -> Option<(String, Option<ReplyLine>)> {
         if self.is_hidden(&arrival.chat) {
             return None;
         }
-        let line = ReplyLine {
-            author: arrival.group.then(|| self.author_name(arrival, tr)),
-            text: arrival.summary.clone(),
-        };
+        let line = preferences
+            .shows_preview(arrival.group, arrival.image, &arrival.chat)
+            .then(|| ReplyLine {
+                author: arrival.group.then(|| self.author_name(arrival, tr)),
+                text: arrival.summary.clone(),
+            });
         Some((self.chat_title(arrival, tr), line))
     }
 
     /// The notification of a message in `chat` the user asked to be
-    /// reminded of, saying `summary` of it when `previews` are on.
+    /// reminded of, saying `summary` of it when `preferences` let that
+    /// kind of chat show its text and the chat is no exception.
     pub(crate) fn reminder(
         &self,
         chat: &ChatId,
         summary: &str,
-        previews: bool,
+        preferences: &Preferences,
         tr: &dyn Fn(&'static str) -> &'static str,
     ) -> SystemNotification {
         if self.is_hidden(std::slice::from_ref(chat)) {
@@ -186,7 +195,8 @@ impl Directory {
             .map(ToString::to_string)
             .or_else(|| chat.phone_number())
             .unwrap_or_else(|| tr("Someone").to_owned());
-        let body = if previews {
+        let body = if preferences.shows_preview(chat.is_group(), false, std::slice::from_ref(chat))
+        {
             summary
         } else {
             tr("A message you asked to be reminded of")
@@ -269,6 +279,7 @@ mod tests {
         text
     }
     use crate::heard::tests::{GROUP, PERSON, arrival};
+    use crate::{Preferences, Preview};
 
     fn directory() -> Directory {
         Directory {
@@ -289,9 +300,29 @@ mod tests {
         }
     }
 
+    /// Every preview on, as by default.
+    fn showing() -> Preferences {
+        Preferences::default()
+    }
+
+    /// Every preview off.
+    fn hiding() -> Preferences {
+        Preferences {
+            contacts_preview: Preview {
+                text: false,
+                image: false,
+            },
+            groups_preview: Preview {
+                text: false,
+                image: false,
+            },
+            ..Preferences::default()
+        }
+    }
+
     #[test]
     fn names_the_chat_and_shows_the_message() {
-        let popups = directory().popups(&[&arrival(&[PERSON])], true, &english);
+        let popups = directory().popups(&[&arrival(&[PERSON])], &showing(), &english);
         assert_eq!(popups.len(), 1);
         assert_eq!(popups[0].title.as_ref(), "Ana Souza");
         assert_eq!(popups[0].body.as_ref(), "Hi");
@@ -301,11 +332,11 @@ mod tests {
     #[test]
     fn a_reminder_names_its_chat_and_keeps_the_message_private_when_asked() {
         let chat = ChatId::new(PERSON);
-        let reminder = directory().reminder(&chat, "Call the plumber", true, &english);
+        let reminder = directory().reminder(&chat, "Call the plumber", &showing(), &english);
         assert_eq!(reminder.title.as_ref(), "Reminder · Ana Souza");
         assert_eq!(reminder.body.as_ref(), "Call the plumber");
         assert_eq!(reminder.tag.as_ref(), PERSON);
-        let hidden = directory().reminder(&chat, "Call the plumber", false, &english);
+        let hidden = directory().reminder(&chat, "Call the plumber", &hiding(), &english);
         assert_eq!(
             hidden.body.as_ref(),
             "A message you asked to be reminded of"
@@ -314,7 +345,7 @@ mod tests {
 
     #[test]
     fn says_who_wrote_in_a_group() {
-        let popups = directory().popups(&[&arrival(&[GROUP])], true, &english);
+        let popups = directory().popups(&[&arrival(&[GROUP])], &showing(), &english);
         assert_eq!(popups[0].title.as_ref(), "Clube do Livro");
         assert_eq!(popups[0].body.as_ref(), "Ana: Hi");
     }
@@ -322,21 +353,25 @@ mod tests {
     #[test]
     fn a_reply_quotes_who_wrote_in_a_group_but_nothing_of_a_locked_chat() {
         let (title, line) = directory()
-            .quoted(&arrival(&[GROUP]), &english)
-            .unwrap_or_default();
+            .quoted(&arrival(&[GROUP]), &showing(), &english)
+            .expect("the group is quoted");
         assert_eq!(title, "Clube do Livro");
+        let line = line.expect("the line is quoted");
         assert_eq!(line.author.as_deref(), Some("Ana"));
         assert_eq!(line.text, "Hi");
         let locked = Directory {
             hidden: HashSet::from([ChatId::new(PERSON)]),
             ..directory()
         };
-        assert_eq!(locked.quoted(&arrival(&[PERSON]), &english), None);
+        assert_eq!(
+            locked.quoted(&arrival(&[PERSON]), &showing(), &english),
+            None
+        );
     }
 
     #[test]
     fn hides_the_message_without_previews() {
-        let popups = directory().popups(&[&arrival(&[GROUP])], false, &english);
+        let popups = directory().popups(&[&arrival(&[GROUP])], &hiding(), &english);
         assert_eq!(popups[0].body.as_ref(), "New message");
     }
 
@@ -345,7 +380,7 @@ mod tests {
         let mut newest = arrival(&[PERSON]);
         newest.summary = "Are you there?".into();
         let (first, group) = (arrival(&[PERSON]), arrival(&[GROUP]));
-        let popups = directory().popups(&[&first, &group, &newest], true, &english);
+        let popups = directory().popups(&[&first, &group, &newest], &showing(), &english);
         assert_eq!(popups.len(), 2);
         assert_eq!(popups[0].title.as_ref(), "Ana Souza · 2 messages");
         assert_eq!(popups[0].body.as_ref(), "Are you there?");
@@ -355,7 +390,7 @@ mod tests {
     fn keeps_text_that_looks_like_markup() {
         let mut code = arrival(&[PERSON]);
         code.summary = "if a < b && b > c".into();
-        let popups = directory().popups(&[&code], true, &english);
+        let popups = directory().popups(&[&code], &showing(), &english);
         assert_eq!(popups[0].body.as_ref(), "if a &lt; b &amp;&amp; b &gt; c");
     }
 
@@ -364,7 +399,7 @@ mod tests {
         let mut directory = directory();
         directory.hidden = HashSet::from([ChatId::new(GROUP)]);
         let (person, group) = (arrival(&[PERSON]), arrival(&[GROUP]));
-        let popups = directory.popups(&[&person, &group, &group], true, &english);
+        let popups = directory.popups(&[&person, &group, &group], &showing(), &english);
         assert_eq!(popups.len(), 2);
         assert_eq!(popups[0].title.as_ref(), "Ana Souza");
         assert_eq!(popups[1].title.as_ref(), "YAYAChats");
@@ -373,16 +408,16 @@ mod tests {
         assert_eq!(popups[1].actions, Vec::new());
 
         directory.private = true;
-        let popups = directory.popups(&[&person], true, &english);
+        let popups = directory.popups(&[&person], &showing(), &english);
         assert_eq!(popups[0].title.as_ref(), "YAYAChats");
         assert_eq!(popups[0].body.as_ref(), "New message");
-        let reminder = directory.reminder(&ChatId::new(PERSON), "Call", true, &english);
+        let reminder = directory.reminder(&ChatId::new(PERSON), "Call", &showing(), &english);
         assert_eq!(reminder.title.as_ref(), "YAYAChats");
     }
 
     #[test]
     fn a_chat_notification_offers_to_reply_and_mark_it_read() {
-        let popups = directory().popups(&[&arrival(&[PERSON])], true, &english);
+        let popups = directory().popups(&[&arrival(&[PERSON])], &showing(), &english);
         let labels: Vec<&str> = popups[0]
             .actions
             .iter()
@@ -393,11 +428,84 @@ mod tests {
     }
 
     #[test]
+    fn text_and_image_previews_are_chosen_apart_for_contacts_and_groups() {
+        let preferences = Preferences {
+            contacts_preview: Preview {
+                text: true,
+                image: false,
+            },
+            groups_preview: Preview {
+                text: false,
+                image: true,
+            },
+            ..Preferences::default()
+        };
+        let mut photo = arrival(&[PERSON]);
+        photo.image = true;
+        photo.summary = "Photo: beach".into();
+        let mut group_photo = arrival(&[GROUP]);
+        group_photo.image = true;
+        group_photo.summary = "Photo: beach".into();
+        let popups = directory().popups(
+            &[
+                &arrival(&[PERSON]),
+                &photo,
+                &arrival(&[GROUP]),
+                &group_photo,
+            ],
+            &preferences,
+            &english,
+        );
+        // One popup per chat, its newest message: the contact's photo
+        // is hidden, the group's photo shows with its author.
+        assert_eq!(popups.len(), 2);
+        assert_eq!(popups[0].body.as_ref(), "New message");
+        assert_eq!(popups[1].body.as_ref(), "Ana: Photo: beach");
+        // And the other way for text alone.
+        let popups = directory().popups(
+            &[&arrival(&[PERSON]), &arrival(&[GROUP])],
+            &preferences,
+            &english,
+        );
+        assert_eq!(popups[0].body.as_ref(), "Hi");
+        assert_eq!(popups[1].body.as_ref(), "New message");
+    }
+
+    #[test]
+    fn a_hidden_chat_shows_no_text_or_image_even_when_enabled() {
+        let preferences = Preferences {
+            preview_hidden: vec![ChatId::new(PERSON), ChatId::new(GROUP)],
+            ..Preferences::default()
+        };
+        let mut photo = arrival(&[GROUP]);
+        photo.image = true;
+        photo.summary = "Photo: beach".into();
+        photo.alert = Some("beach".into());
+        let popups = directory().popups(&[&arrival(&[PERSON]), &photo], &preferences, &english);
+        assert_eq!(popups[0].body.as_ref(), "New message");
+        assert_eq!(popups[1].body.as_ref(), "New message");
+        // The alert word is message text too: it stays hidden.
+        assert_eq!(popups[1].title.as_ref(), "Clube do Livro");
+        // The reply window quotes nothing of it either, and a
+        // reminder of it says no more.
+        let (title, line) = directory()
+            .quoted(&arrival(&[PERSON]), &preferences, &english)
+            .expect("the chat is named");
+        assert_eq!(title, "Ana Souza");
+        assert_eq!(line, None);
+        let reminder = directory().reminder(&ChatId::new(PERSON), "Call", &preferences, &english);
+        assert_eq!(
+            reminder.body.as_ref(),
+            "A message you asked to be reminded of"
+        );
+    }
+
+    #[test]
     fn names_the_alert_word_but_not_while_the_app_is_locked() {
         let plain = arrival(&[GROUP]);
         let mut alerted = arrival(&[GROUP]);
         alerted.alert = Some("urgente".into());
-        let popups = directory().popups(&[&alerted, &plain], true, &english);
+        let popups = directory().popups(&[&alerted, &plain], &showing(), &english);
         assert_eq!(
             popups[0].title.as_ref(),
             "Alert: urgente · Clube do Livro · 2 messages"
@@ -406,7 +514,7 @@ mod tests {
             private: true,
             ..directory()
         };
-        let popups = locked.popups(&[&alerted], true, &english);
+        let popups = locked.popups(&[&alerted], &showing(), &english);
         assert_eq!(popups[0].title.as_ref(), "YAYAChats");
     }
 }

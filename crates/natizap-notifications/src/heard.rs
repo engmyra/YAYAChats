@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::whatsapp_rust::types::events::InboundMessage;
 use natizap_protocol::whatsapp_rust::wacore_binary::JidExt as _;
-use natizap_protocol::{ChatId, Content};
+use natizap_protocol::{ChatId, Content, ContentKind};
 
 use crate::{Preferences, Tone};
 
@@ -22,6 +22,8 @@ pub(crate) struct Arrival {
     pub(crate) push_name: String,
     /// The message in one line: its text, or what kind it is.
     pub(crate) summary: String,
+    /// It is a photo, so its preview is the image choice's to show.
+    pub(crate) image: bool,
     /// Queued while this device was offline, rather than sent just now.
     pub(crate) offline: bool,
     /// The alert word it holds, as the user wrote it: it then notifies
@@ -67,6 +69,7 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
         author,
         push_name: inbound.info.push_name.to_string(),
         summary: content.summary(),
+        image: content.kind == ContentKind::Photo,
         offline: inbound.info.is_offline,
         alert: None,
         mentions_me: false,
@@ -199,6 +202,7 @@ pub(crate) mod tests {
             author: vec![ChatId::new(PERSON)],
             push_name: String::new(),
             summary: "Hi".into(),
+            image: false,
             offline: false,
             alert: None,
             mentions_me: false,

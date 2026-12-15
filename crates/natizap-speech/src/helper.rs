@@ -58,6 +58,13 @@ fn parse_answer(status: &str, stdout: &[u8]) -> Result<String, SpeechError> {
     }
     // No answer at all: whisper aborted inside the helper, which is
     // exactly what the helper exists for. The app stayed open; say so.
+    // 0xc000001d is Windows' illegal instruction: the native code
+    // asked the processor for something it does not have.
+    if status.contains("3221225501") || status.to_ascii_lowercase().contains("c000001d") {
+        return Err(SpeechError::HelperCrashed(format!(
+            "{status}, illegal instruction: the speech code does not fit this processor"
+        )));
+    }
     Err(SpeechError::HelperCrashed(status.to_owned()))
 }
 
@@ -214,6 +221,11 @@ mod tests {
         assert!(matches!(
             parse_answer("signal: 6 (SIGABRT)", b""),
             Err(SpeechError::HelperCrashed(_))
+        ));
+        // Windows' illegal instruction is named as what it is.
+        assert!(matches!(
+            parse_answer("exit code: 3221225501", b""),
+            Err(SpeechError::HelperCrashed(words)) if words.contains("illegal instruction")
         ));
     }
 

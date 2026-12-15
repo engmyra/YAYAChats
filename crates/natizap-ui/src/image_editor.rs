@@ -56,10 +56,11 @@ pub(crate) const TOP_BAR: f32 = 60.0;
 pub(crate) const STAGE_MARGIN: f32 = 24.0;
 pub(crate) const TOOLS_BAR: f32 = 94.0;
 /// The stage never grows past this, however large the window: the
-/// photo stays a working size with its bars in reach. The Done
+/// photo stays a small working size with its bars in reach, inside
+/// the small centered panel `photo_edit` puts it in. The Done
 /// preview is capped smaller still (`photo_edit`).
-pub(crate) const STAGE_MAX_W: f32 = 1040.0;
-pub(crate) const STAGE_MAX_H: f32 = 620.0;
+pub(crate) const STAGE_MAX_W: f32 = 640.0;
+pub(crate) const STAGE_MAX_H: f32 = 400.0;
 
 /// The colors lines and words are drawn in. They are the photo's content,
 /// not the interface's, so they stay the same whatever theme is in use.

@@ -22,8 +22,9 @@ use crate::desk::CallDesk;
 use crate::look::ringed;
 use crate::pointer::{DRAG_SLOP, Held, follower, inside};
 
-/// The card's width.
-const WIDTH: f32 = 300.0;
+/// The card's width: Decline, Message, Reject with message and
+/// Answer in a row, named under each.
+const WIDTH: f32 = 340.0;
 /// About the card's height, before it is first drawn.
 const FIRST_HEIGHT: f32 = 290.0;
 
@@ -259,13 +260,25 @@ impl RingCard {
                             card.desk.update(cx, CallDesk::decline);
                         }),
                     ))
+                    .child(answer(
+                        (
+                            "ring-reply",
+                            Icon::Chats,
+                            ButtonVariant::Secondary,
+                            cx.tr("Message"),
+                        ),
+                        (false, theme),
+                        cx.listener(|card, _, _, cx| {
+                            card.desk.update(cx, CallDesk::reply_by_message);
+                        }),
+                    ))
                     .children(message.then(|| {
                         answer(
                             (
                                 "ring-message",
                                 Icon::Record,
                                 ButtonVariant::Secondary,
-                                cx.tr("Recorded MSG"),
+                                cx.tr("Reject with message"),
                             ),
                             (false, theme),
                             cx.listener(|card, _, _, cx| {

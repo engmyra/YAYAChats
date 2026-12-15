@@ -206,7 +206,7 @@ pub(super) async fn sync(
                         items: std::sync::Arc::from([]),
                         fetch: Vec::new(),
                         posters: Vec::new(),
-                        pinned: None,
+                        pinned: Vec::new(),
                         older: Older::Stored,
                     });
                     seat.opened = false;
@@ -553,9 +553,20 @@ fn thread(
         tracing::error!(%error, "could not read votes");
         HashMap::new()
     });
+    // The pin entries standing among the messages shown: from
+    // the oldest of them on, so one older than the window waits
+    // until the chat is shown back to it.
+    let since = messages.first().map_or(0, |message| message.sent_at);
+    let pin_notices = store
+        .pin_notices(&chat.addresses, since)
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read the pin entries");
+            Vec::new()
+        });
     let addons = Addons {
         reactions: &reactions,
         votes: &votes,
+        pin_notices: &pin_notices,
     };
     let rows = items(&messages, &addons, &chat.title, members).into();
     let resend = resend(&messages);
@@ -576,15 +587,20 @@ fn thread(
         .filter(|job| !forgotten.contains(&job.fetch.message_id))
         .collect();
     let pinned = store
-        .pinned(&chat.addresses, Local::now().timestamp())
+        .pinned_messages(&chat.addresses, Local::now().timestamp())
         .unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read the pinned message");
-            None
+            tracing::error!(%error, "could not read the pinned messages");
+            Vec::new()
         })
+        .iter()
         .map(|message| Pinned {
             id: message.id.clone().into(),
-            text: Summary::of(&message),
-        });
+            text: Summary::of(message),
+            sent_at: message.sent_at,
+            from_me: message.from_me,
+            participant: message.sender.clone().filter(|_| !message.from_me),
+        })
+        .collect();
     // Fewer than asked for: the store holds no more of the chat.
     let older = if messages.len() < limit {
         Older::OnPhone

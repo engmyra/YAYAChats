@@ -166,6 +166,10 @@ pub(crate) struct Root {
     opening: Option<Opening>,
     /// The lock screen, and the password asked for the locked chats.
     locking: LockViews,
+    /// The one chat this window holds, when it is a chat's own
+    /// window (Open in new window): no rail, no chat list, no other
+    /// places, and no other chat opens in it.
+    chat_only: Option<ChatId>,
 }
 
 impl Root {
@@ -179,7 +183,12 @@ impl Root {
         .detach();
     }
 
-    pub(crate) fn new(features: Features, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        features: Features,
+        chat_only: Option<ChatId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let Features {
             shared,
             session,
@@ -209,8 +218,17 @@ impl Root {
             pictures: pictures.clone(),
             stickers: stickers.clone(),
         };
-        let (panes, spaces) =
-            Self::kept_spaces(&shared.layout, &wiring, &shared.spelling, window, cx);
+        // A chat's own window starts with one fresh pane: the kept
+        // spaces are the main window's, and must neither show here
+        // nor be overwritten from here.
+        let (panes, spaces) = Self::kept_spaces(
+            &shared.layout,
+            &wiring,
+            &shared.spelling,
+            chat_only.is_some(),
+            window,
+            cx,
+        );
         cx.subscribe_in(
             &chat_list,
             window,
@@ -277,6 +295,7 @@ impl Root {
         Self::share_download_rules(&chats, messages, cx);
         Self::follow_list_menu(&chat_list, &chats, messages, cx);
         Self::feed_notifier(&notifier, &chats, messages, window, cx);
+        Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
         Self::follow_calendar(&calendar, &chats, cx);
         Self::follow_communities(&communities, &chats, cx);
         Self::search_messages(&chat_list, &chats, messages, cx);
@@ -331,15 +350,19 @@ impl Root {
             notifier,
             agents,
             focus_badge,
-            opening: Some(Opening::start(cx)),
+            // No splash in a chat's own window: the app is open
+            // already, and the chat is what was asked for.
+            opening: chat_only.is_none().then(|| Opening::start(cx)),
             locking,
+            chat_only,
         }
     }
 
-    /// Opens `row`'s chat in a window of its own: a second main
-    /// window on the same account, with that chat open. The
-    /// features are shared, so messages, calls and settings stay
-    /// one; each window keeps its own panes.
+    /// Opens `row`'s chat in a window of its own: just that
+    /// conversation on the same account — no rail, no chat list,
+    /// none of the main window around it. The features are shared,
+    /// so messages and calls stay one; the window keeps its own
+    /// single pane.
     fn open_chat_window(&mut self, row: &ChatRow, cx: &mut Context<Self>) {
         let features = Features {
             shared: self.shared.clone(),
@@ -358,10 +381,10 @@ impl Root {
             desk: self.desk.clone(),
         };
         let row = row.clone();
-        let options = crate::main_window_options(cx);
+        let options = crate::chat_window_options(&row.title, cx);
         match cx.open_window(options, |window, cx| {
             cx.new(|cx| {
-                let mut root = Root::new(features, window, cx);
+                let mut root = Root::new(features, Some(row.id.clone()), window, cx);
                 root.history.visit(row.id.clone());
                 root.open_chat(&row, cx);
                 root
@@ -522,8 +545,13 @@ impl Root {
         .detach();
     }
 
-    /// Shows `row`'s chat in the list and the conversation.
+    /// Shows `row`'s chat in the list and the conversation. A
+    /// chat's own window holds its one chat: another chat asked for
+    /// there (a mention, the switcher) does not replace it.
     fn open_chat(&mut self, row: &ChatRow, cx: &mut Context<Self>) {
+        if self.chat_only.as_ref().is_some_and(|only| *only != row.id) {
+            return;
+        }
         // The profile beside the conversation was of the chat left behind.
         self.drop_profile(cx);
         self.arrangement.drawer = false;
@@ -600,8 +628,10 @@ impl Render for Root {
                 .items_center()
                 .gap_3()
                 .children(connection_note(self.session.read(cx).state(), theme, cx))
-                .children(self.space_row(theme, cx))
-                .when(locked.is_none(), |title| {
+                .when(self.chat_only.is_none(), |title| {
+                    title.child(self.space_row(theme, cx))
+                })
+                .when(locked.is_none() && self.chat_only.is_none(), |title| {
                     title
                         .child(self.shared.updater.clone())
                         .child(self.agents.clone())

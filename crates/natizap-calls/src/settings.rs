@@ -301,7 +301,10 @@ impl CallSettings {
             )
         };
         let mut section = section(cx.tr("Call recording"), theme)
-            .child(note(cx.tr("May need consent. WAV, about 2 MB/min."), theme))
+            .child(note(
+                cx.tr("May need consent. Voice WAV, video MP4 with sound."),
+                theme,
+            ))
             .child(switch(
                 "auto-record",
                 "Record every call",

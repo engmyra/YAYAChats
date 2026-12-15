@@ -122,6 +122,16 @@ pub struct MessageSent {
     pub sent_at: i64,
 }
 
+/// The download root or the account folder inside it changed, so
+/// what keeps files there too (the favorite stickers) can follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadFolderChanged {
+    /// The root downloads go into now, chosen or default.
+    pub root: Option<PathBuf>,
+    /// This account's folder inside it, once its name or number is known.
+    pub account: Option<String>,
+}
+
 /// A file, voice note or video note could not be prepared to send, with
 /// the real reason, so the view can show it instead of dropping it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,7 +272,7 @@ enum Output {
         items: Arc<[Item]>,
         fetch: Vec<Fetch>,
         posters: Vec<PosterJob>,
-        pinned: Option<Pinned>,
+        pinned: Vec<Pinned>,
         /// Where the messages before these are.
         older: Older,
     },
@@ -359,16 +369,26 @@ pub struct MessageLog {
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
+impl EventEmitter<DownloadFolderChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
 impl EventEmitter<ReminderDue> for MessageLog {}
 
-/// The open chat's pinned message, as the bar over the messages shows it.
+/// One of the open chat's pinned messages, as the bar over the
+/// messages and its list show it; the chat's pins stand newest
+/// pin first, the order the bar cycles them in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pinned {
     pub(crate) id: SharedString,
     pub(crate) text: Summary,
+    /// When the message was sent, so going to it can show the
+    /// chat back far enough first.
+    pub(crate) sent_at: i64,
+    /// This account wrote it.
+    pub(crate) from_me: bool,
+    /// Who wrote it, in groups, for unpinning it from the list.
+    pub(crate) participant: Option<ChatId>,
 }
 
 /// The user wants to forward messages: the app asks which chats to send
@@ -439,8 +459,9 @@ pub(crate) struct SoundReady {
 
 impl MessageLog {
     /// Follows `protocol`'s message events, storing messages at `store_path`
-    /// and downloaded attachments in `media_dir` (stickers and what opens
-    /// only once; the rest go to the download folder); the speech model
+    /// and downloaded attachments in the download folder
+    /// (`media_dir` only for what opens once and is not kept, and
+    /// while no download folder can be named yet); the speech model
     /// voice notes are transcribed with, and the models photos are read
     /// with, go in `models_dir`. `own_name` and `own_phone` are what the
     /// account was last known as, naming its download folder before the
@@ -793,7 +814,7 @@ impl MessageLog {
                     // once for the recent page, exact anchor.
                     let newest = items.iter().rev().find_map(|item| match item {
                         Item::Bubble(bubble) => Some(bubble.sent_at),
-                        Item::Day(_) => None,
+                        Item::Day(_) | Item::PinnedNotice(_) => None,
                     });
                     if let Some(newest) = newest {
                         let mut ask = None;

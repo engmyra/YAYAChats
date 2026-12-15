@@ -1,7 +1,7 @@
 //! Answering a call with a recorded message: when the choice is on
 //! and a message file is chosen, an incoming one-to-one call is
 //! answered by itself; with the choice off, the ringing call still
-//! offers a Recorded MSG button that answers it the same way by
+//! offers a Reject with message button that answers it the same way by
 //! hand. Either way the message is played to the caller in place
 //! of the microphone, and the call hangs up once it has played.
 //! The microphone itself is never heard: silence goes out before

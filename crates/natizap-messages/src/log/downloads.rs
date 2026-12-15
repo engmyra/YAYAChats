@@ -103,7 +103,7 @@ impl MessageLog {
     /// file beside the sticker, so one already here plays at once and
     /// one missing alone is fetched alone.
     pub(crate) fn open_sticker_sound(&mut self, fetch: Fetch, cx: &mut Context<Self>) {
-        let Some(sound_path) = fetch.sound_path_in(&self.media_dir) else {
+        let Some(sound_path) = self.sticker_sound_path(&fetch) else {
             return;
         };
         if sound_path.exists() {
@@ -363,7 +363,7 @@ impl MessageLog {
         // other download root, or natizap's media folder: keep that
         // file where it is, record it, and do what waited on it,
         // rather than fetching a second copy beside it.
-        let sound = fetch.sound_path_in(&self.media_dir);
+        let sound = self.sticker_sound_path(&fetch);
         // A sticker whose sound is still missing downloads for the
         // sound, as before: the sticker alone does not settle it.
         let sound_missing = then == Then::PlaySound && !sound.as_deref().is_some_and(Path::exists);
@@ -488,11 +488,11 @@ impl MessageLog {
         let path = self.download_target(&fetch);
         let protocol = self.protocol.read(cx);
         // A sticker's sound travels with it: fetched beside the sticker
-        // so the badge plays at once, and never holding the sticker up
+        // in its Stickers folder so the badge plays at once, and never holding the sticker up
         // when it fails. One already here is not fetched again, and an
         // expired one waits for a tap rather than asking the sender's
         // phone to upload it again for every chat shown.
-        let sound_path = fetch.sound_path_in(&self.media_dir);
+        let sound_path = self.sticker_sound_path(&fetch);
         let sound_downloading = match (&fetch.media.sound, &sound_path) {
             (Some(sound), Some(path))
                 if !path.exists() && !(background && sound.link_expired()) =>

@@ -64,23 +64,25 @@ pub(super) fn top_inset(finding: bool, pinned: bool, contact_filter: f32) -> Pix
 
 impl ConversationView {
     /// `messages` scrolling under the glass floating over their top: the
-    /// `header`, then the find bar, the `pinned` message and the summary.
+    /// `header`, then the find bar, the `pinned` bar and its list,
+    /// and the summary.
     pub(super) fn under_glass(
         &self,
         header: Stateful<Div>,
         messages: impl IntoElement,
-        pinned: Option<Pinned>,
+        pinned: &[Pinned],
         title: &SharedString,
         cx: &mut Context<Self>,
     ) -> Div {
         let glass = [
             Some(header.into_any_element()),
-            self.contact_filter_bar(title, cx)
-                .map(IntoElement::into_any_element),
-            self.contact_picker(title, cx)
+            self.contact_filter_panel(title, cx)
                 .map(IntoElement::into_any_element),
             self.find_bar(cx).map(IntoElement::into_any_element),
-            pinned.map(|pinned| self.pinned_bar(&pinned, cx).into_any_element()),
+            self.pinned_bar(pinned, cx)
+                .map(IntoElement::into_any_element),
+            self.pinned_list_card(pinned, cx)
+                .map(IntoElement::into_any_element),
             self.summary_card(cx).map(IntoElement::into_any_element),
         ];
         div()

@@ -313,7 +313,8 @@ impl CallDesk {
             return self.share_abandoned(serial, live, told_sharing, cx);
         }
         video.inset.set_lending(true);
-        let preview = cx.new(|cx| Screen::new(share.preview(), cx));
+        let shared_feed = share.preview();
+        let preview = cx.new(|cx| Screen::new(shared_feed.clone(), cx));
         // On means there is a picture: the share shows from the first
         // frame, so the tile never paints a share with nothing in it.
         cx.observe(&preview, move |desk, preview, cx| {
@@ -324,6 +325,7 @@ impl CallDesk {
         })
         .detach();
         video.shared_preview = Some(preview);
+        video.shared_feed = Some(shared_feed);
         let sent = video.sent.clone();
         let ending = live.clone();
         video.screen_feeding = Some(cx.spawn(async move |this, cx| {
@@ -361,6 +363,9 @@ impl CallDesk {
         if ready {
             video.sharing = Sharing::On;
         }
+        // A recording going takes the share into its corner (or as
+        // its main picture) from here.
+        self.retap_recording();
         cx.notify();
     }
 
@@ -458,6 +463,7 @@ impl CallDesk {
         video.shared = None;
         video.screen_feeding = None;
         video.shared_preview = None;
+        video.shared_feed = None;
         video.share_told = false;
         let camera_on = matches!(video.camera, CameraState::On | CameraState::Opening);
         let stop_pictures = !camera_on && video.sending.stop();

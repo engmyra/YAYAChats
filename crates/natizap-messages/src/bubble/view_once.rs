@@ -31,19 +31,22 @@ pub(super) fn view_once_body(
     } else {
         cx.tr(kind.label())
     };
+    // A sealed photo or video opens here on a click, downloading
+    // first when it is not here yet; a voice message plays in the
+    // player drawn under this. Only the placeholder WhatsApp sent
+    // without the content itself stays on the phone.
+    let opens = bubble
+        .sealed
+        .clone()
+        .filter(|media| matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Video));
     let note = match state {
         ViewOnce::OnPhone => Some(cx.tr("For your privacy, it opens only on your phone")),
         ViewOnce::Sealed if bubble.sealed.is_none() => {
             Some(cx.tr("It could not be fetched; open it on your phone"))
         }
+        ViewOnce::Sealed if opens.is_some() => Some(cx.tr("View once · Click to open")),
         _ => None,
     };
-    // A sealed photo or video opens on a click; a voice message plays in
-    // the player drawn under this.
-    let opens = bubble
-        .sealed
-        .clone()
-        .filter(|media| matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Video));
     let lit = state == ViewOnce::Sealed;
     let row = div()
         .id(SharedString::from(format!("view-once-{}", bubble.id)))

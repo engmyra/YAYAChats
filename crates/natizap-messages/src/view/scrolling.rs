@@ -151,7 +151,7 @@ impl ConversationView {
                         Pixels::ZERO
                     },
                 )),
-                Item::Day(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) => None,
             })
     }
 
@@ -208,11 +208,13 @@ impl ConversationView {
 /// screen already.
 fn day_above(items: &[Item], top: usize) -> Option<NaiveDate> {
     match items.get(top)? {
-        Item::Day(_) => None,
-        Item::Bubble(_) => items[..top].iter().rev().find_map(|item| match item {
-            Item::Day(day) => Some(*day),
-            Item::Bubble(_) => None,
-        }),
+        Item::Day(_) | Item::PinnedNotice(_) => None,
+        Item::Bubble(_) | Item::PinnedNotice(_) => {
+            items[..top].iter().rev().find_map(|item| match item {
+                Item::Day(day) => Some(*day),
+                Item::Bubble(_) | Item::PinnedNotice(_) => None,
+            })
+        }
     }
 }
 

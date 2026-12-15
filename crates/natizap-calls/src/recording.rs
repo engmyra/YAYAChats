@@ -1,5 +1,8 @@
-//! Recording a call: both sides of its sound mixed into one WAV file
-//! on a thread of its own, and where recordings live and are listed.
+//! Recording a call: both sides of its sound mixed on a thread of
+//! its own, and where recordings live and are listed. A voice call
+//! records to WAV; a call with pictures records to MP4, the other
+//! end large and the user's own picture (or the shared screen) in
+//! the corner, with the same mixed sound beside them.
 //!
 //! The microphone's frames and the other end's arrive at the call's
 //! rate but not in step, so each side queues and the writer mixes
@@ -8,7 +11,7 @@
 //! queues grow. WAV because it needs no encoder: mono 16-bit PCM at
 //! the call's rate, about two megabytes a minute. The header's sizes
 //! are rewritten as it grows, so the file plays even if natizap dies
-//! mid-call.
+//! mid-call; the MP4 is fragmented for the same reason.
 
 use std::collections::VecDeque;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -17,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use chrono::Local;
+use natizap_playback::{CallVideoWriter, Picture};
 
 mod levels;
 mod view;
@@ -37,6 +41,17 @@ const AHEAD: usize = 4_000;
 /// About five seconds at the call's rate.
 const MOST_QUEUED: usize = 80_000;
 
+/// The pictures a video recording takes: the main one and the
+/// corner one, each a slot the desk can re-point when a camera or
+/// share (re)opens mid-recording, so the recording follows the call
+/// instead of freezing on the feed it started with. A slot left
+/// empty, or whose feed ended, shows nothing.
+#[derive(Clone, Default)]
+pub(crate) struct VideoTaps {
+    pub(crate) main: Arc<Mutex<Option<async_channel::Receiver<Picture>>>>,
+    pub(crate) inset: Arc<Mutex<Option<async_channel::Receiver<Picture>>>>,
+}
+
 /// A recording under way: where it goes and since when. The writer
 /// thread ends once the call's sound stops feeding it.
 pub(crate) struct Recording {
@@ -48,30 +63,51 @@ pub(crate) struct Recording {
 
 impl Recording {
     /// Starts writing `microphone` and `speaker`, mono at `rate`,
-    /// mixed into the WAV file at `path`, making its folder.
+    /// mixed into the file at `path`, making its folder: an MP4
+    /// with `video`'s pictures when given, else a WAV of the sound
+    /// alone.
     ///
     /// # Errors
     ///
-    /// Fails when the folder or file cannot be made, or the writer
-    /// thread cannot start; nothing is recorded then.
+    /// Fails when the folder or file cannot be made, the video
+    /// writer cannot start, or the writer thread cannot start;
+    /// nothing is recorded then.
     pub(crate) fn start(
         path: PathBuf,
         rate: u32,
         microphone: async_channel::Receiver<Vec<i16>>,
         speaker: async_channel::Receiver<Vec<i16>>,
+        video: Option<VideoTaps>,
     ) -> std::io::Result<Self> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let mut file = std::fs::File::create(&path)?;
-        file.write_all(&header(rate, 0))?;
+        // Made here, not on the writer thread, so a video writer
+        // that cannot start fails the start and the desk can fall
+        // back to recording the sound alone.
+        let sink = match video {
+            Some(taps) => Sink::Video {
+                writer: CallVideoWriter::start(&path, rate)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?,
+                taps,
+                main: None,
+                inset: None,
+                frames: 0,
+                started: Instant::now(),
+            },
+            None => {
+                let mut file = std::fs::File::create(&path)?;
+                file.write_all(&header(rate, 0))?;
+                Sink::Sound(file)
+            }
+        };
         let heard = Arc::new(Mutex::new(Heard::new(Instant::now())));
         let writing = Arc::clone(&heard);
         let writer = std::thread::Builder::new()
             .name("natizap-call-recording".into())
             .spawn(move || {
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    write(file, rate, &microphone, &speaker, &writing);
+                    write(sink, rate, &microphone, &speaker, &writing);
                 }))
                 .is_err()
                 {
@@ -104,10 +140,137 @@ impl Recording {
     }
 }
 
-/// Mixes both sides into `file` until both ends close, then writes
-/// what is left and the header's true sizes.
+/// Where a recording's mixed sound (and pictures) go.
+enum Sink {
+    /// A WAV file, its header kept true as it grows.
+    Sound(std::fs::File),
+    /// An MP4 being written, with the pictures it takes and the
+    /// newest of each, and how many pictures it holds.
+    Video {
+        writer: CallVideoWriter,
+        taps: VideoTaps,
+        main: Option<(Picture, Instant)>,
+        inset: Option<(Picture, Instant)>,
+        frames: u64,
+        started: Instant,
+    },
+}
+
+/// Pictures a second a video recording holds, the call's cadence.
+const VIDEO_FPS: u64 = 15;
+/// How long a picture may stand in for its feed before it counts as
+/// gone (a camera turned off, the other end's going off): past it
+/// the corner empties, or the corner takes the canvas, rather than
+/// freezing on a stale face.
+const PICTURE_STALE: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Sink {
+    /// Writes `mixed` samples of sound; `written` is the total so
+    /// far, for the WAV header. Whether the file still takes sound.
+    fn sound(&mut self, mixed: &[i16], rate: u32, written: u64, since_header: &mut u64) -> bool {
+        match self {
+            Self::Sound(file) => {
+                let bytes: Vec<u8> = mixed
+                    .iter()
+                    .flat_map(|sample| sample.to_le_bytes())
+                    .collect();
+                if let Err(error) = file.write_all(&bytes) {
+                    tracing::warn!(%error, "could not write the recording");
+                    return false;
+                }
+                // Keep the header true as it grows: a crash or a copy
+                // taken mid-call still leaves a file that plays.
+                if *since_header >= u64::from(rate) * 5 {
+                    *since_header = 0;
+                    keep_header(file, rate, written);
+                }
+                true
+            }
+            Self::Video { writer, .. } => {
+                if let Err(error) = writer.write_sound(mixed) {
+                    tracing::warn!(%error, "could not write the recording's sound");
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    /// Writes the pictures due by now, for a video recording: the
+    /// newest each tap holds, repeated while a feed is quiet, so
+    /// the file's clock matches the call's. A writer that fell far
+    /// behind skips ahead instead of encoding a burst of repeats.
+    fn pictures(&mut self) {
+        let Self::Video {
+            writer,
+            taps,
+            main,
+            inset,
+            frames,
+            started,
+        } = self
+        else {
+            return;
+        };
+        for (slot, held) in [(&taps.main, &mut *main), (&taps.inset, &mut *inset)] {
+            let receiver = slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(receiver) = receiver {
+                while let Ok(picture) = receiver.try_recv() {
+                    *held = Some((picture, Instant::now()));
+                }
+                if receiver.is_closed() && receiver.is_empty() {
+                    *held = None;
+                }
+            }
+        }
+        let due =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) * VIDEO_FPS / 1000;
+        let mut burst = 0;
+        while *frames < due && burst < VIDEO_FPS {
+            let fresh = |held: &Option<(Picture, Instant)>| {
+                held.as_ref()
+                    .filter(|(_, at)| at.elapsed() < PICTURE_STALE)
+                    .map(|(picture, _)| picture)
+            };
+            if let Err(error) = writer.write_picture(*frames, fresh(main), fresh(inset)) {
+                tracing::warn!(%error, "could not write the recording's picture");
+                // Skip this picture's turn; the next may land.
+                *frames = due;
+                return;
+            }
+            *frames += 1;
+            burst += 1;
+        }
+        if *frames < due {
+            *frames = due;
+        }
+    }
+
+    /// Finishes the file once the sound ends.
+    fn finish(self, rate: u32, written: u64) {
+        match self {
+            Self::Sound(mut file) => {
+                keep_header(&mut file, rate, written);
+                if let Err(error) = file.flush() {
+                    tracing::warn!(%error, "could not finish the recording");
+                }
+            }
+            Self::Video { writer, .. } => {
+                if let Err(error) = writer.finish() {
+                    tracing::warn!(%error, "could not finish the recording");
+                }
+            }
+        }
+    }
+}
+
+/// Mixes both sides into `sink` until both ends close, then writes
+/// what is left and finishes the file.
 fn write(
-    mut file: std::fs::File,
+    mut sink: Sink,
     rate: u32,
     microphone: &async_channel::Receiver<Vec<i16>>,
     speaker: &async_channel::Receiver<Vec<i16>>,
@@ -155,27 +318,20 @@ fn write(
             sides[0].len().min(sides[1].len())
         };
         if ready > 0 {
-            let mut mixed = Vec::with_capacity(ready * 2);
+            let mut mixed = Vec::with_capacity(ready);
             for _ in 0..ready {
                 let own = i32::from(sides[0].pop_front().unwrap_or(0));
                 let theirs = i32::from(sides[1].pop_front().unwrap_or(0));
                 // Halved, so both talking at once cannot clip.
-                let sample = i16::try_from((own + theirs) / 2).unwrap_or(0);
-                mixed.extend_from_slice(&sample.to_le_bytes());
-            }
-            if let Err(error) = file.write_all(&mixed) {
-                tracing::warn!(%error, "could not write the recording");
-                return;
+                mixed.push(i16::try_from((own + theirs) / 2).unwrap_or(0));
             }
             written += u64::try_from(ready).unwrap_or(0);
             since_header += u64::try_from(ready).unwrap_or(0);
-            // Keep the header true as it grows: a crash or a copy
-            // taken mid-call still leaves a file that plays.
-            if since_header >= u64::from(rate) * 5 {
-                since_header = 0;
-                keep_header(&mut file, rate, written);
+            if !sink.sound(&mixed, rate, written, &mut since_header) {
+                return;
             }
         }
+        sink.pictures();
         if closed && sides.iter().all(VecDeque::is_empty) {
             break;
         }
@@ -183,10 +339,8 @@ fn write(
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    keep_header(&mut file, rate, written);
-    if let Err(error) = file.flush() {
-        tracing::warn!(%error, "could not finish the recording");
-    }
+    sink.pictures();
+    sink.finish(rate, written);
     tracing::info!(samples = written, "call recording written");
 }
 
@@ -271,17 +425,19 @@ impl RecordingHome {
 
     /// The file a recording of `contact` starting now goes into:
     /// the contact's folder, today's date inside it, named for the
-    /// moment, never replacing a file already there.
-    pub(crate) fn target(&self, contact: &str) -> PathBuf {
+    /// moment, never replacing a file already there. A `video`
+    /// recording is an MP4, a voice one a WAV.
+    pub(crate) fn target(&self, contact: &str, video: bool) -> PathBuf {
         let now = Local::now();
         let folder = self
             .folder()
             .join(folder_name(contact))
             .join(now.format("%Y-%m-%d").to_string());
         let name = format!(
-            "call-{}-{}.wav",
+            "call-{}-{}.{}",
             now.format("%Y-%m-%d-%H%M%S"),
-            folder_name(contact)
+            folder_name(contact),
+            if video { "mp4" } else { "wav" }
         );
         free_name(&folder, &name)
     }
@@ -289,12 +445,12 @@ impl RecordingHome {
 
 /// `folder`/`name`, or the next free name beside it.
 fn free_name(folder: &Path, name: &str) -> PathBuf {
-    let stem = name.strip_suffix(".wav").unwrap_or(name);
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((name, ""));
     let mut target = folder.join(name);
     let mut copy = 1;
     while target.exists() {
         copy += 1;
-        target = folder.join(format!("{stem} ({copy}).wav"));
+        target = folder.join(format!("{stem} ({copy}).{kind}"));
     }
     target
 }
@@ -380,14 +536,19 @@ pub(crate) fn list(folder: &Path) -> Vec<RecordingFound> {
                 if depth < 2 {
                     walk.push((path, depth + 1));
                 }
-            } else if path.extension().is_some_and(|kind| kind == "wav")
+            } else if path
+                .extension()
+                .is_some_and(|kind| kind == "wav" || kind == "mp4")
                 && let Ok(meta) = entry.metadata()
             {
-                // A recording whose writer died before the final
+                // A WAV recording whose writer died before the final
                 // header (app closed mid-call) says the wrong length
                 // and some players refuse it; put the header right
-                // before it is listed or opened.
-                repair_header(&path, meta.len());
+                // before it is listed or opened. An MP4 is
+                // fragmented, so it needs no such repair.
+                if path.extension().is_some_and(|kind| kind == "wav") {
+                    repair_header(&path, meta.len());
+                }
                 found.push(RecordingFound {
                     path,
                     at: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
@@ -403,7 +564,7 @@ pub(crate) fn list(folder: &Path) -> Vec<RecordingFound> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Recording, folder_name, header, repair_header};
+    use super::{Recording, VideoTaps, folder_name, header, repair_header};
 
     #[test]
     fn the_header_says_what_the_file_holds() {
@@ -467,7 +628,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("natizap-rec-{}.wav", std::process::id()));
         let (microphone, own) = async_channel::unbounded();
         let (speaker, theirs) = async_channel::unbounded();
-        let recording = Recording::start(path.clone(), 16_000, own, theirs)?;
+        let recording = Recording::start(path.clone(), 16_000, own, theirs, None)?;
         microphone.try_send(vec![1_000; 960]).ok();
         speaker.try_send(vec![3_000; 480]).ok();
         drop(microphone);
@@ -480,6 +641,43 @@ mod tests {
             |at: usize| i16::from_le_bytes(bytes[44 + at * 2..46 + at * 2].try_into().unwrap());
         assert_eq!(sample(0), 2_000);
         assert_eq!(sample(959), 500);
+        Ok(())
+    }
+
+    #[test]
+    fn a_video_recording_holds_the_pictures_and_the_mixed_sound() -> std::io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("natizap-rec-video-{}.mp4", std::process::id()));
+        let (microphone, own) = async_channel::unbounded();
+        let (speaker, theirs) = async_channel::unbounded();
+        let taps = VideoTaps::default();
+        let (pictures, main) = async_channel::bounded(30);
+        *taps
+            .main
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(main);
+        let recording = Recording::start(path.clone(), 16_000, own, theirs, Some(taps))?;
+        let picture = natizap_playback::Picture {
+            width: 64,
+            height: 48,
+            bgra: vec![128; 64 * 48 * 4],
+        };
+        // About a second of call: pictures at its cadence, sound
+        // from both sides, in real time as the writer clocks it.
+        for _ in 0..15 {
+            pictures.try_send(picture.clone()).ok();
+            microphone.try_send(vec![1_000; 1_066]).ok();
+            speaker.try_send(vec![3_000; 1_066]).ok();
+            std::thread::sleep(std::time::Duration::from_millis(66));
+        }
+        drop(microphone);
+        drop(speaker);
+        recording.finish();
+        let probe = natizap_playback::probe(&path)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        std::fs::remove_file(&path)?;
+        assert_eq!(probe.width, Some(1280));
+        assert_eq!(probe.height, Some(720));
         Ok(())
     }
 }

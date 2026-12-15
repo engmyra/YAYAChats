@@ -90,9 +90,16 @@ impl RenderOnce for AlertDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
         let dismiss = Rc::clone(&self.on_dismiss);
+        // Never wider or taller than the window it floats over: in
+        // the small floating call window a fixed panel was clipped
+        // on both sides, its text and answers unreachable. Past the
+        // window's height it scrolls instead.
+        let viewport = window.viewport_size();
         let panel = div()
             .id("alert-dialog")
-            .w(px(380.0))
+            .w(px(380.0).min(viewport.width - px(24.0)))
+            .max_h(viewport.height - px(24.0))
+            .overflow_y_scroll()
             .p_5()
             .flex()
             .flex_col()

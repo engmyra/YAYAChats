@@ -1,8 +1,10 @@
 //! A call ringing, as a small floating box over the clock: who calls,
-//! Silence, and the answers, instead of a system notification. The
-//! binary opens it above every other window while a call rings and
+//! Silence, Message and the answers, instead of a system notification.
+//! The binary opens it above every other window while a call rings and
 //! closes it when the ringing ends, answered, declined or gone.
-//! Dragging it moves it, and where it rests is kept.
+//! Dragging it moves it, and where it rests is kept. Message asks for
+//! the reply box (`ring_reply`), as a phone offers: a quick reply or
+//! one's own words, sent, and the call declined.
 
 use gpui::prelude::*;
 use gpui::{
@@ -187,16 +189,36 @@ impl Render for RingWindow {
                             })),
                     ),
             )
+            .child(
+                // Replies by message, as a phone offers, and declines
+                // once sent; the binary opens the small reply box.
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("ring-window-reply")
+                            .icon(Icon::Chats)
+                            .label(cx.tr("Message"))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Medium)
+                            .tooltip(cx.tr("Reply by message and decline the call"))
+                            .on_click(cx.listener(|ring, _, _, cx| {
+                                cx.stop_propagation();
+                                ring.desk.update(cx, CallDesk::reply_by_message);
+                            })),
+                    ),
+            )
             .children(message.then(|| {
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Button::new("ring-window-message")
                             .icon(Icon::Record)
-                            .label(cx.tr("Recorded MSG"))
+                            .label(cx.tr("Reject with message"))
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Medium)
-                            .tooltip(cx.tr("Answer with the recorded message, then hang up"))
+                            .tooltip(cx.tr(
+                                "Reject: the caller hears the recorded message, then it hangs up",
+                            ))
                             .on_click(cx.listener(|ring, _, _, cx| {
                                 cx.stop_propagation();
                                 ring.desk.update(cx, CallDesk::answer_with_message);

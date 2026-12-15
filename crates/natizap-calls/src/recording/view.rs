@@ -172,21 +172,26 @@ pub(crate) fn recording_dialog(desk: &Entity<CallDesk>, cx: &App) -> Option<Aler
                         )
                     }),
             )
-            .child(cx.tr(label))
+            .child(div().flex_1().min_w_0().child(cx.tr(label)))
     };
     let body = div()
         .flex()
         .flex_col()
         .gap_1()
+        .w_full()
+        .min_w_0()
         .child(
             div()
                 .pb_2()
+                .w_full()
+                .min_w_0()
                 .text_size(px(14.0))
                 .text_color(rgb(theme.muted))
                 .child(cx.tr(
-                    "Both sides are recorded to a WAV file on this computer, with a red dot \
-                     and a clock on screen while it goes. Recording someone may need their \
-                     consent where you or they are: ask first if you are not sure.",
+                    "Both sides are recorded on this computer (voice as WAV, video as MP4 \
+                     with sound), with a red dot and a clock on screen while it goes. \
+                     Recording someone may need their consent where you or they are: ask \
+                     first if you are not sure.",
                 )),
         )
         .child(tick(

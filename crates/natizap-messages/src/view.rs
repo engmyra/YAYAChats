@@ -60,6 +60,7 @@ mod message_menu;
 mod note_recorder;
 mod notes;
 mod photo_drafts;
+mod pinned;
 mod plans;
 mod quick;
 mod reacting;
@@ -165,6 +166,11 @@ pub struct ConversationView {
     ticking: bool,
     /// A message's right-click menu or delete question, when open.
     message_popup: Option<MessagePopup>,
+    /// Which of the chat's pins the pinned bar shows, newest
+    /// first; a click on the bar moves it to the next older.
+    pinned_index: usize,
+    /// The list of every pin in the chat shows under the bar.
+    pinned_list: bool,
     /// The message being reacted to from the full picker, and where.
     reaction_picker: Option<(SharedString, Point<Pixels>)>,
     reaction_emojis: Entity<EmojiPicker>,
@@ -435,6 +441,8 @@ impl ConversationView {
             voices: Voices::default(),
             ticking: false,
             message_popup: None,
+            pinned_index: 0,
+            pinned_list: false,
             reaction_picker: None,
             attach_at: None,
             later_at: None,
@@ -504,7 +512,7 @@ impl ConversationView {
         };
         let ids = items.iter().filter_map(|item| match item {
             Item::Bubble(bubble) => Some(&bubble.id),
-            Item::Day(_) => None,
+            Item::Day(_) | Item::PinnedNotice(_) => None,
         });
         if open == self.shown_chat {
             self.arrivals.saw(ids, Instant::now());
@@ -523,6 +531,8 @@ impl ConversationView {
             self.marking = None;
             self.info = None;
             self.replying = None;
+            self.pinned_index = 0;
+            self.pinned_list = false;
             self.thread = None;
             self.reacting = None;
             self.tray.close();
@@ -549,7 +559,7 @@ impl ConversationView {
         // it is the shown chat, after the draft swap above.
         if let Some((chat, paths)) = self.pending_drop.take() {
             if self.shown_chat.as_ref() == Some(&chat) {
-                self.stage(paths, false, window, cx);
+                self.stage(paths, None, window, cx);
             } else {
                 self.pending_drop = Some((chat, paths));
             }
@@ -563,8 +573,16 @@ impl ConversationView {
 }
 
 impl ConversationView {
-    /// Makes the next message a reply to `bubble`'s.
-    pub(crate) fn reply_to(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
+    /// Makes the next message a reply to `bubble`'s, and puts the
+    /// keyboard in the composer so the reply can be written at once,
+    /// however the reply was picked: the menu, the hover button, a
+    /// double click, the thread panel or the keyboard.
+    pub(crate) fn reply_to(
+        &mut self,
+        bubble: &Bubble,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_edit(cx);
         let reply = bubble.reply.clone();
         let (author, color) = match (&reply.sender, &bubble.sender) {
@@ -584,6 +602,7 @@ impl ConversationView {
             author,
             color,
         });
+        window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -696,6 +715,9 @@ impl ConversationView {
             cx.notify();
         } else if self.info.take().is_some() {
             cx.notify();
+        } else if self.pinned_list {
+            self.pinned_list = false;
+            cx.notify();
         } else if self.message_popup.is_some() {
             self.close_message_popup(cx);
         } else if self.voices.close_speed_menu() {
@@ -754,7 +776,13 @@ impl Render for ConversationView {
             // The app shows its own empty state with no chat open.
             return div().size_full().bg(rgb(theme.pane)).into_any_element();
         };
-        let pinned = log.pinned(self.pane).cloned();
+        let pinned = log.pinned(self.pane).to_vec();
+        if pinned.is_empty() {
+            self.pinned_index = 0;
+            self.pinned_list = false;
+        } else if self.pinned_index >= pinned.len() {
+            self.pinned_index = pinned.len() - 1;
+        }
         let banners = log.store_banners();
         // Each store banner carries the Copy diagnostics button
         // its text asks for, so the report is one press away
@@ -792,7 +820,7 @@ impl Render for ConversationView {
             .find_map(|address| self.agents.get(address).cloned());
         let inset = top_inset(
             self.find.is_some(),
-            pinned.is_some(),
+            !pinned.is_empty(),
             self.contact_filter_inset(&chat.title, cx),
         );
         let messages = self.message_list(&chat.id, inset, window, cx);
@@ -858,8 +886,10 @@ impl Render for ConversationView {
                     this.copy_shortcut(cx);
                 }),
             )
-            .on_action(cx.listener(|this, action, _, cx| this.reply_earlier(action, cx)))
-            .on_action(cx.listener(|this, action, _, cx| this.reply_later(action, cx)))
+            .on_action(
+                cx.listener(|this, action, window, cx| this.reply_earlier(action, window, cx)),
+            )
+            .on_action(cx.listener(|this, action, window, cx| this.reply_later(action, window, cx)))
             .on_action(cx.listener(|this, action, _, cx| this.copy_chosen(action, cx)))
             .on_action(cx.listener(|this, action, _, cx| this.react_chosen(action, cx)))
             .on_action(cx.listener(|this, action, _, cx| this.star_chosen(action, cx)))
@@ -902,7 +932,7 @@ impl Render for ConversationView {
                             ),
                     )
                 } else {
-                    pane.child(self.under_glass(header, messages, pinned, &chat.title, cx))
+                    pane.child(self.under_glass(header, messages, &pinned, &chat.title, cx))
                 }
             })
             .children(banner_rows)

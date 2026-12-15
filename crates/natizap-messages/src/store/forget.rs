@@ -14,6 +14,10 @@ pub(super) fn remove(tx: &Transaction<'_>, chat: &ChatId, id: &str) -> rusqlite:
         .execute(params![id])?;
     tx.prepare_cached("DELETE FROM receipts WHERE message_id = ?1")?
         .execute(params![id])?;
+    // Its pin system entry goes with it: it would point at a
+    // message no longer there to go to.
+    tx.prepare_cached("DELETE FROM pin_notices WHERE message_id = ?1")?
+        .execute(params![id])?;
     Ok(())
 }
 
@@ -33,5 +37,9 @@ pub(super) fn forget(
         .execute(params![chat.as_str(), keep_starred])?;
     tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND (?2 = 0 OR starred = 0)")?
         .execute(params![chat.as_str(), keep_starred])?;
+    // The pin system entries standing in the chat go with its
+    // messages, as on the phone when a chat is cleared.
+    tx.prepare_cached("DELETE FROM pin_notices WHERE chat = ?1")?
+        .execute(params![chat.as_str()])?;
     Ok(())
 }

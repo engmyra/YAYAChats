@@ -134,6 +134,7 @@ pub const PT_BR: Catalog = &[
     ("{count} replies", "{count} respostas"),
     ("View replies", "Ver respostas"),
     ("Reply in thread", "Responder no tópico"),
+    ("Root", "Raiz"),
     ("More reactions", "Mais reações"),
     ("1 page", "1 página"),
     ("{count} pages", "{count} páginas"),
@@ -346,6 +347,19 @@ pub const PT_BR: Catalog = &[
     ("Forward", "Encaminhar"),
     ("Pin", "Fixar"),
     ("Unpin", "Desafixar"),
+    ("Pinned message", "Mensagem fixada"),
+    ("Pinned messages", "Mensagens fixadas"),
+    (
+        "Pinned messages · {current}/{count}",
+        "Mensagens fixadas · {current}/{count}",
+    ),
+    ("Pinned messages · {count}", "Mensagens fixadas · {count}"),
+    ("You pinned a message", "Você fixou uma mensagem"),
+    ("You unpinned a message", "Você desafixou uma mensagem"),
+    ("{name} pinned a message", "{name} fixou uma mensagem"),
+    ("{name} unpinned a message", "{name} desafixou uma mensagem"),
+    ("A message was pinned", "Uma mensagem foi fixada"),
+    ("A message was unpinned", "Uma mensagem foi desafixada"),
     ("Star", "Favoritar"),
     ("Remind me", "Lembrar-me"),
     ("Cancel reminder ({when})", "Cancelar lembrete ({when})"),
@@ -495,6 +509,28 @@ pub const PT_BR: Catalog = &[
     ("Add a caption", "Adicionar legenda"),
     ("Add", "Adicionar"),
     ("Send {count} files", "Enviar {count} arquivos"),
+    ("Remove", "Remover"),
+    ("Remove this file", "Remover este arquivo"),
+    (
+        "Folders cannot be sent: {name}",
+        "Pastas não podem ser enviadas: {name}",
+    ),
+    (
+        "Only {count} files can be sent at once",
+        "Só {count} arquivos podem ser enviados de uma vez",
+    ),
+    (
+        "{name} could not be read and cannot be sent. Remove it to send the rest.",
+        "{name} não pôde ser lido e não pode ser enviado. Remova-o para enviar o resto.",
+    ),
+    (
+        "{name} is empty and cannot be sent. Remove it to send the rest.",
+        "{name} está vazio e não pode ser enviado. Remova-o para enviar o resto.",
+    ),
+    (
+        "{name} is larger than 2 GB and cannot be sent. Remove it to send the rest.",
+        "{name} é maior que 2 GB e não pode ser enviado. Remova-o para enviar o resto.",
+    ),
     // Photo drafts: files staged and kept automatically for later.
     (
         "Throw these files and their draft away",
@@ -888,6 +924,10 @@ pub const PT_BR: Catalog = &[
     ("Delete the chosen message", "Apagar a mensagem escolhida"),
     ("Opened", "Aberta"),
     ("View once", "Visualização única"),
+    (
+        "View once · Click to open",
+        "Visualização única · Clique para abrir",
+    ),
     (
         "For your privacy, it opens only on your phone",
         "Para sua privacidade, ela só abre no seu celular",

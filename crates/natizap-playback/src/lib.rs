@@ -8,13 +8,15 @@
 //! [`probe`] reads how long a file plays and how big its pictures are,
 //! [`Recorder`] records voice notes, [`Clip`] plays short sounds held in
 //! memory, [`CallAudio`] carries a call's sound to and from the sound
-//! card, and [`Camera`] and [`decode_video`] its video; [`gif_to_mp4`]
+//! card, and [`Camera`] and [`decode_video`] its video, [`CallVideoWriter`] writes a
+//! video call recording (pictures and mixed sound in one MP4); [`gif_to_mp4`]
 //! makes a GIF into the video WhatsApp sends GIFs as, and [`NoteRecorder`]
 //! records video notes.
 
 mod animation;
 mod audio;
 mod call_audio;
+mod call_record;
 mod camera;
 mod clip;
 mod clock;
@@ -44,6 +46,7 @@ use std::time::Duration;
 
 pub use animation::{GifError, GifVideo, gif_to_mp4};
 pub use call_audio::{CallAudio, CallAudioError, CallFormat, CallPorts};
+pub use call_record::{CALL_RECORD_HEIGHT, CALL_RECORD_WIDTH, CallRecordError, CallVideoWriter};
 pub use camera::Camera;
 pub use clip::{Clip, ClipError};
 pub use devices::{CallDevices, Device, cameras, microphones, speakers};

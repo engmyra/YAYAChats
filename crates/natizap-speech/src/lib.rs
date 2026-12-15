@@ -29,6 +29,47 @@ pub const MODEL_MEGABYTES: u32 = 148;
 /// The sample rate whisper listens at.
 pub const SAMPLE_RATE: u32 = 16_000;
 
+/// The processor features this machine has, for the log line before
+/// the model runs: the helper once died with an illegal instruction
+/// (0xc000001d) because ggml was compiled for the build machine's
+/// AVX512/AVX2 kernels, and the next report should say what the
+/// user's processor actually offers. The Windows build pins ggml
+/// to SSE4.2, so this is evidence, not a gate.
+#[must_use]
+pub fn cpu_summary() -> String {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feature = |name: &str, has: bool| format!("{name}={}", if has { "yes" } else { "no" });
+        [
+            feature("sse4.2", std::is_x86_feature_detected!("sse4.2")),
+            feature("avx", std::is_x86_feature_detected!("avx")),
+            feature("avx2", std::is_x86_feature_detected!("avx2")),
+            feature("fma", std::is_x86_feature_detected!("fma")),
+            feature("bmi2", std::is_x86_feature_detected!("bmi2")),
+            feature("avx512f", std::is_x86_feature_detected!("avx512f")),
+        ]
+        .join(" ")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        std::env::consts::ARCH.to_owned()
+    }
+}
+
+/// Whether the processor is quick enough for the careful beam
+/// search: without AVX2 and FMA the SSE4.2 baseline kernels hear a
+/// note greedily instead, so transcribing still finishes.
+fn careful_decoding() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
 /// Why speech could not be turned into text.
 #[derive(Debug, thiserror::Error)]
 pub enum SpeechError {
@@ -76,6 +117,14 @@ impl SpeechModel {
         Self {
             path: dir.join(MODEL_FILE),
         }
+    }
+
+    /// The model as the log names it: its file and size, so a
+    /// failure report shows which model the helper was handed.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let size = std::fs::metadata(&self.path).map_or(0, |meta| meta.len());
+        format!("{} ({size} bytes)", self.path.display())
     }
 
     /// Whether the model is on disk, ready to use.
@@ -216,11 +265,22 @@ impl Listener {
         samples: &[f32],
         language: Option<&str>,
     ) -> Result<String, SpeechError> {
-        // A few guesses kept at each word: slower, and right more often.
-        let params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
+        // A few guesses kept at each word: slower, and right more
+        // often. On a processor without AVX2/FMA, where the SSE4.2
+        // baseline kernels run, greedy hearing instead: a little
+        // less right, and finished well inside the allowance.
+        let careful = careful_decoding();
+        let mut params = if careful {
+            FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: -1.0,
+            })
+        } else {
+            FullParams::new(SamplingStrategy::Greedy { best_of: 1 })
+        };
+        if !careful {
+            params.set_temperature_inc(0.0);
+        }
         self.run(params, samples, language)
     }
 

@@ -344,6 +344,13 @@ pub const PT_BR: Catalog = &[
     ("Copying…", "Copiando…"),
     ("Copied", "Copiado"),
     ("YAYAChats {version}", "YAYAChats {version}"),
+    ("By: Mahmoud Yehia", "Por: Mahmoud Yehia"),
+    (
+        "Based on natizap (AGPL-3.0-or-later; original copyright notices kept)",
+        "Baseado no natizap (AGPL-3.0-or-later; avisos de direitos autorais originais mantidos)",
+    ),
+    ("Original natizap on GitHub", "natizap original no GitHub"),
+    ("YAYAChats fork on GitHub", "Fork do YAYAChats no GitHub"),
     ("Cut", "Recortar"),
     ("Paste", "Colar"),
     ("Select all", "Selecionar tudo"),

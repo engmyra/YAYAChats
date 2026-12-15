@@ -93,7 +93,7 @@ Each feature crate owns its GPUI views, logic and local cache together
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
 list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back; eight labels in total at most — making a ninth is refused with a message, a set already past eight is kept and scrolls, and none can be made until deletions bring it below eight; a pill's right-click menu moves it left or right among the pills, the arrangement is kept in `labels.conf` and sent to the phone for labels it holds), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings (a custom sound file may replace the built-in chime tones for messages and groups alike, falling back to the chosen tone when it cannot be read) and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone or a custom ringtone file in its place, falling back to the default tone when it cannot be read and ringing for the file's own length, the floating ringing box choice, the block-all-incoming-calls choice (turned down unseen, filed as missed), devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place, and whether an incoming one-to-one call is answered by itself with a recorded message — one of several custom audio files chosen (several at once) or recorded in the Calls settings, the kept list and the one played both in `calls.conf`, a recording kept as `call-message.ogg` beside it — played to the caller in the microphone's place, the microphone itself never heard, then hung up; with that automatic answering off, a ringing one-to-one call still offers a Recorded MSG button (ring card and floating box) that answers, plays the message and hangs up the same way, as long as a message file is chosen; group calls are never answered this way, and a message file that cannot be read leaves the call ringing as usual), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+settings (a custom sound file may replace the built-in chime tones for messages and groups alike, falling back to the chosen tone when it cannot be read; whether a system notification shows a message's text or a photo's preview is chosen apart for contacts and for groups, and a chat hidden from its menu or the settings list shows neither even when its kind may) and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone or a custom ringtone file in its place, falling back to the default tone when it cannot be read and ringing for the file's own length, the floating ringing box choice, the block-all-incoming-calls choice (turned down unseen, filed as missed), devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place, and whether an incoming one-to-one call is answered by itself with a recorded message — one of several custom audio files chosen (several at once) or recorded in the Calls settings, the kept list and the one played both in `calls.conf`, a recording kept as `call-message.ogg` beside it — played to the caller in the microphone's place, the microphone itself never heard, then hung up; with that automatic answering off, a ringing one-to-one call still offers a Reject with message button (ring card and floating box) that answers, plays the message and hangs up the same way, as long as a message file is chosen; group calls are never answered this way, and a message file that cannot be read leaves the call ringing as usual), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -346,7 +346,7 @@ to `ProfilePanel::add_members`. `Notifier` hears
 new messages itself; the binary tells it whether the window is focused,
 which chat `MessageLog` has open and which chats `ChatList` has muted or
 archived, and it chimes for messages anywhere else. While the window is in the
-background it also posts system notifications; clicking one emits
+background it also posts system notifications, showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings); clicking one emits
 `NotificationOpened`, which the binary answers by opening that chat. Its
 Mark as read button emits `NotificationMarkedRead`, which the binary
 answers through `ChatList`; its Reply button emits `ReplyRequested`,
@@ -560,10 +560,13 @@ the others with their unread chats, and the book's `AccountAsked` makes
 the `Shell` show another (a fresh `Root` on its features), add one to
 be linked, or unlink one and delete its folder at the next start. An
 account added but not yet linked is pending: it gets no rail icon
-and no settings card until it connects, and leaving it (or finding
-it left over from a cancelled add, still unlinked and not shown)
-removes it and marks its folder to go at the next start, so a
-cancelled add leaves no not-connected placeholder. A
+and no settings card until it connects (pending lasts through the
+session's Starting and Failed states, ending only when a name or
+number is learned by linking), and leaving it (or finding it left
+over from a cancelled add at startup, still unlinked and not shown,
+once its pairing state proves it never linked) removes it and marks
+its folder to go at the next start, so a cancelled add leaves no
+not-connected placeholder. A
 notification or a call from an account not shown shows it.
 
 The backups' `Backups` write the data
@@ -896,7 +899,15 @@ unnecessary. If it must stay, comment on the external reason.
   answered before the data folder is claimed), waited on off the UI
   thread with a deadline, so its abort or hang ends only the child
   and is shown under the note; the model runs on at most four threads
-  and leaves the machine headroom, never starving the window.
+  and leaves the machine headroom, never starving the window. The
+  Windows build pins whisper's ggml to the SSE4.2 baseline
+  (`GGML_NATIVE` off, AVX/AVX2/FMA/BMI2/AVX512 off in the release
+  workflow, cache key bumped with it): compiled for the runner's
+  processor, the helper died on older machines with an illegal
+  instruction (0xc000001d) before hearing a word. The breadcrumb
+  before listening names the processor's features and the model
+  file and size, and a processor without AVX2/FMA hears greedily
+  instead of by beam search so it still finishes.
 - **Async:** do not block inside async code; use the runtime's facilities.
 - **Dependencies:** add one only when it earns its weight; prefer well
   maintained crates; enable only the features you use.

@@ -14,7 +14,7 @@ pub(crate) use crate::authors::Members;
 use crate::authors::{Author, Mentioned, Senders};
 use crate::log::Forwarded;
 use crate::media::Fetch;
-use crate::message::{Delivery, Message, Reaction, ViewOnce};
+use crate::message::{Delivery, Message, PinNotice, Reaction, ViewOnce};
 use crate::poll::{Addons, PollState};
 use crate::preview::preview;
 
@@ -29,6 +29,9 @@ pub(crate) enum Item {
     Day(NaiveDate),
     /// A message.
     Bubble(Box<Bubble>),
+    /// A pin or unpin, as the system entry standing where it
+    /// happened; a click goes to the message it names.
+    PinnedNotice(PinNotice),
 }
 
 /// A message, ready to render.
@@ -63,6 +66,9 @@ pub(crate) struct Bubble {
     pub(crate) delivery: Delivery,
     /// Starred by this account.
     pub(crate) starred: bool,
+    /// Pinned for everyone now: its bubble wears the pin mark, and
+    /// only a pinned message's does.
+    pub(crate) pinned: bool,
     /// Who wrote it, as message keys name them: only in groups, and only
     /// for others' messages.
     pub(crate) participant: Option<ChatId>,
@@ -248,8 +254,14 @@ pub(crate) fn items(
         .iter()
         .map(|message| (message.id.as_str(), message))
         .collect();
-    let mut items = Vec::with_capacity(messages.len() + 8);
+    let mut items = Vec::with_capacity(messages.len() + addons.pin_notices.len() + 8);
     let mut previous: Option<(&Message, NaiveDate)> = None;
+    // The day last headed, by a message or a pin entry alike.
+    let mut headed: Option<NaiveDate> = None;
+    // A pin entry stands between the last message and the next:
+    // the next starts a burst of its own under it.
+    let mut notice_since = false;
+    let mut notices = addons.pin_notices.iter().peekable();
     let mut folded = vec![false; messages.len()];
     for run in album::albums(messages) {
         folded[run.start + 1..run.end].fill(true);
@@ -264,16 +276,37 @@ pub(crate) fn items(
             previous = Some((message, day));
             continue;
         }
-        let new_day = previous.is_none_or(|(_, previous_day)| previous_day != day);
+        // Pin entries that happened before this message stand
+        // before it, under their own day when it has turned.
+        while let Some(notice) = notices
+            .peek()
+            .filter(|notice| notice.at < message.sent_at)
+            .map(|notice| (*notice).clone())
+        {
+            notices.next();
+            if let Some(at) = Local.timestamp_opt(notice.at, 0).single() {
+                let notice_day = at.date_naive();
+                if headed != Some(notice_day) {
+                    items.push(Item::Day(notice_day));
+                    headed = Some(notice_day);
+                }
+            }
+            items.push(Item::PinnedNotice(notice));
+            notice_since = true;
+        }
+        let new_day = headed != Some(day);
         if new_day {
             items.push(Item::Day(day));
+            headed = Some(day);
         }
         let starts_burst = new_day
+            || notice_since
             || previous.is_none_or(|(previous, _)| {
                 previous.from_me != message.from_me
                     || previous.sender != message.sender
                     || message.sent_at - previous.sent_at > BURST_GAP_SECONDS
             });
+        notice_since = false;
         let mut bubble = bubble(message, sent, starts_burst, &by_id, contact, &senders);
         bubble.poll = PollState::of(
             message,
@@ -289,6 +322,18 @@ pub(crate) fn items(
         }
         items.push(Item::Bubble(Box::new(bubble)));
         previous = Some((message, day));
+    }
+    // Pin entries after the last message shown — a pin just made
+    // among them — stand at the end, under their day.
+    for notice in notices {
+        if let Some(at) = Local.timestamp_opt(notice.at, 0).single() {
+            let notice_day = at.date_naive();
+            if headed != Some(notice_day) {
+                items.push(Item::Day(notice_day));
+                headed = Some(notice_day);
+            }
+        }
+        items.push(Item::PinnedNotice(notice.clone()));
     }
     items
 }
@@ -364,6 +409,7 @@ fn bubble(
         sent_at: message.sent_at,
         delivery: message.delivery,
         starred: message.starred,
+        pinned: message.is_pinned(Local::now().timestamp()),
         participant: message.sender.clone().filter(|_| !message.from_me),
         source_text: message.text.clone(),
         starts_burst,

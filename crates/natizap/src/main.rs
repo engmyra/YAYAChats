@@ -221,6 +221,17 @@ fn open_components_window(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A chat's own window: just the conversation, narrower than the
+/// main window, titled for the chat.
+pub(crate) fn chat_window_options(title: &str, cx: &App) -> WindowOptions {
+    window_options(
+        title,
+        size(px(760.0), px(720.0)),
+        size(px(420.0), px(480.0)),
+        cx,
+    )
+}
+
 /// The main window: it comes and goes, the features stay.
 pub(crate) fn main_window_options(cx: &App) -> WindowOptions {
     window_options(

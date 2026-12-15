@@ -1,16 +1,24 @@
-//! The settings' About page: the version, and Copy diagnostics —
-//! a paste-ready report (version, build, system, the store
-//! banners the caller hands over, and the log's recent tail,
-//! identifiers scrubbed) for a bug report, since a Windows
-//! release has no console to copy from.
+//! The settings' About page: the version, who made this fork and
+//! what it is based on (natizap, AGPL-3.0-or-later, original
+//! copyright notices kept, with links to the original and to this
+//! fork), and Copy diagnostics — a paste-ready report (version,
+//! build, system, the store banners the caller hands over, and the
+//! log's recent tail, identifiers scrubbed) for a bug report, since
+//! a Windows release has no console to copy from.
 
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, Window, div, px};
+use gpui::{ClipboardItem, Context, Window, div, px, rgb};
 
 use crate::Icon;
 use crate::components::button::{Button, ButtonVariant};
 use crate::i18n::{Tr as _, fill};
 use crate::log_file::{app_version, diagnostics_text};
+use crate::theme::ActiveTheme as _;
+
+/// The original natizap this fork is based on.
+const ORIGINAL_URL: &str = "https://github.com/Murilinho145SG/natizap";
+/// This fork, YAYAChats.
+const FORK_URL: &str = "https://github.com/engmyra/natizap-arabic";
 
 /// About YAYAChats, with the diagnostics copy button. `extra` is
 /// what the binary knows at open (the shown account's store
@@ -72,6 +80,7 @@ impl Render for AboutSettings {
         } else {
             "Copy diagnostics"
         };
+        let theme = *cx.theme();
         div()
             .flex()
             .flex_col()
@@ -79,6 +88,46 @@ impl Render for AboutSettings {
                 cx.tr("YAYAChats {version}"),
                 &[("version", app_version())],
             )))
+            .child(
+                div()
+                    .px_5()
+                    .pt_1()
+                    .text_size(px(13.0))
+                    .child(cx.tr("By: Mahmoud Yehia").to_owned()),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .pt_1()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(
+                        cx.tr(
+                            "Based on natizap (AGPL-3.0-or-later; original copyright notices kept)",
+                        )
+                        .to_owned(),
+                    ),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .py_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("about-original")
+                            .label(cx.tr("Original natizap on GitHub").to_owned())
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|_, _, _, cx| cx.open_url(ORIGINAL_URL))),
+                    )
+                    .child(
+                        Button::new("about-fork")
+                            .label(cx.tr("YAYAChats fork on GitHub").to_owned())
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|_, _, _, cx| cx.open_url(FORK_URL))),
+                    ),
+            )
             .child(
                 div().px_5().py_2().child(
                     Button::new("about-check-updates")

@@ -9,7 +9,9 @@ use natizap_calendar::Calendar;
 use natizap_calls::{CallLog, CallsFiled};
 use natizap_chats::ChatList;
 use natizap_mcp::{AgentAsked, McpServer};
-use natizap_messages::{ArchivedHold, MessageLog, MessageSent, StoredStatus};
+use natizap_messages::{
+    ArchivedHold, DownloadFolderChanged, MessageLog, MessageSent, StoredStatus,
+};
 use natizap_protocol::Protocol;
 use natizap_session::Session;
 use natizap_status::{Post, StatusBook};
@@ -60,14 +62,40 @@ impl Stores {
             )
         });
         let session = cx.new(|cx| Session::new(protocol.clone(), cx));
+        // Favorite stickers live in the account's Stickers folder
+        // inside the download folder, like every other file; the
+        // media folder only while no root or account can be named.
+        let fallback_dir = data_dir.join("media").join("stickers");
+        let stickers_dir =
+            move |root: Option<PathBuf>, account: Option<String>| match (root, account) {
+                (Some(root), Some(account)) => root.join(account).join("Stickers"),
+                _ => fallback_dir.clone(),
+            };
         let stickers = cx.new(|cx| {
             StickerShelf::new(
                 &protocol,
                 data_dir.join("stickers.db"),
-                data_dir.join("media").join("stickers"),
+                stickers_dir(
+                    messages.read(cx).download_root(),
+                    messages
+                        .read(cx)
+                        .account_download_folders()
+                        .into_iter()
+                        .next(),
+                ),
                 cx,
             )
         });
+        // And follow it when the folder is chosen, moved, or the
+        // account's name becomes known.
+        cx.subscribe(&messages, {
+            let stickers = stickers.clone();
+            move |_, changed: &DownloadFolderChanged, cx| {
+                let dir = stickers_dir(changed.root.clone(), changed.account.clone());
+                stickers.update(cx, |shelf, cx| shelf.set_dir(dir, cx));
+            }
+        })
+        .detach();
         let status = cx.new(|cx| {
             StatusBook::new(
                 &protocol,

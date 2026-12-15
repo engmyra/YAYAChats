@@ -140,7 +140,16 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
             // Unknown, or a kind added later: not a pin natizap can follow.
             _ => return None,
         };
-        return Some(MessageChange::Pinned { message_id, until });
+        return Some(MessageChange::Pinned {
+            chat,
+            message_id,
+            until,
+            at: inbound.info.timestamp.as_secs(),
+            by_me: source.is_from_me,
+            actor: (!source.is_from_me)
+                .then(|| inbound.info.push_name.to_string())
+                .filter(|name| !name.is_empty()),
+        });
     }
 
     if let Some(protocol) = base.protocol_message.as_option() {
@@ -183,6 +192,7 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: in_group
             .then_some(source.sender_alt.as_ref())
             .flatten()
@@ -243,6 +253,7 @@ fn kept_on_phone(unavailable: &UndecryptableMessage) -> Option<MessageChange> {
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         edited: false,
         deleted: false,
@@ -312,6 +323,11 @@ fn history_message(chat: &ChatId, info: &wa::WebMessageInfo) -> Vec<MessageChang
             emoji: reaction.text.clone(),
         })
     });
+    // A pin or unpin the phone kept in the history: it stands in
+    // the chat as its system entry, and the message it names is
+    // pinned (or not) from then, whether or not that message has
+    // arrived yet.
+    let pin = history_pin(chat, info);
     let content = history_content(chat, info);
     let votes = history_votes(chat, &id, info, content.as_ref());
     // The phone marks the messages it starred in the history too.
@@ -324,10 +340,52 @@ fn history_message(chat: &ChatId, info: &wa::WebMessageInfo) -> Vec<MessageChang
         });
     content
         .into_iter()
+        .chain(pin)
         .chain(reactions)
         .chain(votes)
         .chain(star)
         .collect()
+}
+
+/// The pin or unpin a history entry records, when it is one.
+fn history_pin(chat: &ChatId, info: &wa::WebMessageInfo) -> Option<MessageChange> {
+    use wa::message::pin_in_chat_message::Type;
+    let message = info.message.as_option()?;
+    let pin = message.pin_in_chat_message.as_option()?;
+    let message_id = pin.key.as_option()?.id.clone()?;
+    let at = info
+        .message_timestamp
+        .and_then(|at| i64::try_from(at).ok())
+        .unwrap_or_default();
+    let until = match pin.r#type? {
+        Type::PinForAll => {
+            let since = pin.sender_timestamp_ms.unwrap_or_default() / 1000;
+            let length = message
+                .message_context_info
+                .as_option()
+                .and_then(|context| context.message_add_on_duration_in_secs)
+                .unwrap_or(7 * 86_400);
+            Some(since + i64::from(length))
+        }
+        Type::UnpinForAll => None,
+        _ => return None,
+    };
+    let by_me = info
+        .key
+        .as_option()
+        .and_then(|key| key.from_me)
+        .unwrap_or(false);
+    Some(MessageChange::Pinned {
+        chat: chat.clone(),
+        message_id,
+        until,
+        at,
+        by_me,
+        actor: (!by_me)
+            .then(|| info.push_name.clone())
+            .flatten()
+            .filter(|name| !name.is_empty()),
+    })
 }
 
 /// The votes the phone kept with a poll in the history, already opened.
@@ -422,6 +480,7 @@ fn history_content(chat: &ChatId, info: &wa::WebMessageInfo) -> Option<MessageCh
         media_file: None,
         media_poster: None,
         starred: false,
+        pinned_until: None,
         sender_phone: None,
         edited: false,
         deleted: false,

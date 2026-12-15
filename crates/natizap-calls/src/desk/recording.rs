@@ -11,8 +11,10 @@ use gpui::{App, AppContext as _, Context, Entity, Task};
 use natizap_protocol::ChatId;
 use natizap_ui::{TextInput, Tr as _};
 
-use super::{CallDesk, Phase, RecordingShown};
-use crate::recording::{BACKLOG, Recording, RecordingHome};
+use super::sharing::Sharing;
+use super::video::CameraState;
+use super::{Call, CallDesk, Phase, RecordingShown};
+use crate::recording::{BACKLOG, Recording, RecordingHome, VideoTaps};
 
 /// What the announcement says until the user writes their own.
 pub(crate) const ANNOUNCEMENT: &str = "This call is being recorded.";
@@ -34,10 +36,26 @@ pub(crate) struct RecordQuestion {
     pub(crate) announce: bool,
 }
 
-/// A recording under way, with the task redrawing its clock.
+/// A recording under way, with the task redrawing its clock. A
+/// video recording's taps are kept here so a camera or share
+/// (re)opening mid-recording can be pointed into it.
 pub(super) struct RecordingGoing {
     recording: Recording,
+    taps: Option<VideoTaps>,
     _ticking: Task<()>,
+}
+
+/// The pictures a recording of `call` takes, when the call has any
+/// showing: the other end large with the user's own (or the shared
+/// screen) in the corner, or the user's own large while the other
+/// end shows none. `None` for a voice call, which records sound
+/// alone. The taps start empty; [`CallDesk::retap_recording`]
+/// points them at the feeds.
+fn taps_for(call: &Call) -> Option<VideoTaps> {
+    let video = call.video.as_ref()?;
+    let own_showing = matches!(video.camera, CameraState::On | CameraState::Opening)
+        || video.sharing == Sharing::On;
+    (video.peer_on || own_showing).then(VideoTaps::default)
 }
 
 impl CallDesk {
@@ -190,6 +208,137 @@ impl CallDesk {
             return;
         }
         let title = self.log.read(cx).title(&peer).to_string();
+        let taps = self.call.as_ref().and_then(taps_for);
+        let mut path = self.recording_home().target(&title, taps.is_some());
+        // Panic isolation: a fault in the audio taps or file setup
+        // must never take the whole app (and the call) down with it.
+        let attempt = |path: &PathBuf, taps: Option<VideoTaps>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (microphone, speaker) = audio.record(BACKLOG);
+                Recording::start(path.clone(), rate, microphone, speaker, taps)
+            }))
+        };
+        let mut started = attempt(&path, taps.clone());
+        // A video recording that cannot start (no encoder, a rate
+        // AAC refuses) still records the sound alone, as before,
+        // rather than not recording at all.
+        let mut taps = taps;
+        if matches!(started, Ok(Err(_))) && taps.is_some() {
+            if let Ok(Err(error)) = &started {
+                tracing::warn!(%error, "video recording could not start; recording sound alone");
+                natizap_ui::log_note(&format!(
+                    "video recording could not start ({error}); recording sound alone"
+                ));
+            }
+            let _ = std::fs::remove_file(&path);
+            taps = None;
+            path = self.recording_home().target(&title, false);
+            started = attempt(&path, None);
+        }
+        let recording = match started {
+            Ok(Ok(recording)) => recording,
+            Ok(Err(error)) => {
+                audio.stop_recording();
+                self.fail_recording(
+                    format!(
+                        "Could not create the recording file {}: {error}",
+                        path.display()
+                    ),
+                    cx,
+                );
+                return;
+            }
+            Err(payload) => {
+                audio.stop_recording();
+                let why = payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_owned());
+                tracing::error!(%why, "call recording start panicked");
+                natizap_ui::log_note(&format!("call recording panic in start: {why}"));
+                self.fail_recording(
+                    format!(
+                        "Recording hit an internal error ({why}) and was stopped. The call is still going; please try Record again."
+                    ),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.record_error = None;
+        cx.notify();
+    }
+
+    fn fail_recording(&mut self, why: String, cx: &mut Context<Self>) {
+        tracing::warn!(%why, "call recording could not start");
+        self.record_error = Some(why);
+        cx.notify();
+    }
+
+    /// Ticks or unticks one of the consent note's answers.
+    pub(crate) fn tick_record_question(&mut self, announce: bool, cx: &mut Context<Self>) {
+        if let Some(question) = self.record_question.as_mut() {
+            if announce {
+                question.announce = !question.announce;
+            } else {
+                question.dont_show_again = !question.dont_show_again;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The user agreed to record: their answers are kept and the
+    /// recording starts.
+    pub(crate) fn agree_to_recording(&mut self, cx: &mut Context<Self>) {
+        self.guard_recording("agree", cx, |desk, cx| desk.agree_to_recording_inner(cx));
+    }
+
+    fn agree_to_recording_inner(&mut self, cx: &mut Context<Self>) {
+        let Some(question) = self.record_question.take() else {
+            return;
+        };
+        self.choices.recording_note_seen = question.dont_show_again;
+        self.choices.recording_announce = question.announce;
+        let written = self.announcement.read(cx).text().trim().to_owned();
+        self.choices.recording_announcement =
+            (!written.is_empty() && written != cx.tr(ANNOUNCEMENT)).then_some(written);
+        self.choices.write(self.settings.clone(), cx);
+        self.start_recording(cx);
+        cx.notify();
+    }
+
+    /// The user turned recording down: nothing records.
+    pub(crate) fn dismiss_record_question(&mut self, cx: &mut Context<Self>) {
+        self.record_question = None;
+        cx.notify();
+    }
+
+    /// Starts recording now, telling the other end if that is on.
+    /// Nothing happens without a call whose sound is open.
+    pub(super) fn start_recording(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        if call.recording.is_some() || matches!(call.phase, Phase::Ended(_)) {
+            return;
+        }
+        let Some(audio) = call.audio.as_ref() else {
+            self.fail_recording(
+                "The call's sound is not open yet. Wait until you can hear each other, then press Record again.".into(),
+                cx,
+            );
+            return;
+        };
+        let (peer, rate, serial) = (call.peer.clone(), audio.format().rate, call.serial);
+        if rate == 0 {
+            self.fail_recording(
+                "The call's sound reported no sample rate, so recording cannot start.".into(),
+                cx,
+            );
+            return;
+        }
+        let title = self.log.read(cx).title(&peer).to_string();
         let path = self.recording_home().target(&title);
         // Panic isolation: a fault in the audio taps or file setup
         // must never take the whole app (and the call) down with it.
@@ -254,9 +403,11 @@ impl CallDesk {
         if let Some(call) = self.call.as_mut() {
             call.recording = Some(RecordingGoing {
                 recording,
+                taps,
                 _ticking: ticking,
             });
         }
+        self.retap_recording();
         if self.choices.recording_announce {
             let text = self
                 .choices
@@ -266,6 +417,37 @@ impl CallDesk {
             cx.emit(RecordingAnnounced { chat: peer, text });
         }
         cx.notify();
+    }
+
+    /// Points a video recording going at the call's picture feeds
+    /// as they are now: called when it starts and whenever a camera
+    /// or share (re)opens, so the recording follows the call. A
+    /// voice recording, or none, is left alone — pictures joining a
+    /// call already recording sound alone stay out of its file.
+    pub(super) fn retap_recording(&mut self) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let (Some(video), Some(going)) = (&call.video, &call.recording) else {
+            return;
+        };
+        let Some(taps) = &going.taps else {
+            return;
+        };
+        let own = if video.sharing == Sharing::On {
+            video.shared_feed.as_ref()
+        } else {
+            video.preview_feed.as_ref()
+        };
+        let (main, inset) = if video.peer_on {
+            (Some(&video.remote_feed), own)
+        } else {
+            (own, None)
+        };
+        for (slot, feed) in [(&taps.main, main), (&taps.inset, inset)] {
+            *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                feed.map(|feed| feed.tap());
+        }
     }
 
     /// Stops the recording going, finishing its file off the UI

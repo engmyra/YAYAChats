@@ -205,7 +205,8 @@ impl ChannelFeed {
         cx.notify();
     }
 
-    /// The editor over the whole window, when a photo is being edited.
+    /// The editor's small centered panel over the window, when a
+    /// photo is being edited.
     pub(crate) fn photo_editor_view(
         &self,
         window: &Window,

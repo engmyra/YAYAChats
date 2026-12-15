@@ -26,7 +26,7 @@ body:
     attributes:
       label: natizap version
       description: The release you installed, as on its GitHub release page.
-      placeholder: "0.10.1"
+      placeholder: "1.0.0"
     validations:
       required: true
   - type: dropdown

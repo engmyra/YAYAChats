@@ -28,12 +28,32 @@ pub const PT_BR: Catalog = &[
         "While YAYAChats is in the background, show new messages in the system's notifications.",
         "Enquanto o YAYAChats estiver em segundo plano, mostrar as novas mensagens nas notificações do sistema.",
     ),
-    ("Show message preview", "Mostrar prévia da mensagem"),
     (
         "Muted and archived chats: notify only when mentioned",
         "Conversas silenciadas e arquivadas: notificar só quando mencionado",
     ),
-    ("Show message text", "Mostrar o texto da mensagem"),
+    (
+        "Contacts: show message text",
+        "Contatos: mostrar o texto da mensagem",
+    ),
+    (
+        "Contacts: show image preview",
+        "Contatos: mostrar prévia da imagem",
+    ),
+    (
+        "Groups: show message text",
+        "Grupos: mostrar o texto da mensagem",
+    ),
+    (
+        "Groups: show image preview",
+        "Grupos: mostrar prévia da imagem",
+    ),
+    ("In notifications", "Nas notificações"),
+    (
+        "Photo and caption in notifications",
+        "Foto e legenda nas notificações",
+    ),
+    ("Preview hidden for", "Prévia oculta para"),
     ("Reminder · {chat}", "Lembrete · {chat}"),
     ("Alert: {word} · {chat}", "Alerta: {word} · {chat}"),
     ("Alert words", "Palavras de alerta"),

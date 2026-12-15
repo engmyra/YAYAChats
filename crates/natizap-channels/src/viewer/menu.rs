@@ -2,13 +2,14 @@
 //! buttons stepping to its neighbours.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Window, anchored, deferred, div, px};
+use gpui::{AnyElement, ClipboardItem, Context, Div, Window, anchored, deferred, div, px};
 use natizap_protocol::ContentKind;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, Tr as _};
 
 use super::Moved;
 use crate::feed::ChannelFeed;
 use crate::media::Then;
+use crate::menu::post_text;
 
 impl ChannelFeed {
     /// What a right click on what shows offers, as in the chat
@@ -34,6 +35,18 @@ impl ChannelFeed {
             }
         };
         let mut menu = Menu::new();
+        if let Some(text) = post_text(post) {
+            let copying = view.clone();
+            menu = menu.action(Icon::Copy, cx.tr("Copy text"), move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                let _ = copying.update(cx, |feed, cx| {
+                    if let Some(viewer) = feed.viewer.as_mut() {
+                        viewer.menu = None;
+                    }
+                    cx.notify();
+                });
+            });
+        }
         if photo {
             menu = menu.action(Icon::Copy, cx.tr("Copy image"), act(Then::CopyImage));
             let editing = view.clone();

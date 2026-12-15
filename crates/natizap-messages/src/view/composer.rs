@@ -83,19 +83,24 @@ impl ConversationView {
                 .await;
             paths.extend(written);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.stage(paths, false, window, cx);
+                this.stage(paths, None, window, cx);
             });
         })
         .detach();
     }
 
-    /// Shows `paths` before sending them, as documents when `as_document`,
-    /// adding them to the files already shown. Text in the composer becomes
-    /// the first file's caption.
+    /// Shows `paths` before sending them, adding them to the files
+    /// already shown. `as_document` is how the user asked for them to
+    /// go out — `Some(true)` from Document, `Some(false)` from Photos
+    /// & videos or Audio, `None` for a drop or paste, which keeps how
+    /// the preview already sends and otherwise lets each file's type
+    /// decide (anything that is not a photo, video or sound goes as
+    /// a document). Text in the composer becomes the first file's
+    /// caption.
     pub(super) fn stage(
         &mut self,
         paths: Vec<PathBuf>,
-        as_document: bool,
+        as_document: Option<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -103,13 +108,19 @@ impl ConversationView {
             return;
         }
         if let Some(preview) = &self.sending {
-            preview.update(cx, |preview, cx| preview.add(paths, cx));
+            preview.update(cx, |preview, cx| {
+                if let Some(as_document) = as_document {
+                    preview.set_as_document(as_document, cx);
+                }
+                preview.add(paths, cx);
+            });
             return;
         }
         let caption = self.composer.read(cx).text().trim().to_owned();
         self.composer
             .update(cx, |composer, cx| composer.clear(window, cx));
-        let preview = cx.new(|cx| SendPreview::new(paths, as_document, caption, window, cx));
+        let preview =
+            cx.new(|cx| SendPreview::new(paths, as_document.unwrap_or(false), caption, window, cx));
         self.photo_draft_open = None;
         self.auto_draft_saved = None;
         self.show_preview(preview, window, cx);
@@ -255,9 +266,9 @@ impl ConversationView {
         }
     }
 
-    /// Asks for files and shows them before sending, as documents when
-    /// `as_document`.
-    pub(super) fn attach(as_document: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for files of any type — the picker filters nothing out —
+    /// and shows them before sending, as documents when `as_document`.
+    pub(super) fn attach(as_document: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,

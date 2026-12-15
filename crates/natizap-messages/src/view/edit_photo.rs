@@ -1,7 +1,7 @@
 //! Editing a photo from the carousel or a message's menu: the shared
-//! editor over the window, then the edited copy sent as a new photo in
-//! this chat (through the attach preview, caption and all), saved, or
-//! copied. The original message is never touched.
+//! editor in its small centered panel, then the edited copy sent as
+//! a new photo in this chat (through the attach preview, caption
+//! and all), saved, or copied. The original is never touched.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -80,7 +80,7 @@ impl ConversationView {
             this.close_carousel(cx);
             // The attach preview: caption editable, then send, as a new
             // photo in this chat.
-            this.stage(vec![send.0.clone()], false, window, cx);
+            this.stage(vec![send.0.clone()], Some(false), window, cx);
         })
         .detach();
         cx.subscribe_in(&editor, window, |this, _, _: &EditClosed, _, cx| {
@@ -93,7 +93,8 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The editor over the whole window, when a photo is being edited.
+    /// The editor's small centered panel over the window, when a
+    /// photo is being edited.
     pub(super) fn photo_editor_view(
         &self,
         window: &Window,

@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use natizap_protocol::{ChatId, Forwarding, Media, Unread};
+use natizap_protocol::{ChatId, ContentKind, Forwarding, Media, Unread};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, params_from_iter};
 
-use crate::message::{Delivery, Message, MessageChange, Reaction, ViewOnce};
+use crate::message::{Delivery, Message, MessageChange, PinNotice, Reaction, ViewOnce};
 
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
 /// `n + 1`. Stores are migrated, never rebuilt: WhatsApp sends the history
@@ -234,6 +234,46 @@ const MIGRATIONS: &[&str] = &[
     // cleared: kept so a later start/reconnect retries the claim
     // instead of seeding over the previous account's rows.
     "CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
+    // A received view-once message filed first as the phone-only
+    // placeholder (`ViewOnce::OnPhone`, code 3) kept that state even
+    // when its sealed content arrived after and filled the media
+    // columns, so it could never open here. Where the media is
+    // actually here, it stands sealed (code 1) again.
+    "UPDATE messages SET view_once = 1
+     WHERE view_once = 3 AND from_me = 0
+       AND media_direct_path IS NOT NULL AND media_direct_path <> ''
+       AND media_key IS NOT NULL AND length(media_key) > 0;",
+    // Every message pinned for everyone, and when: a chat may hold
+    // several at once, and the bar cycles them newest pin first, so
+    // the pin's own time is kept, not only when it runs out. Pins
+    // arrive with the account state, often before the history that
+    // holds their messages: kept here, they reach a message once it
+    // is, as stars do. `pin_notices` is the system entry each pin
+    // and unpin leaves standing in its chat.
+    "CREATE TABLE IF NOT EXISTS pins (
+        id TEXT PRIMARY KEY,
+        pinned_until INTEGER,
+        pinned_at INTEGER NOT NULL
+     );
+     INSERT OR IGNORE INTO pins (id, pinned_until, pinned_at)
+        SELECT id, pinned_until, 0 FROM messages
+        WHERE pinned_until IS NOT NULL;
+     CREATE TRIGGER messages_pin_kept AFTER INSERT ON messages
+     WHEN EXISTS (SELECT 1 FROM pins WHERE id = new.id) BEGIN
+        UPDATE messages SET pinned_until =
+            (SELECT pinned_until FROM pins WHERE id = new.id)
+            WHERE rowid = new.rowid;
+     END;
+     CREATE TABLE IF NOT EXISTS pin_notices (
+        chat TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        pinned INTEGER NOT NULL,
+        by_me INTEGER NOT NULL,
+        actor TEXT,
+        PRIMARY KEY (chat, message_id, at, pinned)
+     );
+     CREATE INDEX pin_notices_by_chat ON pin_notices (chat, at);",
 ];
 
 /// Every table holding one account's data: what a different
@@ -244,6 +284,8 @@ const ACCOUNT_TABLES: &[&str] = &[
     "reactions",
     "votes",
     "stars",
+    "pins",
+    "pin_notices",
     "drafts",
     "scheduled",
     "receipts",
@@ -280,6 +322,19 @@ pub(crate) enum OwnerClaim {
     /// Rows backed up and cleared but naming new owner failed;
     /// store empty/safe, naming retries next claim.
     ClearedUnnamed { backup: PathBuf, error: String },
+}
+
+/// One recorded media file and what names its download folder.
+#[derive(Debug, Clone)]
+pub(crate) struct MediaLocation {
+    pub(crate) chat: ChatId,
+    pub(crate) id: String,
+    pub(crate) from_me: bool,
+    pub(crate) sent_at: i64,
+    pub(crate) kind: ContentKind,
+    pub(crate) view_once: bool,
+    pub(crate) name: Option<String>,
+    pub(crate) file: PathBuf,
 }
 
 /// Every message natizap has seen, on disk.
@@ -576,9 +631,15 @@ impl MessageStore {
                     file,
                     direct_path,
                 } => save_media(&tx, message_id, file, direct_path.as_deref())?,
-                MessageChange::Pinned { message_id, until } => {
-                    tx.prepare_cached("UPDATE messages SET pinned_until = ?2 WHERE id = ?1")?
-                        .execute(params![message_id, until])?;
+                MessageChange::Pinned {
+                    chat,
+                    message_id,
+                    until,
+                    at,
+                    by_me,
+                    actor,
+                } => {
+                    pin(&tx, chat, message_id, *until, *at, *by_me, actor.as_deref())?;
                 }
                 MessageChange::Starred {
                     message_id,
@@ -702,13 +763,24 @@ impl MessageStore {
         Ok(usize::try_from(count).unwrap_or_default())
     }
 
-    /// The message pinned in any of `chats` that stays pinned longest past
-    /// `now` (Unix seconds), if any.
-    pub(crate) fn pinned(&self, chats: &[ChatId], now: i64) -> rusqlite::Result<Option<Message>> {
+    /// Every message pinned in any of `chats` past `now` (Unix
+    /// seconds), newest pin first: the order the pinned bar cycles
+    /// them in. A pin kept from before its time was recorded
+    /// (`pinned_at` 0) sorts by when it runs out, after timed pins.
+    pub(crate) fn pinned_messages(
+        &self,
+        chats: &[ChatId],
+        now: i64,
+    ) -> rusqlite::Result<Vec<Message>> {
         let placeholders = vec!["?"; chats.len()].join(", ");
         let mut statement = self.connection.prepare(&format!(
-            "SELECT * FROM messages WHERE chat IN ({placeholders}) AND pinned_until > ?
-             ORDER BY pinned_until DESC LIMIT 1"
+            "SELECT messages.* FROM messages
+             LEFT JOIN pins ON pins.id = messages.id
+             WHERE messages.chat IN ({placeholders})
+               AND messages.pinned_until > ?
+               AND messages.deleted = 0
+             ORDER BY coalesce(pins.pinned_at, 0) DESC,
+                      messages.pinned_until DESC, messages.sent_at DESC"
         ))?;
         let mut values: Vec<Value> = chats
             .iter()
@@ -717,8 +789,45 @@ impl MessageStore {
         values.push(now.into());
         statement
             .query_map(params_from_iter(values), message_from_row)?
-            .next()
-            .transpose()
+            .collect()
+    }
+
+    /// The pin and unpin system entries standing in any of `chats`
+    /// at or after `since` (Unix seconds), oldest first: those the
+    /// messages shown from `since` on carry among them.
+    pub(crate) fn pin_notices(
+        &self,
+        chats: &[ChatId],
+        since: i64,
+    ) -> rusqlite::Result<Vec<PinNotice>> {
+        let placeholders = vec!["?"; chats.len()].join(", ");
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT message_id, at, pinned, by_me, actor,
+                    (SELECT min(sent_at) FROM messages
+                     WHERE messages.id = pin_notices.message_id)
+             FROM pin_notices
+             WHERE chat IN ({placeholders}) AND at >= ?
+             ORDER BY at DESC LIMIT 500"
+        ))?;
+        let mut values: Vec<Value> = chats
+            .iter()
+            .map(|chat| chat.as_str().to_owned().into())
+            .collect();
+        values.push(since.into());
+        let mut notices = statement
+            .query_map(params_from_iter(values), |row| {
+                Ok(PinNotice {
+                    message_id: row.get(0)?,
+                    at: row.get(1)?,
+                    pinned: row.get(2)?,
+                    by_me: row.get(3)?,
+                    actor: row.get(4)?,
+                    target_sent_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        notices.reverse();
+        Ok(notices)
     }
 
     /// The reactions on each of `messages`, by message id.
@@ -785,6 +894,31 @@ impl MessageStore {
             tx.execute_batch(&format!("DELETE FROM {table};"))?;
         }
         tx.commit()
+    }
+
+    /// Every recorded media file, with what names its download
+    /// folder: its chat, date, direction and kind. A download-folder
+    /// move reads this to reorganize files still in natizap's own
+    /// media folder into account/chat/date/`Download`-`Sent`.
+    pub(crate) fn media_locations(&self) -> rusqlite::Result<Vec<MediaLocation>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, from_me, sent_at, kind, view_once, media_name, media_file \
+             FROM messages WHERE media_file IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let kind: String = row.get(4)?;
+            Ok(MediaLocation {
+                chat: ChatId::new(&row.get::<_, String>(0)?),
+                id: row.get(1)?,
+                from_me: row.get(2)?,
+                sent_at: row.get(3)?,
+                kind: ContentKind::from_label(&kind).unwrap_or(ContentKind::Text),
+                view_once: row.get::<_, Option<u8>>(5)?.is_some(),
+                name: row.get(6)?,
+                file: PathBuf::from(row.get::<_, String>(7)?),
+            })
+        })?;
+        rows.collect()
     }
 
     /// Points recorded media paths at where their files moved to
@@ -858,6 +992,70 @@ fn record_upload(
 }
 
 /// Stars or unstars a message, now or once it arrives.
+/// Keeps a pin or unpin done at `at`: the message's own
+/// `pinned_until`, the kept pin a late-arriving message picks up,
+/// and the system entry standing in `chat`. A replay older than
+/// the pin already kept (a history sync arriving after an unpin)
+/// changes nothing. The entry is written once: the same pin heard
+/// again within three minutes — this computer's own pin echoed
+/// back, a history replay — leaves no second entry.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one fact of the pin being kept"
+)]
+fn pin(
+    tx: &rusqlite::Transaction<'_>,
+    chat: &ChatId,
+    message_id: &str,
+    until: Option<i64>,
+    at: i64,
+    by_me: bool,
+    actor: Option<&str>,
+) -> rusqlite::Result<()> {
+    let kept_at: Option<i64> = tx
+        .query_row(
+            "SELECT pinned_at FROM pins WHERE id = ?1",
+            params![message_id],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            error => Err(error),
+        })?;
+    if kept_at.is_some_and(|kept_at| at < kept_at) {
+        return Ok(());
+    }
+    tx.prepare_cached(
+        "INSERT INTO pins (id, pinned_until, pinned_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE SET
+            pinned_until = excluded.pinned_until,
+            pinned_at = excluded.pinned_at",
+    )?
+    .execute(params![message_id, until, at])?;
+    tx.prepare_cached("UPDATE messages SET pinned_until = ?2 WHERE id = ?1")?
+        .execute(params![message_id, until])?;
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO pin_notices
+            (chat, message_id, at, pinned, by_me, actor)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6
+         WHERE NOT EXISTS (
+            SELECT 1 FROM pin_notices
+            WHERE chat = ?1 AND message_id = ?2 AND pinned = ?4
+              AND abs(at - ?3) < 180
+         )",
+    )?
+    .execute(params![
+        chat.as_str(),
+        message_id,
+        at,
+        until.is_some(),
+        by_me,
+        actor
+    ])?;
+    Ok(())
+}
+
 fn star(tx: &rusqlite::Transaction<'_>, message_id: &str, starred: bool) -> rusqlite::Result<()> {
     tx.prepare_cached("UPDATE messages SET starred = ?2 WHERE id = ?1")?
         .execute(params![message_id, starred])?;
@@ -871,14 +1069,19 @@ fn star(tx: &rusqlite::Transaction<'_>, message_id: &str, starred: bool) -> rusq
 
 /// Files a message. A copy already there keeps what it holds, and only
 /// gains the media details it lacks: messages filed before natizap read
-/// media come again when the phone resends their history.
+/// media come again when the phone resends their history. Where a
+/// view-once message stands is the exception: the stronger state wins
+/// (opened, then sent, then sealed, then the phone-only placeholder),
+/// so sealed content arriving after the placeholder overwrites it and
+/// opens here, while the placeholder, or a resent history, never
+/// downgrades sealed or opened.
 fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result<()> {
     let quote = message.quote.as_ref();
     let media = message.media.as_ref();
     let hd = media.and_then(|media| media.hd_thumbnail.as_ref());
     let sound = media.and_then(|media| media.sound.as_deref());
     let link = message.link.as_ref();
-    tx.prepare_cached(
+    tx.prepare_cached(&format!(
         "INSERT INTO messages (chat, id, from_me, sender, author, sent_at,
              kind, text, edited, deleted, delivery, quoted_id, quoted_sender,
              quoted_summary, media_mime, media_name, media_size, media_width,
@@ -918,7 +1121,16 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                  link_description = coalesce(link_description, excluded.link_description),
                  link_thumbnail = coalesce(link_thumbnail, excluded.link_thumbnail),
                  secret = coalesce(secret, excluded.secret),
-                 view_once = coalesce(view_once, excluded.view_once),
+                 view_once = CASE
+                     WHEN (CASE excluded.view_once
+                               WHEN {opened} THEN 4 WHEN {sent} THEN 3
+                               WHEN {sealed} THEN 2 WHEN {on_phone} THEN 1
+                               ELSE 0 END)
+                        > (CASE view_once
+                               WHEN {opened} THEN 4 WHEN {sent} THEN 3
+                               WHEN {sealed} THEN 2 WHEN {on_phone} THEN 1
+                               ELSE 0 END)
+                     THEN excluded.view_once ELSE view_once END,
                  media_gif = coalesce(media_gif, excluded.media_gif), media_round = coalesce(media_round, excluded.media_round),
                  sound_mime = coalesce(sound_mime, excluded.sound_mime),
                  sound_size = coalesce(sound_size, excluded.sound_size),
@@ -927,7 +1139,11 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                  sound_key = coalesce(sound_key, excluded.sound_key),
                  sound_sha256 = coalesce(sound_sha256, excluded.sound_sha256),
                  sound_enc_sha256 = coalesce(sound_enc_sha256, excluded.sound_enc_sha256)",
-    )?
+        sealed = ViewOnce::Sealed.code(),
+        opened = ViewOnce::Opened.code(),
+        on_phone = ViewOnce::OnPhone.code(),
+        sent = ViewOnce::Sent.code(),
+    ))?
     .execute(params![
         message.chat.as_str(),
         message.id,

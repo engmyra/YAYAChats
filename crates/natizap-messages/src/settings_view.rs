@@ -623,7 +623,7 @@ fn moved_note(report: MoveReport) -> String {
     let mut note = format!("Moved {} files.", report.moved);
     if report.left > 0 {
         note.push_str(&format!(
-            " {} left in the old folder (name already taken).",
+            " {} left where they were (view-once, not kept).",
             report.left
         ));
     }

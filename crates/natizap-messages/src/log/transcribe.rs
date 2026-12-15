@@ -87,9 +87,11 @@ impl MessageLog {
                 let samples = natizap_playback::sound_samples(&file, SAMPLE_RATE)
                     .map_err(|error| error.to_string())?;
                 crumb(&format!(
-                    "listening in a helper process: {} samples, language {}",
+                    "listening in a helper process: {} samples, language {}, cpu {}, model {}",
                     samples.len(),
-                    language.unwrap_or("auto")
+                    language.unwrap_or("auto"),
+                    natizap_speech::cpu_summary(),
+                    speech.describe()
                 ));
                 // In a child, so whisper aborting natively (it hung
                 // the window seven seconds, then the app was simply

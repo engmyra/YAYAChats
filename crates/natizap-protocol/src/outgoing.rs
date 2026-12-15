@@ -587,4 +587,27 @@ mod tests {
         assert_eq!(sound_beside(&dir.join("missing.webp")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn a_document_carries_its_name_mime_and_caption() {
+        // Any file goes as a document: an .eml keeps its name and its
+        // mail MIME type, so the other side can open it as mail.
+        let media = Media {
+            mime: Some("message/rfc822".into()),
+            file_name: Some("Invoice mail.eml".into()),
+            size: Some(1234),
+            direct_path: "/v/document".into(),
+            ..Media::default()
+        };
+        let message = media_message(ContentKind::Document, &media, Some("the mail".into()), None);
+        let document = message
+            .document_message
+            .as_option()
+            .expect("a document message");
+        assert_eq!(document.mimetype.as_deref(), Some("message/rfc822"));
+        assert_eq!(document.file_name.as_deref(), Some("Invoice mail.eml"));
+        assert_eq!(document.title.as_deref(), Some("Invoice mail.eml"));
+        assert_eq!(document.file_length, Some(1234));
+        assert_eq!(document.caption.as_deref(), Some("the mail"));
+        assert_eq!(document.direct_path.as_deref(), Some("/v/document"));
+    }
 }

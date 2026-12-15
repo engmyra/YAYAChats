@@ -123,6 +123,8 @@ pub(crate) struct Message {
     pub(crate) media_poster: Option<PathBuf>,
     /// Starred by this account.
     pub(crate) starred: bool,
+    /// Pinned for everyone until this Unix second, when pinned.
+    pub(crate) pinned_until: Option<i64>,
     /// The sender's phone-number address, in groups where `sender` is a
     /// privacy-preserving LID that shows no number.
     pub(crate) sender_phone: Option<ChatId>,
@@ -137,6 +139,34 @@ pub(crate) struct Message {
     /// The photo, video or voice message opens only once, and where it
     /// stands.
     pub(crate) view_once: Option<ViewOnce>,
+}
+
+impl Message {
+    /// Whether it stands pinned at Unix second `now`.
+    pub(crate) fn is_pinned(&self, now: i64) -> bool {
+        self.pinned_until.is_some_and(|until| until > now)
+    }
+}
+
+/// A pin or unpin as the chat itself records it: the system entry
+/// standing in the conversation where it happened, naming who did it
+/// and the message it was done to, which a click goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PinNotice {
+    /// The message pinned or unpinned.
+    pub(crate) message_id: String,
+    /// When, in Unix seconds.
+    pub(crate) at: i64,
+    /// It was pinned (`true`) or unpinned.
+    pub(crate) pinned: bool,
+    /// This account did it.
+    pub(crate) by_me: bool,
+    /// Who did it, when their name is known and it was not this
+    /// account.
+    pub(crate) actor: Option<String>,
+    /// When the message it names was sent, when that message is
+    /// here: a click on the entry shows the chat back to it.
+    pub(crate) target_sent_at: Option<i64>,
 }
 
 /// One fact learned about the messages.
@@ -189,10 +219,16 @@ pub(crate) enum MessageChange {
     /// A still of a message's video was saved to `file`. Matched by id.
     PosterSaved { message_id: String, file: PathBuf },
     /// Someone pinned a message for everyone until `until` (Unix seconds),
-    /// or unpinned it (`None`). Matched by id.
+    /// or unpinned it (`None`), at `at`. Matched by id; `chat` is where
+    /// the system entry for it stands, `actor` who did it when their
+    /// name is known and it was not this account.
     Pinned {
+        chat: ChatId,
         message_id: String,
         until: Option<i64>,
+        at: i64,
+        by_me: bool,
+        actor: Option<String>,
     },
     /// This account starred or unstarred a message, here or on another
     /// device. Matched by id.
@@ -250,12 +286,12 @@ impl MessageChange {
             | Self::Accepted { chat, .. }
             | Self::Rejected { chat, .. }
             | Self::Reacted { chat, .. }
+            | Self::Pinned { chat, .. }
             | Self::Forgotten { chat, .. } => Some(chat),
             Self::Progressed { .. }
             | Self::MediaSaved { .. }
             | Self::PosterSaved { .. }
             | Self::Starred { .. }
-            | Self::Pinned { .. }
             | Self::Voted { .. }
             | Self::VoteArrived(_)
             | Self::OpenedOnce { .. }

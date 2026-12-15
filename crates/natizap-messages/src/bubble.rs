@@ -129,6 +129,7 @@ pub(crate) fn render_item(
             .pb_2()
             .child(day_pill(*day, cx))
             .into_any_element(),
+        Item::PinnedNotice(notice) => pinned_notice(notice, view, shown.theme, cx),
         Item::Bubble(bubble) => render_bubble(
             bubble,
             view,
@@ -140,6 +141,71 @@ pub(crate) fn render_item(
             cx,
         ),
     }
+}
+
+/// A pin or unpin's system entry: a centered pill naming who did
+/// it, as on the phone; clicking it goes to the message it names.
+fn pinned_notice(
+    notice: &crate::message::PinNotice,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let label = match (notice.by_me, &notice.actor, notice.pinned) {
+        (true, _, true) => cx.tr("You pinned a message").to_owned(),
+        (true, _, false) => cx.tr("You unpinned a message").to_owned(),
+        (false, Some(actor), true) => {
+            natizap_ui::fill(cx.tr("{name} pinned a message"), &[("name", actor)])
+        }
+        (false, Some(actor), false) => {
+            natizap_ui::fill(cx.tr("{name} unpinned a message"), &[("name", actor)])
+        }
+        (false, None, true) => cx.tr("A message was pinned").to_owned(),
+        (false, None, false) => cx.tr("A message was unpinned").to_owned(),
+    };
+    let (view, id, sent_at) = (
+        view.clone(),
+        notice.message_id.clone(),
+        notice.target_sent_at,
+    );
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .pt_2()
+        .pb_1()
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "pin-notice-{}-{}-{}",
+                    notice.at, notice.pinned, notice.message_id
+                )))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(rgb(theme.panel))
+                .text_size(px(12.0))
+                .text_color(rgb(theme.muted))
+                .cursor_pointer()
+                .hover(|pill| pill.bg(rgb(theme.raised)))
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.go_to_pinned(&id, sent_at, cx);
+                    });
+                })
+                .child(
+                    svg()
+                        .path(Icon::Pin.path())
+                        .size(px(12.0))
+                        .flex_none()
+                        .text_color(rgb(theme.muted)),
+                )
+                .child(label),
+        )
+        .into_any_element()
 }
 
 #[expect(
@@ -190,10 +256,12 @@ fn render_bubble(
         });
     let double_click = {
         let (view, bubble) = (view.clone(), bubble.clone());
-        move |event: &gpui::MouseDownEvent, _: &mut gpui::Window, cx: &mut App| {
+        move |event: &gpui::MouseDownEvent, window: &mut gpui::Window, cx: &mut App| {
             if event.click_count == 2 {
                 let position = event.position;
-                let _ = view.update(cx, |view, cx| view.double_clicked(&bubble, position, cx));
+                let _ = view.update(cx, |view, cx| {
+                    view.double_clicked(&bubble, position, window, cx)
+                });
             }
         }
     };
@@ -329,6 +397,15 @@ fn meta(bubble: &Bubble, shown: &Attachments, cx: &App) -> Div {
             matches!(bubble.body, Body::Content { edited: true, .. }),
             |meta| meta.child(cx.tr("edited")),
         )
+        // The pin mark, on a pinned message only.
+        .when(bubble.pinned, |meta| {
+            meta.child(
+                svg()
+                    .path(Icon::Pin.path())
+                    .size(px(12.0))
+                    .text_color(rgb(theme.muted)),
+            )
+        })
         .when(bubble.starred, |meta| {
             meta.child(
                 svg()

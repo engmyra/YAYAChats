@@ -15,6 +15,7 @@ use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, PhotoEdit, Tr as _, verified_seal};
 
 use crate::book::ChannelBook;
+use crate::menu::{copyable_image, forwardable, post_text};
 use crate::pane::followers;
 use crate::store::Post;
 
@@ -194,7 +195,8 @@ impl ChannelFeed {
                     .when(picture, |row| row.px_2().pb_1())
                     .children(edited)
                     .child(div().flex_1())
-                    .child(time),
+                    .child(time)
+                    .child(post_actions(post, cx)),
             )
             .child(quick_reactions(post, theme, cx));
         div()
@@ -281,6 +283,49 @@ impl ChannelFeed {
                 ),
         )
     }
+}
+
+/// Copy and forward, on every post that has something to copy or
+/// send on: the same actions its right-click menu offers, without
+/// having to know the menu is there. Forward goes through the chats'
+/// picker, as the menu's does.
+fn post_actions(post: &Post, cx: &mut Context<ChannelFeed>) -> impl IntoElement + use<> {
+    let server_id = post.server_id;
+    let copy = if post_text(post).is_some() {
+        Some(cx.tr("Copy text"))
+    } else if copyable_image(post) {
+        Some(cx.tr("Copy image"))
+    } else {
+        None
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .children(copy.map(|tooltip| {
+            Button::new(SharedString::from(format!("post-copy-{server_id}")))
+                .icon(Icon::Copy)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Small)
+                .round()
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |feed, _, _, cx| {
+                    feed.copy_post(server_id, cx);
+                }))
+        }))
+        .when(forwardable(post), |row| {
+            row.child(
+                Button::new(SharedString::from(format!("post-forward-{server_id}")))
+                    .icon(Icon::Forward)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .round()
+                    .tooltip(cx.tr("Forward"))
+                    .on_click(cx.listener(move |feed, _, _, cx| {
+                        feed.forward_post(server_id, cx);
+                    })),
+            )
+        })
 }
 
 /// How many counted reactions show before the rest fold behind a

@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{AppContext as _, Context, Entity, Task};
-use natizap_playback::{AccessUnits, Camera, Inset, ScreenShare, VideoError, decode_video};
+use natizap_playback::{
+    AccessUnits, Camera, Inset, ScreenShare, VideoError, VideoFeed, decode_video,
+};
 use natizap_protocol::Video;
 
 use super::lifecycle::logged;
@@ -83,6 +85,11 @@ impl Sending {
 /// A call's video, from the moment the call has it.
 pub(super) struct CallVideo {
     pub(super) remote: Entity<Screen>,
+    /// The feeds behind the screens, kept so a call recording can
+    /// tap the pictures themselves, not only watch them drawn.
+    pub(super) remote_feed: VideoFeed,
+    pub(super) preview_feed: Option<VideoFeed>,
+    pub(super) shared_feed: Option<VideoFeed>,
     pub(super) preview: Option<Entity<Screen>>,
     pub(super) camera: CameraState,
     /// The open camera, while it is on.
@@ -127,12 +134,16 @@ impl CallVideo {
     /// A call's video, with the ends the call takes.
     fn new(cx: &mut Context<CallDesk>) -> Result<(Self, Video), VideoError> {
         let (feed, screen) = decode_video()?;
+        let remote_feed = feed.clone();
         let remote = cx.new(|cx| Screen::new(feed, cx));
         cx.observe(&remote, |_, _, cx| cx.notify()).detach();
         let (sent, camera) = async_channel::bounded(SENT_BACKLOG);
         Ok((
             Self {
                 remote,
+                remote_feed,
+                preview_feed: None,
+                shared_feed: None,
                 preview: None,
                 camera: CameraState::Off,
                 open: None,
@@ -178,6 +189,7 @@ impl CallVideo {
         self.open = None;
         self.feeding = None;
         self.preview = None;
+        self.preview_feed = None;
         self.camera = CameraState::Off;
     }
 }
@@ -344,7 +356,8 @@ impl CallDesk {
                 }
                 match opened {
                     Ok((camera, units)) => {
-                        let preview = cx.new(|cx| Screen::new(camera.preview(), cx));
+                        let preview_feed = camera.preview();
+                        let preview = cx.new(|cx| Screen::new(preview_feed.clone(), cx));
                         let first_frame_logged = Rc::new(Cell::new(false));
                         cx.observe(&preview, move |_, preview, cx| {
                             if !first_frame_logged.get() && preview.read(cx).image().is_some() {
@@ -367,6 +380,7 @@ impl CallDesk {
                         }));
                         video.open = Some(camera);
                         video.preview = Some(preview);
+                        video.preview_feed = Some(preview_feed);
                         video.camera = CameraState::On;
                     }
                     Err(error) => {
@@ -374,6 +388,9 @@ impl CallDesk {
                         video.camera = CameraState::Missing;
                     }
                 }
+                // A recording going follows the camera that just
+                // opened (or stopped failing to).
+                desk.retap_recording();
                 cx.notify();
             });
         })

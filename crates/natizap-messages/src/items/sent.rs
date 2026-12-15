@@ -18,6 +18,7 @@ pub(crate) fn with_sent(shown: &[Item], message: &Message, contact: &str) -> Vec
     let addons = Addons {
         reactions: &reactions,
         votes: &votes,
+        pin_notices: &[],
     };
     let mut added = items(
         std::slice::from_ref(message),
@@ -27,7 +28,7 @@ pub(crate) fn with_sent(shown: &[Item], message: &Message, contact: &str) -> Vec
     );
     let last = shown.iter().rev().find_map(|item| match item {
         Item::Bubble(bubble) => Some(bubble),
-        Item::Day(_) => None,
+        Item::Day(_) | Item::PinnedNotice(_) => None,
     });
     let day = |sent_at: i64| {
         Local
@@ -63,7 +64,7 @@ mod tests {
         items
             .iter()
             .map(|item| match item {
-                Item::Day(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) => None,
                 Item::Bubble(bubble) => Some(bubble.starts_burst),
             })
             .collect()

@@ -1,7 +1,8 @@
-//! Editing a photo from a viewer: the editor over the window, and when
-//! it is done a preview of the edited copy with what can be done with
-//! it — send it (where the host can), save it where picked, or copy it.
-//! The original is never touched.
+//! Editing a photo from a viewer: the editor in a small panel
+//! centered over the window (never full screen), and when it is done
+//! a preview of the edited copy in the same panel with what can be
+//! done with it — send it (where the host can), save it where
+//! picked, or copy it. The original is never touched.
 
 use std::path::PathBuf;
 
@@ -15,11 +16,18 @@ use crate::image_editor::{EditCancelled, EditDone, ImageEditor, STAGE_MARGIN, TO
 use crate::theme::ActiveTheme as _;
 use crate::{Button, ButtonVariant, Icon, PictureSize, Tr as _, pictures};
 
-/// The Done preview never grows past this, however large the window:
-/// a small copy centered over the pane with its buttons under it, not
-/// a full-screen picture. Smaller than the editor's stage on purpose.
-const PREVIEW_MAX_W: f32 = 720.0;
-const PREVIEW_MAX_H: f32 = 480.0;
+/// The panel the editor and the Done preview share never grows past
+/// this, however large the window: a small window centered over a
+/// scrim, the chat or channel still showing around it, not a
+/// full-screen takeover. The same size in both states, so Done and
+/// Back to editing do not resize it.
+const PANEL_MAX_W: f32 = 720.0;
+const PANEL_MAX_H: f32 = 620.0;
+/// The Done preview's picture never grows past this inside the
+/// panel: a small copy centered with its buttons under it, not a
+/// full-panel picture. Smaller than the editor's stage on purpose.
+const PREVIEW_MAX_W: f32 = 600.0;
+const PREVIEW_MAX_H: f32 = 400.0;
 
 /// The user chose to send the edited photo at this path.
 #[derive(Debug, Clone)]
@@ -234,7 +242,7 @@ impl PhotoEdit {
 impl Render for PhotoEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        match &self.done {
+        let inner = match &self.done {
             None => div()
                 .size_full()
                 .overflow_hidden()
@@ -338,6 +346,52 @@ impl Render for PhotoEdit {
                     )
                     .child(self.preview_bar(cx))
             }
-        }
+        };
+        // A small panel centered over a scrim, in a chat and in a
+        // channel alike: capped at PANEL_MAX_W x PANEL_MAX_H however
+        // large the window, shrinking with a small one, so the
+        // editor and its Done preview never take the whole window.
+        // The scrim takes the presses around it (the hosts already
+        // occlude the window); leaving stays with the close X and
+        // Escape, which ask before throwing edits away.
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(theme.scrim)
+            .occlude()
+            .child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .max_w(px(PANEL_MAX_W))
+                    .max_h(px(PANEL_MAX_H))
+                    .rounded(px(16.0))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .overflow_hidden()
+                    .bg(rgb(theme.pane))
+                    .child(inner),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PANEL_MAX_H, PANEL_MAX_W, PREVIEW_MAX_H, PREVIEW_MAX_W};
+    use crate::image_editor::{STAGE_MARGIN, STAGE_MAX_H, STAGE_MAX_W, TOOLS_BAR, TOP_BAR};
+
+    #[test]
+    fn the_panel_and_its_pictures_stay_small() {
+        // The panel is a small centered window, not the whole one,
+        // and both pictures fit inside it with their bars.
+        assert!(PANEL_MAX_W <= 720.0 && PANEL_MAX_H <= 620.0);
+        assert!(STAGE_MAX_W + 2.0 * STAGE_MARGIN <= PANEL_MAX_W);
+        assert!(TOP_BAR + STAGE_MAX_H + 2.0 * STAGE_MARGIN + TOOLS_BAR <= PANEL_MAX_H);
+        assert!(PREVIEW_MAX_W < PANEL_MAX_W && PREVIEW_MAX_H < STAGE_MAX_H + STAGE_MARGIN);
     }
 }

@@ -21,6 +21,7 @@ mod pointer;
 mod quality;
 mod recording;
 mod ring_card;
+mod ring_reply;
 mod ring_window;
 mod ringtone;
 mod screen;
@@ -34,7 +35,7 @@ mod window;
 pub use bar::{CallBar, CallPoppedOut};
 pub use desk::{
     CallDesk, CallLayout, CallRang, CallShown, CameraState, DeviceKind, Phase, RecordingAnnounced,
-    RecordingShown, ShareChoice, ShareChoices, Sharing, VideoShown,
+    RecordingShown, RingMessageRequested, ShareChoice, ShareChoices, Sharing, VideoShown,
 };
 pub use group::CallGroup;
 pub use i18n::PT_BR;
@@ -46,6 +47,7 @@ pub use panel::VideoPanel;
 pub use picker::SharePicker;
 pub use quality::Quality;
 pub use ring_card::RingCard;
+pub use ring_reply::{RingReply, RingReplyDismissed, RingReplySent};
 pub use ring_window::RingWindow;
 pub use ringtone::Ringtone;
 pub use settings::CallSettings;

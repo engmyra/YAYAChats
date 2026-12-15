@@ -73,16 +73,18 @@ impl Render for CallBar {
         );
         let peer = call.peer.clone();
         // A pill in the window's title bar: the call takes no row of its
-        // own above the chats.
+        // own above the chats. The controls never shrink (see
+        // `controls`): a long name truncates instead of squeezing the
+        // icons together into one merged strip.
         div()
             .id("call-bar")
             .h(px(32.0))
             .max_w_full()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .pl_1()
-            .pr_1()
+            .pr_1p5()
             .rounded_full()
             .bg(rgb(theme.raised))
             .border_1()
@@ -94,9 +96,11 @@ impl Render for CallBar {
                     .id("call-bar-peer")
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
+                    .flex_1()
                     .min_w_0()
-                    .pr_1()
+                    .overflow_hidden()
+                    .pr_0p5()
                     .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(CallChatRequested(peer.clone()));
@@ -118,6 +122,7 @@ impl Render for CallBar {
                     ))
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -130,7 +135,8 @@ impl Render for CallBar {
             // A call docked or filling the chat's area has its controls on
             // its stage.
             .when(!ended && !stage_shown, |bar| {
-                bar.child(self.controls(&call, cx))
+                bar.child(div().flex_none().w(px(1.0)).h(px(18.0)).bg(rgb(theme.line)))
+                    .child(self.controls(&call, cx))
             })
             .children(recording_dialog(&self.desk, cx))
             .children(self.person_menu.map(|at| {
@@ -147,14 +153,17 @@ impl Render for CallBar {
 }
 
 impl CallBar {
-    /// The call's controls, at the pill's right end.
+    /// The call's controls, at the pill's right end: each icon keeps
+    /// its own 28px circle with room between them, never squeezed
+    /// together however long the name beside them is.
     fn controls(&self, call: &CallShown, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let layout = self.desk.read(cx).layout();
         let call = call.clone();
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_0p5()
+            .gap_1()
             .when(call.video_requested, |controls| {
                 controls.child(video_request(cx))
             })
@@ -226,6 +235,7 @@ pub(crate) fn phase_line(call: &CallShown, cx: &App) -> impl IntoElement + use<>
     };
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap_1p5()
         .text_size(px(12.5))
@@ -362,12 +372,14 @@ pub(crate) fn camera_button(
 fn video_request(cx: &mut Context<CallBar>) -> impl IntoElement + use<> {
     let theme = *cx.theme();
     div()
-        .mr_2()
+        .mr_1()
         .flex()
+        .flex_none()
         .items_center()
-        .gap_2()
+        .gap_1p5()
         .child(
             div()
+                .flex_none()
                 .text_size(px(12.5))
                 .text_color(rgb(theme.muted))
                 .child(cx.tr("Wants to turn on video")),

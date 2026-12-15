@@ -126,7 +126,7 @@ impl CallSettings {
         });
         let mut section = section(cx.tr("Recorded message"), theme)
             .child(note(
-                cx.tr("Auto-answer or Recorded MSG button. Play, hang up. No group calls."),
+                cx.tr("Auto-answer, or Reject with message while it rings. Play, hang up. No group calls."),
                 theme,
             ))
             .child(row(

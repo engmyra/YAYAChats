@@ -69,7 +69,7 @@ impl ConversationView {
                 .iter()
                 .filter_map(|item| match item {
                     Item::Bubble(bubble) => Some(bubble),
-                    Item::Day(_) => None,
+                    Item::Day(_) | Item::PinnedNotice(_) => None,
                 })
                 .skip_while(|bubble| bubble.id.as_ref() != ended)
                 .nth(1)
