@@ -11,7 +11,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, Entity, FontWeight, SharedString, Window, div, px, rgb};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, fill, progress};
+use natizap_ui::{Button, ButtonVariant, Icon, Tooltip, fill, progress};
 
 use crate::items::file_size;
 use crate::log::{DownloadJob, DownloadState, MessageLog};
@@ -64,7 +64,16 @@ impl DownloadSettings {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().truncate().text_size(px(13.5)).child(job.name.clone()))
+                            .child(
+                                // The row truncates a long name; hovering
+                                // it shows the whole name, wrapped.
+                                div()
+                                    .id(SharedString::from(format!("download-name-{}", job.id)))
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .tooltip(Tooltip::text(job.name.clone()))
+                                    .child(job.name.clone()),
+                            )
                             .child(
                                 div()
                                     .truncate()

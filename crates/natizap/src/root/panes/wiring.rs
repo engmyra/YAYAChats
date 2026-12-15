@@ -74,6 +74,8 @@ impl Root {
                 cx,
             )
         });
+        cx.subscribe(&view, |_, _, _: &MediaBrowserChanged, cx| cx.notify())
+            .detach();
         Self::play_videos(&view, window, cx);
         Self::open_profiles(&view, window, cx);
         Self::open_numbers(&view, cx);
@@ -83,11 +85,6 @@ impl Root {
         Self::share_drafts(&view, &wiring.chat_list, cx);
         Self::share_contacts(&view, pane, wiring, window, cx);
         Self::share_stickers(&wiring.stickers, &view, pane, &wiring.messages, cx);
-        // The shell draws the media, links and docs window over the
-        // whole window, so opening or closing it redraws the shell:
-        // inside the conversation it never showed with no chat open.
-        cx.subscribe(&view, |_, _, _: &MediaBrowserChanged, cx| cx.notify())
-            .detach();
         view
     }
 

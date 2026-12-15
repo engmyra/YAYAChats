@@ -18,18 +18,23 @@
 //! the other way round) keeps being found where it is until a
 //! download-folder move reorganizes it into the new root.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use chrono::{Local, TimeZone as _};
-use gpui::{AppContext as _, Context, SharedString, Task};
-use natizap_protocol::{ChatId, ContentKind, PersonName};
+use gpui::{AppContext as _, Context};
+use natizap_protocol::{ChatId, ContentKind};
 
 use super::{DownloadFolderChanged, MessageLog};
 use crate::export::file_name;
 use crate::media::Fetch;
-use crate::store::{MediaLocation, MessageStore};
+
+mod move_job;
+mod move_plan;
+mod move_run;
+
+use move_job::MoveJob;
+pub(crate) use move_job::{MoveProgress, MoveReport, MoveState};
 
 impl MessageLog {
     /// The folder downloads go into, if the user chose one. The
@@ -120,8 +125,42 @@ impl MessageLog {
     /// Sends every download from now on into `folder`, or back to the
     /// default `Downloads/YAYAChats` with `None`, and keeps the
     /// choice. The setting keeps its old key, so a folder chosen when
-    /// it only held copies is now where downloads live.
+    /// it only held copies is now where downloads live. While a
+    /// download-folder move runs or waits to resume, the choice is
+    /// the move's to make: changing it by hand would leave the
+    /// moved files under a root nothing looks in.
     pub(crate) fn set_download_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.move_blocks_setting() {
+            natizap_ui::log_note(
+                "download folder not changed: a move is running or waiting to resume",
+            );
+            return;
+        }
+        self.apply_download_folder(folder, true, cx);
+    }
+
+    /// Whether a move running or kept to resume owns the
+    /// download-folder setting for now.
+    fn move_blocks_setting(&self) -> bool {
+        match &self.download_move {
+            Some(progress) => match progress.state {
+                MoveState::Preparing | MoveState::Moving | MoveState::Finishing => true,
+                MoveState::NotDone => progress.resumable,
+                MoveState::Done => false,
+            },
+            None => false,
+        }
+    }
+
+    /// Applies the download-folder choice and, with `keep`, keeps
+    /// it in the settings file as usual. A finished move's note
+    /// goes when the folder is chosen by hand again.
+    fn apply_download_folder(
+        &mut self,
+        folder: Option<PathBuf>,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) {
         // Picking the app's own media folder is picking no folder:
         // downloads belong in Downloads/YAYAChats, laid out by
         // account, chat and date, not loose in AppData.
@@ -136,7 +175,17 @@ impl MessageLog {
             }
             folder => folder,
         };
-        self.keep_prefs(cx);
+        if matches!(
+            &self.download_move,
+            Some(progress)
+                if progress.state == MoveState::Done
+                    || (progress.state == MoveState::NotDone && !progress.resumable)
+        ) {
+            self.download_move = None;
+        }
+        if keep {
+            self.keep_prefs(cx);
+        }
         if let Some(root) = self.download_root() {
             natizap_ui::log_note(&format!(
                 "download folder in use: {} (then account, chat, date, Download or Sent)",
@@ -144,6 +193,7 @@ impl MessageLog {
             ));
         }
         self.note_download_folder(cx);
+        cx.notify();
     }
 
     /// Tells whoever else keeps files in the download folder (the
@@ -358,158 +408,305 @@ impl MessageLog {
         .find(|path| path.exists())
     }
 
+    /// How the download-folder move is going or went, while it
+    /// shows in the settings.
+    pub(crate) fn download_move(&self) -> Option<&MoveProgress> {
+        self.download_move.as_ref()
+    }
+
+    /// Where a download-folder move is kept until it is done,
+    /// beside the chat settings in this account's data folder.
+    fn move_job_path(&self) -> PathBuf {
+        self.settings_path.with_file_name("download-move.conf")
+    }
+
+    /// Why a move to `new_root` from `old_root` cannot run, when
+    /// it cannot.
+    fn move_problem(&self, new_root: &Path, old_root: Option<&Path>) -> Option<String> {
+        if is_own_media_folder(new_root, &self.media_dir) {
+            return Some("that is YAYAChats' own media folder".to_owned());
+        }
+        if let Some(old_root) = old_root
+            && new_root != old_root
+            && (new_root.starts_with(old_root) || old_root.starts_with(new_root))
+        {
+            return Some("choose a folder outside the current download folder".to_owned());
+        }
+        None
+    }
+
     /// Moves this account's files into `new_root`, off the UI
-    /// thread: the account/chat/date/`Download`-`Sent` folders
-    /// from the root in use as they are, and — reorganized into
-    /// that same shape by their recorded chat, date and direction
-    /// — the sent, downloaded and sticker files still in
-    /// natizap's own media folder, which earlier fallbacks left
-    /// there; a sticker's sound moves beside it, unrecorded media
-    /// files go to the account's `Unsorted` date folder, a
-    /// `media/sent` tree merges into the account folder and the
-    /// favorite stickers into the account's `Stickers`. Recorded
-    /// media paths in the store are pointed at the moved files in
-    /// one transaction, so messages open them in the new folder.
-    /// A name already taken in the new folder is never replaced:
-    /// the file takes the next free name beside it. What opens
-    /// once and is not kept stays where it is, counted as left.
-    /// The setting switches to `new_root` once the move succeeds
-    /// (picking the root already in use just sweeps the media
-    /// folder into it); until then new downloads still go to the
-    /// old root.
-    pub(crate) fn move_download_folder(
-        &mut self,
-        new_root: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<MoveReport, String>> {
+    /// thread, as a kept job (see `move_job`): the account/chat/
+    /// date/`Download`-`Sent` folders from the root in use as
+    /// they are, and — reorganized into that same shape by their
+    /// recorded chat, date and direction — the sent, downloaded
+    /// and sticker files still in natizap's own media folder.
+    /// Progress shows in the settings as it goes; closing the app
+    /// mid-move resumes it on the next start; the setting
+    /// switches to `new_root` only once every file moved and the
+    /// recorded paths point at them (picking the root already in
+    /// use just sweeps the media folder into it), and until then
+    /// new downloads still go to the old root.
+    pub(crate) fn move_download_folder(&mut self, new_root: PathBuf, cx: &mut Context<Self>) {
+        if self.move_blocks_setting() {
+            // A kept move resumes instead of a second one starting.
+            self.resume_download_move(cx);
+            return;
+        }
         self.refresh_own_account(cx);
         let old_root = self.download_root();
-        let accounts = self.account_folders.clone();
-        let store_path = self.store_path.clone();
-        let media_dir = self.media_dir.clone();
-        let keep_view_once_sent = self.prefs.keep_view_once_sent;
-        let titles = self.titles.clone();
-        let names = self.names.clone();
-        let open_titles: HashMap<ChatId, String> = self
-            .threads
-            .values()
-            .flat_map(|thread| {
-                thread
-                    .open
-                    .addresses
-                    .iter()
-                    .map(|chat| (chat.clone(), thread.open.title.to_string()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let own_media = is_own_media_folder(&new_root, &self.media_dir);
-        let switching = new_root.clone();
-        let moving = cx.background_spawn(async move {
-            if own_media {
-                return Err("that is YAYAChats' own media folder".to_owned());
-            }
-            if let Some(old_root) = &old_root
-                && new_root != *old_root
-                && (new_root.starts_with(old_root) || old_root.starts_with(&new_root))
-            {
-                return Err("choose a folder outside the current download folder".to_owned());
-            }
-            let Some(account) = accounts.first().cloned() else {
-                return Err("the account name and number are not known yet".to_owned());
-            };
-            let chat_title = |chat: &ChatId| {
-                open_titles
-                    .get(chat)
-                    .cloned()
-                    .or_else(|| {
-                        titles
-                            .get(chat)
-                            .filter(|title| !title.is_empty())
-                            .map(SharedString::to_string)
-                    })
-                    .or_else(|| {
-                        names.get(chat).and_then(|name| {
-                            name.saved.clone().or_else(|| name.chosen.clone())
-                        })
-                    })
-                    .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
-                    .unwrap_or_else(|| chat.as_str().to_owned())
-            };
-            let mut report = MoveReport::default();
-            let mut moved = Vec::new();
-            if let Some(old_root) = &old_root
-                && *old_root != new_root
-            {
-                for account in &accounts {
-                    move_tree(
-                        &old_root.join(account),
-                        &new_root.join(account),
-                        &mut moved,
-                        &mut report,
-                    );
-                }
-            }
-            // What earlier fallbacks left in AppData, reorganized
-            // by the store's own record of each file.
-            let mut store = MessageStore::open(&store_path).ok();
-            let locations = store
-                .as_ref()
-                .and_then(|store| store.media_locations().ok())
-                .unwrap_or_default();
-            let left_recorded = reorganize_recorded(
-                &media_dir,
-                &new_root,
-                &account,
-                &locations,
-                keep_view_once_sent,
-                &chat_title,
-                &mut moved,
-                &mut report,
-            );
-            sweep_unrecorded(
-                &media_dir,
-                &new_root,
-                &account,
-                &left_recorded,
-                &mut moved,
-                &mut report,
-            );
-            if !moved.is_empty() {
-                match store
-                    .as_mut()
-                    .map(|store| store.repoint_media(&moved))
-                {
-                    Some(Ok(rows)) => report.repointed = rows,
-                    Some(Err(error)) => {
-                        tracing::warn!(%error, "could not point media paths at the moved folder");
-                    }
-                    None => {
-                        tracing::warn!("could not open the store to point media paths at the moved folder");
-                    }
-                }
-            }
-            natizap_ui::log_note(&format!(
-                "download folder move to {}: {} files moved, {} left, {} failed, {} recorded paths updated",
-                new_root.display(),
-                report.moved,
-                report.left,
-                report.failed,
-                report.repointed
+        if let Some(reason) = self.move_problem(&new_root, old_root.as_deref()) {
+            self.download_move = Some(MoveProgress::not_done(new_root, reason, false));
+            cx.notify();
+            return;
+        }
+        if self.account_folders.is_empty() {
+            self.download_move = Some(MoveProgress::not_done(
+                new_root,
+                "the account name and number are not known yet".to_owned(),
+                false,
             ));
-            Ok(report)
-        });
-        // The setting switches here, not in Settings, so closing
-        // Settings while files move cannot leave the moved files
-        // under a root nothing looks in.
-        cx.spawn(async move |this, cx| {
-            let result = moving.await;
-            if result.is_ok() {
-                let _ = this.update(cx, |log, cx| {
-                    log.set_download_folder(Some(switching), cx);
-                });
+            cx.notify();
+            return;
+        }
+        // The chat titles planning names folders by, kept with
+        // the job so a resumed plan names the same folders.
+        let chats: HashSet<&ChatId> = self
+            .titles
+            .keys()
+            .chain(self.names.keys())
+            .chain(
+                self.threads
+                    .values()
+                    .flat_map(|thread| thread.open.addresses.iter()),
+            )
+            .collect();
+        let titles = chats
+            .into_iter()
+            .map(|chat| (chat.as_str().to_owned(), self.chat_title(chat)))
+            .collect();
+        let job = MoveJob::new(
+            old_root,
+            new_root.clone(),
+            self.account_folders.clone(),
+            self.prefs.keep_view_once_sent,
+            titles,
+        );
+        self.download_move = Some(MoveProgress::preparing(new_root, true));
+        cx.notify();
+        self.spawn_move(job, false, cx);
+    }
+
+    /// Resumes a download-folder move kept from an earlier run,
+    /// when there is one: at startup, and from the settings'
+    /// Resume button after a run ended not done.
+    pub(crate) fn resume_download_move(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.download_move.as_ref().map(|progress| progress.state),
+            Some(MoveState::Preparing | MoveState::Moving | MoveState::Finishing)
+        ) {
+            return;
+        }
+        let job_path = self.move_job_path();
+        if !job_path.exists() {
+            return;
+        }
+        self.download_move = Some(MoveProgress::preparing(
+            self.download_root().unwrap_or_default(),
+            true,
+        ));
+        cx.notify();
+        let (updates, watching) = async_channel::unbounded();
+        let (store_path, media_dir) = (self.store_path.clone(), self.media_dir.clone());
+        cx.background_spawn(async move {
+            let send = |progress: MoveProgress| {
+                let _ = updates.try_send(Some(progress));
+            };
+            match MoveJob::read(&job_path) {
+                Ok(None) => {
+                    let _ = updates.try_send(None);
+                }
+                Ok(Some(job)) => {
+                    if is_own_media_folder(&job.new_root, &media_dir) {
+                        send(MoveProgress::not_done(
+                            job.new_root.clone(),
+                            "that is YAYAChats' own media folder".to_owned(),
+                            false,
+                        ));
+                    } else if let Some(old_root) = &job.old_root
+                        && job.new_root != *old_root
+                        && (job.new_root.starts_with(old_root)
+                            || old_root.starts_with(&job.new_root))
+                    {
+                        send(MoveProgress::not_done(
+                            job.new_root.clone(),
+                            "choose a folder outside the current download folder".to_owned(),
+                            false,
+                        ));
+                    } else {
+                        move_run::execute(
+                            job,
+                            &job_path,
+                            &store_path,
+                            &media_dir,
+                            true,
+                            &mut |progress| send(progress),
+                        );
+                    }
+                }
+                Err(reason) => send(MoveProgress::not_done(PathBuf::new(), reason, false)),
             }
-            result
         })
+        .detach();
+        self.watch_move(watching, cx);
+    }
+
+    /// Stops a download-folder move that ended not done, leaving
+    /// every file where it is: the kept job goes, so the folder
+    /// can be chosen by hand again and nothing resumes. A move
+    /// still running cannot be stopped this way; closing the app
+    /// and stopping it after the resume attempt is the way out.
+    pub(crate) fn cancel_download_move(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.download_move.as_ref().map(|progress| progress.state),
+            Some(MoveState::Preparing | MoveState::Moving | MoveState::Finishing)
+        ) {
+            return;
+        }
+        let job_path = self.move_job_path();
+        let removing = cx.background_spawn(async move {
+            for path in [job_path.clone(), job_path.with_extension("part")] {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = removing.await;
+            let _ = this.update(cx, |log, cx| {
+                match result {
+                    Ok(()) => log.download_move = None,
+                    Err(error) => {
+                        if let Some(progress) = &mut log.download_move {
+                            progress.error =
+                                Some(format!("the kept move could not be stopped: {error}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs `job` off the UI thread, its progress watched here so
+    /// closing the settings cannot lose the move or its result.
+    fn spawn_move(&mut self, job: MoveJob, persisted: bool, cx: &mut Context<Self>) {
+        let (updates, watching) = async_channel::unbounded();
+        let (job_path, store_path, media_dir) = (
+            self.move_job_path(),
+            self.store_path.clone(),
+            self.media_dir.clone(),
+        );
+        cx.background_spawn(async move {
+            move_run::execute(
+                job,
+                &job_path,
+                &store_path,
+                &media_dir,
+                persisted,
+                &mut |progress| {
+                    let _ = updates.try_send(Some(progress));
+                },
+            );
+        })
+        .detach();
+        self.watch_move(watching, cx);
+    }
+
+    /// Applies a running move's progress as it arrives; the
+    /// finishing one switches the setting (see
+    /// [`Self::finish_download_move`]).
+    fn watch_move(
+        &mut self,
+        watching: async_channel::Receiver<Option<MoveProgress>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(update) = watching.recv().await {
+                let applied = this.update(cx, |log, cx| match update {
+                    Some(progress) => log.note_move_progress(progress, cx),
+                    None => {
+                        log.download_move = None;
+                        cx.notify();
+                    }
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn note_move_progress(&mut self, progress: MoveProgress, cx: &mut Context<Self>) {
+        let finishing = progress.state == MoveState::Finishing
+            && self
+                .download_move
+                .as_ref()
+                .is_none_or(|before| before.state != MoveState::Finishing);
+        self.download_move = Some(progress.clone());
+        cx.notify();
+        if finishing {
+            self.finish_download_move(progress, cx);
+        }
+    }
+
+    /// Every file moved and the recorded paths point at them:
+    /// switch the setting to the new root, keep it durably, and
+    /// only then remove the kept job. Closing the app anywhere in
+    /// here leaves the job, and the resume finishes the switch.
+    fn finish_download_move(&mut self, progress: MoveProgress, cx: &mut Context<Self>) {
+        self.apply_download_folder(Some(progress.new_root.clone()), false, cx);
+        let settings_path = self.settings_path.clone();
+        let text = self.prefs.format();
+        let job_path = self.move_job_path();
+        let writing = cx.background_spawn(async move {
+            move_job::write_durable(&settings_path, &text)?;
+            for path in [job_path.clone(), job_path.with_extension("part")] {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = writing.await;
+            let _ = this.update(cx, |log, cx| {
+                log.download_move = Some(match result {
+                    Ok(()) => MoveProgress {
+                        state: MoveState::Done,
+                        resumable: false,
+                        ..progress
+                    },
+                    Err(error) => MoveProgress {
+                        state: MoveState::NotDone,
+                        error: Some(format!(
+                            "the new download folder could not be kept: {error}"
+                        )),
+                        resumable: true,
+                        ..progress
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Learns the account's name and phone number from the
@@ -548,265 +745,6 @@ impl MessageLog {
             .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
             .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
             .unwrap_or_else(|| chat.as_str().to_owned())
-    }
-}
-
-/// What a download-folder move did.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MoveReport {
-    /// Files moved into the new root.
-    pub(crate) moved: usize,
-    /// Files left where they were on purpose (what opens once
-    /// and is not kept).
-    pub(crate) left: usize,
-    /// Files that could not be moved.
-    pub(crate) failed: usize,
-    /// Recorded media paths in the store pointed at the new files.
-    pub(crate) repointed: usize,
-}
-
-/// Moves every file under `from` to the same place under `to`,
-/// keeping the account/chat/date/`Download`-`Sent` shape. A name
-/// already taken in `to` is never replaced: the file takes the
-/// next free name beside it, so a move empties `from` instead of
-/// leaving conflicts behind. A folder left empty is removed.
-/// Moved `(was, now)` pairs are gathered for the store's
-/// recorded paths.
-fn move_tree(from: &Path, to: &Path, moved: &mut Vec<(PathBuf, PathBuf)>, report: &mut MoveReport) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
-    };
-    if std::fs::create_dir_all(to).is_err() {
-        report.failed += 1;
-        return;
-    }
-    for entry in entries.flatten() {
-        let was = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if was.is_dir() {
-            let now = to.join(&name);
-            let now = if now.exists() && !now.is_dir() {
-                free_name(to, &name)
-            } else {
-                now
-            };
-            move_tree(&was, &now, moved, report);
-        } else {
-            let now = free_name(to, &name);
-            if move_file(&was, &now) {
-                report.moved += 1;
-                moved.push((was, now));
-            } else {
-                report.failed += 1;
-            }
-        }
-    }
-    // Only succeeds when the folder is empty now.
-    let _ = std::fs::remove_dir(from);
-}
-
-/// Moves the recorded media files still in natizap's own media
-/// folder into `new_root`, reorganized as new downloads land:
-/// account, chat, date, `Download` or `Sent` (a sticker's inside
-/// `Stickers`, its sound beside it), under the file's own name or
-/// the name a download of it would take, the next free name on a
-/// conflict, never replacing a file. What opens once and is not
-/// kept stays, and its path is returned so the unrecorded sweep
-/// leaves it too.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one move's parts, gathered by move_download_folder"
-)]
-fn reorganize_recorded(
-    media_dir: &Path,
-    new_root: &Path,
-    account: &str,
-    locations: &[MediaLocation],
-    keep_view_once_sent: bool,
-    chat_title: &dyn Fn(&ChatId) -> String,
-    moved: &mut Vec<(PathBuf, PathBuf)>,
-    report: &mut MoveReport,
-) -> HashSet<PathBuf> {
-    let mut left = HashSet::new();
-    let mut done = HashSet::new();
-    for location in locations {
-        let was = &location.file;
-        if !was.starts_with(media_dir) || !done.insert(was.clone()) {
-            continue;
-        }
-        if location.view_once && !(location.from_me && keep_view_once_sent) {
-            report.left += 1;
-            left.insert(was.clone());
-            continue;
-        }
-        if !was.is_file() {
-            continue;
-        }
-        let folder = kind_folder(
-            new_root,
-            account,
-            &chat_title(&location.chat),
-            location.sent_at,
-            location.from_me,
-            location.kind,
-        );
-        let name = location
-            .name
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
-            .map(file_name)
-            .unwrap_or_else(|| {
-                let id: String = location
-                    .id
-                    .chars()
-                    .filter(char::is_ascii_alphanumeric)
-                    .collect();
-                let extension = was
-                    .extension()
-                    .map(|extension| extension.to_string_lossy().into_owned())
-                    .filter(|extension| !extension.is_empty())
-                    .unwrap_or_else(|| "bin".to_owned());
-                format!("WhatsApp {} {id}.{extension}", location.kind.label())
-            });
-        if std::fs::create_dir_all(&folder).is_err() {
-            report.failed += 1;
-            left.insert(was.clone());
-            continue;
-        }
-        let now = free_name(&folder, &name);
-        if move_file(was, &now) {
-            report.moved += 1;
-            moved.push((was.clone(), now));
-            if location.kind == ContentKind::Sticker {
-                move_sticker_sound(media_dir, &folder, &location.id, moved, report);
-            }
-        } else {
-            report.failed += 1;
-            left.insert(was.clone());
-        }
-    }
-    left
-}
-
-/// Moves a sticker's sound file (`<message>-sound.<ext>` in the
-/// media folder) beside the sticker's new home, next free name
-/// on a conflict.
-fn move_sticker_sound(
-    media_dir: &Path,
-    folder: &Path,
-    message_id: &str,
-    moved: &mut Vec<(PathBuf, PathBuf)>,
-    report: &mut MoveReport,
-) {
-    let id: String = message_id
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    let prefix = format!("{id}-sound.");
-    let Ok(entries) = std::fs::read_dir(media_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let was = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if was.is_file() && name.starts_with(&prefix) {
-            let now = free_name(folder, &name);
-            if move_file(&was, &now) {
-                report.moved += 1;
-                moved.push((was, now));
-            } else {
-                report.failed += 1;
-            }
-        }
-    }
-}
-
-/// Moves what the store does not record out of natizap's own
-/// media folder: loose media files (a sent file whose message
-/// was rejected, a forwarded copy, an orphan sticker) into the
-/// account's `Unsorted` folder by the file's own date, stickers
-/// in its `Stickers`; a `media/sent` tree merged into the
-/// account folder as it stands; and the favorite stickers
-/// (`media/stickers`) into the account's `Stickers`, where the
-/// shelf follows once the setting switches. Still posters and
-/// the other caches (`thumbs`, `maps`, `status`, `channels`)
-/// stay: they are made again from the files, not downloads.
-fn sweep_unrecorded(
-    media_dir: &Path,
-    new_root: &Path,
-    account: &str,
-    left_recorded: &HashSet<PathBuf>,
-    moved: &mut Vec<(PathBuf, PathBuf)>,
-    report: &mut MoveReport,
-) {
-    if let Ok(entries) = std::fs::read_dir(media_dir) {
-        for entry in entries.flatten() {
-            let was = entry.path();
-            if !was.is_file() || left_recorded.contains(&was) {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with("-poster.jpg") {
-                continue;
-            }
-            let date = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .map(|modified| {
-                    chrono::DateTime::<Local>::from(modified)
-                        .format("%Y-%m-%d")
-                        .to_string()
-                })
-                .unwrap_or_else(|_| "Undated".to_owned());
-            let mut folder = new_root
-                .join(account)
-                .join("Unsorted")
-                .join(date)
-                .join("Download");
-            if name.ends_with(".webp") || name.contains("-sound.") {
-                folder.push("Stickers");
-            }
-            if std::fs::create_dir_all(&folder).is_err() {
-                report.failed += 1;
-                continue;
-            }
-            let now = free_name(&folder, &name);
-            if move_file(&was, &now) {
-                report.moved += 1;
-                moved.push((was, now));
-            } else {
-                report.failed += 1;
-            }
-        }
-    }
-    move_tree(
-        &media_dir.join("sent"),
-        &new_root.join(account),
-        moved,
-        report,
-    );
-    move_tree(
-        &media_dir.join("stickers"),
-        &new_root.join(account).join("Stickers"),
-        moved,
-        report,
-    );
-}
-
-/// Moves one file: renamed when the system allows, else copied,
-/// checked by size, and only then removed from where it was, so
-/// a failed copy never loses the file.
-fn move_file(was: &Path, now: &Path) -> bool {
-    if std::fs::rename(was, now).is_ok() {
-        return true;
-    }
-    let copied = std::fs::copy(was, now).unwrap_or(0);
-    let size = std::fs::metadata(was).map_or(0, |meta| meta.len());
-    if copied == size && (size > 0 || now.exists()) {
-        std::fs::remove_file(was).is_ok()
-    } else {
-        let _ = std::fs::remove_file(now);
-        false
     }
 }
 
@@ -1083,6 +1021,12 @@ fn date_folder_name(sent_at: i64) -> Option<String> {
 /// `folder`/`name`, or the next free name beside it: a file already
 /// there is never replaced.
 fn free_name(folder: &Path, name: &str) -> PathBuf {
+    free_name_where(folder, name, &|path| path.exists())
+}
+
+/// [`free_name`] where `taken` also says a name is spoken for, as
+/// a planned destination is before its file moves.
+fn free_name_where(folder: &Path, name: &str, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
     let wanted = Path::new(name);
     let stem = wanted.file_stem().map_or_else(
         || name.to_owned(),
@@ -1093,7 +1037,7 @@ fn free_name(folder: &Path, name: &str) -> PathBuf {
         .map(|extension| format!(".{}", extension.to_string_lossy()));
     let mut target = folder.join(name);
     let mut copy = 1;
-    while target.exists() {
+    while taken(&target) {
         copy += 1;
         target = folder.join(format!(
             "{stem} ({copy}){}",
@@ -1170,44 +1114,6 @@ fn phone_folder_name(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn moving_keeps_the_shape_and_never_replaces() -> std::io::Result<()> {
-        let root = std::env::temp_dir().join(format!("natizap-move-{}", std::process::id()));
-        let old = root
-            .join("old")
-            .join("Mahmoud")
-            .join("Family")
-            .join("2026-12-15");
-        let new = root
-            .join("new")
-            .join("Mahmoud")
-            .join("Family")
-            .join("2026-12-15");
-        std::fs::create_dir_all(old.join("Sent"))?;
-        std::fs::create_dir_all(new.join("Sent"))?;
-        std::fs::write(old.join("Sent").join("a.jpg"), b"a")?;
-        std::fs::write(old.join("Sent").join("b.jpg"), b"old b")?;
-        std::fs::write(new.join("Sent").join("b.jpg"), b"new b")?;
-        let mut moved = Vec::new();
-        let mut report = MoveReport::default();
-        move_tree(
-            &root.join("old").join("Mahmoud"),
-            &root.join("new").join("Mahmoud"),
-            &mut moved,
-            &mut report,
-        );
-        // A name already taken is never replaced: the moved file
-        // takes the next free name and the old folder empties.
-        assert_eq!((report.moved, report.left, report.failed), (2, 0, 0));
-        assert_eq!(std::fs::read(new.join("Sent").join("a.jpg"))?, b"a");
-        assert_eq!(std::fs::read(new.join("Sent").join("b.jpg"))?, b"new b");
-        assert_eq!(std::fs::read(new.join("Sent").join("b (2).jpg"))?, b"old b");
-        assert!(!old.join("Sent").join("b.jpg").exists());
-        assert_eq!(moved.len(), 2);
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
-    }
 
     #[test]
     fn takes_the_next_free_name_without_replacing_a_file() -> std::io::Result<()> {
@@ -1424,108 +1330,6 @@ mod tests {
             ["M. Ahmed", "+260971234567", "Mahmoud"]
         );
         assert_eq!(account_folders(None, None), Vec::<String>::new());
-    }
-
-    #[test]
-    fn reorganizes_appdata_media_sent_and_stickers_into_the_new_root() -> std::io::Result<()> {
-        use chrono::TimeZone as _;
-
-        let sent_at = Local
-            .with_ymd_and_hms(2026, 12, 15, 9, 30, 0)
-            .single()
-            .expect("the test time exists")
-            .timestamp();
-        let root = std::env::temp_dir().join(format!("natizap-reorganize-{}", std::process::id()));
-        let media = root.join("AppData/natizap/media");
-        let new_root = root.join("chosen");
-        std::fs::create_dir_all(media.join("sent/Family/2026-12-15/Sent"))?;
-        std::fs::create_dir_all(media.join("stickers"))?;
-        // Recorded: a sent photo, a received sticker with its
-        // sound, and a received view-once photo that must stay.
-        std::fs::write(media.join("ABC.jpg"), b"sent")?;
-        std::fs::write(media.join("DEF.webp"), b"sticker")?;
-        std::fs::write(media.join("DEF-sound.ogg"), b"sound")?;
-        std::fs::write(media.join("GHI.jpg"), b"once")?;
-        // Unrecorded: a loose file, a poster cache, a sent tree
-        // file and a favorite sticker. A conflict waits in the
-        // destination for the sent photo's name.
-        std::fs::write(media.join("loose.pdf"), b"loose")?;
-        std::fs::write(media.join("ABC-poster.jpg"), b"poster")?;
-        std::fs::write(media.join("sent/Family/2026-12-15/Sent/old.jpg"), b"old")?;
-        std::fs::write(media.join("stickers/fav.webp"), b"fav")?;
-        let sent_folder = new_root.join("Mahmoud/Family/2026-12-15/Sent");
-        std::fs::create_dir_all(&sent_folder)?;
-        std::fs::write(sent_folder.join("WhatsApp Photo ABC.jpg"), b"taken")?;
-
-        let location = |id: &str, from_me: bool, kind: ContentKind, view_once: bool, file: &str| {
-            MediaLocation {
-                chat: ChatId::new("1@s.whatsapp.net"),
-                id: id.into(),
-                from_me,
-                sent_at,
-                kind,
-                view_once,
-                name: None,
-                file: media.join(file),
-            }
-        };
-        let locations = [
-            location("ABC", true, ContentKind::Photo, false, "ABC.jpg"),
-            location("DEF", false, ContentKind::Sticker, false, "DEF.webp"),
-            location("GHI", false, ContentKind::Photo, true, "GHI.jpg"),
-        ];
-        let mut moved = Vec::new();
-        let mut report = MoveReport::default();
-        let left = reorganize_recorded(
-            &media,
-            &new_root,
-            "Mahmoud",
-            &locations,
-            true,
-            &|_| "Family".to_owned(),
-            &mut moved,
-            &mut report,
-        );
-        sweep_unrecorded(&media, &new_root, "Mahmoud", &left, &mut moved, &mut report);
-
-        // Conflict renamed, never replaced; sticker and sound in
-        // Download/Stickers; view-once and poster left in AppData.
-        assert_eq!(
-            std::fs::read(sent_folder.join("WhatsApp Photo ABC.jpg"))?,
-            b"taken"
-        );
-        assert_eq!(
-            std::fs::read(sent_folder.join("WhatsApp Photo ABC (2).jpg"))?,
-            b"sent"
-        );
-        let stickers = new_root.join("Mahmoud/Family/2026-12-15/Download/Stickers");
-        assert_eq!(
-            std::fs::read(stickers.join("WhatsApp Sticker DEF.webp"))?,
-            b"sticker"
-        );
-        assert_eq!(std::fs::read(stickers.join("DEF-sound.ogg"))?, b"sound");
-        assert_eq!(std::fs::read(media.join("GHI.jpg"))?, b"once");
-        assert_eq!(std::fs::read(media.join("ABC-poster.jpg"))?, b"poster");
-        assert_eq!(report.left, 1);
-        assert_eq!(report.failed, 0);
-        // Sent tree merged, favorite in the account's Stickers,
-        // loose file unsorted by its own date.
-        assert_eq!(std::fs::read(sent_folder.join("old.jpg"))?, b"old");
-        assert_eq!(
-            std::fs::read(new_root.join("Mahmoud/Stickers/fav.webp"))?,
-            b"fav"
-        );
-        assert!(
-            moved.iter().any(
-                |(_, now)| now.starts_with(new_root.join("Mahmoud/Unsorted"))
-                    && now.ends_with("loose.pdf")
-            ),
-            "{moved:?}"
-        );
-        // Every moved pair is there for the store to repoint.
-        assert!(moved.iter().all(|(was, now)| !was.exists() && now.exists()));
-        let _ = std::fs::remove_dir_all(&root);
-        Ok(())
     }
 
     #[test]

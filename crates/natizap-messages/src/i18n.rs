@@ -615,7 +615,6 @@ pub const PT_BR: Catalog = &[
     ("No documents yet", "Nenhum documento ainda"),
     ("No links yet", "Nenhum link ainda"),
     ("No starred messages", "Nenhuma mensagem favorita"),
-    ("Not downloaded", "Não baixado"),
     ("Contacts", "Contatos"),
     ("Search contacts", "Pesquisar contatos"),
     ("Images", "Imagens"),

@@ -699,6 +699,11 @@ impl ConversationView {
     /// reply being composed. Returns whether anything was open;
     /// escape and the back button both use it.
     pub fn step_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editing_photo.is_some() {
+            // The editor answers Escape itself; the carousel hidden
+            // under it must not close first.
+            return true;
+        }
         if self.close_dialog(cx) {
             // A question over the conversation was answered by
             // backing out of it; what it asked about stays as it was.
@@ -795,8 +800,18 @@ impl Render for ConversationView {
         let members = log.members_line(self.pane, cx);
         let presence = log.presence_line(self.pane, cx);
         let Some(chat) = log.open_chat(self.pane).cloned() else {
-            // The app shows its own empty state with no chat open.
-            return div().size_full().bg(rgb(theme.pane)).into_any_element();
+            // No chat open: the app shows its own empty state, but a
+            // window opened over this pane (the all-chats media
+            // browser from the rail, say) still shows here, and
+            // what it opens over itself.
+            return div()
+                .size_full()
+                .relative()
+                .bg(rgb(theme.pane))
+                .children(self.picture_viewer(window, cx))
+                .children(self.carousel_view(window, cx))
+                .children(self.photo_editor_view(window, cx))
+                .into_any_element();
         };
         let pinned = log.pinned(self.pane).to_vec();
         if pinned.is_empty() {
@@ -977,7 +992,14 @@ impl Render for ConversationView {
             .children(self.poll_dialog(window, cx))
             .children(self.votes_dialog(window, cx))
             .children(self.picture_viewer(window, cx))
-            .children(self.carousel_view(window, cx))
+            // Editing hides the carousel (its state kept, back on
+            // close) so it cannot paint over the editor or steal
+            // its keyboard.
+            .children(if self.editing_photo.is_none() {
+                self.carousel_view(window, cx)
+            } else {
+                None
+            })
             .children(self.photo_editor_view(window, cx))
             .children(self.thread_panel(cx))
             .children(self.chat_menu(cx))

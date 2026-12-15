@@ -1,7 +1,7 @@
 //! Opening photos, videos and stickers large, and the window of a chat's
 //! media, links and docs they can be opened from.
 
-use gpui::{AnyElement, AppContext as _, Context, IntoElement as _, SharedString, Window};
+use gpui::{AnyElement, AppContext as _, Context, SharedString, Window};
 use natizap_protocol::{ChatId, ContentKind};
 
 use super::ConversationView;
@@ -159,6 +159,18 @@ impl ConversationView {
         self.browse(chats, title, Tab::Starred, cx);
     }
 
+    /// Whether a window over the conversation is open (the media
+    /// browser, a photo or video, the photo editor): with no chat
+    /// open the app shows this view for it instead of its empty
+    /// state, so the rail's media and star buttons work then too.
+    #[must_use]
+    pub fn has_overlay(&self) -> bool {
+        self.browsing.is_some()
+            || self.carousel.is_some()
+            || self.editing_photo.is_some()
+            || self.viewing.is_some()
+    }
+
     /// Opens the all-chats window: every chat's downloaded media,
     /// docs and links, the locked chats filed under `excluded` left
     /// out. Select, Download selected and Save selected to… work as
@@ -211,8 +223,8 @@ impl ConversationView {
         .detach();
         cx.subscribe(&browser, |this, _, _: &BrowserClosed, cx| {
             this.browsing = None;
-            this.refocus = true;
             cx.emit(MediaBrowserChanged);
+            this.refocus = true;
             cx.notify();
         })
         .detach();

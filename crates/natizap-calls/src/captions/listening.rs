@@ -3,7 +3,7 @@
 //! translated when asked. It holds the models only while it runs, and
 //! ends once the call's sound stops being overheard or it is dropped.
 
-use natizap_speech::SpeechModel;
+use natizap_speech::{SpeechError, SpeechModel};
 use natizap_translate::{Tongue, TranslationModels, Translator};
 
 use super::phrase::{Phrase, Step, to_speech_rate};
@@ -88,7 +88,14 @@ fn listen(
     if !ears.speech.is_ready() {
         tell(Heard::Fetching);
     }
-    let loaded = ears.speech.download().and_then(|()| ears.speech.load());
+    // Whisper hears in a helper child, never in this process: its
+    // native abort (an illegal instruction on a processor the build
+    // was not pinned for) once took the whole app with it when CC was
+    // pressed. In the child it ends only captions, below.
+    let loaded = ears
+        .speech
+        .download()
+        .and_then(|()| ears.speech.load_isolated());
     let mut listener = match loaded {
         Ok(listener) => listener,
         Err(error) => {
@@ -128,15 +135,25 @@ fn listen(
             Step::Wait => {}
             Step::Sketch => match listener.sketch(phrase.sound(), language) {
                 Ok(text) => tell(Heard::Saying(text)),
-                Err(error) => tracing::debug!(%error, "a caption was not sketched"),
+                // Nothing to hear in this stretch: captions go on.
+                Err(SpeechError::Silence) => {}
+                Err(error) => {
+                    // The helper crashed, hung or failed: captions
+                    // turn off and say so; the call and the app go on.
+                    tracing::warn!(%error, "live captions stopped");
+                    tell(Heard::Failed);
+                    return;
+                }
             },
             Step::Finish => {
                 let said = phrase.take();
                 let text = match listener.sketch(&said, language) {
                     Ok(text) => text,
+                    Err(SpeechError::Silence) => continue,
                     Err(error) => {
-                        tracing::debug!(%error, "a caption was not written down");
-                        continue;
+                        tracing::warn!(%error, "live captions stopped");
+                        tell(Heard::Failed);
+                        return;
                     }
                 };
                 let text = match translator

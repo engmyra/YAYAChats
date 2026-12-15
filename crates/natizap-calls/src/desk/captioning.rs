@@ -147,7 +147,7 @@ impl CallDesk {
         };
         let lines = captions.strip.lines(now);
         let note = match (captions.hearing, captions.translating) {
-            (Hearing::Failed, _) => Some("Captions could not start"),
+            (Hearing::Failed, _) => Some("Captions are unavailable"),
             (Hearing::Fetching, _) => Some("Downloading the speech model…"),
             (_, Translating::Fetching) => Some("Downloading the translation models…"),
             (_, Translating::Failed) if lines.is_empty() => Some("Captions are not translated"),

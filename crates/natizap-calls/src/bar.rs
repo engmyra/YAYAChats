@@ -16,7 +16,7 @@ use crate::look::{quality_bars, quality_word, ringed};
 use crate::pane::CallChatRequested;
 use crate::person_menu::{peer_marks, person_menu};
 use crate::quality::Quality;
-use crate::recording::{record_button, recording_badge, recording_dialog};
+use crate::recording::{record_button, recording_badge_compact, recording_dialog};
 
 /// The user asked for the call in a window of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,13 +78,13 @@ impl Render for CallBar {
         // icons together into one merged strip.
         div()
             .id("call-bar")
-            .h(px(32.0))
+            .h(px(36.0))
             .max_w_full()
             .flex()
             .items_center()
-            .gap_1p5()
-            .pl_1()
-            .pr_1p5()
+            .gap_2()
+            .pl_1p5()
+            .pr_2()
             .rounded_full()
             .bg(rgb(theme.raised))
             .border_1()
@@ -96,7 +96,7 @@ impl Render for CallBar {
                     .id("call-bar-peer")
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
@@ -129,8 +129,8 @@ impl Render for CallBar {
                             .child(call.title.clone()),
                     )
                     .children(peer_marks(&call, cx))
-                    .child(phase_line(&call, cx))
-                    .children(recording_badge(&call, cx)),
+                    .child(bar_phase(&call, cx))
+                    .children(recording_badge_compact(&call, cx)),
             )
             // A call docked or filling the chat's area has its controls on
             // its stage.
@@ -163,7 +163,7 @@ impl CallBar {
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .when(call.video_requested, |controls| {
                 controls.child(video_request(cx))
             })
@@ -221,6 +221,28 @@ impl CallBar {
                     })),
             )
     }
+}
+
+/// The bar's phase, in the room the pill has: the clock once live,
+/// without the quality bars and word or the muted mark the wider
+/// views carry — beside the recording badge and seven controls they
+/// merged into one crowded strip, and the mute button already shows
+/// the muted state. Never shrinks: the name truncates instead, so
+/// the timer and badge keep their own space.
+fn bar_phase(call: &CallShown, cx: &App) -> impl IntoElement + use<> {
+    let theme = *cx.theme();
+    let (text, color) = match &call.phase {
+        Phase::Starting | Phase::Calling => (cx.tr("Calling…").to_owned(), theme.muted),
+        Phase::Ringing => (cx.tr("Ringing…").to_owned(), theme.muted),
+        Phase::Connecting => (cx.tr("Connecting…").to_owned(), theme.muted),
+        Phase::Live { since } => (clock(since.elapsed().as_secs()), theme.mint),
+        Phase::Ended(end) => (ended(end, cx), theme.alert),
+    };
+    div()
+        .flex_none()
+        .text_size(px(12.5))
+        .text_color(rgb(color))
+        .child(text)
 }
 
 /// What the call is doing, in a line: its clock once it is live.

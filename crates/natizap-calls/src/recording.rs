@@ -28,7 +28,7 @@ mod view;
 pub(crate) use levels::WAVE_BARS;
 use levels::{Heard, RecordingLevels, frame_peak};
 
-pub(crate) use view::{record_button, recording_badge, recording_dialog};
+pub(crate) use view::{record_button, recording_badge, recording_badge_compact, recording_dialog};
 
 /// Frames waiting on each side before new ones are lost: at the
 /// call's 60 ms frames, about twelve seconds of a writer behind.

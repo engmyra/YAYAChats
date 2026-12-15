@@ -73,8 +73,9 @@ pub(crate) struct Shelved {
     pub(crate) small_path: PathBuf,
     /// When it was sent, in Unix seconds.
     pub(crate) sent_at: i64,
-    /// Whether its file is on this computer. One that is not shows
-    /// no picture in the browser, only that it is not downloaded.
+    /// Whether its file is on this computer. The media browser
+    /// hides ones that are not; the carousel strip still shows
+    /// them, marked.
     pub(crate) downloaded: bool,
     /// Its caption, or a document's file name, to search by.
     pub(crate) words: String,

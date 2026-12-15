@@ -74,6 +74,9 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(carousel) = self.carousel.as_mut() {
+            carousel.menu = None;
+        }
         let editor = cx.new(|cx| PhotoEdit::new(file, true, resend, cx));
         cx.subscribe_in(&editor, window, |this, _, send: &EditSend, window, cx| {
             this.editing_photo = None;

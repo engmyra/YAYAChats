@@ -117,13 +117,14 @@ impl MediaBrowser {
                 library
                     .media
                     .iter()
-                    .filter(|item| self.kind_filter.keeps(item.media.fetch.kind))
+                    .filter(|item| item.downloaded && self.kind_filter.keeps(item.media.fetch.kind))
                     .map(|item| (&item.chat, &item.chat_title)),
             ),
             Tab::Docs => contact_choices(
                 library
                     .docs
                     .iter()
+                    .filter(|item| item.downloaded)
                     .map(|item| (&item.chat, &item.chat_title)),
             ),
             Tab::Links => contact_choices(

@@ -174,8 +174,8 @@ pub const PT_BR: Catalog = &[
         "Mostrar as legendas como foram ditas",
     ),
     (
-        "Captions could not start",
-        "Não foi possível ativar as legendas",
+        "Captions are unavailable",
+        "As legendas estão indisponíveis",
     ),
     (
         "Downloading the speech model…",

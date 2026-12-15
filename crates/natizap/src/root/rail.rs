@@ -366,7 +366,11 @@ impl Root {
                 Icon::Status,
                 "Status",
                 cx.new(|cx| StatusSettings::new(status, cx)),
-            ),
+            )
+            .searchable(&[(
+                "Favourite contacts",
+                "status saver auto-save favourite add remove",
+            )]),
             SettingsPage::new(
                 Icon::Call,
                 "Calls",
