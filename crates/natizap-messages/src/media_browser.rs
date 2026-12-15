@@ -314,7 +314,8 @@ impl MediaBrowser {
             Tab::Media => lay_out(
                 &library.media,
                 |item| {
-                    matches(&item.words)
+                    (!self.global || item.downloaded)
+                        && matches(&item.words)
                         && self.contact_kept(&item.chat)
                         && self.kind_filter.keeps(item.media.fetch.kind)
                 },
@@ -327,7 +328,11 @@ impl MediaBrowser {
             ),
             Tab::Docs => lay_out(
                 &library.docs,
-                |item| matches(&item.words) && self.contact_kept(&item.chat),
+                |item| {
+                    (!self.global || item.downloaded)
+                        && matches(&item.words)
+                        && self.contact_kept(&item.chat)
+                },
                 |items| items.iter().map(|&index| Line::Doc(index)).collect(),
             ),
             Tab::Links => lay_out(
@@ -366,11 +371,21 @@ impl MediaBrowser {
 }
 
 impl Library {
-    /// How many things `tab` holds.
-    fn count(&self, tab: Tab) -> usize {
+    /// How many things `tab` holds. In the all-chats browser
+    /// (`global`), files not downloaded are hidden, so they do
+    /// not count either; links need no download and all count.
+    fn count(&self, tab: Tab, global: bool) -> usize {
         match tab {
-            Tab::Media => self.media.len(),
-            Tab::Docs => self.docs.len(),
+            Tab::Media => self
+                .media
+                .iter()
+                .filter(|item| !global || item.downloaded)
+                .count(),
+            Tab::Docs => self
+                .docs
+                .iter()
+                .filter(|item| !global || item.downloaded)
+                .count(),
             Tab::Links => self.links.len(),
             Tab::Starred => self.starred.len(),
             Tab::Recordings => self.recordings.len(),

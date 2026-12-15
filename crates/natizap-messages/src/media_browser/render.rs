@@ -158,9 +158,12 @@ impl MediaBrowser {
                     .map(|tab| {
                         let on = tab == self.tab;
                         let label: SharedString = match &library {
-                            Some(library) => {
-                                format!("{} {}", cx.tr(tab.label()), library.count(tab)).into()
-                            }
+                            Some(library) => format!(
+                                "{} {}",
+                                cx.tr(tab.label()),
+                                library.count(tab, self.global)
+                            )
+                            .into(),
                             None => cx.tr(tab.label()).into(),
                         };
                         div()

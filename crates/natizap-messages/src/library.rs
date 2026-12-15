@@ -311,9 +311,12 @@ impl Library {
     }
 }
 
-/// Whether `file` is a downloaded file on this computer.
+/// Whether `file` is a downloaded file on this computer: a real
+/// file with something in it, not a missing path, a folder, or an
+/// empty placeholder a stopped download left behind.
 fn is_downloaded(file: Option<&Path>) -> bool {
-    file.is_some_and(Path::exists)
+    file.and_then(|file| file.metadata().ok())
+        .is_some_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
 /// The site `target` leads to, as people name it: `github.com` for
