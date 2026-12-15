@@ -3,7 +3,9 @@
 
 use gpui::prelude::*;
 use gpui::{Context, Window};
-use natizap_channels::{ChannelFeed, ChannelPlayRequested, ChannelsPane, PostForwardRequested};
+use natizap_channels::{
+    ChannelFeed, ChannelPlayRequested, ChannelsPane, EditedPhotoSendRequested, PostForwardRequested,
+};
 use natizap_player::PlayerView;
 
 use super::{Place, Root};
@@ -20,6 +22,20 @@ impl Root {
             cx.subscribe(&feed, |root, _, request: &PostForwardRequested, cx| {
                 root.messages.update(cx, |log, cx| {
                     log.forward_request(request.forward.clone(), request.file.clone(), cx);
+                });
+            })
+            .detach();
+            // An edited channel photo sends or forwards through the
+            // same picker: the copy is only on this computer, so the
+            // log uploads it as a new photo to the chats picked.
+            cx.subscribe(&feed, |root, _, request: &EditedPhotoSendRequested, cx| {
+                root.messages.update(cx, |log, cx| {
+                    log.request_file_send(
+                        request.file.clone(),
+                        request.caption.clone(),
+                        request.forward,
+                        cx,
+                    );
                 });
             })
             .detach();

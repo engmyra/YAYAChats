@@ -33,6 +33,11 @@ const PREVIEW_MAX_H: f32 = 400.0;
 #[derive(Debug, Clone)]
 pub struct EditSend(pub PathBuf);
 
+/// The user chose to forward the edited photo at this path: the host
+/// asks which chats to send it to.
+#[derive(Debug, Clone)]
+pub struct EditForward(pub PathBuf);
+
 /// The user left the editor, with nothing to send.
 #[derive(Debug, Clone, Copy)]
 pub struct EditClosed;
@@ -51,6 +56,7 @@ pub struct PhotoEdit {
 }
 
 impl EventEmitter<EditSend> for PhotoEdit {}
+impl EventEmitter<EditForward> for PhotoEdit {}
 impl EventEmitter<EditClosed> for PhotoEdit {}
 
 impl Focusable for PhotoEdit {
@@ -187,6 +193,17 @@ impl PhotoEdit {
                         })),
                 )
             })
+            .child(
+                Button::new("edit-forward")
+                    .icon(Icon::Forward)
+                    .label(cx.tr("Forward").to_owned())
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(done) = &this.done {
+                            cx.emit(EditForward(done.clone()));
+                        }
+                    })),
+            )
             .child(
                 Button::new("edit-save-as")
                     .icon(Icon::Download)

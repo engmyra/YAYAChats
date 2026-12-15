@@ -101,7 +101,7 @@ impl LockScreen {
             ),
             Guarding::LockedChats => (
                 cx.tr("Locked chats"),
-                cx.tr("Type your password to see your locked chats."),
+                cx.tr("Type your password to open this locked chat."),
             ),
         };
         let buttons = div().w_full().flex().gap_2().justify_end();

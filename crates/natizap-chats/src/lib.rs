@@ -32,7 +32,7 @@ pub use switcher::{ChatSwitcher, NewChat, PersonChosen, SwitchChat};
 pub use view::{
     AllMediaRequested, ChatAt, ChatForgotten, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
     ChatOpenedInWindow, ChatSelected, ChatStep, DraggedChat, EarlierRequested, FilesDroppedOnChat,
-    HideChatsRequested, LetThroughToggled, LockPasswordRequested, LockedChatsRequested,
+    HideChatsRequested, LetThroughToggled, LockPasswordRequested, LockedChatRequested,
     NewChatRequested, NextChat, NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged,
     StatusRequested,
 };

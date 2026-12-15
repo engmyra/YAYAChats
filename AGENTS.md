@@ -108,10 +108,15 @@ latest posts, the account's own reactions and each channel's
 automatic-download rule, `channels.conf` for whether channel media
 downloads on sight (off by default; a press always downloads, into
 the chosen download folder or, with none chosen, `YAYAChats` in the
-system's Downloads folder, under the account's name or number, the
-channel's name and the post's date, else `media/channels/` while no
-account name or number is known;
-chat downloads land under the account's name or number, the
+system's Downloads folder, under the account's number — the one
+canonical account folder everywhere (chat downloads, `Sent`,
+channels, status copies, recordings, favorite stickers), so an
+account never gets a second folder named by its account name; that
+name folder, where downloads once landed, is only looked in and
+read, never created again, moved or deleted on its own — the
+channel's name and the post's date, else `media/channels/` while the
+account's number is not known;
+chat downloads land under the account's number, the
 chat's name, the message's date and `Download` inside it — a
 stored choice naming natizap's own `media/` folder is never the
 download folder: it is ignored and dropped from the setting at
@@ -129,7 +134,10 @@ account refreshed before the folder is decided and the exact
 its `Sent` copy) — stickers stay in `media/`, as does view-once media
 that arrived or is sent with the keep setting off — Settings can
 move the download folder: this account's account/chat/date/
-`Download`-`Sent` folders move to the picked root as they are
+`Download`-`Sent` folders move to the picked root as they are, a
+legacy account-name folder merging into the canonical number
+folder there (only on that explicit move; nothing moves on its
+own)
 (and what earlier fallbacks left in `media/` is reorganized into
 the same shape), as a job kept in `download-move.conf` beside
 `conversation.conf` — the plan, every file and its exact
@@ -150,7 +158,7 @@ waits to resume, the folder cannot be chosen by hand under it
 (a move that ended not done can be stopped in the settings,
 leaving every file where it is) —
 and files in the older account/date/`Download`-or-`Sent`, account/chat/date, undated,
-number-named, pre-account or other-root folders keep being found
+name-named, pre-account or other-root folders keep being found
 where they are, never moved;
 Download all shows only while files remain, saying how many
 (or the percent, only while every downloading file's size is
@@ -360,7 +368,12 @@ chooses several items across tabs, Shift-click for a range; Download selected
 fetches the files into the download folder, Save selected to…
 copies them (names numbered
 never replaced) and the chosen links as `links.txt` into a folder
-the user picks, and Copy links copies the chosen addresses. The
+the user picks, and Copy links copies the chosen addresses. A
+right click's Remove file, and Remove selected while choosing, ask
+first, then remove the downloaded file (with its still and small
+copy) from this computer only: the message stays in the chat, its
+tile goes, and the file can be downloaded again from the message;
+links have no file and are left alone. The
 rail's media button, and the camera icon at the left of the
 label pills over the chat list, open the same window over every
 chat of the account shown (the rail's star button under Calendar
@@ -419,7 +432,8 @@ naming the setting, Escape clears the search): the themes' `ThemeSettings`,
 the notifications' `NotificationSettings` and `FocusSettings`, the messages'
 `ChatSettings`, the chats' `LabelSettings`, `DownloadSettings` (the download queue: active, queued,
 paused and failed attachments, a long file name truncated in its row
-and shown whole, wrapped, in its hover tooltip, pausing stops one and resuming restarts
+and shown whole, wrapped, in its hover tooltip with the message's
+caption under it, pausing stops one and resuming restarts
 the file, as WhatsApp serves whole files only; three asked-for and two
 automatic downloads run at once, counted apart, the rest wait, a
 download silent for ninety seconds gives up whatever its size
@@ -437,10 +451,13 @@ message as forgotten, so it can be downloaded again when asked for
 but never downloads again on its own, and locked chats and view-once
 media are counted but never swept), the calls' `CallSettings`, the channels' `ChannelSettings`, the
 status saver's `StatusSettings` (auto-save favourite contacts'
-statuses and who they are, with an Add list of today's posters and
-Remove per favourite; favourites are also set from a status row's
-star button or right click, favourites with no status today still
-show in the pane under Favourite contacts, a post is saved from the viewer's save button,
+statuses and who they are, chosen in a searchable droplist of the
+contacts known, each favourite with its own auto-download switch
+beside it under the one switch for the whole saver; favourites are
+also set from a status row's star button or right click and from
+the star switch in a person's contact info, favourites with no
+status today still show in the pane under Favourite contacts, a
+post is saved from the viewer's save button,
 and the kept copies show in the status pane's Saved statuses
 gallery, opening in its own viewer with show-in-folder and delete), the accounts'
 `AccountSettings`, the agents' `AgentSettings`, the backups'
@@ -456,7 +473,10 @@ which emits `OwnProfileClosed` to go back. Its Status button shows the
 status' `StatusPane` there instead; the pane's `StatusOpened` and the chat
 list's `StatusRequested` (a ringed avatar) open a `StatusViewer` over the
 window, whose `StatusPlayRequested` the binary answers with a `PlayerView`
-and whose `StatusReply` it sends through `MessageLog` in the poster's chat.
+(and its `Timing`, so the viewer's bar follows the video's own
+position, length and pause, and the next post comes when the video
+ends) and whose `StatusReply` it sends through `MessageLog` in the
+poster's chat.
 The binary tells the `StatusBook` who people are and who the account's
 contacts are, and the chat list who has a status
 (`ChatListView::set_status_rings`). Its Calls button shows the calls'

@@ -134,8 +134,8 @@ pub const PT_BR: Catalog = &[
         "O {provider} ainda não está configurado nesta versão",
     ),
     (
-        "Backups go to YAYAChats' own folder there, sealed before they leave this computer. The newest 3 are kept.",
-        "Os backups vão para a pasta própria do YAYAChats lá, selados antes de sair deste computador. Os 3 mais novos são mantidos.",
+        "After you connect, backups upload to your {provider} account, sealed before they leave this computer. The newest 3 are kept.",
+        "Depois de conectar, os backups são enviados para a sua conta {provider}, selados antes de sair deste computador. Os 3 mais novos são mantidos.",
     ),
     ("Connect {provider}", "Conectar {provider}"),
     ("Disconnect", "Desconectar"),

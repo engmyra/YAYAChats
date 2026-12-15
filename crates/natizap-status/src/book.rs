@@ -28,7 +28,7 @@ enum Input {
 struct Snapshot {
     posts: Arc<[Post]>,
     viewers: Arc<[Viewer]>,
-    favourites: Arc<[ChatId]>,
+    favourites: Arc<[(ChatId, bool)]>,
     auto_save: bool,
     saved: Arc<[SavedStatus]>,
     /// Set when the store fell back to memory: shown in the shell.
@@ -81,6 +81,10 @@ pub struct StatusBook {
     logged_names: RefCell<HashMap<ChatId, (&'static str, SharedString)>>,
     /// Who this account's own posts go to.
     audience: Vec<ChatId>,
+    /// Every address each person goes by, grouped: a status may
+    /// arrive under a LID while the contact was chosen by their
+    /// phone number, and they are still the same favourite.
+    aliases: Vec<Vec<ChatId>>,
     _tasks: [Task<()>; 3],
 }
 
@@ -163,6 +167,7 @@ impl StatusBook {
             titles: HashMap::new(),
             logged_names: RefCell::default(),
             audience: Vec::new(),
+            aliases: Vec::new(),
             _tasks: [forward, work, apply],
         }
     }
@@ -260,6 +265,25 @@ impl StatusBook {
     /// contacts" status privacy shows them.
     pub fn set_audience(&mut self, audience: Vec<ChatId>) {
         self.audience = audience;
+    }
+
+    /// Every address each person goes by, grouped, as the chat
+    /// list knows them.
+    pub fn set_aliases(&mut self, aliases: Vec<Vec<ChatId>>, cx: &mut Context<Self>) {
+        self.aliases = aliases;
+        // A favourite chosen by one address may only now match a
+        // post that arrived under another.
+        self.saver_tick(cx);
+        cx.notify();
+    }
+
+    /// Whether `a` and `b` are addresses of the same person.
+    pub(crate) fn same_person(&self, a: &ChatId, b: &ChatId) -> bool {
+        a == b
+            || self
+                .aliases
+                .iter()
+                .any(|group| group.contains(a) && group.contains(b))
     }
 
     /// Takes `posts` kept elsewhere before this store had them, such as the
@@ -378,9 +402,75 @@ impl StatusBook {
         &self.snapshot.posts
     }
 
-    /// The saver favourites, as kept.
-    pub(crate) fn favourite_list(&self) -> &[ChatId] {
+    /// The saver favourites and their auto-save choices, as kept.
+    pub(crate) fn favourite_list(&self) -> &[(ChatId, bool)] {
         &self.snapshot.favourites
+    }
+
+    /// Everyone a favourite could be chosen from: the account's
+    /// contacts, everyone it has a chat or a name for, today's
+    /// posters and the favourites themselves, each once. Groups,
+    /// channels and status itself are not people to favourite.
+    pub(crate) fn known_people(&self) -> Vec<ChatId> {
+        let mut people: Vec<ChatId> = Vec::new();
+        // A person under two addresses is chosen once, by the
+        // address they are already a favourite under, else the
+        // one their posts arrive under, else any known address.
+        let mut push = |chat: &ChatId| {
+            if chat.is_conversation()
+                && !chat.is_group()
+                && !people.iter().any(|known| self.same_person(known, chat))
+            {
+                people.push(chat.clone());
+            }
+        };
+        for (chat, _) in self.snapshot.favourites.iter() {
+            push(chat);
+        }
+        for post in self.snapshot.posts.iter().filter(|post| !post.mine) {
+            push(&post.poster);
+        }
+        for chat in &self.audience {
+            push(chat);
+        }
+        for chat in self.titles.keys() {
+            push(chat);
+        }
+        people
+    }
+
+    /// Shows a favourite change at once, before the store's
+    /// worker reads it back: a switch flipped in contact info or
+    /// the settings must not flip back while the write lands.
+    /// The worker's next snapshot says the same thing.
+    pub(crate) fn note_favourite(&mut self, chat: &ChatId, on: bool) {
+        let mut favourites = self.snapshot.favourites.to_vec();
+        if on {
+            if !favourites.iter().any(|(known, _)| known == chat) {
+                favourites.push((chat.clone(), true));
+            }
+        } else {
+            favourites.retain(|(known, _)| known != chat);
+        }
+        self.snapshot.favourites = Arc::from(favourites);
+    }
+
+    /// Shows one favourite's auto-save choice at once, as
+    /// [`Self::note_favourite`] does the favourite itself.
+    pub(crate) fn note_favourite_auto_save(&mut self, chat: &ChatId, on: bool) {
+        let mut favourites = self.snapshot.favourites.to_vec();
+        for (known, auto_save) in &mut favourites {
+            if known == chat {
+                *auto_save = on;
+            }
+        }
+        self.snapshot.favourites = Arc::from(favourites);
+    }
+
+    /// Shows the saver's own switch at once, as
+    /// [`Self::note_favourite`] does a favourite.
+    pub(crate) fn note_auto_save(&mut self, on: bool) {
+        self.snapshot.auto_save = on;
     }
 
     /// Whether favourite posters' statuses save on their own, as kept.

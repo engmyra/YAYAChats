@@ -1,10 +1,12 @@
 //! Where a channel post's file lives in a download root, laid out as
 //! chat downloads are: the folder the user chose, or, with none
 //! chosen, `YAYAChats` inside the system's Downloads folder; in
-//! either, one folder per account (named by its account name, or its
-//! phone number while no name is known), in it one per channel and
+//! either, one folder per account (named by its phone number, the
+//! canonical folder chat downloads and status copies use too; a
+//! folder named by the account's name, where downloads once landed,
+//! is only looked in, never created again), in it one per channel and
 //! in that one per post date (`YYYY-MM-DD`, local). Files in the
-//! older layouts — under the account's number, before date folders,
+//! older layouts — under the account's name, before date folders,
 //! before each account got its own folder, in the other root, or in
 //! natizap's own media folder — keep being found where they are.
 
@@ -97,7 +99,7 @@ pub(crate) fn download_path(
 
 /// Every place a channel post's file may already be, best first:
 /// dated before undated, the root in use before the other, the
-/// account's folder in use before its number and earlier names, then
+/// canonical number folder before its legacy name folders, then
 /// where downloads went before each account got its own folder
 /// (straight in the chosen folder; that layout never existed in the
 /// default root, where a folder beside the accounts is another
@@ -154,35 +156,49 @@ fn date_folder_name(sent_at: i64) -> Option<String> {
 }
 
 /// An account's download folders, the one downloads go into first and
-/// the ones they may already be in after it: its account name while
-/// one is known, else its phone number, with the number kept as a
-/// place to look so what downloaded under it is still found once a
-/// name is known.
+/// the ones they may already be in after it. The canonical folder is
+/// the account's phone number (`+` and digits), the same folder
+/// status copies and call recordings already use, so one account
+/// never gets two folders. Its account name follows only as a place
+/// to look: downloads once landed under the name, and those files
+/// keep being found and read where they are — never moved or
+/// deleted by this — but the name folder is never created again.
+/// While the number is not known yet there is no account folder at
+/// all, rather than a name folder a later number would duplicate;
+/// downloads then stay in natizap's media folder, as they did while
+/// neither was known.
 pub(crate) fn account_folders(name: Option<&str>, phone: Option<&str>) -> Vec<String> {
-    let mut folders = Vec::new();
-    for folder in [
-        account_folder_name(name, phone),
-        phone.and_then(phone_folder_name),
-    ]
-    .into_iter()
-    .flatten()
+    let Some(number) = phone.and_then(phone_folder_name) else {
+        return Vec::new();
+    };
+    let mut folders = vec![number];
+    if let Some(legacy) = name.and_then(name_folder_name)
+        && !folders.contains(&legacy)
     {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
+        folders.push(legacy);
     }
     folders
 }
 
 /// [`account_folders`] once the connection names the account, keeping
-/// the folders it went by before — an earlier name, or the number
-/// alone — as places to look, so a rename orphans nothing.
+/// the folders it went by before — an earlier name above all — as
+/// places to look after the canonical number folder, so a rename
+/// orphans nothing and nothing new lands under a name.
 pub(crate) fn updated_account_folders(
     before: &[String],
     name: Option<&str>,
     phone: Option<&str>,
 ) -> Vec<String> {
     let mut folders = account_folders(name, phone);
+    if folders.is_empty() {
+        // The number is not known yet: keep looking where downloads
+        // already are, but name no folder to write into.
+        return before
+            .iter()
+            .filter(|folder| folder.starts_with('+'))
+            .cloned()
+            .collect();
+    }
     for folder in before {
         if !folders.contains(folder) {
             folders.push(folder.clone());
@@ -191,17 +207,10 @@ pub(crate) fn updated_account_folders(
     folders
 }
 
-/// An account's download folder name: its account name, made safe for
-/// a path, while one is known and can name a folder; else its phone
-/// number. Nothing while neither is known.
-fn account_folder_name(name: Option<&str>, phone: Option<&str>) -> Option<String> {
-    name.and_then(name_folder_name)
-        .or_else(|| phone.and_then(phone_folder_name))
-}
-
-/// An account name as a folder name, or nothing when it holds no
+/// An account name as the legacy folder downloads once landed
+/// under, or nothing when it holds no
 /// character a folder name can keep (only spaces, dots or what a path
-/// cannot hold), so the number names the folder instead.
+/// cannot hold), so it is not a place to look either.
 fn name_folder_name(name: &str) -> Option<String> {
     let usable = name
         .chars()
@@ -302,39 +311,40 @@ mod tests {
     }
 
     #[test]
-    fn names_the_account_folder_by_name_else_number() {
+    fn names_the_account_folder_by_number_and_keeps_the_name_to_look_in() {
+        // The number is the one canonical folder downloads go into,
+        // however it was written; the account name follows only as a
+        // place to look for what landed under it before.
         assert_eq!(
-            account_folder_name(Some("Mahmoud / work"), Some("+260 97 123-4567")),
-            Some("Mahmoud _ work".into())
+            account_folders(Some("Mahmoud / work"), Some("+260 97 123-4567")),
+            ["+260971234567", "Mahmoud _ work"]
         );
         assert_eq!(
-            account_folder_name(None, Some("+260 97 123-4567")),
-            Some("+260971234567".into())
+            account_folders(None, Some("+260 97 123-4567")),
+            ["+260971234567"]
         );
-        // A name no folder can be called falls back to the number.
+        // A name no folder can be called is no place to look either.
         assert_eq!(
-            account_folder_name(Some("  ...  "), Some("260971234567")),
-            Some("+260971234567".into())
+            account_folders(Some("  ...  "), Some("260971234567")),
+            ["+260971234567"]
         );
-        assert_eq!(account_folder_name(Some("CON"), None), Some("CON_".into()));
-        assert_eq!(account_folder_name(None, None), None);
-        // The number stays a place to look once a name is known, and
-        // an earlier name stays one after a rename.
-        assert_eq!(
-            account_folders(Some("Mahmoud"), Some("+260971234567")),
-            ["Mahmoud", "+260971234567"]
-        );
+        // While the number is not known there is no account folder
+        // to write into, so a name folder is never created for a
+        // later number folder to duplicate.
+        assert_eq!(account_folders(Some("Mahmoud"), None), Vec::<String>::new());
+        assert_eq!(account_folders(None, Some("")), Vec::<String>::new());
+        assert_eq!(account_folders(None, None), Vec::<String>::new());
+        // An earlier name stays a place to look after a rename, after
+        // the number and the current name.
         assert_eq!(
             updated_account_folders(
                 &["Mahmoud".into(), "+260971234567".into()],
                 Some("M. Ahmed"),
                 Some("+260971234567"),
             ),
-            ["M. Ahmed", "+260971234567", "Mahmoud"]
+            ["+260971234567", "M. Ahmed", "Mahmoud"]
         );
-        assert_eq!(account_folders(None, None), Vec::<String>::new());
     }
-
     #[test]
     fn looks_where_downloads_already_are() {
         let sent_at = Local
@@ -346,7 +356,7 @@ mod tests {
             PathBuf::from("/chosen"),
             PathBuf::from("/home/ana/Downloads/YAYAChats"),
         ];
-        let accounts = vec!["Mahmoud".to_owned(), "+260971234567".to_owned()];
+        let accounts = vec!["+260971234567".to_owned(), "Mahmoud".to_owned()];
         assert_eq!(
             candidate_paths(
                 &roots,
@@ -358,16 +368,16 @@ mod tests {
                 Path::new("/data/media/channels/News"),
             ),
             [
-                PathBuf::from("/chosen/Mahmoud/News/2026-12-13/42-photo.jpg"),
                 PathBuf::from("/chosen/+260971234567/News/2026-12-13/42-photo.jpg"),
-                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/News/2026-12-13/42-photo.jpg"),
+                PathBuf::from("/chosen/Mahmoud/News/2026-12-13/42-photo.jpg"),
                 PathBuf::from(
                     "/home/ana/Downloads/YAYAChats/+260971234567/News/2026-12-13/42-photo.jpg"
                 ),
-                PathBuf::from("/chosen/Mahmoud/News/42-photo.jpg"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/News/2026-12-13/42-photo.jpg"),
                 PathBuf::from("/chosen/+260971234567/News/42-photo.jpg"),
-                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/News/42-photo.jpg"),
+                PathBuf::from("/chosen/Mahmoud/News/42-photo.jpg"),
                 PathBuf::from("/home/ana/Downloads/YAYAChats/+260971234567/News/42-photo.jpg"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/News/42-photo.jpg"),
                 // Before each account got its own folder, then
                 // natizap's own media folder.
                 PathBuf::from("/chosen/News/42-photo.jpg"),

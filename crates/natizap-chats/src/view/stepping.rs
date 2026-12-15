@@ -79,11 +79,29 @@ impl ChatListView {
     pub(super) fn shown_rows(&self, cx: &App) -> Vec<ChatRow> {
         let list = self.list.read(cx);
         let query = self.search.read(cx).text();
-        let mut rows = narrowed(self.folder.rows(list), self.filter, query);
+        // Locked chats stay in the list they belong in, among the
+        // rest in their place by pin and latest message; only their
+        // preview hides and opening them asks for the password.
+        let mut source: Vec<ChatRow> = self.folder.rows(list).iter().cloned().collect();
+        for locked in list.locked().iter().filter(|row| match self.folder {
+            super::folders::Folder::Archive => row.archived,
+            super::folders::Folder::Snoozed => !row.archived && row.snoozed_until.is_some(),
+            super::folders::Folder::Chats => !row.archived && row.snoozed_until.is_none(),
+        }) {
+            let at = source
+                .iter()
+                .position(|row| {
+                    (locked.pinned && !row.pinned)
+                        || (locked.pinned == row.pinned && locked.sent_at > row.sent_at)
+                })
+                .unwrap_or(source.len());
+            source.insert(at, locked.clone());
+        }
+        let mut rows = narrowed(&source, self.filter, query);
         // A search also answers to the notes kept about a contact:
         // their notes, tags and company find the chat.
         if !query.trim().is_empty() {
-            for row in self.folder.rows(list).iter() {
+            for row in &source {
                 if !rows.iter().any(|shown| shown.id == row.id)
                     && list.crm_matches(&row.addresses, query)
                 {
@@ -158,6 +176,7 @@ mod tests {
             snoozed_until: None,
             blurred: false,
             locked: false,
+            archived: false,
         }
     }
 

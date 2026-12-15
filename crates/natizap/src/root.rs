@@ -17,7 +17,9 @@ use natizap_chats::{
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
 use natizap_mcp::AgentActivity;
-use natizap_messages::{ChatDownloadRule, ConversationView, ForwardRequested, MessageLog};
+use natizap_messages::{
+    ChatDownloadRule, ConversationView, FileSendRequested, ForwardRequested, MessageLog,
+};
 use natizap_notifications::{FocusBadge, Notifier};
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{ChatId, PersonName, Protocol};
@@ -465,6 +467,53 @@ impl Root {
             },
         )
         .detach();
+        // An edited photo sends or forwards through the same picker,
+        // uploaded as a new photo to the chats picked.
+        let (file_chats, file_pictures) = (chats.clone(), pictures.clone());
+        let file_messages = messages.clone();
+        cx.subscribe_in(
+            messages,
+            window,
+            move |root, _, request: &FileSendRequested, window, cx| {
+                let picker = cx.new(|cx| {
+                    ChatPicker::with_caption(
+                        cx.tr(if request.forward {
+                            "Forward to"
+                        } else {
+                            "Send to"
+                        }),
+                        file_chats.clone(),
+                        file_pictures.clone(),
+                        Some(request.caption.clone().unwrap_or_default()),
+                        window,
+                        cx,
+                    )
+                });
+                let (messages, file) = (file_messages.clone(), request.file.clone());
+                cx.subscribe(&picker, move |root, _, picked: &ChatsPicked, cx| {
+                    messages.update(cx, |log, cx| {
+                        log.send_file_to_chats(
+                            file.clone(),
+                            picked.caption.clone(),
+                            picked.note.clone(),
+                            picked.chats.clone(),
+                            cx,
+                        );
+                    });
+                    root.picker = None;
+                    cx.notify();
+                })
+                .detach();
+                cx.subscribe(&picker, |root, _, _: &PickerDismissed, cx| {
+                    root.picker = None;
+                    cx.notify();
+                })
+                .detach();
+                root.picker = Some(picker);
+                cx.notify();
+            },
+        )
+        .detach();
     }
 
     /// Tells the chat list while the first sync after linking fills it.
@@ -659,6 +708,7 @@ impl Render for Root {
         };
         self.tell_blur(cx);
         self.tell_header_notes(cx);
+        self.tell_profile_favourite(cx);
         self.arrangement.note_focus(window);
         self.keep_keyboard_on_pane(window, cx);
         self.remember_panes(cx);

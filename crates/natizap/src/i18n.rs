@@ -89,6 +89,7 @@ const PT_BR: Catalog = &[
         "Protegido com a criptografia de ponta a ponta",
     ),
     ("Forward to", "Encaminhar para"),
+    ("Send to", "Enviar para"),
     ("Share contacts", "Compartilhar contatos"),
     ("Next", "Avançar"),
     ("Add", "Adicionar"),

@@ -7,8 +7,8 @@ use gpui::{Context, Entity, SharedString, Window};
 use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
     ChatSettings, ChatSummary, ChatWanted, ContactNotes, ContactNotesChanged,
-    ContactNotesExportRequested, ContactTag, DisappearingChosen, MediaRequested, MuteToggled,
-    PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
+    ContactNotesExportRequested, ContactTag, DisappearingChosen, FavouriteToggled, MediaRequested,
+    MuteToggled, PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
 use natizap_protocol::ChatId;
@@ -146,6 +146,22 @@ impl Root {
         }
     }
 
+    /// Keeps the open profile's star in step with the status
+    /// saver's favourites, told on every draw as the header notes
+    /// are: starring the person in Status lands here without
+    /// another wire.
+    pub(super) fn tell_profile_favourite(&self, cx: &mut Context<Self>) {
+        let Some(panel) = self.profile.clone() else {
+            return;
+        };
+        let favourite = panel
+            .read(cx)
+            .addresses()
+            .iter()
+            .any(|address| self.status.read(cx).is_favourite(address));
+        panel.update(cx, |panel, cx| panel.set_favourite(favourite, cx));
+    }
+
     /// Opens the chat with `address`, even one not in the list yet, named
     /// `title` until it has messages.
     pub(super) fn chat_with(
@@ -219,6 +235,31 @@ impl Root {
             .detach();
             cx.subscribe(panel, |root, _, _: &ContactNotesExportRequested, cx| {
                 root.chats.update(cx, |chats, cx| chats.export_crm_csv(cx));
+            })
+            .detach();
+        }
+        // The star in contact info is the status saver's
+        // favourite: shown from that store, and written back to
+        // it, under either address the person goes by. This is
+        // not the phone's Favorites list, which stays the
+        // phone's to change.
+        {
+            let addresses = [chat.clone(), seen_as.clone()];
+            let favourite = addresses
+                .iter()
+                .any(|address| self.status.read(cx).is_favourite(address));
+            panel.update(cx, |panel, cx| panel.set_favourite(favourite, cx));
+            cx.subscribe(panel, move |root, _, FavouriteToggled(on), cx| {
+                let on = *on;
+                root.status.update(cx, |book, cx| {
+                    book.set_favourite(&addresses[0], on, cx);
+                    if !on {
+                        // Un-starring takes them out under the
+                        // other address too, whichever they were
+                        // added by.
+                        book.set_favourite(&addresses[1], false, cx);
+                    }
+                });
             })
             .detach();
         }

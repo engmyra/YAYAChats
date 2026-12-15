@@ -87,7 +87,7 @@ impl Stores {
             )
         });
         // And follow it when the folder is chosen, moved, or the
-        // account's name becomes known.
+        // account's number becomes known.
         cx.subscribe(&messages, {
             let stickers = stickers.clone();
             move |_, changed: &DownloadFolderChanged, cx| {

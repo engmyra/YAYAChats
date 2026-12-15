@@ -59,6 +59,20 @@ pub(crate) fn path_in(media_dir: &Path, message_id: &str) -> PathBuf {
     media_dir.join("thumbs").join(format!("{id}.jpg"))
 }
 
+/// Whether the small copy at `small` can actually show: a file
+/// with something in it whose head reads as a picture. An empty
+/// or half-written copy left by a stopped run is not trusted, so
+/// it is made again instead of blanking its tile forever.
+/// Blocks on the disk; run it off the UI thread.
+pub(crate) fn usable(small: &Path) -> bool {
+    small
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        && image::ImageReader::open(small)
+            .and_then(|reader| reader.with_guessed_format())
+            .is_ok_and(|reader| reader.into_dimensions().is_ok())
+}
+
 /// Writes a small copy of the picture at `original` to `small`. Blocks
 /// while it decodes; run it off the UI thread.
 ///
@@ -67,7 +81,15 @@ pub(crate) fn path_in(media_dir: &Path, message_id: &str) -> PathBuf {
 /// Fails when the picture cannot be read or the copy cannot be written. A
 /// failed attempt leaves no file at `small`.
 pub(crate) fn make(original: &Path, small: &Path) -> image::ImageResult<()> {
-    let picture = image::open(original)?.thumbnail(SIDE, SIDE).to_rgb8();
+    // By the bytes, not the name: a downloaded photo whose file
+    // name's extension does not match what is inside it (a PNG or
+    // WebP named .jpg, say) still decodes, where `image::open`,
+    // which trusts the extension, left its tile blank for good.
+    let picture = image::ImageReader::open(original)?
+        .with_guessed_format()?
+        .decode()?
+        .thumbnail(SIDE, SIDE)
+        .to_rgb8();
     if let Some(dir) = small.parent() {
         std::fs::create_dir_all(dir)?;
     }

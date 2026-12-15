@@ -54,6 +54,25 @@ pub struct PostForwardRequested {
 
 impl EventEmitter<PostForwardRequested> for ChannelFeed {}
 
+/// The user edited a channel photo and chose Send or Forward on its
+/// preview: a channel cannot be posted to from here, so the app asks
+/// which chats to send the edited copy to, through the same picker a
+/// forward uses. The copy is only on this computer, so it is
+/// uploaded as a new photo, not forwarded from the post's copy on
+/// WhatsApp's servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditedPhotoSendRequested {
+    /// The edited copy on this computer.
+    pub file: PathBuf,
+    /// The post's caption, offered in the picker to keep or change.
+    pub caption: Option<String>,
+    /// Forward was chosen, rather than Send: only the picker's
+    /// heading differs.
+    pub forward: bool,
+}
+
+impl EventEmitter<EditedPhotoSendRequested> for ChannelFeed {}
+
 impl ChannelFeed {
     /// Opens the menu of post `server_id` at `position`.
     pub(crate) fn open_post_menu(

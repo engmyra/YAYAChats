@@ -1,10 +1,12 @@
-//! Which chats the list shows: the rest, the archive or the locked chats,
-//! the last only once the app lock's password has been typed.
+//! Which chats the list shows: the rest or the archive. A locked
+//! chat stays in whichever of them it belongs in, its preview
+//! hidden, until the app lock's password opens it for the session.
 
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{Context, Div, EventEmitter, FontWeight, Stateful, div, px, rgb, svg};
+use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon, Tr as _};
 
@@ -18,8 +20,6 @@ pub(super) enum Folder {
     Archive,
     /// The chats snoozed on this computer, until they wake.
     Snoozed,
-    /// The locked chats, opened with the app lock's password.
-    Locked,
 }
 
 impl Folder {
@@ -28,17 +28,17 @@ impl Folder {
             Self::Chats => list.rows(),
             Self::Archive => list.archived(),
             Self::Snoozed => list.snoozed(),
-            Self::Locked => list.locked(),
         }
     }
 }
 
-/// The user asked to see the locked chats: the app asks for the password,
-/// then calls [`ChatListView::show_locked`].
-#[derive(Debug, Clone, Copy)]
-pub struct LockedChatsRequested;
+/// The user asked to open a locked chat: the app asks for the
+/// password, then calls [`ChatListView::unlock_chat`] with this row.
+/// A wrong password or giving up leaves the chat locked in the list.
+#[derive(Debug, Clone)]
+pub struct LockedChatRequested(pub ChatRow);
 
-impl EventEmitter<LockedChatsRequested> for ChatListView {}
+impl EventEmitter<LockedChatRequested> for ChatListView {}
 
 impl ChatListView {
     /// Whether natizap has an app lock, which chats can be locked behind.
@@ -46,7 +46,7 @@ impl ChatListView {
         if self.lock_available != available {
             self.lock_available = available;
             if !available {
-                self.leave_locked(cx);
+                self.unlocked.clear();
             }
             cx.notify();
         }
@@ -71,38 +71,44 @@ impl ChatListView {
         }
     }
 
-    /// Shows the locked chats, the password having been typed.
-    pub fn show_locked(&mut self, cx: &mut Context<Self>) {
-        self.folder = Folder::Locked;
-        cx.notify();
+    /// Whether `row` is locked and not yet opened with the password
+    /// this session: its preview hides and opening it asks first.
+    pub(super) fn locked_shut(&self, row: &ChatRow) -> bool {
+        row.locked
+            && !row
+                .addresses
+                .iter()
+                .chain([&row.id])
+                .any(|address| self.unlocked.contains(address))
     }
 
-    /// Hides the locked chats again, as when natizap locks.
+    /// Whether the chat going by `chat` is locked and shut.
+    pub(super) fn locked_shut_id(&self, chat: &ChatId, cx: &gpui::App) -> bool {
+        let list = self.list.read(cx);
+        list.locked()
+            .iter()
+            .find(|row| row.id == *chat || row.addresses.contains(chat))
+            .is_some_and(|row| self.locked_shut(row))
+    }
+
+    /// Opens locked `row` for this session, the password having
+    /// been typed: its preview shows and it opens as any chat does,
+    /// until natizap locks or the session ends.
+    pub fn unlock_chat(&mut self, row: ChatRow, cx: &mut Context<Self>) {
+        self.unlocked.extend(row.addresses.iter().cloned());
+        self.unlocked.insert(row.id.clone());
+        self.select(row, cx);
+    }
+
+    /// Locks the session's opened chats again, as when natizap locks.
     pub fn leave_locked(&mut self, cx: &mut Context<Self>) {
-        if self.folder == Folder::Locked {
-            self.folder = Folder::Chats;
+        if !self.unlocked.is_empty() {
+            self.unlocked.clear();
             cx.notify();
         }
     }
 
-    /// The way into the locked chats, over the rest, when there are any.
-    pub(super) fn locked_entry(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let count = self.list.read(cx).locked().len();
-        (self.lock_available && count > 0).then(|| {
-            div().child(
-                folder_row(
-                    "locked-chats",
-                    Icon::Lock,
-                    cx.tr("Locked chats"),
-                    count,
-                    theme,
-                )
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(LockedChatsRequested))),
-            )
-        })
-    }
-
-    /// The snoozed chats' way in, under the locked chats'.
+    /// The snoozed chats' way in, over the rest.
     pub(super) fn snoozed_entry(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let count = self.list.read(cx).snoozed().len();
         (count > 0).then(|| {
@@ -194,10 +200,6 @@ fn folder_row(
         .child(div().flex_1().text_color(rgb(theme.text)).child(label))
         .child(div().text_size(px(12.5)).child(count.to_string()))
 }
-
-/// What the locked chats' heading says of them.
-pub(super) const LOCKED_ABOUT: &str = "Locked on this computer: they stay out of the list, and their notifications \
-     say only that a message arrived.";
 
 /// What the snoozed chats' heading says of them.
 pub(super) const SNOOZED_ABOUT: &str = "Snoozed on this computer: out of the list and silent      until they wake, then back on their own.";

@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, AnyView, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, SharedString, Window, anchored, deferred, div, point, px, relative, rgb, rgba,
 };
-use natizap_playback::{Heard, Recorder};
+use natizap_playback::{Heard, Recorder, Timing};
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{ChatId, ContentKind, Reply, StatusLink};
 use natizap_ui::theme::ActiveTheme as _;
@@ -82,7 +82,11 @@ pub struct StatusViewer {
     paused: Option<Instant>,
     /// When the pointer went down on the stage.
     pressed: Option<Instant>,
-    player: Option<(String, AnyView)>,
+    /// The share of a video shown when it was held, so holding it
+    /// (a reply being typed, the viewers list) freezes its bar
+    /// even though the player itself plays on.
+    held_progress: Option<f32>,
+    player: Option<(String, AnyView, Timing)>,
     /// The post a player was asked for.
     asked: Option<String>,
     reply: Entity<TextInput>,
@@ -164,6 +168,7 @@ impl StatusViewer {
             held: None,
             paused: None,
             pressed: None,
+            held_progress: None,
             player: None,
             asked: None,
             reply,
@@ -178,10 +183,17 @@ impl StatusViewer {
     }
 
     /// Plays `player`, the app's answer to a [`StatusPlayRequested`], if
-    /// its post is still on screen.
-    pub fn show_player(&mut self, id: &str, player: AnyView, cx: &mut Context<Self>) {
+    /// its post is still on screen. `timing` is where that player
+    /// is: the bar and the move to the next post follow it.
+    pub fn show_player(
+        &mut self,
+        id: &str,
+        player: AnyView,
+        timing: Timing,
+        cx: &mut Context<Self>,
+    ) {
         if self.post(cx).is_some_and(|post| post.id == id) {
-            self.player = Some((id.to_owned(), player));
+            self.player = Some((id.to_owned(), player, timing));
             // Its clock starts with the video, not with the download.
             self.started = Instant::now();
             cx.notify();
@@ -210,7 +222,13 @@ impl StatusViewer {
         self.started = Instant::now();
         self.held = None;
         self.paused = None;
+        self.held_progress = None;
         self.player = None;
+        // Asked afresh for this showing, even of the post just
+        // left: keeping the old ask meant coming back to a video
+        // never asked for a player again, and its thumbnail stood
+        // in for the video, pixelated.
+        self.asked = None;
         self.viewers_open = false;
         let Some(post) = self.post(cx) else {
             return;
@@ -288,13 +306,38 @@ impl StatusViewer {
 
     fn hold(&mut self, held: bool) {
         match (held, self.held) {
-            (true, None) => self.held = Some(Instant::now()),
+            (true, None) => {
+                self.held = Some(Instant::now());
+                self.held_progress = self
+                    .player
+                    .as_ref()
+                    .and_then(|(_, _, timing)| video_progress(timing.snapshot()));
+            }
             (false, Some(since)) if self.paused.is_none() => {
                 self.started += since.elapsed();
                 self.held = None;
+                self.held_progress = None;
             }
             _ => {}
         }
+    }
+
+    /// Where the video on screen's player is, if it has one.
+    fn video_timing(&self, post: &Post) -> Option<natizap_playback::TimingSnapshot> {
+        if post.kind != ContentKind::Video {
+            return None;
+        }
+        self.player
+            .as_ref()
+            .filter(|(id, _, _)| *id == post.id)
+            .map(|(_, _, timing)| timing.snapshot())
+    }
+
+    /// Whether the video on screen is paused by its own controls,
+    /// so its bar must not move and the next post must not come.
+    fn video_paused(&self, post: &Post) -> bool {
+        self.video_timing(post)
+            .is_some_and(|timing| timing.paused && !timing.ended)
     }
 
     /// How long the post on screen shows.
@@ -309,11 +352,40 @@ impl StatusViewer {
         }
     }
 
-    /// The share of the post on screen already shown, 0 to 1.
+    /// The share of the post on screen already shown, 0 to 1. A
+    /// video's share is its player's own position over its real
+    /// length, so the bar cannot outrun the video, a pause
+    /// freezes it, and the next post comes when the video ends —
+    /// not when the length the message claimed runs out.
     fn progress(&self, post: &Post) -> f32 {
-        let playing = self.player.as_ref().is_some_and(|(id, _)| *id == post.id);
-        if post.kind == ContentKind::Video && !playing {
-            return 0.0;
+        if post.kind == ContentKind::Video {
+            let Some((_, _, timing)) = self.player.as_ref().filter(|(id, _, _)| *id == post.id)
+            else {
+                return 0.0;
+            };
+            if self.held.is_some()
+                && let Some(held) = self.held_progress
+            {
+                return held;
+            }
+            let timing = timing.snapshot();
+            if timing.ended {
+                return 1.0;
+            }
+            if let Some(progress) = video_progress(timing) {
+                return progress;
+            }
+            if !timing.failed {
+                // The container has not said the length yet: the
+                // bar follows the position against the length the
+                // message claimed, but never fills, so a video
+                // longer than its claim is not cut short. It
+                // fills when the player says it ended, above.
+                let claimed = Self::length(post).as_secs_f32();
+                return (timing.position.as_secs_f32() / claimed).clamp(0.0, 0.99);
+            }
+            // A video that cannot play at all still moves on, on
+            // the old clock, instead of holding the viewer.
         }
         let shown = match self.held {
             Some(since) => since.duration_since(self.started),
@@ -350,7 +422,7 @@ impl Render for StatusViewer {
             return div().into_any_element();
         };
         let progress = self.progress(&post);
-        if progress >= 1.0 && self.held.is_none() && !self.advancing {
+        if progress >= 1.0 && self.held.is_none() && !self.video_paused(&post) && !self.advancing {
             // Moves on after this draw, not during it.
             self.advancing = true;
             cx.defer_in(window, |this, _, cx| {
@@ -379,11 +451,34 @@ impl Render for StatusViewer {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "space" && !this.reply.focus_handle(cx).is_focused(window)
                 {
-                    if this.paused.take().is_some() {
-                        this.hold(false);
-                    } else {
-                        this.hold(true);
-                        this.paused = Some(Instant::now());
+                    // A video's player toggles itself on the same
+                    // key, so the viewer's hold follows where the
+                    // player actually is: pausing with the player's
+                    // button and resuming with space (or the other
+                    // way round) must not leave the bar held while
+                    // the video plays, or playing while it is held.
+                    let timing = this.post(cx).and_then(|post| this.video_timing(&post));
+                    match timing {
+                        Some(timing) if timing.ended => {
+                            // Space replays an ended video.
+                            this.paused = None;
+                            this.held = None;
+                            this.held_progress = None;
+                            this.started = Instant::now();
+                        }
+                        Some(timing) if timing.paused => {
+                            this.paused = None;
+                            this.hold(false);
+                        }
+                        Some(_) => {
+                            this.hold(true);
+                            this.paused = Some(Instant::now());
+                        }
+                        None if this.paused.take().is_some() => this.hold(false),
+                        None => {
+                            this.hold(true);
+                            this.paused = Some(Instant::now());
+                        }
                     }
                     cx.notify();
                 }
@@ -513,6 +608,14 @@ impl StatusViewer {
     }
 }
 
+/// A video's share shown, from its player's own position and
+/// real length; `None` while the container has not said the
+/// length, or says none.
+fn video_progress(timing: natizap_playback::TimingSnapshot) -> Option<f32> {
+    let duration = timing.duration.filter(|duration| !duration.is_zero())?;
+    Some((timing.position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0))
+}
+
 /// Where the status leads, as the phone offers it under the poster's
 /// name: a button when it opens something, else a note.
 fn link_button(link: StatusLink) -> AnyElement {
@@ -524,5 +627,27 @@ fn link_button(link: StatusLink) -> AnyElement {
             .on_click(move |_, _, cx| cx.open_url(&url))
             .into_any_element(),
         None => div().child(link.label).into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use natizap_playback::TimingSnapshot;
+
+    #[test]
+    fn a_videos_bar_follows_its_real_length() {
+        let at = |position, duration| TimingSnapshot {
+            position: Duration::from_secs(position),
+            duration: duration.map(Duration::from_secs),
+            ..TimingSnapshot::default()
+        };
+        // Half of a 30-second video is half, whatever length the
+        // message claimed for it.
+        assert_eq!(video_progress(at(15, Some(30))), Some(0.5));
+        assert_eq!(video_progress(at(45, Some(30))), Some(1.0));
+        // No length from the container yet: no share to show.
+        assert_eq!(video_progress(at(15, None)), None);
+        assert_eq!(video_progress(at(15, Some(0))), None);
     }
 }

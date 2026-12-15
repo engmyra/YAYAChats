@@ -26,7 +26,7 @@ pub use members::PersonOpened;
 pub use own::{OwnProfile, OwnProfileAddAccount, OwnProfileClosed, OwnProfileLogOut};
 pub use panel::{ChatWanted, ProfileClosed, ProfilePanel};
 pub use sections::{
-    ChatSettings, ChatSummary, DisappearingChosen, MediaRequested, MuteToggled, StarredRequested,
-    Tile, TileOpened,
+    ChatSettings, ChatSummary, DisappearingChosen, FavouriteToggled, MediaRequested, MuteToggled,
+    StarredRequested, Tile, TileOpened,
 };
 pub use upcoming::Upcoming;

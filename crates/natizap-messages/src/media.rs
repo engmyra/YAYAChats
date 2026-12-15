@@ -18,6 +18,10 @@ pub(crate) struct Fetch {
     /// Whether it opens only once: it never lands in the download
     /// folder, and its file goes when it is closed.
     pub(crate) view_once: bool,
+    /// The message's text or caption, for the Downloads page's
+    /// hover tooltip; nothing for what opens only once, whose
+    /// words are the sender's to keep private there.
+    pub(crate) caption: Option<String>,
     pub(crate) media: Media,
     /// Where it was saved when it downloaded before, as recorded:
     /// a document in the download folder is found by this,
@@ -35,6 +39,12 @@ impl Fetch {
             kind: message.kind,
             sent_at: message.sent_at,
             view_once: message.view_once.is_some(),
+            caption: message
+                .view_once
+                .is_none()
+                .then(|| message.text.clone())
+                .flatten()
+                .filter(|text| !text.trim().is_empty()),
             media: message.media.clone()?,
             saved: message.media_file.clone(),
             origin: MediaOrigin {
@@ -232,6 +242,7 @@ mod tests {
             kind,
             sent_at: 0,
             view_once: false,
+            caption: None,
             media: Media {
                 mime: mime.map(str::to_owned),
                 file_name: name.map(str::to_owned),

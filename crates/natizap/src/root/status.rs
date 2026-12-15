@@ -65,9 +65,27 @@ impl Root {
                 .filter(|(id, name)| name.saved.is_some() && id.phone_number().is_some())
                 .map(|(id, _)| id.clone())
                 .collect();
+            // Every address each chat goes by, grouped, so a
+            // favourite chosen by phone number still matches a
+            // status that arrived under their LID.
+            let aliases: Vec<Vec<ChatId>> = chats
+                .rows()
+                .iter()
+                .chain(chats.archived().iter())
+                .chain(chats.snoozed().iter())
+                .chain(chats.locked().iter())
+                .map(|row| {
+                    row.addresses
+                        .iter()
+                        .chain([&row.id])
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect();
             book.update(cx, |book, cx| {
                 book.set_titles(titles, cx);
                 book.set_audience(audience);
+                book.set_aliases(aliases, cx);
             });
         })
         .detach();
@@ -143,8 +161,9 @@ impl Root {
             window,
             |_, viewer, play: &StatusPlayRequested, window, cx| {
                 let player = cx.new(|cx| PlayerView::new(&play.file, window, cx));
+                let timing = player.read(cx).timing();
                 viewer.update(cx, |viewer, cx| {
-                    viewer.show_player(&play.id, player.into(), cx);
+                    viewer.show_player(&play.id, player.into(), timing, cx);
                 });
             },
         )

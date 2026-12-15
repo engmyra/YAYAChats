@@ -105,7 +105,10 @@ impl Planner {
 }
 
 /// Plans the whole move into `new_root`: the account folders from
-/// the old root as they are, the recorded files still in natizap's
+/// the old root — the canonical number folder and any legacy
+/// account-name folder alike — merged into the canonical folder
+/// there (an explicit move the user asked for; nothing moves on
+/// its own), the recorded files still in natizap's
 /// media folder reorganized by their chat, date and direction,
 /// and what the store does not record swept out of the media
 /// folder. Nothing moves here.
@@ -126,12 +129,14 @@ pub(super) fn plan_move(
     if let Some(old_root) = old_root
         && old_root != new_root
     {
-        for account in accounts {
-            plan_tree(
-                &old_root.join(account),
-                &new_root.join(account),
-                &mut planner,
-            );
+        if let Some(canonical) = accounts.first() {
+            for account in accounts {
+                plan_tree(
+                    &old_root.join(account),
+                    &new_root.join(canonical),
+                    &mut planner,
+                );
+            }
         }
     }
     let Some(account) = accounts.first() else {

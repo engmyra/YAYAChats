@@ -38,23 +38,109 @@ impl StatusBook {
     /// Whether `chat`'s statuses are favourites of the saver.
     #[must_use]
     pub fn is_favourite(&self, chat: &ChatId) -> bool {
-        self.favourite_list().contains(chat)
+        self.favourite_list()
+            .iter()
+            .any(|(favourite, _)| self.same_person(favourite, chat))
     }
 
-    /// The saver favourites, in the order they were added.
+    /// The saver favourites, in the order they were added, a
+    /// person kept under two addresses shown once.
     #[must_use]
     pub fn favourites(&self) -> Vec<ChatId> {
-        self.favourite_list().to_vec()
+        self.favourite_choices()
+            .into_iter()
+            .map(|(chat, _)| chat)
+            .collect()
+    }
+
+    /// The saver favourites with each one's auto-save choice, in
+    /// the order they were added, a person kept under two
+    /// addresses shown once.
+    #[must_use]
+    pub fn favourite_choices(&self) -> Vec<(ChatId, bool)> {
+        let mut choices: Vec<(ChatId, bool)> = Vec::new();
+        for (chat, auto_save) in self.favourite_list() {
+            if !choices
+                .iter()
+                .any(|(known, _)| self.same_person(known, chat))
+            {
+                choices.push((chat.clone(), *auto_save));
+            }
+        }
+        choices
+    }
+
+    /// Whether `chat`'s statuses save on their own while they are
+    /// a favourite; a new favourite's do, until chosen otherwise.
+    #[must_use]
+    pub fn favourite_auto_save(&self, chat: &ChatId) -> bool {
+        self.favourite_list()
+            .iter()
+            .find(|(favourite, _)| self.same_person(favourite, chat))
+            .is_some_and(|(_, auto_save)| *auto_save)
+    }
+
+    /// Chooses whether favourite `chat`'s statuses save on their
+    /// own. Turning it on, with auto-save on, saves their statuses
+    /// of the last day that are already here.
+    pub fn set_favourite_auto_save(&mut self, chat: &ChatId, on: bool, cx: &mut Context<Self>) {
+        // The choice is kept under whichever address the favourite
+        // was added by, which may not be the one asked with.
+        let kept: Vec<ChatId> = self
+            .favourite_list()
+            .iter()
+            .filter(|(favourite, _)| self.same_person(favourite, chat))
+            .map(|(favourite, _)| favourite.clone())
+            .collect();
+        if kept.is_empty() {
+            self.note_favourite_auto_save(chat, on);
+            self.send(Change::FavouriteAutoSave {
+                chat: chat.clone(),
+                on,
+            });
+        }
+        for chat in kept {
+            self.note_favourite_auto_save(&chat, on);
+            self.send(Change::FavouriteAutoSave { chat, on });
+        }
+        cx.notify();
     }
 
     /// Adds `chat` to the saver favourites, or takes them out. With
     /// auto-save on, a new favourite's statuses of the last day that
     /// are already here save at once.
     pub fn set_favourite(&mut self, chat: &ChatId, on: bool, cx: &mut Context<Self>) {
-        self.send(Change::Favourite {
-            chat: chat.clone(),
-            on,
-        });
+        if on {
+            // Already a favourite under another address: keeping
+            // them twice would list the same person twice.
+            if !self.is_favourite(chat) {
+                self.note_favourite(chat, on);
+                self.send(Change::Favourite {
+                    chat: chat.clone(),
+                    on,
+                });
+            }
+        } else {
+            // Removed under every address they were kept by, or
+            // un-starring one address would leave the other.
+            let kept: Vec<ChatId> = self
+                .favourite_list()
+                .iter()
+                .filter(|(favourite, _)| self.same_person(favourite, chat))
+                .map(|(favourite, _)| favourite.clone())
+                .collect();
+            if kept.is_empty() {
+                self.note_favourite(chat, on);
+                self.send(Change::Favourite {
+                    chat: chat.clone(),
+                    on,
+                });
+            }
+            for chat in kept {
+                self.note_favourite(&chat, on);
+                self.send(Change::Favourite { chat, on });
+            }
+        }
         cx.notify();
     }
 
@@ -69,6 +155,7 @@ impl StatusBook {
     /// that are already here; nothing older can be fetched, as
     /// WhatsApp only ever sends the last day.
     pub fn set_auto_save(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.note_auto_save(on);
         self.send(Change::AutoSave(on));
         cx.notify();
     }
@@ -151,7 +238,14 @@ impl StatusBook {
     /// posters' posts. Called whenever the kept state changes.
     pub(crate) fn saver_tick(&mut self, cx: &mut Context<Self>) {
         let auto = self.auto_save_kept();
-        let favourites: Vec<ChatId> = self.favourite_list().to_vec();
+        // Only the favourites chosen for it save on their own; the
+        // one switch above them all still turns the whole saver off.
+        let favourites: Vec<ChatId> = self
+            .favourite_list()
+            .iter()
+            .filter(|(_, auto_save)| *auto_save)
+            .map(|(chat, _)| chat.clone())
+            .collect();
         let ready: Vec<Post> = self
             .posts()
             .iter()
@@ -165,7 +259,11 @@ impl StatusBook {
                     && (self
                         .pending_saves
                         .contains(&(post.poster.clone(), post.id.clone()))
-                        || (auto && !post.mine && favourites.contains(&post.poster)))
+                        || (auto
+                            && !post.mine
+                            && favourites
+                                .iter()
+                                .any(|favourite| self.same_person(favourite, &post.poster))))
             })
             .cloned()
             .collect();

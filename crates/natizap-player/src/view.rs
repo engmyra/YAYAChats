@@ -10,7 +10,7 @@ use gpui::{
     Pixels, RenderImage, Window, canvas, div, px, rgb, svg,
 };
 use image::{Frame, RgbaImage};
-use natizap_playback::Playback;
+use natizap_playback::{Playback, Timing, TimingSnapshot};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonSize, Icon, Tr as _, fill, progress};
 
@@ -23,6 +23,8 @@ pub struct PlayerView {
     /// Pictures replaced since the last frame, to free from the GPU atlas.
     retired: Vec<Arc<RenderImage>>,
     paused: bool,
+    /// Where playback is, for whoever shows this player.
+    timing: Timing,
     focus: FocusHandle,
     track: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -50,9 +52,18 @@ impl PlayerView {
             picture: None,
             retired: Vec::new(),
             paused: false,
+            timing: Timing::new(),
             focus,
             track: Rc::default(),
         }
+    }
+
+    /// Where playback is, shared with whoever shows this player:
+    /// a status viewer's bar and its move to the next post follow
+    /// the video's own position, length and pause.
+    #[must_use]
+    pub fn timing(&self) -> Timing {
+        self.timing.clone()
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -104,6 +115,13 @@ impl Render for PlayerView {
         }
         let status = self.playback.status();
         let position = self.playback.position();
+        self.timing.publish(TimingSnapshot {
+            position,
+            duration: status.duration,
+            paused: self.paused,
+            ended: status.ended,
+            failed: status.error.is_some(),
+        });
         if !self.paused && !status.ended && status.error.is_none() {
             window.request_animation_frame();
         }

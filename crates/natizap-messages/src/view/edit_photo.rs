@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Focusable as _, Window, anchored, deferred, div, point, px};
-use natizap_ui::{EditClosed, EditSend, PhotoEdit};
+use natizap_ui::{EditClosed, EditForward, EditSend, PhotoEdit};
 
 use super::ConversationView;
 use crate::items::MediaView;
@@ -84,6 +84,17 @@ impl ConversationView {
             // The attach preview: caption editable, then send, as a new
             // photo in this chat.
             this.stage(vec![send.0.clone()], Some(false), window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&editor, window, |this, _, forward: &EditForward, _, cx| {
+            this.editing_photo = None;
+            this.close_carousel(cx);
+            // The picker asks which chats; the edited copy goes up
+            // as a new photo to each, as it is only on this computer.
+            let file = forward.0.clone();
+            this.log.update(cx, |log, cx| {
+                log.request_file_send(file, None, true, cx);
+            });
         })
         .detach();
         cx.subscribe_in(&editor, window, |this, _, _: &EditClosed, _, cx| {

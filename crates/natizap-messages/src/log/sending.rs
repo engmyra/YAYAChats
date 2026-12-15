@@ -11,9 +11,10 @@ use natizap_protocol::{
 };
 
 use super::Pane;
-use super::{ForwardRequested, Forwarded, Input, MessageLog, MessageSent};
+use super::{FileSendRequested, ForwardRequested, Forwarded, Input, MessageLog, MessageSent};
 use crate::items::with_sent;
 use crate::message::{Delivery, Message, MessageChange};
+use crate::send_preview::SendAs;
 
 impl MessageLog {
     /// Sends `text` to the open chat, optionally replying to a message and
@@ -227,6 +228,45 @@ impl MessageLog {
             }],
             note: None,
         });
+    }
+
+    /// Asks the app to pick chats to send the file at `file` to, as
+    /// a forward picks them. An edited photo comes in this way: it
+    /// is only on this computer, so it goes up as a new photo to
+    /// each chat picked, with `caption` editable in the picker.
+    pub fn request_file_send(
+        &mut self,
+        file: PathBuf,
+        caption: Option<String>,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(FileSendRequested {
+            file,
+            caption,
+            forward,
+        });
+    }
+
+    /// Sends the file at `file` to each of `chats` as a new photo,
+    /// uploaded from this computer. Text the user added in the
+    /// picker rides in the caption, after it, so it cannot arrive
+    /// before the photo it belongs with.
+    pub fn send_file_to_chats(
+        &mut self,
+        file: PathBuf,
+        caption: Option<String>,
+        note: Option<String>,
+        chats: Vec<ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        let caption = match (caption.filter(|text| !text.trim().is_empty()), note) {
+            (Some(caption), Some(note)) => Some(format!("{caption}\n{note}")),
+            (caption, note) => caption.or(note),
+        };
+        for chat in chats {
+            self.send_file_to(chat, file.clone(), caption.clone(), None, SendAs::Media, cx);
+        }
     }
 
     /// Sends `request`'s messages to each of `chats`, marked as

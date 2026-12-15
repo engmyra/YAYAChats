@@ -410,6 +410,7 @@ mod tests {
             snoozed_until: None,
             blurred: false,
             locked: false,
+            archived: false,
         }
     }
 

@@ -62,6 +62,10 @@ const MIGRATIONS: &[&str] = &[
         file TEXT NOT NULL,
         PRIMARY KEY (poster, id)
     );",
+    // Which favourites auto-save is chosen per contact, beside the
+    // favourite itself; favourites kept before this choice existed
+    // auto-save, as they did under the one switch for all of them.
+    "ALTER TABLE saver_favourites ADD COLUMN auto_save INTEGER NOT NULL DEFAULT 1;",
 ];
 
 /// Someone who saw one of this account's posts.
@@ -98,6 +102,8 @@ pub(crate) enum Change {
     Favourite { chat: ChatId, on: bool },
     /// Favourite posters' statuses save on their own, or stop doing so.
     AutoSave(bool),
+    /// One favourite's statuses save on their own, or stop doing so.
+    FavouriteAutoSave { chat: ChatId, on: bool },
     /// A copy of a status was kept in the download folder.
     Saved(Box<SavedStatus>),
     /// A kept copy was deleted; its file goes with it.
@@ -165,7 +171,8 @@ impl StatusStore {
                 Change::Favourite { chat, on } => {
                     if *on {
                         tx.execute(
-                            "INSERT OR IGNORE INTO saver_favourites VALUES (?1)",
+                            "INSERT OR IGNORE INTO saver_favourites (chat, auto_save)
+                             VALUES (?1, 1)",
                             params![chat.as_str()],
                         )?;
                     } else {
@@ -180,6 +187,12 @@ impl StatusStore {
                         "INSERT INTO saver_settings VALUES ('autosave', ?1)
                          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                         params![if *on { "on" } else { "off" }],
+                    )?;
+                }
+                Change::FavouriteAutoSave { chat, on } => {
+                    tx.execute(
+                        "UPDATE saver_favourites SET auto_save = ?2 WHERE chat = ?1",
+                        params![chat.as_str(), on],
                     )?;
                 }
                 Change::Saved(saved) => {
@@ -240,11 +253,14 @@ impl StatusStore {
 }
 
 impl StatusStore {
-    /// The saver favourites, in the order they were added.
-    pub(crate) fn favourites(&self) -> rusqlite::Result<Vec<ChatId>> {
+    /// The saver favourites, in the order they were added, each
+    /// with whether their statuses save on their own.
+    pub(crate) fn favourites(&self) -> rusqlite::Result<Vec<(ChatId, bool)>> {
         self.connection
-            .prepare("SELECT chat FROM saver_favourites ORDER BY rowid")?
-            .query_map([], |row| Ok(ChatId::new(&row.get::<_, String>(0)?)))?
+            .prepare("SELECT chat, auto_save FROM saver_favourites ORDER BY rowid")?
+            .query_map([], |row| {
+                Ok((ChatId::new(&row.get::<_, String>(0)?), row.get(1)?))
+            })?
             .collect()
     }
 
@@ -435,6 +451,30 @@ mod tests {
             kept[0].media.as_ref().map(|m| m.media_key.clone()),
             Some(vec![1, 2])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_favourites_auto_save_is_chosen_per_contact() -> rusqlite::Result<()> {
+        let mut store = StatusStore::in_memory()?;
+        let ana = ChatId::new("1@s.whatsapp.net");
+        let bob = ChatId::new("2@s.whatsapp.net");
+        store.apply(&[
+            Change::Favourite {
+                chat: ana.clone(),
+                on: true,
+            },
+            Change::Favourite {
+                chat: bob.clone(),
+                on: true,
+            },
+            Change::FavouriteAutoSave {
+                chat: bob.clone(),
+                on: false,
+            },
+        ])?;
+        // A new favourite auto-saves until its own switch says not.
+        assert_eq!(store.favourites()?, vec![(ana, true), (bob, false)]);
         Ok(())
     }
 

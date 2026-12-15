@@ -1,6 +1,6 @@
 //! Where a channel post's attachment lives once downloaded, and
 //! downloading it: in the chosen download folder, or by default
-//! `Downloads/YAYAChats`, under the account's name or number, the
+//! `Downloads/YAYAChats`, under the account's number, the
 //! channel's name and the post's local date (`YYYY-MM-DD`), as chat
 //! downloads are laid out; files in the older layouts keep being
 //! found where they are. Channel media is never fetched on sight by
@@ -264,7 +264,7 @@ impl ChannelBook {
 
     /// Where `post`'s file goes in `channel` when it downloads: the
     /// download root (the chosen folder, else `Downloads/YAYAChats`)
-    /// under the account's name or number, the channel's name and
+    /// under the account's number, the channel's name and
     /// the post's local date; or natizap's own media folder while no
     /// root or account folder is known yet, so accounts never mix. A
     /// sticker is not a file to keep and stays in the media folder.

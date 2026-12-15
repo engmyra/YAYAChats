@@ -50,6 +50,9 @@ pub(crate) struct DownloadJob {
     pub(crate) kind: ContentKind,
     /// The chat it came from.
     pub(crate) chat: String,
+    /// The message's text or caption, shown under the file's name
+    /// in the row's hover tooltip.
+    pub(crate) caption: Option<String>,
     /// How many bytes the file has, when known.
     pub(crate) size: Option<u64>,
     /// How many bytes had arrived when last sampled; a paused job
@@ -132,6 +135,7 @@ impl MessageLog {
                     name: job.fetch.save_name(),
                     kind: job.fetch.kind,
                     chat: job.chat.clone(),
+                    caption: job.fetch.caption.clone(),
                     size: job.fetch.media.size.filter(|size| *size > 0),
                     received,
                     state: job.state,

@@ -119,8 +119,8 @@ pub(crate) struct SharedLink {
 impl Shelved {
     /// What a photo or video shows as a tile: its small copy (`made`, when
     /// made since the library was read), else the preview that came with
-    /// the message. Never the original, which would be decoded at full
-    /// size for a tile.
+    /// the message, else the downloaded file itself scaled down, so a
+    /// downloaded photo never sits as a blank tile.
     /// What the viewer's strip shows: the tile picture, else the
     /// preview that came with the message even before download,
     /// so the strip is pictures, not camera placeholders. The
@@ -147,6 +147,21 @@ impl Shelved {
             .cloned()
             .map(Into::into)
             .or_else(|| self.media.preview.clone().map(Into::into))
+            // No small copy yet (still being made, or making it
+            // failed) and no preview came with the message: show
+            // the downloaded photo itself, scaled into the tile,
+            // or a video's still, rather than a blank grey tile.
+            // Nothing is downloaded for this; once the small copy
+            // is made and cached it takes over above.
+            .or_else(|| {
+                match self.media.fetch.kind {
+                    ContentKind::Photo => self.media.file.clone(),
+                    ContentKind::Video => self.media.poster.clone(),
+                    _ => None,
+                }
+                .filter(|file| file.exists())
+                .map(Into::into)
+            })
     }
 }
 
@@ -288,7 +303,9 @@ impl Library {
             .collect::<Vec<_>>()
             .join(" ");
             let small_path = thumbs::path_in(media_dir, &message.id);
-            let small = Some(small_path.clone()).filter(|small| small.exists());
+            // Only a small copy that can show counts; an empty or
+            // unreadable one is made again from the original below.
+            let small = Some(small_path.clone()).filter(|small| thumbs::usable(small));
             let on_disk = |file: &Option<PathBuf>| file.clone().filter(|file| file.exists());
             let original = match message.kind {
                 _ if small.is_some() => None,

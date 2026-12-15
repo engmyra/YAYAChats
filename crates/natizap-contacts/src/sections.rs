@@ -77,6 +77,13 @@ pub struct TileOpened(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaRequested;
 
+/// The user starred this contact as a status favourite (`true`),
+/// or unstarred them; the panel already shows it. The binary
+/// keeps it in the status saver's favourites, the same store the
+/// Status place's star writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FavouriteToggled(pub bool);
+
 /// The user asked to see the messages they starred in the chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StarredRequested;
@@ -91,6 +98,23 @@ impl ProfilePanel {
             .flex()
             .flex_col()
             .children(self.upcoming_section(cx));
+        // A person's star: the status saver's favourite, set here
+        // as it is from their row in Status. Groups and your own
+        // chat post no status to save, so they carry no star.
+        if !self.chat.is_group() && !self.own {
+            sections = sections.child(row(Icon::Star, cx.tr("Status favourite"), theme).child(
+                Switch::new("status-favourite", self.favourite).on_toggle({
+                    let panel = cx.weak_entity();
+                    move |favourite, _, cx| {
+                        let _ = panel.update(cx, |panel, cx| {
+                            panel.favourite = favourite;
+                            cx.emit(FavouriteToggled(favourite));
+                            cx.notify();
+                        });
+                    }
+                }),
+            ));
+        }
         if let Some(summary) = &self.summary {
             sections = sections
                 .child(

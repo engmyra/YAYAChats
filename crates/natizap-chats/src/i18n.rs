@@ -164,6 +164,7 @@ pub const PT_BR: Catalog = &[
     ("Show notification preview", "Mostrar prévia da notificação"),
     ("Unlock chat", "Destrancar conversa"),
     ("Locked chats", "Conversas trancadas"),
+    ("Locked chat", "Conversa trancada"),
     (
         "Locked on this computer: they stay out of the list, and their notifications \
          say only that a message arrived.",

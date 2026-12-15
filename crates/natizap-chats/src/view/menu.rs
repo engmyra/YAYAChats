@@ -9,7 +9,9 @@ use gpui::{AnyElement, App, Context, Pixels, Point, SharedString, WeakEntity, Wi
 use natizap_protocol::{ChatAction, ChatId};
 use natizap_ui::{Icon, Menu, Tr as _};
 
-use super::{ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, Folder};
+use super::{
+    ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, LockedChatRequested,
+};
 use crate::list::ChatRow;
 use questions::{ask, lock_password, pin_limit};
 
@@ -280,10 +282,27 @@ impl ChatListView {
     fn menu(&self, row: &ChatRow, submenu: Option<Submenu>, cx: &mut Context<Self>) -> Menu {
         let can_pin = self.list.read(cx).can_pin();
         let unread = row.unread > 0 || row.marked_unread;
-        let (archived, locked) = (
-            self.folder == Folder::Archive,
-            self.folder == Folder::Locked,
-        );
+        let (archived, locked) = (row.archived, row.locked);
+        // A locked chat not opened this session offers only its
+        // unlocking, which asks for the password: nothing here may
+        // open it, move it or take its lock off without one.
+        if self.locked_shut(row) {
+            let view = cx.weak_entity();
+            let row = row.clone();
+            return Menu::new()
+                .on_dismiss({
+                    let view = view.clone();
+                    move |_, cx| {
+                        let _ = view.update(cx, ChatListView::close_popup);
+                    }
+                })
+                .action(Icon::Lock, cx.tr("Unlock chat"), move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        cx.emit(LockedChatRequested(row.clone()));
+                    });
+                });
+        }
         let view = cx.weak_entity();
         let act = |action: ChatAction| {
             let (view, row) = (view.clone(), row.clone());
@@ -344,12 +363,18 @@ impl ChatListView {
             move |_: &mut Window, cx: &mut App| {
                 let _ = view.update(cx, |this, cx| {
                     this.close_popup(cx);
+                    // Locking shuts it again at once, and unlocking
+                    // leaves nothing for the session to remember.
+                    this.unlocked.remove(&row.id);
+                    for address in row.addresses.iter() {
+                        this.unlocked.remove(address);
+                    }
                     this.list.read(cx).set_locked(&row, locking);
                 });
             }
         };
-        // A locked chat is only unlocked from its folder: archiving it
-        // there would move it nowhere one can see.
+        // A locked chat, opened for the session, is unlocked here;
+        // archiving it would move it behind the password again.
         if locked {
             menu = menu.action(Icon::Lock, cx.tr("Unlock chat"), lock(false));
         } else {
@@ -375,8 +400,8 @@ impl ChatListView {
             };
         }
         menu = self.quiet_items(menu, row, submenu, cx);
-        // Archived chats cannot be pinned, as on the phone; locked ones
-        // are not in the list to be pinned in.
+        // Archived chats cannot be pinned, as on the phone; a locked
+        // one keeps the place it had when it was locked.
         if !archived && !locked {
             menu = if row.pinned {
                 menu.action(Icon::Pin, cx.tr("Unpin chat"), act(ChatAction::Pin(false)))

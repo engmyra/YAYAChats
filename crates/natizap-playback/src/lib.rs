@@ -41,7 +41,7 @@ mod turn;
 mod voice_processing;
 
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 pub use animation::{GifError, GifVideo, gif_to_mp4};
@@ -88,6 +88,49 @@ pub struct Status {
     pub ended: bool,
     /// Why the file cannot be played, if it cannot.
     pub error: Option<String>,
+}
+
+/// Where a player is, as whoever shows it needs to know: a status
+/// viewer's bar follows the video itself, not a clock of its own
+/// that a pause or a wrong length in the message can outrun.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TimingSnapshot {
+    /// Where playback is now; frozen while paused.
+    pub position: Duration,
+    /// How long the file really is, once the container says so.
+    pub duration: Option<Duration>,
+    /// Paused by the player's own controls or the space bar.
+    pub paused: bool,
+    /// Everything has been played.
+    pub ended: bool,
+    /// The file could not be played at all.
+    pub failed: bool,
+}
+
+/// A player's [`TimingSnapshot`], shared with whoever shows the
+/// player: the player publishes, the shower reads.
+#[derive(Debug, Clone, Default)]
+pub struct Timing {
+    inner: Arc<Mutex<TimingSnapshot>>,
+}
+
+impl Timing {
+    /// A timing saying nothing yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Where the player is now.
+    #[must_use]
+    pub fn snapshot(&self) -> TimingSnapshot {
+        *self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says where the player is now.
+    pub fn publish(&self, snapshot: TimingSnapshot) {
+        *self.inner.lock().unwrap_or_else(PoisonError::into_inner) = snapshot;
+    }
 }
 
 /// A decoded picture, BGRA with rows packed back to back.

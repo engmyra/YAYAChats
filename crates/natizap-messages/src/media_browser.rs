@@ -25,6 +25,7 @@ use filters::KindFilter;
 
 mod filters;
 mod menu;
+mod remove;
 mod render;
 mod select;
 mod starred;
@@ -147,6 +148,8 @@ pub(crate) struct MediaBrowser {
     global: bool,
     /// Where a right click opened a menu, and on what.
     menu: Option<(Point<Pixels>, Pick)>,
+    /// Files asked about removing, waiting for the answer.
+    removing: Option<remove::Removing>,
     /// Whether clicks choose items instead of opening them.
     selecting: bool,
     /// The items chosen while selecting, across tabs.
@@ -246,6 +249,7 @@ impl MediaBrowser {
             chats,
             global,
             menu: None,
+            removing: None,
             selecting: false,
             selected: HashSet::new(),
             select_anchor: None,

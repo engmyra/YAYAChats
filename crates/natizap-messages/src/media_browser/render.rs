@@ -63,7 +63,13 @@ impl Render for MediaBrowser {
             // Escape cancels choosing first; pressed again, it
             // reaches the dialog and closes the browser.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.contact_panel.is_some() {
+                if event.keystroke.key == "escape" && this.removing.is_some() {
+                    // The remove question is answered no; the
+                    // window under it stays.
+                    cx.stop_propagation();
+                    this.removing = None;
+                    cx.notify();
+                } else if event.keystroke.key == "escape" && this.contact_panel.is_some() {
                     cx.stop_propagation();
                     this.contact_panel = None;
                     cx.notify();
@@ -82,7 +88,8 @@ impl Render for MediaBrowser {
         // moves nothing under it.
         let panel = panel
             .children(self.contact_picker(cx))
-            .children(self.menu(cx));
+            .children(self.menu(cx))
+            .children(self.remove_dialog(cx));
         let browser = cx.weak_entity();
         dialog(
             window,
@@ -422,9 +429,14 @@ fn tile(
                 .flex_none()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
-            // Only downloaded media show here; one whose small copy
-            // is not made yet is blank for the moment, unmarked.
-            None => div().into_any_element(),
+            // Only downloaded media show here; one with no picture
+            // to show yet (a video with no still, say) carries its
+            // kind's mark instead of sitting blank grey.
+            None => svg()
+                .path(if video { Icon::Video } else { Icon::Camera }.path())
+                .size(px(28.0))
+                .text_color(rgb(theme.muted))
+                .into_any_element(),
         })
         .when(video, |tile| {
             tile.child(

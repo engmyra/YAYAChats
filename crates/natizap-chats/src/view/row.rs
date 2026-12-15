@@ -1,9 +1,10 @@
 //! One chat's row in the list: picture, name, time, its last message or
-//! what shows in place of it, and its marks. The mute, pin and unread
-//! count marks sit in fixed slots right of the date and time, always
-//! reserved whether shown or not, so they line up down the list, the
-//! date ends in the same place on every row, and nothing shifts when
-//! a mark appears or goes.
+//! what shows in place of it, and its marks. A chat's labels are compact
+//! colored dots beside its name, never a named chip in the row. The
+//! mute, pin and unread count marks sit compactly right of the date
+//! and time, drawn only when they apply, so no row reserves empty
+//! space for marks it does not carry and the name and preview keep
+//! the room.
 
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
@@ -17,13 +18,6 @@ use super::ROW_HEIGHT;
 use super::snooze::wake_label;
 use crate::list::{ChatRow, Said};
 use natizap_ui::fill;
-
-/// The fixed width of a mute or pin mark's slot, its 15px icon
-/// centered in it.
-const MARK_SLOT: f32 = 18.0;
-/// The fixed width of the unread count's slot: the widest badge
-/// (`999+`) fits, narrower ones right-align in it.
-const COUNT_SLOT: f32 = 36.0;
 
 /// What a chat's row says in place of its last message.
 pub(super) enum Line {
@@ -52,6 +46,7 @@ pub(super) fn chat_row(
     now: DateTime<Local>,
     hide_name: bool,
     hide_preview: bool,
+    locked_shut: bool,
     theme: Theme,
     cx: &App,
 ) -> Stateful<Div> {
@@ -128,6 +123,9 @@ pub(super) fn chat_row(
                                 .when(row.verified && !hide_name, |title| {
                                     title.child(verified_seal(15.0, theme))
                                 })
+                                .when(row.locked, |title| {
+                                    title.child(status_icon(Icon::Lock, theme))
+                                })
                                 .children(dots),
                         )
                         .child(
@@ -141,35 +139,14 @@ pub(super) fn chat_row(
                                 }))
                                 .child(time),
                         )
-                        // Mute, pin and count in fixed slots right
-                        // of the date, in that order, reserved even
-                        // when empty: each mark keeps its place down
-                        // the list, and the date's right edge never
-                        // moves with them.
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(mark_slot(
-                                    MARK_SLOT,
-                                    row.muted.then(|| status_icon(Icon::Muted, theme)),
-                                ))
-                                .child(mark_slot(
-                                    MARK_SLOT,
-                                    row.pinned.then(|| status_icon(Icon::Pin, theme)),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(COUNT_SLOT))
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .children(badge),
-                                ),
-                        ),
+                        // Mute, pin and count, in that order, compact
+                        // beside the date and only when they apply:
+                        // no fixed slots, so a row without them gives
+                        // the room to its name instead of holding a
+                        // wide empty area with the icons far away.
+                        .children(row.muted.then(|| status_icon(Icon::Muted, theme)))
+                        .children(row.pinned.then(|| status_icon(Icon::Pin, theme)))
+                        .children(badge),
                 )
                 .child(
                     div()
@@ -179,14 +156,21 @@ pub(super) fn chat_row(
                         .text_size(px(13.5))
                         .line_height(relative(1.3))
                         .text_color(rgb(theme.muted))
-                        .when(!typed, |line| {
+                        .when(!typed && !locked_shut, |line| {
                             line.children(
                                 row.preview_kind
                                     .and_then(kind_icon)
                                     .map(|icon| status_icon(icon, theme)),
                             )
                         })
-                        .child(if hide_preview {
+                        .child(if locked_shut {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(cx.tr("Locked chat").to_owned())
+                                .into_any_element()
+                        } else if hide_preview {
                             div()
                                 .flex_1()
                                 .min_w_0()
@@ -290,6 +274,15 @@ pub(super) fn folded_row(
                         .left(px(-4.0))
                         .child(check_box(checked, theme))
                 }))
+                .when(row.locked, |face| {
+                    face.child(
+                        div()
+                            .absolute()
+                            .bottom(px(-2.0))
+                            .right(px(-4.0))
+                            .child(status_icon(Icon::Lock, theme)),
+                    )
+                })
                 .when(has_unread, |face| {
                     face.child(
                         div()
@@ -339,18 +332,6 @@ fn unread_badge(row: &ChatRow, theme: Theme) -> impl IntoElement + use<> {
         BadgeTone::Accent
     };
     badge(label, tone, theme)
-}
-
-/// A mark's fixed slot: `width` wide whether the mark shows or
-/// not, the mark centered in it.
-fn mark_slot(width: f32, mark: Option<impl IntoElement>) -> Div {
-    div()
-        .w(px(width))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .children(mark)
 }
 
 fn status_icon(icon: Icon, theme: Theme) -> impl IntoElement {

@@ -237,6 +237,15 @@ impl MediaBrowser {
                         ),
                     )
                 })
+                .when(!items.is_empty(), |bar| {
+                    bar.child(
+                        chip("remove-selected", cx.tr("Remove selected").into(), true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.ask_remove_selected(cx);
+                            }),
+                        ),
+                    )
+                })
                 .child(
                     Button::new("end-selecting")
                         .icon(Icon::Close)

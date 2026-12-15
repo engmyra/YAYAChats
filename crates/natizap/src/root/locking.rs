@@ -1,10 +1,10 @@
 //! The app lock in the window: the lock screen over everything while
-//! natizap is locked, the password asked before the locked chats show,
+//! natizap is locked, the password asked before a locked chat opens,
 //! and the window's comings and goings, after which natizap locks.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Window, div};
-use natizap_chats::{ChatListView, LockPasswordRequested, LockedChatsRequested};
+use natizap_chats::{ChatListView, LockPasswordRequested, LockedChatRequested};
 use natizap_lock::{AppLock, Guarding, LockNow, LockScreen, ToggleBlur, UnlockDismissed, Unlocked};
 
 use super::Root;
@@ -14,7 +14,7 @@ use super::Root;
 pub(super) struct LockViews {
     /// Over the whole window, while natizap is locked.
     screen: Option<Entity<LockScreen>>,
-    /// Asking for the password before the locked chats show.
+    /// Asking for the password before a locked chat opens.
     chats: Option<Entity<LockScreen>>,
 }
 
@@ -46,7 +46,9 @@ impl Root {
         cx.subscribe_in(
             chat_list,
             window,
-            |root, _, _: &LockedChatsRequested, window, cx| root.ask_for_locked_chats(window, cx),
+            |root, _, request: &LockedChatRequested, window, cx| {
+                root.ask_for_locked_chat(request.0.clone(), window, cx)
+            },
         )
         .detach();
         // Locking a chat with no password yet goes to where one is set.
@@ -98,12 +100,22 @@ impl Root {
         cx.notify();
     }
 
-    fn ask_for_locked_chats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for the password before locked `row` opens. The right
+    /// one opens it for the session; a wrong one stays on the
+    /// dialog saying so, and giving up leaves it locked in the list.
+    fn ask_for_locked_chat(
+        &mut self,
+        row: natizap_chats::ChatRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let lock = self.shared.lock.clone();
         let screen = cx.new(|cx| LockScreen::new(lock, Guarding::LockedChats, window, cx));
-        cx.subscribe(&screen, |root, _, _: &Unlocked, cx| {
+        cx.subscribe(&screen, move |root, _, _: &Unlocked, cx| {
             root.locking.chats = None;
-            root.chat_list.update(cx, ChatListView::show_locked);
+            let row = row.clone();
+            root.chat_list
+                .update(cx, |list, cx| list.unlock_chat(row, cx));
             cx.notify();
         })
         .detach();

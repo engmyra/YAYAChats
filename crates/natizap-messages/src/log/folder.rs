@@ -1,7 +1,9 @@
 //! Where downloads live: in the folder the user chose, or, with none
 //! chosen, in `YAYAChats` inside the system's Downloads folder; in
-//! either, one folder per account (named by its account name, or its
-//! phone number while no name is known), in it one per chat, in
+//! either, one folder per account (named by its phone number, the
+//! canonical folder status copies and recordings use too; a folder
+//! named by the account's name, where downloads once landed, is only
+//! looked in, never created again), in it one per chat, in
 //! that one per message date (`YYYY-MM-DD`, local), and in that
 //! `Download` for what arrived and `Sent` for what this account
 //! sent, so their files can be found by who and when and outlive
@@ -13,7 +15,7 @@
 //! their sound beside them; only what opens once and is not kept
 //! (a received view-once file, or a sent one with the keep setting
 //! off) stays in the media folder, to go when it is opened. What is
-//! already in natizap's media folder, under the account's number,
+//! already in natizap's media folder, under the account's name,
 //! or in the other root (the default while a folder is chosen, and
 //! the other way round) keeps being found where it is until a
 //! download-folder move reorganizes it into the new root.
@@ -224,7 +226,7 @@ impl MessageLog {
         else {
             natizap_ui::log_note(
                 "download kept in the media folder: no Download/Sent folder could be named \
-                 (download root or account name/number unknown yet)",
+                 (download root or account number unknown yet)",
             );
             return fetch.path_in(&self.media_dir);
         };
@@ -313,7 +315,7 @@ impl MessageLog {
     /// the chat's `Sent` folder under `name` (the file's own name
     /// when none is given), or skip, with the reason said, so a
     /// missing copy is never silent. The account is refreshed
-    /// first: its name or number may only have become known since
+    /// first: its number may only have become known since
     /// connecting, and deciding from the stale empty folders
     /// dropped every copy until the next download or reconnect.
     #[expect(
@@ -344,7 +346,7 @@ impl MessageLog {
             return SentCopy::Skip("no download folder could be named");
         }
         if self.account_folders.is_empty() {
-            return SentCopy::Skip("the account name and number are not known yet");
+            return SentCopy::Skip("the account number is not known yet");
         }
         let Some(folder) = self.sent_folder(chat, sent_at, kind) else {
             return SentCopy::Skip("no Sent folder could be named");
@@ -363,9 +365,9 @@ impl MessageLog {
     /// root, account, chat, the local date, then `Sent` or
     /// `Download`. A date that cannot be read keeps
     /// `Sent`/`Download` straight in the chat's folder, never a
-    /// 1970 folder. Nothing while neither the account's name nor
-    /// number is known yet, rather than mixing accounts in one
-    /// folder.
+    /// 1970 folder. Nothing while the account's number is not known
+    /// yet, rather than mixing accounts in one folder or creating
+    /// a name folder beside the number one.
     fn kind_folder(
         &self,
         chat: &str,
@@ -380,7 +382,7 @@ impl MessageLog {
 
     /// `fetch`'s file in a download root, once it downloaded there:
     /// its chat/date/kind folder first, then the older layouts,
-    /// under the account's name and its number alike, in the
+    /// under the account's number and its legacy name alike, in the
     /// root in use and the other root, and last where they went
     /// before each account got its own folder; so files already there
     /// keep being found and opened where they are, and nothing is
@@ -463,7 +465,7 @@ impl MessageLog {
         if self.account_folders.is_empty() {
             self.download_move = Some(MoveProgress::not_done(
                 new_root,
-                "the account name and number are not known yet".to_owned(),
+                "the account number is not known yet".to_owned(),
                 false,
             ));
             cx.notify();
@@ -709,8 +711,9 @@ impl MessageLog {
         .detach();
     }
 
-    /// Learns the account's name and phone number from the
-    /// connection, for its download folder.
+    /// Learns the account's phone number (its canonical download
+    /// folder) and name (a legacy folder to look in) from the
+    /// connection.
     pub(super) fn refresh_own_account(&mut self, cx: &mut Context<Self>) {
         if let Some(me) = self.protocol.read(cx).me() {
             let before = self.account_folders.first().cloned();
@@ -1048,35 +1051,49 @@ fn free_name_where(folder: &Path, name: &str, taken: &dyn Fn(&Path) -> bool) -> 
 }
 
 /// An account's download folders, the one downloads go into first and
-/// the ones they may already be in after it: its account name while
-/// one is known, else its phone number, with the number kept as a
-/// place to look so what downloaded under it is still found once a
-/// name is known.
+/// the ones they may already be in after it. The canonical folder is
+/// the account's phone number (`+` and digits), the same folder
+/// status copies and call recordings already use, so one account
+/// never gets two folders. Its account name follows only as a place
+/// to look: downloads once landed under the name, and those files
+/// keep being found and read where they are — never moved or
+/// deleted by this — but the name folder is never created again.
+/// While the number is not known yet there is no account folder at
+/// all, rather than a name folder a later number would duplicate;
+/// downloads then stay in natizap's media folder, as they did while
+/// neither was known.
 pub(super) fn account_folders(name: Option<&str>, phone: Option<&str>) -> Vec<String> {
-    let mut folders = Vec::new();
-    for folder in [
-        account_folder_name(name, phone),
-        phone.and_then(phone_folder_name),
-    ]
-    .into_iter()
-    .flatten()
+    let Some(number) = phone.and_then(phone_folder_name) else {
+        return Vec::new();
+    };
+    let mut folders = vec![number];
+    if let Some(legacy) = name.and_then(name_folder_name)
+        && !folders.contains(&legacy)
     {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
+        folders.push(legacy);
     }
     folders
 }
 
 /// [`account_folders`] once the connection names the account, keeping
-/// the folders it went by before — an earlier name, or the number
-/// alone — as places to look, so a rename orphans nothing.
+/// the folders it went by before — an earlier name above all — as
+/// places to look after the canonical number folder, so a rename
+/// orphans nothing and nothing new lands under a name.
 fn updated_account_folders(
     before: &[String],
     name: Option<&str>,
     phone: Option<&str>,
 ) -> Vec<String> {
     let mut folders = account_folders(name, phone);
+    if folders.is_empty() {
+        // The number is not known yet: keep looking where downloads
+        // already are, but name no folder to write into.
+        return before
+            .iter()
+            .filter(|folder| folder.starts_with('+'))
+            .cloned()
+            .collect();
+    }
     for folder in before {
         if !folders.contains(folder) {
             folders.push(folder.clone());
@@ -1085,17 +1102,10 @@ fn updated_account_folders(
     folders
 }
 
-/// An account's download folder name: its account name, made safe for
-/// a path, while one is known and can name a folder; else its phone
-/// number. Nothing while neither is known.
-fn account_folder_name(name: Option<&str>, phone: Option<&str>) -> Option<String> {
-    name.and_then(name_folder_name)
-        .or_else(|| phone.and_then(phone_folder_name))
-}
-
-/// An account name as a folder name, or nothing when it holds no
+/// An account name as the legacy folder downloads once landed
+/// under, or nothing when it holds no
 /// character a folder name can keep (only spaces, dots or what a path
-/// cannot hold), so the number names the folder instead.
+/// cannot hold), so it is not a place to look either.
 fn name_folder_name(name: &str) -> Option<String> {
     let usable = name
         .chars()
@@ -1298,40 +1308,40 @@ mod tests {
     }
 
     #[test]
-    fn names_the_account_folder_by_name_else_number() {
+    fn names_the_account_folder_by_number_and_keeps_the_name_to_look_in() {
+        // The number is the one canonical folder downloads go into,
+        // however it was written; the account name follows only as a
+        // place to look for what landed under it before.
         assert_eq!(
-            account_folder_name(Some("Mahmoud / work"), Some("+260 97 123-4567")),
-            Some("Mahmoud _ work".into())
+            account_folders(Some("Mahmoud / work"), Some("+260 97 123-4567")),
+            ["+260971234567", "Mahmoud _ work"]
         );
         assert_eq!(
-            account_folder_name(None, Some("+260 97 123-4567")),
-            Some("+260971234567".into())
+            account_folders(None, Some("+260 97 123-4567")),
+            ["+260971234567"]
         );
-        // A name no folder can be called falls back to the number.
+        // A name no folder can be called is no place to look either.
         assert_eq!(
-            account_folder_name(Some("  ...  "), Some("260971234567")),
-            Some("+260971234567".into())
+            account_folders(Some("  ...  "), Some("260971234567")),
+            ["+260971234567"]
         );
-        assert_eq!(account_folder_name(Some("CON"), None), Some("CON_".into()));
-        assert_eq!(account_folder_name(None, Some("")), None);
-        assert_eq!(account_folder_name(None, None), None);
-        // The number stays a place to look once a name is known, and
-        // an earlier name stays one after a rename.
-        assert_eq!(
-            account_folders(Some("Mahmoud"), Some("+260971234567")),
-            ["Mahmoud", "+260971234567"]
-        );
+        // While the number is not known there is no account folder
+        // to write into, so a name folder is never created for a
+        // later number folder to duplicate.
+        assert_eq!(account_folders(Some("Mahmoud"), None), Vec::<String>::new());
+        assert_eq!(account_folders(None, Some("")), Vec::<String>::new());
+        assert_eq!(account_folders(None, None), Vec::<String>::new());
+        // An earlier name stays a place to look after a rename, after
+        // the number and the current name.
         assert_eq!(
             updated_account_folders(
                 &["Mahmoud".into(), "+260971234567".into()],
                 Some("M. Ahmed"),
                 Some("+260971234567"),
             ),
-            ["M. Ahmed", "+260971234567", "Mahmoud"]
+            ["+260971234567", "M. Ahmed", "Mahmoud"]
         );
-        assert_eq!(account_folders(None, None), Vec::<String>::new());
     }
-
     #[test]
     fn looks_where_downloads_already_are() {
         use chrono::TimeZone as _;
@@ -1345,7 +1355,7 @@ mod tests {
             PathBuf::from("/chosen"),
             PathBuf::from("/home/ana/Downloads/YAYAChats"),
         ];
-        let accounts = vec!["Mahmoud".to_owned(), "+260971234567".to_owned()];
+        let accounts = vec!["+260971234567".to_owned(), "Mahmoud".to_owned()];
         assert_eq!(
             candidate_folders(
                 &roots,
@@ -1358,26 +1368,26 @@ mod tests {
             ),
             [
                 // The layout in use now first, both roots and both
-                // account names, then the layout without the chat,
+                // account folders, then the layout without the chat,
                 // then the older chat layouts.
-                PathBuf::from("/chosen/Mahmoud/Family/2026-12-13/Download"),
                 PathBuf::from("/chosen/+260971234567/Family/2026-12-13/Download"),
-                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Download"),
+                PathBuf::from("/chosen/Mahmoud/Family/2026-12-13/Download"),
                 PathBuf::from(
-                    "/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download",
+                    "/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download"
                 ),
-                PathBuf::from("/chosen/Mahmoud/2026-12-13/Download"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Download",),
                 PathBuf::from("/chosen/+260971234567/2026-12-13/Download"),
-                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/2026-12-13/Download"),
+                PathBuf::from("/chosen/Mahmoud/2026-12-13/Download"),
                 PathBuf::from("/home/ana/Downloads/YAYAChats/+260971234567/2026-12-13/Download"),
-                PathBuf::from("/chosen/Mahmoud/Family/2026-12-13"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/2026-12-13/Download"),
                 PathBuf::from("/chosen/+260971234567/Family/2026-12-13"),
-                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13"),
+                PathBuf::from("/chosen/Mahmoud/Family/2026-12-13"),
                 PathBuf::from("/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13"),
-                PathBuf::from("/chosen/Mahmoud/Family"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13"),
                 PathBuf::from("/chosen/+260971234567/Family"),
-                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family"),
+                PathBuf::from("/chosen/Mahmoud/Family"),
                 PathBuf::from("/home/ana/Downloads/YAYAChats/+260971234567/Family"),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family"),
                 // Before each account got its own folder, in the
                 // chosen folder only.
                 PathBuf::from("/chosen/Family"),
@@ -1400,13 +1410,13 @@ mod tests {
         assert_eq!(
             folders.first(),
             Some(&PathBuf::from(
-                "/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Sent"
+                "/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Sent"
             )),
             "{folders:?}"
         );
         assert!(
             folders.contains(&PathBuf::from(
-                "/home/ana/Downloads/YAYAChats/Mahmoud/2026-12-13/Sent"
+                "/home/ana/Downloads/YAYAChats/+260971234567/2026-12-13/Sent"
             )),
             "{folders:?}"
         );

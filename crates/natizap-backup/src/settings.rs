@@ -407,8 +407,13 @@ impl BackupSettings {
                             &[("provider", provider.name())],
                         )
                     },
-                    cx.tr("Backups go to YAYAChats' own folder there, sealed before \
-                         they leave this computer. The newest 3 are kept."),
+                    fill(
+                        cx.tr(
+                            "After you connect, backups upload to your {provider} account, \
+                             sealed before they leave this computer. The newest 3 are kept.",
+                        ),
+                        &[("provider", provider.name())],
+                    ),
                     theme,
                 )
                 .when(connected && !busy, |row| {

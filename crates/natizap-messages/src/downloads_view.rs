@@ -66,12 +66,13 @@ impl DownloadSettings {
                             .gap_0p5()
                             .child(
                                 // The row truncates a long name; hovering
-                                // it shows the whole name, wrapped.
+                                // it shows the whole name, wrapped, with
+                                // the message's caption under it.
                                 div()
                                     .id(SharedString::from(format!("download-name-{}", job.id)))
                                     .truncate()
                                     .text_size(px(13.5))
-                                    .tooltip(Tooltip::text(job.name.clone()))
+                                    .tooltip(Tooltip::text(hover_text(job)))
                                     .child(job.name.clone()),
                             )
                             .child(
@@ -345,4 +346,54 @@ fn heading(title: &'static str, theme: Theme) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.muted))
         .child(title)
+}
+
+/// What hovering a job's name shows: the whole file name, and
+/// under it the message's text or caption when it has one that
+/// is not just the file's name said again.
+fn hover_text(job: &DownloadJob) -> String {
+    match job
+        .caption
+        .as_deref()
+        .map(str::trim)
+        .filter(|caption| !caption.is_empty() && *caption != job.name)
+    {
+        Some(caption) => format!("{}\n\n{caption}", job.name),
+        None => job.name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::DownloadState;
+    use natizap_protocol::ContentKind;
+
+    fn job(caption: Option<&str>) -> DownloadJob {
+        DownloadJob {
+            id: "1".into(),
+            name: "report.pdf".into(),
+            kind: ContentKind::Document,
+            chat: "Ana".into(),
+            caption: caption.map(str::to_owned),
+            size: None,
+            received: 0,
+            state: DownloadState::Queued,
+            manual: false,
+            error: None,
+            failed_at: None,
+            speed: None,
+        }
+    }
+
+    #[test]
+    fn hover_shows_the_caption_under_the_file_name() {
+        assert_eq!(
+            hover_text(&job(Some("the signed copy"))),
+            "report.pdf\n\nthe signed copy"
+        );
+        assert_eq!(hover_text(&job(None)), "report.pdf");
+        assert_eq!(hover_text(&job(Some("  "))), "report.pdf");
+        assert_eq!(hover_text(&job(Some("report.pdf"))), "report.pdf");
+    }
 }

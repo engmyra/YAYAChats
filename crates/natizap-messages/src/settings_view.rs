@@ -312,7 +312,7 @@ impl ChatSettings {
 
     /// Where downloads go: the folder chosen, or by default
     /// `YAYAChats` in Downloads; in either a folder for the
-    /// account's name or number, in it one per chat and in that
+    /// account's number, in it one per chat and in that
     /// one per message date with `Download` and `Sent` inside, and
     /// the way to choose that folder or go back to the default.
     fn download_folder(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -321,12 +321,12 @@ impl ChatSettings {
         let root = log.download_root();
         let detail: SharedString = match (&chosen, &root) {
             (Some(folder), _) => fill(
-                cx.tr("{folder} — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside"),
+                cx.tr("{folder} — then a folder for your account number, one for each chat, one for the message's date, with Download and Sent inside"),
                 &[("folder", &folder.display().to_string())],
             )
             .into(),
             (None, Some(folder)) => fill(
-                cx.tr("{folder} (default) — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside. Choose a folder to use it instead"),
+                cx.tr("{folder} (default) — then a folder for your account number, one for each chat, one for the message's date, with Download and Sent inside. Choose a folder to use it instead"),
                 &[("folder", &folder.display().to_string())],
             )
             .into(),

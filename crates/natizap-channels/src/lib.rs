@@ -21,7 +21,7 @@ mod viewer;
 pub use book::ChannelBook;
 pub use feed::ChannelFeed;
 pub use i18n::PT_BR;
-pub use menu::PostForwardRequested;
+pub use menu::{EditedPhotoSendRequested, PostForwardRequested};
 pub use pane::ChannelsPane;
 pub use settings::ChannelSettings;
 pub use viewer::ChannelPlayRequested;

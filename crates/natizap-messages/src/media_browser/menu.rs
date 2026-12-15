@@ -60,6 +60,9 @@ impl MediaBrowser {
                 cx.tr("Save as…"),
                 act(Action::Use(MediaUse::SaveAs)),
             );
+            // The downloaded file only; a link has none, and the
+            // message itself is never touched from here.
+            menu = menu.danger(Icon::Trash, cx.tr("Remove file"), act(Action::Remove));
         }
         let menu = menu.on_dismiss(move |_, cx| {
             let _ = dismiss.update(cx, |this, cx| {
@@ -131,6 +134,7 @@ impl MediaBrowser {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.target.to_string()));
                 }
             }
+            Action::Remove => self.ask_remove(vec![pick], 0, cx),
         }
     }
 }
@@ -143,6 +147,8 @@ enum Action {
     GoTo,
     ToggleSelect,
     Copy,
+    /// Remove the downloaded file from this computer, asking first.
+    Remove,
 }
 
 fn open_label(pick: Pick) -> &'static str {

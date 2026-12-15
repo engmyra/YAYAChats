@@ -3,15 +3,23 @@
 //! go. The saved copies themselves are in the Status place's gallery.
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FontWeight, Window, div, px, rgb};
+use gpui::{Context, Entity, FontWeight, SharedString, Window, div, px, rgb};
+use natizap_protocol::ChatId;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Switch, Tr as _, fill};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Switch, TextInput, Tr as _, fill};
 
 use crate::book::StatusBook;
 
 /// The Status settings page.
 pub struct StatusSettings {
     book: Entity<StatusBook>,
+    /// The droplist of contacts to choose favourites from is open.
+    choosing: bool,
+    /// Who can be chosen, named, as they were when the droplist
+    /// opened; reading every name again on each keystroke of the
+    /// search would walk the day's posts for each of them.
+    candidates: Vec<(ChatId, SharedString)>,
+    search: Entity<TextInput>,
 }
 
 impl std::fmt::Debug for StatusSettings {
@@ -24,32 +32,51 @@ impl StatusSettings {
     /// Shows the status saver settings of `book`.
     pub fn new(book: Entity<StatusBook>, cx: &mut Context<Self>) -> Self {
         cx.observe(&book, |_, _, cx| cx.notify()).detach();
-        Self { book }
+        let search = cx.new(|cx| TextInput::new("Search contacts", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        Self {
+            book,
+            choosing: false,
+            candidates: Vec::new(),
+            search,
+        }
+    }
+
+    /// Opens or closes the droplist, taking a fresh list of who
+    /// can be chosen, by name, each time it opens.
+    fn toggle_choosing(&mut self, cx: &mut Context<Self>) {
+        self.choosing = !self.choosing;
+        if self.choosing {
+            let book = self.book.clone();
+            let mut candidates: Vec<(ChatId, SharedString)> = book
+                .read(cx)
+                .known_people()
+                .into_iter()
+                .map(|chat| {
+                    let title = book.read(cx).title(&chat);
+                    (chat, title)
+                })
+                .collect();
+            candidates.sort_by_key(|(_, title)| title.to_lowercase());
+            self.candidates = candidates;
+        }
+        cx.notify();
     }
 }
 
 impl Render for StatusSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let (on, favourites, candidates, saved, folder) = {
+        let (on, favourites, saved, folder) = {
             let book = self.book.read(cx);
-            let favourites = book.favourites();
-            // People with a status today who are not favourites yet:
-            // the ones who can be added from here.
-            let candidates: Vec<_> = book
-                .others()
-                .into_iter()
-                .map(|poster| poster.poster)
-                .filter(|chat| !favourites.contains(chat))
-                .collect();
             (
                 book.auto_save(),
-                favourites,
-                candidates,
+                book.favourite_choices(),
                 book.saved_statuses().len(),
                 book.saver_folder(cx).display().to_string(),
             )
         };
+        let chosen: Vec<ChatId> = favourites.iter().map(|(chat, _)| chat.clone()).collect();
         let view = cx.weak_entity();
         let note = |text: String| {
             div()
@@ -101,12 +128,42 @@ impl Render for StatusSettings {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("Favourite contacts")),
+            )
+            // Adding and removing favourites is the droplist's job:
+            // one press opens it, each contact in it is starred or
+            // unstarred there, and it stays open for the next one.
+            .child(
+                Button::new("choose-favourite-contacts")
+                    .icon(if self.choosing {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    })
+                    .label(format!(
+                        "{} · {}",
+                        cx.tr("Choose contacts"),
+                        favourites.len()
+                    ))
+                    .variant(ButtonVariant::Secondary)
+                    .selected(self.choosing)
+                    .on_click(cx.listener(|settings, _, _, cx| settings.toggle_choosing(cx))),
             );
+        if self.choosing {
+            page = page.child(self.choosing_list(&chosen, cx));
+        }
         if favourites.is_empty() {
-            page = page.child(note(cx.tr("Star a person in Status to add").to_owned()));
+            page = page.child(note(
+                cx.tr("Choose contacts above to add favourites").to_owned(),
+            ));
+        } else {
+            page = page.child(note(
+                cx.tr("Auto-download chooses which favourites save on their own.")
+                    .to_owned(),
+            ));
         }
-        for chat in favourites {
+        for (chat, auto_save) in favourites {
             let title = self.book.read(cx).title(&chat);
+            let toggle_chat = chat.clone();
             page = page.child(
                 div()
                     .flex()
@@ -114,61 +171,105 @@ impl Render for StatusSettings {
                     .gap_3()
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(
-                        Button::new(gpui::SharedString::from(format!(
-                            "unfavourite-{}",
-                            chat.as_str()
-                        )))
-                        .icon(Icon::Trash)
-                        .label(cx.tr("Remove"))
-                        .size(ButtonSize::Small)
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(
-                            move |settings, _, _, cx| {
-                                settings
-                                    .book
-                                    .update(cx, |book, cx| book.set_favourite(&chat, false, cx));
-                            },
-                        )),
-                    ),
-            );
-        }
-        if !candidates.is_empty() {
-            page = page.child(
-                div()
-                    .pt_2()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.muted))
-                    .child(cx.tr("Add favourite")),
-            );
-        }
-        for chat in candidates {
-            let title = self.book.read(cx).title(&chat);
-            page = page.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                        div()
+                            .flex_none()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(cx.tr("Auto-download")),
+                    )
                     .child(
-                        Button::new(gpui::SharedString::from(format!(
-                            "favourite-{}",
-                            chat.as_str()
-                        )))
-                        .icon(Icon::Star)
-                        .label(cx.tr("Add"))
-                        .size(ButtonSize::Small)
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(
-                            move |settings, _, _, cx| {
-                                settings
-                                    .book
-                                    .update(cx, |book, cx| book.set_favourite(&chat, true, cx));
-                            },
-                        )),
+                        Switch::new(
+                            SharedString::from(format!("favourite-autodownload-{}", chat.as_str())),
+                            auto_save,
+                        )
+                        .on_toggle({
+                            let view = view.clone();
+                            move |on, _, cx| {
+                                let chat = toggle_chat.clone();
+                                let _ = view.update(cx, |settings, cx| {
+                                    settings.book.update(cx, |book, cx| {
+                                        book.set_favourite_auto_save(&chat, on, cx);
+                                    });
+                                });
+                            }
+                        }),
                     ),
             );
         }
         page
+    }
+}
+
+impl StatusSettings {
+    /// The open droplist: a search over the contacts known, then
+    /// each of them with a star that adds or removes them as a
+    /// favourite without closing the list.
+    fn choosing_list(&self, chosen: &[ChatId], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = *cx.theme();
+        let query = self.search.read(cx).text().trim().to_lowercase();
+        let shown: Vec<(ChatId, SharedString)> = self
+            .candidates
+            .iter()
+            .filter(|(_, title)| query.is_empty() || title.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(self.search.clone());
+        if shown.is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("No contacts match")),
+            );
+            return list;
+        }
+        let mut rows = div()
+            .id("status-favourite-choices")
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        for (chat, title) in shown {
+            let favourite = chosen.contains(&chat);
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_2()
+                    .py_1()
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "choose-favourite-{}",
+                            chat.as_str()
+                        )))
+                        .icon(Icon::Star)
+                        .label(cx.tr(if favourite { "Remove" } else { "Add" }))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .selected(favourite)
+                        .on_click(cx.listener(
+                            move |settings, _, _, cx| {
+                                settings.book.update(cx, |book, cx| {
+                                    book.set_favourite(&chat, !favourite, cx)
+                                });
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+        list.child(rows)
     }
 }

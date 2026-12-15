@@ -16,8 +16,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Locked chats", "Conversas trancadas"),
     (
-        "Type your password to see your locked chats.",
-        "Digite sua senha para ver suas conversas trancadas.",
+        "Type your password to open this locked chat.",
+        "Digite sua senha para abrir esta conversa trancada.",
     ),
     ("Unlock", "Desbloquear"),
     ("Open", "Abrir"),

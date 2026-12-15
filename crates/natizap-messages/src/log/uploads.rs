@@ -27,10 +27,29 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) {
         for (path, caption) in files {
-            let Some((chat, local_id, sent_at)) = self.next_outgoing(pane) else {
+            let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
                 return;
             };
             let reply = reply.take();
+            self.send_file_to(chat, path, caption, reply, send_as, cx);
+        }
+    }
+
+    /// Sends the file at `path` to `chat`, open or not, as a message
+    /// of its own with its caption, replying to `reply` when given.
+    /// It shows in the chat as soon as it is read, before WhatsApp
+    /// has it.
+    pub(crate) fn send_file_to(
+        &mut self,
+        chat: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        reply: Option<Reply>,
+        send_as: SendAs,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let (local_id, sent_at) = (self.next_local_id(), chrono::Local::now().timestamp());
             let media_dir = self.media_dir.clone();
             let (id, origin_chat) = (local_id.clone(), chat.clone());
             // The picked file's own name: a photo's outgoing name
@@ -61,7 +80,7 @@ impl MessageLog {
             if sent_target.is_none() && send_as != SendAs::ViewOnce {
                 natizap_ui::log_note(
                     "sent file kept in the media folder: no Sent folder could be named \
-                     (download root or account name/number unknown yet)",
+                     (download root or account number unknown yet)",
                 );
             }
             cx.spawn(async move |this, cx| {
@@ -88,6 +107,7 @@ impl MessageLog {
                                 kind: outgoing.kind,
                                 sent_at: 0,
                                 view_once: false,
+                                caption: None,
                                 media: describe(&outgoing),
                                 saved: None,
                                 origin: MediaOrigin {

@@ -34,9 +34,9 @@ pub struct ChannelBook {
     /// The open channel's downloaded attachments.
     pub(crate) downloads: Downloads,
     /// This account's folders in a download root, the one downloads
-    /// go into first (its account name, or its phone number while no
-    /// name is known) and the ones they may already be in after it;
-    /// empty until a name or number is known.
+    /// go into first (its phone number, the canonical folder) and
+    /// the ones they may already be in after it (its account name,
+    /// looked in only); empty until the number is known.
     pub(crate) account_folders: Vec<String>,
     /// Download every channel's media on sight. Off unless the user
     /// turned it on in the settings; a press always downloads.
@@ -76,9 +76,10 @@ impl std::fmt::Debug for ChannelBook {
 
 impl ChannelBook {
     /// Follows the account's channels through `protocol`, keeping them
-    /// in `channels.db` in the account's folder `dir`. `own_name` and
-    /// `own_phone` are what the account was last known as, naming its
-    /// download folder before the connection does.
+    /// in `channels.db` in the account's folder `dir`. `own_phone` is
+    /// what the account was last known as, naming its canonical
+    /// download folder before the connection does; `own_name` only
+    /// names the legacy folder to keep looking in.
     pub fn new(
         protocol: Entity<Protocol>,
         dir: &Path,
@@ -266,8 +267,9 @@ impl ChannelBook {
         &self.posts
     }
 
-    /// Learns this account's name and phone number from the
-    /// connection, for its download folder.
+    /// Learns this account's phone number (its canonical download
+    /// folder) and name (a legacy folder to look in) from the
+    /// connection.
     pub(crate) fn refresh_me(&mut self, cx: &gpui::App) {
         if let Some(me) = self.protocol.read(cx).me() {
             self.account_folders = crate::folder::updated_account_folders(

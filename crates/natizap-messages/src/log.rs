@@ -128,7 +128,7 @@ pub struct MessageSent {
 pub struct DownloadFolderChanged {
     /// The root downloads go into now, chosen or default.
     pub root: Option<PathBuf>,
-    /// This account's folder inside it, once its name or number is known.
+    /// This account's folder inside it, once its number is known.
     pub account: Option<String>,
 }
 
@@ -303,9 +303,9 @@ pub struct MessageLog {
     sent_count: u64,
     media_dir: PathBuf,
     /// The account's folders in a download root, the one downloads
-    /// go into first (its account name, or its phone number while no
-    /// name is known) and the ones they may already be in after it;
-    /// empty until a name or number is known.
+    /// go into first (its phone number, the canonical folder) and
+    /// the ones they may already be in after it (its account name,
+    /// looked in only); empty until the number is known.
     account_folders: Vec<String>,
     /// Where the maps of shared places are kept.
     maps_dir: Arc<Path>,
@@ -376,6 +376,7 @@ impl EventEmitter<DownloadFolderChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
+impl EventEmitter<FileSendRequested> for MessageLog {}
 impl EventEmitter<ReminderDue> for MessageLog {}
 
 /// One of the open chat's pinned messages, as the bar over the
@@ -446,6 +447,22 @@ impl ForwardRequested {
     }
 }
 
+/// The user wants a file on this computer (an edited photo) sent to
+/// chats they pick: the app asks which, then hands them to
+/// [`MessageLog::send_file_to_chats`]. The file is uploaded as a new
+/// photo, not forwarded from a copy on WhatsApp's servers, because an
+/// edited copy exists only here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSendRequested {
+    /// The file to send.
+    pub file: PathBuf,
+    /// The caption it starts with, editable in the picker.
+    pub caption: Option<String>,
+    /// Forwarding it, rather than sending it: only the picker's
+    /// heading differs.
+    pub forward: bool,
+}
+
 /// One chat's automatic download rule, as the chat list knows it: the
 /// chat's own switch (`None` follows the account setting) and whether
 /// it is archived.
@@ -481,9 +498,10 @@ impl MessageLog {
     /// (`media_dir` only for what opens once and is not kept, and
     /// while no download folder can be named yet); the speech model
     /// voice notes are transcribed with, and the models photos are read
-    /// with, go in `models_dir`. `own_name` and `own_phone` are what the
-    /// account was last known as, naming its download folder before the
-    /// connection does.
+    /// with, go in `models_dir`. `own_phone` is what the account was
+    /// last known as, naming its canonical download folder before the
+    /// connection does; `own_name` only names the legacy folder
+    /// downloads once landed under, to keep looking there.
     pub fn new(
         protocol: Entity<Protocol>,
         store_path: PathBuf,

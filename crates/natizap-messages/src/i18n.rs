@@ -713,12 +713,12 @@ pub const PT_BR: Catalog = &[
         "Salve as alterações ou saia e perca-as.",
     ),
     (
-        "{folder} — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside",
-        "{folder} — depois uma pasta para o nome ou número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro",
+        "{folder} — then a folder for your account number, one for each chat, one for the message's date, with Download and Sent inside",
+        "{folder} — depois uma pasta para o número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro",
     ),
     (
-        "{folder} (default) — then a folder for your account name or number, one for each chat, one for the message's date, with Download and Sent inside. Choose a folder to use it instead",
-        "{folder} (padrão) — depois uma pasta para o nome ou número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro. Escolha uma pasta para usá-la",
+        "{folder} (default) — then a folder for your account number, one for each chat, one for the message's date, with Download and Sent inside. Choose a folder to use it instead",
+        "{folder} (padrão) — depois uma pasta para o número da sua conta, uma para cada conversa, uma para a data da mensagem, com Download e Sent dentro. Escolha uma pasta para usá-la",
     ),
     ("Use default", "Usar o padrão"),
     (

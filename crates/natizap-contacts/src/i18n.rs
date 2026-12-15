@@ -74,6 +74,7 @@ pub const PT_BR: Catalog = &[
     // Chat sections.
     ("Media, links and docs", "Mídia, links e docs"),
     ("Starred messages", "Mensagens favoritas"),
+    ("Status favourite", "Favorito de status"),
     ("Mute notifications", "Silenciar notificações"),
     ("Disappearing messages", "Mensagens temporárias"),
     ("Off", "Desativadas"),

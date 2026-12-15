@@ -33,8 +33,8 @@ mod snooze;
 mod stepping;
 
 pub use dragging::DraggedChat;
-pub use folders::LockedChatsRequested;
-use folders::{ARCHIVE_ABOUT, Folder, LOCKED_ABOUT, SNOOZED_ABOUT, folder_header};
+pub use folders::LockedChatRequested;
+use folders::{ARCHIVE_ABOUT, Folder, SNOOZED_ABOUT, folder_header};
 pub use header::{HideChatsRequested, NewChatRequested};
 pub use labels::AllMediaRequested;
 use labels::{LabelForm, dot_color};
@@ -58,8 +58,11 @@ pub struct ChatListView {
     syncing: bool,
     search: Entity<TextInput>,
     filter: Filter,
-    /// Which chats show: the rest, the archive or the locked chats.
+    /// Which chats show: the rest or the archive.
     folder: Folder,
+    /// The locked chats opened with the password this session, by
+    /// every address they go by; cleared when natizap locks.
+    unlocked: HashSet<ChatId>,
     /// Whether natizap has an app lock, which chats can be locked behind.
     lock_available: bool,
     /// Every address of the chats let through Do Not Disturb.
@@ -192,6 +195,7 @@ impl ChatListView {
             search,
             filter: Filter::All,
             folder: Folder::Chats,
+            unlocked: HashSet::new(),
             lock_available: false,
             let_through: HashSet::new(),
             preview_hidden: HashSet::new(),
@@ -291,6 +295,13 @@ impl ChatListView {
     }
 
     fn select(&mut self, row: ChatRow, cx: &mut Context<Self>) {
+        // A locked chat not opened this session asks for the
+        // password instead of opening, however it was picked: a
+        // click, the keyboard, a follow-up's Open.
+        if self.locked_shut(&row) {
+            cx.emit(LockedChatRequested(row));
+            return;
+        }
         self.selected = Some(row.id.clone());
         cx.emit(ChatSelected(row));
         cx.notify();
@@ -320,6 +331,7 @@ impl Render for ChatListView {
         let unread = list
             .rows()
             .iter()
+            .chain(list.locked().iter().filter(|row| !row.archived))
             .filter(|row| row.unread > 0 || row.marked_unread)
             .count();
         let store_notice = list.store_notice();
@@ -368,7 +380,6 @@ impl Render for ChatListView {
             .child(match self.folder {
                 Folder::Archive => folder_header("Archived", ARCHIVE_ABOUT, cx),
                 Folder::Snoozed => folder_header("Snoozed", SNOOZED_ABOUT, cx),
-                Folder::Locked => folder_header("Locked chats", LOCKED_ABOUT, cx),
                 Folder::Chats => div().flex().items_center().px_5().pt_4().pb_2().child(
                     div()
                         .flex_1()
@@ -413,11 +424,7 @@ impl Render for ChatListView {
             })
             .child(div().h_2())
             .when(self.folder == Folder::Chats && !narrowing, |panel| {
-                let entries: Vec<Div> = self
-                    .locked_entry(theme, cx)
-                    .into_iter()
-                    .chain(self.snoozed_entry(theme, cx))
-                    .collect();
+                let entries: Vec<Div> = self.snoozed_entry(theme, cx).into_iter().collect();
                 panel.children(entries)
             })
             .children(choosing_bar)
@@ -472,6 +479,7 @@ impl ChatListView {
                         let pressed = row.id.clone();
                         // Only rows on screen ask, so pictures load as the
                         // list scrolls.
+                        let locked_shut = this.locked_shut(row);
                         let picture = this
                             .pictures
                             .update(cx, |pictures, cx| pictures.picture(&row.id, cx));
@@ -483,6 +491,7 @@ impl ChatListView {
                         let face = match ring {
                             Some(unseen) => {
                                 let poster = row.id.clone();
+                                let locked_row = row.clone();
                                 status_ring(face, Some(unseen), theme)
                                     .id(SharedString::from(format!("ring-{}", row.id.as_str())))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -490,6 +499,8 @@ impl ChatListView {
                                         cx.stop_propagation();
                                         if this.choosing() {
                                             this.toggle_chosen(&poster, cx);
+                                        } else if locked_shut {
+                                            cx.emit(LockedChatRequested(locked_row.clone()));
                                         } else {
                                             cx.emit(StatusRequested(poster.clone()));
                                         }
@@ -511,24 +522,31 @@ impl ChatListView {
                             .filter(|_| !selected)
                             .cloned()
                             .map(Line::Draft);
-                        let line = match agent {
-                            Some(agent) => Some(Line::Agent(agent)),
-                            None => this
-                                .list
-                                .read(cx)
-                                .typing_line(row, cx)
-                                .map(Line::Typing)
-                                .or(draft),
+                        // A shut locked chat says nothing of its
+                        // last message, draft or typing either.
+                        let line = if locked_shut {
+                            None
+                        } else {
+                            match agent {
+                                Some(agent) => Some(Line::Agent(agent)),
+                                None => this
+                                    .list
+                                    .read(cx)
+                                    .typing_line(row, cx)
+                                    .map(Line::Typing)
+                                    .or(draft),
+                            }
                         };
                         // The privacy blur: a name or preview hides
                         // behind a bar until the pointer rests here.
                         let resting = this.hovered.as_ref() == Some(&row.id);
                         let hide_name = !resting
                             && (this.panic_blur || this.blur_mode.obscures_names() || row.blurred);
-                        let hide_preview = !resting
-                            && (this.panic_blur
-                                || this.blur_mode.obscures_previews()
-                                || row.blurred);
+                        let hide_preview = locked_shut
+                            || !resting
+                                && (this.panic_blur
+                                    || this.blur_mode.obscures_previews()
+                                    || row.blurred);
                         let face = if hide_name {
                             blur_disc(AVATAR_SIZE, theme).into_any_element()
                         } else {
@@ -557,6 +575,7 @@ impl ChatListView {
                                 now,
                                 hide_name,
                                 hide_preview,
+                                locked_shut,
                                 theme,
                                 cx,
                             )
@@ -596,7 +615,9 @@ impl ChatListView {
                                 // While choosing, a drag is a swipe
                                 // cancelling or checking, never a
                                 // chat dragged to a pane.
-                                .when(!choosing, |row| row.on_drag(dragged, DraggedChat::chip))
+                                .when(!choosing && !locked_shut, |row| {
+                                    row.on_drag(dragged, DraggedChat::chip)
+                                })
                                 // Files dragged from outside light the
                                 // row they are over; dropping opens this
                                 // chat with them staged, not sent.
@@ -606,7 +627,9 @@ impl ChatListView {
                                 .on_drop(cx.listener(
                                     move |this, dropped: &ExternalPaths, _, cx| {
                                         let paths = dropped.paths().to_vec();
-                                        if !paths.is_empty() {
+                                        if this.locked_shut(&dropped_on) {
+                                            cx.emit(LockedChatRequested(dropped_on.clone()));
+                                        } else if !paths.is_empty() {
                                             this.selected = Some(dropped_on.id.clone());
                                             cx.emit(FilesDroppedOnChat {
                                                 row: dropped_on.clone(),
@@ -649,7 +672,11 @@ impl ChatListView {
                                     } else if this.choosing() {
                                         this.toggle_chosen(&clicked.id, cx);
                                     } else if click.modifiers().secondary(cx) {
-                                        cx.emit(ChatOpenedBeside(clicked.clone()));
+                                        if this.locked_shut(&clicked) {
+                                            cx.emit(LockedChatRequested(clicked.clone()));
+                                        } else {
+                                            cx.emit(ChatOpenedBeside(clicked.clone()));
+                                        }
                                     } else {
                                         this.select(clicked.clone(), cx);
                                     }
@@ -657,7 +684,10 @@ impl ChatListView {
                                 .on_mouse_up(
                                     MouseButton::Middle,
                                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                                        if !this.choosing() {
+                                        if this.choosing() {
+                                        } else if this.locked_shut(&tabbed) {
+                                            cx.emit(LockedChatRequested(tabbed.clone()));
+                                        } else {
                                             cx.emit(ChatOpenedInTab(tabbed.clone()));
                                         }
                                     }),

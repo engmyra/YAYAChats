@@ -69,8 +69,12 @@ pub struct ChatRow {
     pub auto_download: Option<bool>,
     /// Snoozed on this computer until this Unix time, when it is.
     pub snoozed_until: Option<i64>,
-    /// Locked on this computer, behind the app lock.
+    /// Locked on this computer, behind the app lock: it stays in
+    /// the list with its preview hidden until the password opens it
+    /// for the session.
     pub locked: bool,
+    /// Archived, whether locked or not.
+    pub archived: bool,
     /// Blurred on this computer until hovered.
     pub blurred: bool,
 }
@@ -149,6 +153,7 @@ impl ChatRow {
             auto_download: chat.auto_download,
             snoozed_until: chat.snoozed_until.filter(|until| *until > now),
             locked: chat.locked,
+            archived: chat.archived,
             blurred: chat.blurred,
         }
     }

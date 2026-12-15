@@ -117,7 +117,7 @@ impl StatusViewer {
     fn content(&self, post: &Post, theme: Theme) -> AnyElement {
         match (post.kind, &self.player, &post.file) {
             // The player's own controls take its clicks.
-            (ContentKind::Video, Some((id, player)), _) if *id == post.id => div()
+            (ContentKind::Video, Some((id, player, _)), _) if *id == post.id => div()
                 .size_full()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())

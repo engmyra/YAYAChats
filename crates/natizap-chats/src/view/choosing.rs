@@ -138,6 +138,7 @@ impl ChatListView {
         if !event.dragging() {
             return;
         }
+        let locked_shut = self.locked_shut_id(chat, cx);
         let Some(swipe) = &mut self.swipe else {
             return;
         };
@@ -157,6 +158,11 @@ impl ChatListView {
         match swiped(dx, dy) {
             Swiped::NotYet => {}
             Swiped::Away => swipe.settled = true,
+            Swiped::Left if locked_shut => {
+                // A shut locked chat is not chosen either: the bar
+                // could archive it without the password.
+                swipe.settled = true;
+            }
             Swiped::Left => {
                 swipe.settled = true;
                 self.swipe_fired = Some(Instant::now());
@@ -183,6 +189,9 @@ impl ChatListView {
     /// A click while choosing checks or unchecks the chat instead
     /// of opening it.
     pub(super) fn toggle_chosen(&mut self, chat: &ChatId, cx: &mut Context<Self>) {
+        if self.locked_shut_id(chat, cx) {
+            return;
+        }
         if let Some(chosen) = &mut self.choosing {
             if !chosen.remove(chat) {
                 chosen.insert(chat.clone());
@@ -203,7 +212,11 @@ impl ChatListView {
     ) -> Option<Div> {
         let chosen = self.choosing.as_ref()?;
         let count = chosen.len();
-        let shown_ids: Vec<ChatId> = shown.iter().map(|row| row.id.clone()).collect();
+        let shown_ids: Vec<ChatId> = shown
+            .iter()
+            .filter(|row| !self.locked_shut(row))
+            .map(|row| row.id.clone())
+            .collect();
         let all_shown = !shown_ids.is_empty() && shown_ids.iter().all(|id| chosen.contains(id));
         let archived = self.folder == Folder::Archive;
         Some(
@@ -250,7 +263,7 @@ impl ChatListView {
                             })),
                     )
                 })
-                .when(self.folder != Folder::Locked && count > 0, |bar| {
+                .when(count > 0, |bar| {
                     bar.child(
                         Button::new("choosing-archive")
                             .icon(Icon::Archive)

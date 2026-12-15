@@ -572,13 +572,20 @@ impl ConversationView {
                     .child(strip::strip(carousel, cx))
                     .children(Self::carousel_menu(carousel, cx))
             });
+        // Priority 3, above a dialog's 2: opened from the media,
+        // links and docs window (itself a dialog, drawn by the
+        // shell after the conversation), the viewer must come in
+        // front of it, not behind it; closing it leaves that
+        // window showing again, its state kept. The viewer's own
+        // menu (4), the photo editor (4) and a question over a
+        // dialog (5) still draw over the viewer.
         Some(
             deferred(
                 anchored()
                     .position(point(px(0.0), px(0.0)))
                     .child(fade_in("carousel-in", layer)),
             )
-            .with_priority(2)
+            .with_priority(3)
             .into_any_element(),
         )
     }
@@ -1004,7 +1011,8 @@ impl ConversationView {
                     .snap_to_window_with_margin(px(8.0))
                     .child(menu),
             )
-            .with_priority(3)
+            // Over the viewer itself (priority 3).
+            .with_priority(4)
             .into_any_element(),
         )
     }

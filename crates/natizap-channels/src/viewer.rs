@@ -17,10 +17,14 @@ use natizap_protocol::ContentKind;
 use natizap_ui::i18n::month_name;
 use natizap_ui::motion::fade_in;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonVariant, EditClosed, Icon, PhotoEdit, Tr as _, Vec2, Zoom, fill};
+use natizap_ui::{
+    Button, ButtonVariant, EditClosed, EditForward, EditSend, Icon, PhotoEdit, Tr as _, Vec2, Zoom,
+    fill,
+};
 
 use crate::feed::ChannelFeed;
 use crate::media::Then;
+use crate::menu::{EditedPhotoSendRequested, post_text};
 use crate::post_media::picture_ratio;
 use crate::store::Post;
 
@@ -144,20 +148,26 @@ impl ChannelFeed {
 
     /// Opens post `server_id`'s photo in the editor, downloading it
     /// first if it is not here yet. A channel cannot be posted to from
-    /// here, so the edited copy is saved or copied, not sent.
+    /// here, so Send and Forward on the edited copy ask which chats
+    /// to send it to instead.
     pub(crate) fn edit_photo(
         &mut self,
         server_id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let caption = self
+            .shown
+            .iter()
+            .find(|post| post.server_id == server_id)
+            .and_then(post_text);
         let file = self
             .book
             .read(cx)
             .file_of(server_id)
             .map(|path| path.to_owned());
         match file {
-            Some(file) => self.open_editor(file, window, cx),
+            Some(file) => self.open_editor(file, caption, window, cx),
             None => {
                 self.book
                     .update(cx, |book, cx| book.download(server_id, Then::Keep, cx));
@@ -177,7 +187,7 @@ impl ChannelFeed {
                                 .map(|path| path.to_owned());
                             match file {
                                 Some(file) => {
-                                    feed.open_editor(file, window, cx);
+                                    feed.open_editor(file, caption.clone(), window, cx);
                                     true
                                 }
                                 None => false,
@@ -193,11 +203,49 @@ impl ChannelFeed {
         }
     }
 
-    fn open_editor(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_editor(
+        &mut self,
+        file: PathBuf,
+        caption: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(viewer) = self.viewer.as_mut() {
             viewer.menu = None;
         }
-        let editor = cx.new(|cx| PhotoEdit::new(file, false, false, cx));
+        // Send is offered: it asks which chats, as Forward does,
+        // because the channel itself cannot be posted to from here.
+        let editor = cx.new(|cx| PhotoEdit::new(file, true, false, cx));
+        for forward in [false, true] {
+            let caption = caption.clone();
+            if forward {
+                cx.subscribe_in(
+                    &editor,
+                    window,
+                    move |feed, _, send: &EditForward, _, cx| {
+                        feed.editing_photo = None;
+                        feed.close_viewer(cx);
+                        cx.emit(EditedPhotoSendRequested {
+                            file: send.0.clone(),
+                            caption: caption.clone(),
+                            forward,
+                        });
+                    },
+                )
+                .detach();
+            } else {
+                cx.subscribe_in(&editor, window, move |feed, _, send: &EditSend, _, cx| {
+                    feed.editing_photo = None;
+                    feed.close_viewer(cx);
+                    cx.emit(EditedPhotoSendRequested {
+                        file: send.0.clone(),
+                        caption: caption.clone(),
+                        forward,
+                    });
+                })
+                .detach();
+            }
+        }
         cx.subscribe_in(&editor, window, |feed, _, _: &EditClosed, _, cx| {
             feed.editing_photo = None;
             cx.notify();
