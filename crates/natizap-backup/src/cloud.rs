@@ -38,9 +38,10 @@ use sha2::{Digest as _, Sha256};
 use crate::BackupError;
 use crate::preferences::{Destination, Kind};
 
-/// Placeholder: replace with the Google desktop client's ID, or set
-/// `YAYACHATS_GOOGLE_CLIENT_ID`.
-const GOOGLE_CLIENT_ID: &str = "REPLACE-WITH-GOOGLE-DESKTOP-CLIENT-ID";
+/// YAYAChats' Google desktop client ID; `YAYACHATS_GOOGLE_CLIENT_ID`
+/// overrides it.
+const GOOGLE_CLIENT_ID: &str =
+    "787484051916-pj2hpnerjg6i4042d81jnbcgi5uu9p9d.apps.googleusercontent.com";
 /// Placeholder: the secret issued with that client (not confidential for
 /// an installed app), or set `YAYACHATS_GOOGLE_CLIENT_SECRET`.
 const GOOGLE_CLIENT_SECRET: &str = "";
