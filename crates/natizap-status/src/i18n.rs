@@ -77,9 +77,12 @@ pub const PT_BR: Catalog = &[
     ("{count} saved in {folder}", "{count} salvos em {folder}"),
     ("Favourite contacts", "Contatos favoritos"),
     (
-        "Right-click a person to add",
-        "Clique com o botão direito para adicionar",
+        "Star a person in Status to add",
+        "Marque uma pessoa com estrela no Status para adicionar",
     ),
+    ("No status today", "Sem status hoje"),
+    ("Add favourite", "Adicionar favorito"),
+    ("Add", "Adicionar"),
     ("Remove", "Remover"),
     (
         "Saved to your download folder",

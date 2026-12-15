@@ -437,7 +437,10 @@ impl Root {
                 });
                 let (messages, request) = (forward_messages.clone(), request.clone());
                 cx.subscribe(&picker, move |root, _, picked: &ChatsPicked, cx| {
-                    let request = request.clone().with_caption(picked.caption.clone());
+                    let request = request
+                        .clone()
+                        .with_caption(picked.caption.clone())
+                        .with_note(picked.note.clone());
                     messages.update(cx, |log, cx| {
                         log.forward(&request, picked.chats.clone(), cx);
                     });
@@ -652,11 +655,6 @@ impl Render for Root {
         self.arrangement.note_focus(window);
         self.keep_keyboard_on_pane(window, cx);
         self.remember_panes(cx);
-        let shortcuts = self.shortcuts_layer(window, cx);
-        let palette = self.palette_layer(window, cx);
-        // The media, links and docs windows of the shown panes, over
-        // the whole window: inside a conversation they never showed
-        // while no chat was open, nor over the channels place.
         let browsers: Vec<_> = if locked.is_none() {
             self.numbered_pane_views()
                 .iter()
@@ -665,6 +663,8 @@ impl Render for Root {
         } else {
             Vec::new()
         };
+        let shortcuts = self.shortcuts_layer(window, cx);
+        let palette = self.palette_layer(window, cx);
         let content = div()
             .size_full()
             .relative()

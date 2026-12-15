@@ -12,12 +12,12 @@ use gpui::{
 use natizap_ocr::MODELS_MEGABYTES;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, Menu, Switch, TextInput, fill};
+use natizap_ui::{Button, ButtonVariant, Icon, Menu, Switch, TextInput, fill, progress};
 
 use crate::hold::ArchivedHold;
 use crate::log::{
-    AutoAge, AutoDownload, Backdrop, MessageLog, MoveReport, PhotoReading, SpeechLanguage,
-    TypingLook,
+    AutoAge, AutoDownload, Backdrop, MessageLog, MoveProgress, MoveState, PhotoReading,
+    SpeechLanguage, TypingLook,
 };
 
 mod smart;
@@ -37,8 +37,6 @@ pub struct ChatSettings {
     pub(super) reply: Entity<TextInput>,
     /// Where the auto-download age menu opened, while open.
     age_menu: Option<Point<Pixels>>,
-    /// How the last download-folder move went, while it shows.
-    move_note: Option<SharedString>,
     /// Every scheduled message and reminder, to edit or cancel.
     manager: Entity<crate::manager::Manager>,
 }
@@ -71,7 +69,6 @@ impl ChatSettings {
             trigger,
             reply,
             age_menu: None,
-            move_note: None,
             manager,
         }
     }
@@ -284,39 +281,31 @@ impl ChatSettings {
         .detach();
     }
 
-    /// Asks for the new download folder, moves this account's
-    /// files there (chat/date/Download/Sent shape kept, recorded
-    /// paths updated), then uses it from then on.
+    /// Asks for the new download folder and moves this account's
+    /// files there as a kept job: progress shows here as it goes,
+    /// and closing the app mid-move resumes it on the next start.
+    /// A move kept not done resumes instead of asking again.
     fn move_download_folder(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.log.read(cx).download_move(),
+            Some(progress) if progress.state == MoveState::NotDone && progress.resumable
+        ) {
+            self.log.update(cx, |log, cx| log.resume_download_move(cx));
+            return;
+        }
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some(cx.tr("Move downloads into this folder").into()),
         });
-        self.move_note = Some(cx.tr("Moving…").into());
-        cx.notify();
         let log = self.log.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let folder = match picking.await {
                 Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
-                _ => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.move_note = None;
-                        cx.notify();
-                    });
-                    return;
-                }
+                _ => return,
             };
-            let moving = log.update(cx, |log, cx| log.move_download_folder(folder.clone(), cx));
-            let result = moving.await;
-            let _ = this.update(cx, |this, cx| {
-                this.move_note = Some(match result {
-                    Ok(report) => moved_note(report).into(),
-                    Err(reason) => reason.into(),
-                });
-                cx.notify();
-            });
+            log.update(cx, |log, cx| log.move_download_folder(folder, cx));
         })
         .detach();
     }
@@ -345,7 +334,18 @@ impl ChatSettings {
                 .tr("Default folder. Choose for Download/Sent by chat.")
                 .into(),
         };
-        let stop = chosen.is_some().then(|| {
+        // While a move runs or waits to resume it owns the
+        // folder choice: no choosing another folder under it,
+        // only resuming it.
+        let moving = log.download_move().cloned();
+        let blocked = moving
+            .as_ref()
+            .is_some_and(|progress| match progress.state {
+                MoveState::Preparing | MoveState::Moving | MoveState::Finishing => true,
+                MoveState::NotDone => progress.resumable,
+                MoveState::Done => false,
+            });
+        let stop = (!blocked && chosen.is_some()).then(|| {
             let log = self.log.clone();
             Button::new("stop-download-folder")
                 .label(cx.tr("Use default"))
@@ -354,30 +354,79 @@ impl ChatSettings {
                     log.update(cx, |log, cx| log.set_download_folder(None, cx));
                 })
         });
-        let choose = Button::new("choose-download-folder")
-            .label(cx.tr("Choose folder…"))
-            .variant(ButtonVariant::Secondary)
-            .on_click(cx.listener(|this, _, _, cx| this.choose_download_folder(cx)));
-        let move_files = Button::new("move-download-folder")
-            .label(cx.tr("Move files…"))
-            .variant(ButtonVariant::Secondary)
-            .on_click(cx.listener(|this, _, _, cx| this.move_download_folder(cx)));
-        let detail: SharedString = match &self.move_note {
-            Some(note) => format!("{detail} {note}").into(),
+        let choose = (!blocked).then(|| {
+            Button::new("choose-download-folder")
+                .label(cx.tr("Choose folder…"))
+                .variant(ButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| this.choose_download_folder(cx)))
+        });
+        let move_files = if blocked {
+            matches!(
+                moving.as_ref().map(|progress| progress.state),
+                Some(MoveState::NotDone)
+            )
+            .then(|| {
+                Button::new("move-download-folder")
+                    .label("Resume move")
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.move_download_folder(cx)))
+            })
+        } else {
+            Some(
+                Button::new("move-download-folder")
+                    .label(cx.tr("Move files…"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.move_download_folder(cx))),
+            )
+        };
+        let stop_move = matches!(
+            moving.as_ref().map(|progress| progress.state),
+            Some(MoveState::NotDone)
+        )
+        .then(|| {
+            let log = self.log.clone();
+            Button::new("stop-download-move")
+                .label("Stop move")
+                .variant(ButtonVariant::Ghost)
+                .on_click(move |_, _, cx| {
+                    log.update(cx, |log, cx| log.cancel_download_move(cx));
+                })
+        });
+        let detail: SharedString = match &moving {
+            Some(progress) => move_note(progress).into(),
             None => detail,
         };
-        setting(
-            cx.tr("Download folder"),
-            detail,
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(stop)
-                .child(choose)
-                .child(move_files),
-            theme,
-        )
+        let bar = moving
+            .as_ref()
+            .filter(|progress| {
+                matches!(
+                    progress.state,
+                    MoveState::Preparing | MoveState::Moving | MoveState::Finishing
+                )
+            })
+            .map(|moving| {
+                div()
+                    .px_5()
+                    .pb_3()
+                    .child(progress(moving.fraction(), theme))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .child(setting(
+                cx.tr("Download folder"),
+                detail,
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(stop)
+                    .children(choose)
+                    .children(move_files)
+                    .children(stop_move),
+                theme,
+            ))
+            .children(bar)
     }
 
     fn speech_languages(&self, cx: &mut Context<Self>) -> Div {
@@ -618,19 +667,84 @@ fn heading(title: &'static str, theme: Theme) -> Div {
         .child(title)
 }
 
-/// How a download-folder move went, in one line.
-fn moved_note(report: MoveReport) -> String {
-    let mut note = format!("Moved {} files.", report.moved);
-    if report.left > 0 {
-        note.push_str(&format!(
-            " {} left where they were (view-once, not kept).",
-            report.left
-        ));
+/// How a download-folder move is going or went, in one short
+/// line: files and bytes, the file moving now, and the done or
+/// not-done result.
+fn move_note(progress: &MoveProgress) -> String {
+    let report = progress.report;
+    let counts = format!(
+        "{}/{} files · {}/{}",
+        progress.done_files,
+        progress.total_files,
+        bytes_text(progress.done_bytes),
+        bytes_text(progress.total_bytes),
+    );
+    let renamed = if report.conflicts > 0 {
+        format!(" · {} renamed (name taken)", report.conflicts)
+    } else {
+        String::new()
+    };
+    let left = if report.left > 0 {
+        format!(" · {} left (view-once)", report.left)
+    } else {
+        String::new()
+    };
+    match progress.state {
+        MoveState::Preparing => "Preparing move…".to_owned(),
+        MoveState::Moving => match &progress.current {
+            Some(current) => format!("Moving {counts} · {}", short_name(current)),
+            None => format!("Moving {counts}"),
+        },
+        MoveState::Finishing => format!(
+            "Move done: {} files · {}{renamed}{left} · switching folder…",
+            report.moved,
+            bytes_text(progress.total_bytes),
+        ),
+        MoveState::Done => format!(
+            "Move done: {} files · {}{renamed}{left}",
+            report.moved,
+            bytes_text(progress.total_bytes),
+        ),
+        MoveState::NotDone => {
+            let resumes = if progress.resumable {
+                " · resumes on restart"
+            } else {
+                ""
+            };
+            match &progress.error {
+                Some(error) => format!("Move not done: {error}{resumes}"),
+                None => format!(
+                    "Move not done: {counts} · {} failed{renamed}{left}{resumes}",
+                    report.failed,
+                ),
+            }
+        }
     }
-    if report.failed > 0 {
-        note.push_str(&format!(" {} could not be moved.", report.failed));
+}
+
+/// A file name short enough for the move's one line.
+fn short_name(name: &str) -> String {
+    if name.chars().count() <= 48 {
+        return name.to_owned();
     }
-    note
+    let head: String = name.chars().take(45).collect();
+    format!("{head}…")
+}
+
+/// A byte count in one short word: `512 B`, `1.5 MB`, `2 GB`.
+fn bytes_text(bytes: u64) -> String {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a short size needs no exact byte count"
+    )]
+    let size = bytes as f64;
+    for (unit, scale) in [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)] {
+        if size >= scale {
+            let text = format!("{:.1}", size / scale);
+            return format!("{} {unit}", text.trim_end_matches(".0"));
+        }
+    }
+    format!("{bytes} B")
 }
 
 /// One setting's row: what it is, a line on what it does, and `control`.

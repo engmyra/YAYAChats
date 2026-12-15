@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{SharedString, SystemNotification, SystemNotificationAction};
-use natizap_protocol::{ChatId, PersonName};
+use natizap_protocol::{ChatId, Marked, PersonName};
 use natizap_ui::fill;
 
 use crate::Preferences;
@@ -125,9 +125,13 @@ impl Directory {
         let body = if !shows {
             tr("New message").to_owned()
         } else if arrival.group {
-            format!("{}: {}", self.author_name(arrival, tr), arrival.summary)
+            format!(
+                "{}: {}",
+                self.author_name(arrival, tr),
+                self.named(&arrival.summary)
+            )
         } else {
-            arrival.summary.clone()
+            self.named(&arrival.summary)
         };
         SystemNotification {
             tag: arrival
@@ -166,7 +170,7 @@ impl Directory {
             .shows_preview(arrival.group, arrival.image, &arrival.chat)
             .then(|| ReplyLine {
                 author: arrival.group.then(|| self.author_name(arrival, tr)),
-                text: arrival.summary.clone(),
+                text: self.named(&arrival.summary),
             });
         Some((self.chat_title(arrival, tr), line))
     }
@@ -197,14 +201,14 @@ impl Directory {
             .unwrap_or_else(|| tr("Someone").to_owned());
         let body = if preferences.shows_preview(chat.is_group(), false, std::slice::from_ref(chat))
         {
-            summary
+            self.named(summary)
         } else {
-            tr("A message you asked to be reminded of")
+            tr("A message you asked to be reminded of").to_owned()
         };
         SystemNotification {
             tag: chat.as_str().to_owned().into(),
             title: escaped(&fill(tr("Reminder · {chat}"), &[("chat", &title)])).into(),
-            body: escaped(body).into(),
+            body: escaped(&body).into(),
             actions: Vec::new(),
         }
     }
@@ -226,6 +230,38 @@ impl Directory {
             .or_else(|| (!arrival.push_name.is_empty()).then(|| arrival.push_name.clone()))
             .or_else(|| arrival.author.iter().find_map(ChatId::phone_number))
             .unwrap_or_else(|| tr("Someone").to_owned())
+    }
+
+    /// `text` with its mentions named, as their bubble and the chat
+    /// list's preview name them: WhatsApp writes `@` and the person's
+    /// number (or their LID's digits), and the notification shows the
+    /// name saved for either address, else the one they chose, else
+    /// their number as its country writes it, keeping the digits only
+    /// when nobody is known by them.
+    fn named(&self, text: &str) -> String {
+        let mut marked = Marked::parse(text);
+        marked.name_mentions(|digits| {
+            let addresses = [
+                ChatId::new(&format!("{digits}@lid")),
+                ChatId::new(&format!("{digits}@s.whatsapp.net")),
+            ];
+            let known = |pick: fn(&PersonName) -> &Option<String>| {
+                addresses
+                    .iter()
+                    .find_map(|address| self.names.get(address).and_then(|name| pick(name).clone()))
+            };
+            known(|name| &name.saved)
+                .or_else(|| known(|name| &name.chosen))
+                // Only a number its country's plan knows comes back
+                // spaced out: unknown digits may be a LID, and stay
+                // digits, as in the bubble.
+                .or_else(|| {
+                    addresses[1]
+                        .phone_number()
+                        .filter(|shown| shown.contains(' '))
+                })
+        });
+        marked.text
     }
 }
 
@@ -290,13 +326,36 @@ mod tests {
                 (ChatId::new(PERSON), "Ana Souza".into()),
                 (ChatId::new(GROUP), "Clube do Livro".into()),
             ]),
-            names: Arc::new(HashMap::from([(
-                ChatId::new(PERSON),
-                PersonName {
-                    saved: Some("Ana".into()),
-                    chosen: Some("Aninha".into()),
-                },
-            )])),
+            names: Arc::new(HashMap::from([
+                (
+                    ChatId::new(PERSON),
+                    PersonName {
+                        saved: Some("Ana".into()),
+                        chosen: Some("Aninha".into()),
+                    },
+                ),
+                (
+                    ChatId::new("75595853598825@lid"),
+                    PersonName {
+                        saved: None,
+                        chosen: Some("Gift TL".into()),
+                    },
+                ),
+                (
+                    ChatId::new("5511900000002@lid"),
+                    PersonName {
+                        saved: None,
+                        chosen: Some("Beto".into()),
+                    },
+                ),
+                (
+                    ChatId::new("5511900000002@s.whatsapp.net"),
+                    PersonName {
+                        saved: Some("Bruno".into()),
+                        chosen: None,
+                    },
+                ),
+            ])),
         }
     }
 
@@ -367,6 +426,32 @@ mod tests {
             locked.quoted(&arrival(&[PERSON]), &showing(), &english),
             None
         );
+    }
+
+    #[test]
+    fn names_mentions_by_saved_then_chosen_then_number_and_keeps_unknown_digits() {
+        // By number the saved name wins over the chosen one, a LID
+        // shows the chosen name, a saved name under the number beats
+        // a chosen one under the LID of the same digits, an unknown
+        // number is written as its country writes it, and digits
+        // nobody is known by stay digits. The reply window's quoted
+        // line and a reminder name them the same way.
+        let mut group = arrival(&[GROUP]);
+        group.summary =
+            "@5511900000001 @75595853598825 @5511900000002 @5511987654321 @424242 go".into();
+        let named = "@Ana @Gift TL @Bruno @+55 11 98765-4321 @424242 go";
+        let popups = directory().popups(&[&group], &showing(), &english);
+        assert_eq!(popups[0].body.as_ref(), format!("Ana: {named}"));
+        let (_, line) = directory()
+            .quoted(&group, &showing(), &english)
+            .expect("the group is quoted");
+        assert_eq!(line.expect("the line is quoted").text, named);
+        let reminder =
+            directory().reminder(&ChatId::new(GROUP), &group.summary, &showing(), &english);
+        assert_eq!(reminder.body.as_ref(), named);
+        // A preview kept hidden still shows none of it.
+        let popups = directory().popups(&[&group], &hiding(), &english);
+        assert_eq!(popups[0].body.as_ref(), "New message");
     }
 
     #[test]

@@ -201,7 +201,12 @@ impl MessageLog {
         if messages.is_empty() {
             return;
         }
-        log.update(cx, |_, cx| cx.emit(ForwardRequested { messages }));
+        log.update(cx, |_, cx| {
+            cx.emit(ForwardRequested {
+                messages,
+                note: None,
+            })
+        });
     }
 
     /// Asks the app to pick chats to forward `forward` to, as a
@@ -220,6 +225,7 @@ impl MessageLog {
                 file,
                 view_once: false,
             }],
+            note: None,
         });
     }
 
@@ -234,9 +240,31 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) {
         let sent_at = Local::now().timestamp();
+        // The added text goes last, as the user's own message, not
+        // marked forwarded; it queues behind the forwards per chat.
+        let mut items: Vec<(Forwarded, bool)> = request
+            .messages
+            .iter()
+            .cloned()
+            .map(|forwarded| (forwarded, false))
+            .collect();
+        if let Some(note) = &request.note {
+            items.push((
+                Forwarded {
+                    forward: Forward {
+                        kind: ContentKind::Text,
+                        text: Some(note.clone()),
+                        media: None,
+                    },
+                    file: None,
+                    view_once: false,
+                },
+                true,
+            ));
+        }
         for chat in chats {
             let mut queued = Vec::new();
-            for forwarded in &request.messages {
+            for (forwarded, is_note) in &items {
                 let local_id = self.next_local_id();
                 let mut message = outgoing_message(&chat, &local_id, sent_at, None);
                 message.kind = forwarded.forward.kind;
@@ -276,13 +304,29 @@ impl MessageLog {
                         .map(|media| (forwarded.forward.kind, forwarded.view_once, media)),
                     _ => None,
                 };
-                queued.push((local_id, forwarded.forward.clone(), sent_copy, fetch_after));
+                queued.push((
+                    local_id,
+                    forwarded.forward.clone(),
+                    sent_copy,
+                    fetch_after,
+                    *is_note,
+                ));
             }
             let inputs = self.inputs.clone();
             cx.spawn(async move |log, cx| {
-                for (local_id, forward, sent_copy, fetch_after) in queued {
+                for (local_id, forward, sent_copy, fetch_after, is_note) in queued {
                     let Ok(sending) = log.update(cx, |log, cx| {
-                        log.protocol.read(cx).forward(&chat, forward, cx)
+                        if is_note {
+                            log.protocol.read(cx).send_text(
+                                &chat,
+                                forward.text.clone().unwrap_or_default(),
+                                None,
+                                &[],
+                                cx,
+                            )
+                        } else {
+                            log.protocol.read(cx).forward(&chat, forward, cx)
+                        }
                     }) else {
                         return;
                     };

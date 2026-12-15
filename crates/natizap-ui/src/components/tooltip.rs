@@ -27,6 +27,10 @@ impl Render for Tooltip {
         fade_in(
             "tooltip-in",
             div()
+                // A long label (a file name with no spaces, say)
+                // wraps inside this width instead of running off
+                // the window unreadable.
+                .max_w(px(420.0))
                 .px_2()
                 .py_1()
                 .rounded_md()

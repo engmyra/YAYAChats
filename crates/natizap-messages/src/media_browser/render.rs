@@ -158,12 +158,9 @@ impl MediaBrowser {
                     .map(|tab| {
                         let on = tab == self.tab;
                         let label: SharedString = match &library {
-                            Some(library) => format!(
-                                "{} {}",
-                                cx.tr(tab.label()),
-                                library.count(tab, self.global)
-                            )
-                            .into(),
+                            Some(library) => {
+                                format!("{} {}", cx.tr(tab.label()), library.count(tab)).into()
+                            }
                             None => cx.tr(tab.label()).into(),
                         };
                         div()
@@ -425,19 +422,11 @@ fn tile(
                 .flex_none()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
-            // Not downloaded: no thumbnail and no camera mark, only
-            // the words. A downloaded one whose small copy is not
-            // made yet is blank for the moment, likewise unmarked.
-            None if !item.downloaded => div()
-                .px_2()
-                .text_center()
-                .text_size(px(12.0))
-                .text_color(rgb(theme.muted))
-                .child(cx.tr("Not downloaded"))
-                .into_any_element(),
+            // Only downloaded media show here; one whose small copy
+            // is not made yet is blank for the moment, unmarked.
             None => div().into_any_element(),
         })
-        .when(video && item.downloaded, |tile| {
+        .when(video, |tile| {
             tile.child(
                 div()
                     .absolute()

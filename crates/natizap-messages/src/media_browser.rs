@@ -141,8 +141,9 @@ pub(crate) struct MediaBrowser {
     /// Every address of the chat whose things these are; empty in
     /// the all-chats browser, where each thing names its own chat.
     chats: Vec<ChatId>,
-    /// Whether this is every chat's downloaded media, docs and
-    /// links, rather than one chat's everything.
+    /// Whether this is every chat's media, docs and links, rather
+    /// than one chat's. Either way only downloaded media and docs
+    /// show; links need no download and always show.
     global: bool,
     /// Where a right click opened a menu, and on what.
     menu: Option<(Point<Pixels>, Pick)>,
@@ -314,7 +315,7 @@ impl MediaBrowser {
             Tab::Media => lay_out(
                 &library.media,
                 |item| {
-                    (!self.global || item.downloaded)
+                    item.downloaded
                         && matches(&item.words)
                         && self.contact_kept(&item.chat)
                         && self.kind_filter.keeps(item.media.fetch.kind)
@@ -328,11 +329,7 @@ impl MediaBrowser {
             ),
             Tab::Docs => lay_out(
                 &library.docs,
-                |item| {
-                    (!self.global || item.downloaded)
-                        && matches(&item.words)
-                        && self.contact_kept(&item.chat)
-                },
+                |item| item.downloaded && matches(&item.words) && self.contact_kept(&item.chat),
                 |items| items.iter().map(|&index| Line::Doc(index)).collect(),
             ),
             Tab::Links => lay_out(
@@ -371,21 +368,11 @@ impl MediaBrowser {
 }
 
 impl Library {
-    /// How many things `tab` holds. In the all-chats browser
-    /// (`global`), files not downloaded are hidden, so they do
-    /// not count either; links need no download and all count.
-    fn count(&self, tab: Tab, global: bool) -> usize {
+    /// How many things `tab` shows: downloaded media and docs only.
+    fn count(&self, tab: Tab) -> usize {
         match tab {
-            Tab::Media => self
-                .media
-                .iter()
-                .filter(|item| !global || item.downloaded)
-                .count(),
-            Tab::Docs => self
-                .docs
-                .iter()
-                .filter(|item| !global || item.downloaded)
-                .count(),
+            Tab::Media => self.media.iter().filter(|item| item.downloaded).count(),
+            Tab::Docs => self.docs.iter().filter(|item| item.downloaded).count(),
             Tab::Links => self.links.len(),
             Tab::Starred => self.starred.len(),
             Tab::Recordings => self.recordings.len(),

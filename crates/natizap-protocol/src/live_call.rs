@@ -5,11 +5,11 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{App, AppContext as _, Task};
-use whatsapp_rust::RawNodeLease;
-use whatsapp_rust::prelude::{Event, EventKind};
-use whatsapp_rust::voip::CallHandle;
+use whatsapp_rust::prelude::{Client, Event, EventKind};
 use whatsapp_rust::voip::audio::{WA_FRAME_SAMPLES, WA_SAMPLE_RATE};
+use whatsapp_rust::voip::{CallHandle, VideoFrame};
 use whatsapp_rust::wacore::types::call::{CallAction, IncomingCall};
+use whatsapp_rust::{Jid, RawNodeLease};
 
 use crate::actions::{self, ActionError};
 use crate::call_log::CallFollower;
@@ -276,26 +276,20 @@ impl Protocol {
         let video = video.map(|video| video.endpoints(cx));
         let group = peer.is_group();
         let started = self.connection.run(cx, move |client| async move {
-            let voip = client.voip();
-            // A group's call rings its members as they are now.
             let handle = if group {
-                let call = voip
-                    .group_call_by_id(&to)
-                    .audio(voice.microphone, voice.speaker);
-                let call = match video {
-                    Some((camera, screen)) => call.video(camera, screen),
-                    None => call,
-                };
-                Box::pin(call.start()).await
+                // A group's call rings its members as they are now.
+                Box::pin(place_group_call(&client, &to, voice, video)).await
             } else {
+                let voip = client.voip();
                 let call = voip.call(&to).audio(voice.microphone, voice.speaker);
                 let call = match video {
                     Some((camera, screen)) => call.video(camera, screen),
                     None => call,
                 };
-                call.start().await
-            }
-            .map_err(|error| ActionError::refused(&error))?;
+                call.start()
+                    .await
+                    .map_err(|error| ActionError::refused(&error))
+            }?;
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
         follow(started, signals, opus, false, cx)
@@ -376,6 +370,147 @@ impl Protocol {
     }
 }
 
+/// The most other members a WhatsApp group call can ring: 32 people in
+/// the call, this account one of them. A group with more cannot be
+/// rung whole; WhatsApp's own clients ask who to ring instead, which
+/// natizap does not yet, so the call is refused in words, below.
+const GROUP_CALL_MAX_REMOTE: usize = 31;
+
+/// Places a call bound to `group`, ringing its members as they are now.
+///
+/// The roster is fetched fresh and the members to ring chosen here,
+/// rather than handed to the client's group-bound builder: that one
+/// rings whoever its cached roster holds, so a stale cache (only this
+/// account synced so far, a member under both their addresses) or a
+/// group past the call's size failed setup with the client's bare
+/// "group-bound call requires 1..=31 remote users", which says neither
+/// which group nor what to do. Here this account is left out under
+/// either of its addresses, duplicates ring once, and a group nobody
+/// else is in, or too many are, is refused in plain words. When the
+/// fresh roster cannot be fetched, the cached one is tried as before.
+async fn place_group_call(
+    client: &Client,
+    group: &Jid,
+    voice: Voice,
+    video: Option<(
+        async_channel::Receiver<Vec<u8>>,
+        async_channel::Sender<VideoFrame>,
+    )>,
+) -> Result<CallHandle, ActionError> {
+    let targets = match client.groups().fetch_metadata(group).await {
+        Ok(metadata) => {
+            let own: Vec<Jid> = [client.pn(), client.lid()]
+                .into_iter()
+                .flatten()
+                .map(|jid| jid.to_non_ad())
+                .collect();
+            let members: Vec<(Jid, Option<Jid>, Option<Jid>)> = metadata
+                .participants
+                .into_iter()
+                .map(|member| (member.jid, member.phone_number, member.lid))
+                .collect();
+            Some(ring_targets(&members, &own))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "no fresh group roster for a call; ringing the cached one");
+            None
+        }
+    };
+    let others = targets.as_ref().map(Vec::len);
+    if let Some(others) = others {
+        if others == 0 {
+            return Err(ActionError::Rejected(
+                "no one else is in this group to call".to_owned(),
+            ));
+        }
+        if others > GROUP_CALL_MAX_REMOTE {
+            return Err(ActionError::Rejected(format!(
+                "this group has {others} other members and a WhatsApp group call can ring at most {GROUP_CALL_MAX_REMOTE} of them"
+            )));
+        }
+    }
+    let voip = client.voip();
+    let started = match &targets {
+        Some(targets) => {
+            let call = voip
+                .group_call(targets)
+                .group(group.to_non_ad())
+                .audio(voice.microphone, voice.speaker);
+            let call = match video {
+                Some((camera, screen)) => call.video(camera, screen),
+                None => call,
+            };
+            Box::pin(call.start()).await
+        }
+        None => {
+            let call = voip
+                .group_call_by_id(group)
+                .audio(voice.microphone, voice.speaker);
+            let call = match video {
+                Some((camera, screen)) => call.video(camera, screen),
+                None => call,
+            };
+            Box::pin(call.start()).await
+        }
+    };
+    started.map_err(|error| group_call_error(&error, others))
+}
+
+/// Who a group call rings: every member but this account, known by any
+/// of its addresses (`own`), each once however many addresses the
+/// roster lists them under. A member is their address in the group,
+/// their phone-number address and their LID address, as known.
+fn ring_targets(members: &[(Jid, Option<Jid>, Option<Jid>)], own: &[Jid]) -> Vec<Jid> {
+    let mut seen: HashSet<Jid> = HashSet::new();
+    let mut targets = Vec::new();
+    for (address, phone, lid) in members {
+        let addresses = [Some(address), phone.as_ref(), lid.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(Jid::to_non_ad);
+        if addresses.clone().any(|address| own.contains(&address)) {
+            continue;
+        }
+        // The same person under two roster entries rings once, under
+        // whichever address came first.
+        if addresses.into_iter().any(|address| !seen.insert(address)) {
+            continue;
+        }
+        targets.push(address.to_non_ad());
+    }
+    targets
+}
+
+/// A group call's setup failure in words that say what happened: the
+/// client's own ("call setup failed: group-bound call requires
+/// 1..=31 remote users") names neither the group nor the remedy.
+/// `others` is how many members were to ring, when the roster was
+/// fetched fresh.
+fn group_call_error(error: &dyn std::fmt::Display, others: Option<usize>) -> ActionError {
+    let said = error.to_string();
+    if said.contains("remote users") {
+        return ActionError::Rejected(match others {
+            Some(0) => "no one else is in this group to call".to_owned(),
+            Some(others) => format!(
+                "this group has {others} other members and a WhatsApp group call can ring at most {GROUP_CALL_MAX_REMOTE} of them"
+            ),
+            None => format!(
+                "a WhatsApp group call can ring at most {GROUP_CALL_MAX_REMOTE} other members, and this group has more, or no one else is in it"
+            ),
+        });
+    }
+    if said.contains("valid group JID") {
+        return ActionError::Rejected("this chat is not a group WhatsApp can call".to_owned());
+    }
+    if said.contains("targets must be unique") || said.contains("cannot be the local user") {
+        // The roster moved under the setup: ringing again reads it anew.
+        return ActionError::Rejected(
+            "the group's member list changed while the call was being set up; try again".to_owned(),
+        );
+    }
+    ActionError::refused(error)
+}
+
 /// Once `started` gives a call, follows it through `signals`, its media's
 /// events and its end. `started` also gives what has the client hand over
 /// the raw signaling the call's watch reads the other end's microphone
@@ -429,5 +564,42 @@ mod tests {
         ));
         let stopped = Rings.hear(&terminate);
         assert!(matches!(stopped, Some(RingChange::Stopped(id)) if id == "CALL1"));
+    }
+    #[test]
+    fn a_group_call_rings_everyone_else_once() {
+        let own_pn = Jid::pn("5511900000000");
+        let own_lid = Jid::lid("100000000000001");
+        let ana_pn = Jid::pn("5511911111111");
+        let ana_lid = Jid::lid("100000000000002");
+        let members = vec![
+            // This account, listed under its LID with its number beside it.
+            (own_lid.clone(), Some(own_pn.clone()), None),
+            (ana_lid.clone(), Some(ana_pn.clone()), None),
+            // Ana again under her number: she still rings once.
+            (ana_pn, None, Some(ana_lid.clone())),
+            (Jid::pn("5511922222222"), None, None),
+        ];
+        assert_eq!(
+            ring_targets(&members, &[own_pn, own_lid]),
+            [ana_lid, Jid::pn("5511922222222")]
+        );
+    }
+
+    #[test]
+    fn a_group_bound_refusal_says_what_happened() {
+        let bare = "call setup failed: group-bound call requires 1..=31 remote users";
+        assert_eq!(
+            group_call_error(&bare, Some(48)).to_string(),
+            "WhatsApp refused: this group has 48 other members and a WhatsApp group call can ring at most 31 of them"
+        );
+        assert_eq!(
+            group_call_error(&bare, Some(0)).to_string(),
+            "WhatsApp refused: no one else is in this group to call"
+        );
+        // Anything else keeps the client's own words.
+        assert_eq!(
+            group_call_error(&"call setup failed: no relay", Some(3)).to_string(),
+            "WhatsApp refused: call setup failed: no relay"
+        );
     }
 }

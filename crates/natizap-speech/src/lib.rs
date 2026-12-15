@@ -11,7 +11,7 @@ use std::sync::Once;
 
 mod helper;
 
-pub use helper::{HELPER_ARG, run_helper};
+pub use helper::{HELPER_ARG, IsolatedListener, run_helper};
 
 use sha2::{Digest as _, Sha256};
 use whisper_rs::{
@@ -197,8 +197,9 @@ impl SpeechModel {
     /// again as a helper child, so a native abort inside whisper ends
     /// only the child and comes back as an error to show, never as
     /// the window vanishing. Voice notes are heard this way; live
-    /// dictation and captions, which hear stretch after stretch,
-    /// still load the model here. Blocks: call it off the UI thread.
+    /// captions, which hear stretch after stretch, keep one such
+    /// helper alive through [`load_isolated`](Self::load_isolated).
+    /// Blocks: call it off the UI thread.
     ///
     /// # Errors
     ///
@@ -210,6 +211,20 @@ impl SpeechModel {
         language: Option<&str>,
     ) -> Result<String, SpeechError> {
         helper::transcribe_isolated(&self.path, samples, language)
+    }
+
+    /// The model loaded in a helper child kept alive for stretch
+    /// after stretch, as live captions hear, so a native abort inside
+    /// whisper ends only the child and captions turn off with the
+    /// reason shown, never the window vanishing. Blocks: call it off
+    /// the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the helper cannot start, cannot load the model,
+    /// crashes inside whisper while loading, or takes too long.
+    pub fn load_isolated(&self) -> Result<IsolatedListener, SpeechError> {
+        helper::IsolatedListener::start(&self.path)
     }
 
     /// The model read into memory, to write down one stretch of speech

@@ -194,6 +194,9 @@ impl ChannelFeed {
     }
 
     fn open_editor(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.menu = None;
+        }
         let editor = cx.new(|cx| PhotoEdit::new(file, false, false, cx));
         cx.subscribe_in(&editor, window, |feed, _, _: &EditClosed, _, cx| {
             feed.editing_photo = None;
@@ -436,12 +439,15 @@ impl ChannelFeed {
                     .child(format!("{place}{sent}")),
             )
             .child(
-                bar_button("viewer-forward", Icon::Forward, cx.tr("Forward")).on_click(
-                    cx.listener(move |feed, _, _, cx| {
+                Button::new("viewer-forward")
+                    .icon(Icon::Forward)
+                    .label(cx.tr("Forward"))
+                    .variant(ButtonVariant::Secondary)
+                    .tooltip(cx.tr("Forward"))
+                    .on_click(cx.listener(move |feed, _, _, cx| {
                         feed.close_viewer(cx);
                         feed.forward_post(server_id, cx);
-                    }),
-                ),
+                    })),
             )
             .when(photo, |bar| {
                 bar.child(

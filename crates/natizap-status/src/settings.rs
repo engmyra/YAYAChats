@@ -31,11 +31,21 @@ impl StatusSettings {
 impl Render for StatusSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let (on, favourites, saved, folder) = {
+        let (on, favourites, candidates, saved, folder) = {
             let book = self.book.read(cx);
+            let favourites = book.favourites();
+            // People with a status today who are not favourites yet:
+            // the ones who can be added from here.
+            let candidates: Vec<_> = book
+                .others()
+                .into_iter()
+                .map(|poster| poster.poster)
+                .filter(|chat| !favourites.contains(chat))
+                .collect();
             (
                 book.auto_save(),
-                book.favourites(),
+                favourites,
+                candidates,
                 book.saved_statuses().len(),
                 book.saver_folder(cx).display().to_string(),
             )
@@ -93,7 +103,7 @@ impl Render for StatusSettings {
                     .child(cx.tr("Favourite contacts")),
             );
         if favourites.is_empty() {
-            page = page.child(note(cx.tr("Right-click a person to add").to_owned()));
+            page = page.child(note(cx.tr("Star a person in Status to add").to_owned()));
         }
         for chat in favourites {
             let title = self.book.read(cx).title(&chat);
@@ -117,6 +127,43 @@ impl Render for StatusSettings {
                                 settings
                                     .book
                                     .update(cx, |book, cx| book.set_favourite(&chat, false, cx));
+                            },
+                        )),
+                    ),
+            );
+        }
+        if !candidates.is_empty() {
+            page = page.child(
+                div()
+                    .pt_2()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Add favourite")),
+            );
+        }
+        for chat in candidates {
+            let title = self.book.read(cx).title(&chat);
+            page = page.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(
+                        Button::new(gpui::SharedString::from(format!(
+                            "favourite-{}",
+                            chat.as_str()
+                        )))
+                        .icon(Icon::Star)
+                        .label(cx.tr("Add"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(
+                            move |settings, _, _, cx| {
+                                settings
+                                    .book
+                                    .update(cx, |book, cx| book.set_favourite(&chat, true, cx));
                             },
                         )),
                     ),

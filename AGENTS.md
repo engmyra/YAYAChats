@@ -129,12 +129,27 @@ account refreshed before the folder is decided and the exact
 its `Sent` copy) — stickers stay in `media/`, as does view-once media
 that arrived or is sent with the keep setting off — Settings can
 move the download folder: this account's account/chat/date/
-`Download`-`Sent` folders move to the picked root as they are, a
-name already taken there is left in the old root and counted,
-never replaced, recorded `media_file`/`media_poster` paths are
-pointed at the moved files in one transaction, and the setting
-switches only after the move — and files in the older
-account/date/`Download`-or-`Sent`, account/chat/date, undated,
+`Download`-`Sent` folders move to the picked root as they are
+(and what earlier fallbacks left in `media/` is reorganized into
+the same shape), as a job kept in `download-move.conf` beside
+`conversation.conf` — the plan, every file and its exact
+destination, is kept before anything moves, the settings show
+progress (files and bytes done of the total, the file moving
+now, and the done or not-done result), and closing the app
+mid-move resumes the job by itself on the next start, a file
+already at its destination counting as done. A name already
+taken there is never replaced: the file takes the next free
+name and the conflict is counted. Recorded
+`media_file`/`media_poster` paths are pointed at the moved
+files in batches as they land and once more at the end, the
+setting switches only after every file moved and those paths
+are updated, and the job file goes only after that setting is
+kept, so files, recorded paths and setting agree at any
+interruption or the job remains to finish; while a move runs or
+waits to resume, the folder cannot be chosen by hand under it
+(a move that ended not done can be stopped in the settings,
+leaving every file where it is) —
+and files in the older account/date/`Download`-or-`Sent`, account/chat/date, undated,
 number-named, pre-account or other-root folders keep being found
 where they are, never moved;
 Download all shows only while files remain, saying how many
@@ -282,7 +297,7 @@ Back to editing, Send where it can, Save as, Copy image, Undo,
 Redo and Close; Escape closes the preview), never grown over the whole
 window (a channel photo's
 editor likewise, its picture bounded inside the editor and the
-preview); Edit and resend skips the bar straight to the attach
+preview); while it is open the carousel/viewer under it is hidden (state kept, back on close) so it cannot paint over the editor or take its keyboard; Edit and resend skips the bar straight to the attach
 preview, where pasted, dropped or picked files of any type wait
 (a mail program's drag, which carries no file paths, drops its
 virtual `.msg`/`.eml` file the same way on Windows) in a capped
@@ -336,19 +351,20 @@ copied under the buttons. The panel emits `TileOpened`,
 `MediaRequested` and `StarredRequested`, which the binary answers
 with `ConversationView::show_tile`, `ConversationView::browse_media`
 and `ConversationView::browse_starred`. In that media, links and
-docs window, a photo or video not downloaded yet shows a plain
-tile saying so, with no thumbnail or camera mark, and stays
-selectable and downloadable; Select (or a right click's Select)
+docs window, only downloaded photos, videos and documents show
+(not-downloaded ones are hidden, tab counts likewise; links and
+starred messages always show); Select (or a right click's Select)
 chooses several items across tabs, Shift-click for a range; Download selected
 fetches the files into the download folder, Save selected to…
-copies them (downloading first what is missing, names numbered
+copies them (names numbered
 never replaced) and the chosen links as `links.txt` into a folder
 the user picks, and Copy links copies the chosen addresses. The
 rail's media button, and the camera icon at the left of the
 label pills over the chat list, open the same window over every
 chat of the account shown (the rail's star button under Calendar
 opens it on its Starred tab, and a star in a chat's header opens
-that chat's own window on Starred), downloaded files only (links
+that chat's own window on Starred; both rail buttons open it with
+no chat open too, over the empty pane), downloaded files only (links
 and starred messages all show; locked chats are left out
 altogether), each thing
 naming its chat and searchable by it, filterable by contact
@@ -369,7 +385,7 @@ to `ProfilePanel::add_members`. `Notifier` hears
 new messages itself; the binary tells it whether the window is focused,
 which chat `MessageLog` has open and which chats `ChatList` has muted or
 archived, and it chimes for messages anywhere else. While the window is in the
-background it also posts system notifications, showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings); clicking one emits
+background it also posts system notifications, showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings), its mentions named as the bubble and the chat list's preview name them (the saved name, else the chosen one, else the number as its country writes it, unknown digits kept), in the reply window's quoted lines and in reminders too; clicking one emits
 `NotificationOpened`, which the binary answers by opening that chat. Its
 Mark as read button emits `NotificationMarkedRead`, which the binary
 answers through `ChatList`; its Reply button emits `ReplyRequested`,
@@ -400,7 +416,8 @@ settings with `SettingsPage::searchable`; a match jumps to its page
 naming the setting, Escape clears the search): the themes' `ThemeSettings`,
 the notifications' `NotificationSettings` and `FocusSettings`, the messages'
 `ChatSettings`, the chats' `LabelSettings`, `DownloadSettings` (the download queue: active, queued,
-paused and failed attachments, pausing stops one and resuming restarts
+paused and failed attachments, a long file name truncated in its row
+and shown whole, wrapped, in its hover tooltip, pausing stops one and resuming restarts
 the file, as WhatsApp serves whole files only; three asked-for and two
 automatic downloads run at once, counted apart, the rest wait, a
 download silent for ninety seconds gives up whatever its size
@@ -418,8 +435,10 @@ message as forgotten, so it can be downloaded again when asked for
 but never downloads again on its own, and locked chats and view-once
 media are counted but never swept), the calls' `CallSettings`, the channels' `ChannelSettings`, the
 status saver's `StatusSettings` (auto-save favourite contacts'
-statuses and who they are; favourites are also set from a status
-row's right click, a post is saved from the viewer's save button,
+statuses and who they are, with an Add list of today's posters and
+Remove per favourite; favourites are also set from a status row's
+star button or right click, favourites with no status today still
+show in the pane under Favourite contacts, a post is saved from the viewer's save button,
 and the kept copies show in the status pane's Saved statuses
 gallery, opening in its own viewer with show-in-folder and delete), the accounts'
 `AccountSettings`, the agents' `AgentSettings`, the backups'
@@ -469,7 +488,10 @@ binary also draws the desk's `SharePicker`, the dialog asking what to
 share where the desktop has none of its own. The stage and the panel
 show the desk's live captions: the other end's sound, overheard on its
 way to the speaker (`CallAudio::overhear`), written down on a thread of
-the calls' own with the shared speech model and, if asked, translated
+the calls' own by the shared speech model in a helper child (never in
+the app: whisper's native abort there once took the window with it;
+in the child it turns captions off with the reason shown) and, if
+asked, translated
 with the shared translation models, both loaded only while captions are
 on. The binary hands the
 conversation the stickers' `StickerPicker` to show from its composer, sends what it emits as
@@ -495,7 +517,7 @@ their `ChannelFeed` in the chat's area, both reading the `ChannelBook`;
 a right click on a channel's name in the list opens its menu, its
 automatic-download rule a ticked submenu flying out beside it as a
 chat's does, and a right click on a post offers react (its own
-flyout), forward (through the chats' picker, by `PostForwardRequested`
+flyout), forward (a labelled Forward button on the post and in its viewer; through the chats' picker, where a caption can be edited on a photo/video/document and text added to send with the forward as the user's own message after it, by `PostForwardRequested`
 answered with `MessageLog::forward_request`), download, save as and
 copy text or the channel's link; a channel photo or video opens in
 the feed's own viewer over the window, where a photo's Edit opens the
@@ -927,7 +949,10 @@ unnecessary. If it must stay, comment on the external reason.
   child (this executable again, hidden `transcribe-helper` argument,
   answered before the data folder is claimed), waited on off the UI
   thread with a deadline, so its abort or hang ends only the child
-  and is shown under the note; the model runs on at most four threads
+  and is shown under the note; live captions keep one such helper
+  alive stretch after stretch (`transcribe-helper captions`), its
+  abort or hang turning captions off with the reason logged and
+  shown, never ending the app; the model runs on at most four threads
   and leaves the machine headroom, never starving the window. The
   Windows build pins whisper's ggml to the SSE4.2 baseline
   (`GGML_NATIVE` off, AVX/AVX2/FMA/BMI2/AVX512 off in the release

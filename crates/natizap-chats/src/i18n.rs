@@ -79,6 +79,7 @@ pub const PT_BR: Catalog = &[
     ("Open in new window", "Abrir em nova janela"),
     ("Load earlier messages", "Carregar mensagens anteriores"),
     ("Add a caption", "Adicionar uma legenda"),
+    ("Add a message", "Adicionar uma mensagem"),
     ("Labels", "Etiquetas"),
     ("New label", "Nova etiqueta"),
     ("Earlier labels", "Etiquetas anteriores"),

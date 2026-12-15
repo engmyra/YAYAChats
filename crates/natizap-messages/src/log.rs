@@ -65,7 +65,7 @@ mod worker;
 pub use backlog::StoredStatus;
 pub(crate) use downloads::Download;
 use downloads::{Background, Failed, Running, Then};
-pub(crate) use folder::MoveReport;
+pub(crate) use folder::{MoveProgress, MoveReport, MoveState};
 use jobs::Jobs;
 pub(crate) use jobs::{DownloadJob, DownloadState};
 pub(crate) use members::Mentionable;
@@ -343,6 +343,9 @@ pub struct MessageLog {
     /// When this log opened, in Unix seconds: the "new messages only"
     /// age window counts from here.
     opened_at: i64,
+    /// How the download-folder move is going or went, while it
+    /// shows in the settings.
+    download_move: Option<MoveProgress>,
     /// How the conversation shows who is typing.
     prefs: ChatPrefs,
     /// The chat settings file.
@@ -397,21 +400,26 @@ pub(crate) struct Pinned {
 pub struct ForwardRequested {
     /// The messages, in the order they go out.
     messages: Vec<Forwarded>,
+    /// Text the user added in the picker to send with them, as a
+    /// message of their own after the forwards.
+    note: Option<String>,
 }
 
 impl ForwardRequested {
-    /// The caption the user may edit before sending: a single media
-    /// message's, empty when it has none. Text messages and several at
-    /// once keep theirs as they are.
+    /// The caption the user may edit before sending: a single photo,
+    /// video or document's, empty when it has none — the kinds whose
+    /// forwarded copy carries a caption. Other kinds and several at
+    /// once keep theirs; added text goes in the note instead.
     #[must_use]
     pub fn caption(&self) -> Option<String> {
         let [only] = self.messages.as_slice() else {
             return None;
         };
-        only.forward
-            .media
-            .as_ref()
-            .map(|_| only.forward.text.clone().unwrap_or_default())
+        matches!(
+            only.forward.kind,
+            ContentKind::Photo | ContentKind::Video | ContentKind::Document
+        )
+        .then(|| only.forward.text.clone().unwrap_or_default())
     }
 
     /// This request with its caption replaced by `caption`; an empty one
@@ -424,6 +432,16 @@ impl ForwardRequested {
                 only.forward.text = (!caption.is_empty()).then_some(caption);
             }
         }
+        self
+    }
+
+    /// This request with `note`, text added before sending, to go
+    /// after the forwards; blank sends none.
+    #[must_use]
+    pub fn with_note(mut self, note: Option<String>) -> Self {
+        self.note = note
+            .map(|note| note.trim().to_owned())
+            .filter(|note| !note.is_empty());
         self
     }
 }
@@ -574,6 +592,7 @@ impl MessageLog {
             opened_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0)),
+            download_move: None,
             prefs: ChatPrefs::read(&settings_path),
             settings_path,
             typing: Typing::default(),
@@ -598,6 +617,10 @@ impl MessageLog {
             ],
         };
         log.check_download_folder(cx);
+        // A download-folder move kept from an earlier run resumes
+        // by itself, before anything new downloads to the old root
+        // for long.
+        log.resume_download_move(cx);
         log.resume_reading_photos(cx);
         log
     }
@@ -912,5 +935,53 @@ impl MessageLog {
     /// The folder the maps of shared places are kept in.
     pub(crate) fn maps_dir(&self) -> &Arc<Path> {
         &self.maps_dir
+    }
+}
+
+#[cfg(test)]
+mod forward_tests {
+    use natizap_protocol::{ContentKind, Forward, Media};
+
+    use super::{ForwardRequested, Forwarded};
+
+    fn request(kind: ContentKind, text: Option<&str>) -> ForwardRequested {
+        ForwardRequested {
+            messages: vec![Forwarded {
+                forward: Forward {
+                    kind,
+                    text: text.map(str::to_owned),
+                    media: Some(Media::default()),
+                },
+                file: None,
+                view_once: false,
+            }],
+            note: None,
+        }
+    }
+
+    #[test]
+    fn only_caption_carrying_kinds_offer_a_caption() {
+        assert_eq!(
+            request(ContentKind::Photo, Some("cap"))
+                .caption()
+                .as_deref(),
+            Some("cap")
+        );
+        assert_eq!(
+            request(ContentKind::Photo, None).caption().as_deref(),
+            Some("")
+        );
+        // Audio and text carry no caption; added text is the note.
+        assert_eq!(request(ContentKind::Audio, Some("cap")).caption(), None);
+        assert_eq!(request(ContentKind::Text, Some("hi")).caption(), None);
+    }
+
+    #[test]
+    fn added_text_trims_and_blank_sends_none() {
+        let noted =
+            request(ContentKind::Text, Some("hi")).with_note(Some("  see this  ".to_owned()));
+        assert_eq!(noted.note.as_deref(), Some("see this"));
+        let blank = request(ContentKind::Text, Some("hi")).with_note(Some("   ".to_owned()));
+        assert_eq!(blank.note, None);
     }
 }

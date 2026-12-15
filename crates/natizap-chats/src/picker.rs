@@ -27,6 +27,9 @@ pub struct ChatsPicked {
     /// The caption as edited in the picker, when it offered one: empty
     /// removes the caption.
     pub caption: Option<String>,
+    /// Text the user added to go with what is forwarded, when the
+    /// picker offered it: empty or absent sends none.
+    pub note: Option<String>,
 }
 
 /// What the picker chooses.
@@ -55,6 +58,8 @@ pub struct ChatPicker {
     search: Entity<TextInput>,
     /// The caption being edited, when forwarding media.
     caption: Option<Entity<TextInput>>,
+    /// Text to send with a forward, when forwarding.
+    note: Option<Entity<TextInput>>,
     chosen: Vec<ChatId>,
 }
 
@@ -76,13 +81,15 @@ impl ChatPicker {
             list,
             pictures,
             None,
+            false,
             window,
             cx,
         )
     }
 
     /// A picker for forwarding, with the message's caption under the
-    /// list to edit, remove or add before sending; `None` offers none.
+    /// list to edit, remove or add before sending (`None` offers no
+    /// caption), and a field for text to send with the forward.
     pub fn with_caption(
         title: impl Into<SharedString>,
         list: Entity<ChatList>,
@@ -97,6 +104,7 @@ impl ChatPicker {
             list,
             pictures,
             caption,
+            true,
             window,
             cx,
         )
@@ -115,7 +123,16 @@ impl ChatPicker {
         let choosing = Choosing::People {
             confirm: confirm.into(),
         };
-        Self::build(title.into(), choosing, list, pictures, None, window, cx)
+        Self::build(
+            title.into(),
+            choosing,
+            list,
+            pictures,
+            None,
+            false,
+            window,
+            cx,
+        )
     }
 
     fn build(
@@ -136,6 +153,11 @@ impl ChatPicker {
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             input
         });
+        let note = with_note.then(|| {
+            let input = cx.new(|cx| TextInput::new("Add a message", cx).wrapping());
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            input
+        });
         // Typing narrows the list.
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
@@ -147,6 +169,7 @@ impl ChatPicker {
             pictures,
             search,
             caption,
+            note,
             chosen: Vec::new(),
         }
     }
@@ -189,15 +212,22 @@ impl ChatPicker {
             .caption
             .as_ref()
             .map(|input| input.read(cx).text().to_owned());
+        let note = self
+            .note
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_owned())
+            .filter(|text| !text.is_empty());
         if matches!(self.choosing, Choosing::Chats) {
             return ChatsPicked {
                 chats: chosen,
                 caption,
+                note,
             };
         }
         let rows = self.list.read(cx).rows();
         ChatsPicked {
             caption,
+            note,
             chats: chosen
                 .into_iter()
                 .map(|chat| {
@@ -327,6 +357,17 @@ impl Render for ChatPicker {
                     .bg(rgb(theme.raised))
                     .text_color(rgb(theme.text))
                     .child(caption.clone())
+            }))
+            .children(self.note.as_ref().map(|note| {
+                div()
+                    .mx_4()
+                    .mb_2()
+                    .px_4()
+                    .py_2()
+                    .rounded_xl()
+                    .bg(rgb(theme.raised))
+                    .text_color(rgb(theme.text))
+                    .child(note.clone())
             }))
             .child(self.footer(cx));
         let picker = cx.weak_entity();

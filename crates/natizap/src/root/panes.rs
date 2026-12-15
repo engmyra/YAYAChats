@@ -340,7 +340,11 @@ impl Root {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let empty = self.messages.read(cx).open_chat(pane(id)).is_none();
+        // No chat open shows the empty state, unless the pane holds
+        // a window over it (the all-chats media browser the rail's
+        // media and star buttons open): that must show either way.
+        let empty =
+            self.messages.read(cx).open_chat(pane(id)).is_none() && !view.read(cx).has_overlay();
         let shown = div().flex_1().min_h_0();
         let shown = if empty {
             shown.child(home(self.place, theme, cx))

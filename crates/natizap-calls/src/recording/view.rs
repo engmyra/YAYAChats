@@ -72,6 +72,33 @@ pub(crate) fn recording_badge(call: &CallShown, cx: &App) -> Option<Div> {
     )
 }
 
+/// The recording badge for the call bar, where the full badge's two
+/// waveforms beside the timer and the controls merged everything into
+/// one crowded strip: the red dot and the recording's clock only,
+/// still unmistakable, in half the room. The waveforms stay on the
+/// stage, panel and mini window, which have the width for them.
+pub(crate) fn recording_badge_compact(call: &CallShown, cx: &App) -> Option<Div> {
+    let recording = call.recording?;
+    let theme = *cx.theme();
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(rgb(theme.raised))
+            .border_1()
+            .border_color(rgb(theme.alert))
+            .text_size(px(12.0))
+            .text_color(rgb(theme.alert))
+            .child(div().size(px(8.0)).rounded_full().bg(rgb(theme.alert)))
+            .child(clock(recording.seconds)),
+    )
+}
+
 /// One side's voice as a voice note's bars beside its mark: the
 /// recent peaks walking left, the newest at the right, tall with
 /// the voice and resting as dots in silence — the sign that side

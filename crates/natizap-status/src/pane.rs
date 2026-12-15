@@ -144,6 +144,7 @@ impl StatusPane {
             ))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -160,14 +161,91 @@ impl StatusPane {
                             .child(detail),
                     ),
             )
-            .when(favourite, |row| {
-                row.child(
-                    gpui::svg()
-                        .path(Icon::Star.path())
-                        .size(px(16.0))
-                        .text_color(rgb(theme.accent)),
-                )
-            })
+            .child(self.favourite_button(&poster.poster, favourite, cx))
+    }
+
+    /// The star on a row: lit for a saver favourite, plain otherwise;
+    /// a press adds or removes them without opening the status.
+    fn favourite_button(
+        &self,
+        chat: &ChatId,
+        favourite: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let chat = chat.clone();
+        // The press is the star's own: it must not reach the row,
+        // whose click opens the status.
+        div()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new(SharedString::from(format!(
+                    "status-favourite-{}",
+                    chat.as_str()
+                )))
+                .icon(Icon::Star)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .selected(favourite)
+                .tooltip(cx.tr(if favourite {
+                    "Remove from status saver favourites"
+                } else {
+                    "Add to status saver favourites"
+                }))
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.book
+                        .update(cx, |book, cx| book.set_favourite(&chat, !favourite, cx));
+                    cx.notify();
+                })),
+            )
+    }
+
+    /// A favourite with no status today: still shown, so the list
+    /// can be seen and trimmed here, not only in the settings.
+    fn favourite_row(&self, chat: &ChatId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = *cx.theme();
+        let title = self.book.read(cx).title(chat);
+        let picture = self
+            .pictures
+            .update(cx, |pictures, cx| pictures.picture(chat, cx));
+        div()
+            .id(SharedString::from(format!(
+                "status-favourite-row-{}",
+                chat.as_str()
+            )))
+            .mx_2()
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded_lg()
+            .child(status_ring(
+                avatar(chat.as_str(), &title, picture, px(AVATAR)),
+                None,
+                theme,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(cx.tr("No status today")),
+                    ),
+            )
+            .child(self.favourite_button(chat, true, cx))
     }
 
     /// The menu a right click on a poster's row opens: favourite
@@ -305,6 +383,21 @@ impl Render for StatusPane {
         };
         let recent = rows(&unseen, true, self, cx);
         let viewed = rows(&seen, false, self, cx);
+        // Favourites with nothing posted today would otherwise be
+        // invisible here; those with a post already show above.
+        let idle_favourites: Vec<_> = self
+            .book
+            .read(cx)
+            .favourites()
+            .into_iter()
+            .filter(|chat| {
+                !unseen
+                    .iter()
+                    .chain(&seen)
+                    .any(|poster| poster.poster == *chat)
+            })
+            .map(|chat| self.favourite_row(&chat, cx).into_any_element())
+            .collect();
         let empty = recent.is_empty() && viewed.is_empty();
         if self.gallery {
             return self.gallery_view(window, cx).into_any_element();
@@ -361,6 +454,10 @@ impl Render for StatusPane {
                     .overflow_y_scroll()
                     .pb_3()
                     .children(self.mine(cx))
+                    .when(!idle_favourites.is_empty(), |list| {
+                        list.child(heading(cx.tr("Favourite contacts"), theme))
+                            .children(idle_favourites)
+                    })
                     .when(!recent.is_empty(), |list| {
                         list.child(heading(cx.tr("Recent updates"), theme))
                             .children(recent)

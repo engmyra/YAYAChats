@@ -578,6 +578,7 @@ pub(crate) async fn request_placeholder(
     use whatsapp_rust::wacore::types::wire_enums::EncMediaType;
     use whatsapp_rust::wacore_binary::JidExt as _;
 
+    MessageId::new(&id).map_err(|error| ActionError::Rejected(error.to_string()))?;
     let is_group = chat.is_group();
     let info = MessageInfo {
         source: MessageSource {
@@ -587,7 +588,7 @@ pub(crate) async fn request_placeholder(
             is_group,
             ..MessageSource::default()
         },
-        id: MessageId::new(&id).map_err(|error| ActionError::Rejected(error.to_string()))?,
+        id: id.into(),
         timestamp: whatsapp_rust::time::from_secs_or_now(sent_at),
         media_type: Some(match kind {
             ContentKind::Video => EncMediaType::Video,

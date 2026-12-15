@@ -52,12 +52,21 @@ impl Root {
             Some(CallLayout::Filled) => {
                 area.child(call_sheet(*cx.theme()).flex_1().min_h_0().child(stage))
             }
-            _ if self.place == Place::Channels => match &self.places.channels {
-                Some((_, feed)) if self.channels.read(cx).open_channel().is_some() => {
-                    area.child(div().size_full().child(feed.clone()))
+            // A media browser opened from the rail shows over the
+            // panes even in the Channels place, chat open or not.
+            _ if self.place == Place::Channels
+                && !self
+                    .numbered_pane_views()
+                    .iter()
+                    .any(|(_, view)| view.read(cx).has_overlay()) =>
+            {
+                match &self.places.channels {
+                    Some((_, feed)) if self.channels.read(cx).open_channel().is_some() => {
+                        area.child(div().size_full().child(feed.clone()))
+                    }
+                    _ => area.child(home(self.place, *cx.theme(), cx)),
                 }
-                _ => area.child(home(self.place, *cx.theme(), cx)),
-            },
+            }
             _ => area.child(self.tiled(cx)),
         }
     }
@@ -259,10 +268,15 @@ impl Root {
                     .absolute()
                     .top(px(20.0))
                     .left(px(12.0 + RAIL_WIDTH + 8.0))
-                    .w(px(side_width.max(340.0)))
+                    // Wider than the chats column when the call needs
+                    // it (timer, recording badge and seven controls
+                    // crowded into the column merged into one strip),
+                    // anchored at its left so a short pill still sits
+                    // over the chats and only a long one reaches past.
+                    .w(px(side_width.max(500.0)))
                     .px_2()
                     .flex()
-                    .justify_center()
+                    .justify_start()
                     .child(self.call_views.bar.clone()),
             )
             .children(drawer)

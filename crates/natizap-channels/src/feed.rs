@@ -317,9 +317,9 @@ fn post_actions(post: &Post, cx: &mut Context<ChannelFeed>) -> impl IntoElement 
             row.child(
                 Button::new(SharedString::from(format!("post-forward-{server_id}")))
                     .icon(Icon::Forward)
-                    .variant(ButtonVariant::Ghost)
+                    .label(cx.tr("Forward"))
+                    .variant(ButtonVariant::Secondary)
                     .size(ButtonSize::Small)
-                    .round()
                     .tooltip(cx.tr("Forward"))
                     .on_click(cx.listener(move |feed, _, _, cx| {
                         feed.forward_post(server_id, cx);
@@ -556,7 +556,13 @@ impl Render for ChannelFeed {
             .children(earlier)
             .child(div().flex_1().min_h_0().py_2().child(posts))
             .children(self.post_menu(window, cx))
-            .children(self.viewer_view(window, cx))
+            // Editing hides the viewer (its state kept, back on close)
+            // so it cannot paint over the editor or steal its keyboard.
+            .children(if self.editing_photo.is_none() {
+                self.viewer_view(window, cx)
+            } else {
+                None
+            })
             .children(self.photo_editor_view(window, cx))
             .when(self.shown.is_empty() && fetching, |feed| {
                 feed.child(

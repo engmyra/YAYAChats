@@ -49,6 +49,9 @@ const ALWAYS_DELETED: &[&str] = &[
     "notifications.conf",
     "calls.conf",
     "conversation.conf",
+    // A download-folder move kept to resume; its files follow
+    // the downloads choice, the job itself never survives.
+    "download-move.conf",
     "stickers.db",
     "status.db",
     "calls.db",
