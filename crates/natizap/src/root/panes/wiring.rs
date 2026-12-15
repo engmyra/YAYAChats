@@ -7,7 +7,8 @@ use gpui::{Context, Entity, Window};
 use natizap_chats::{ChatList, ChatListView, ChatPicker, ChatRow, ChatsPicked, PickerDismissed};
 use natizap_messages::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView, MaximizeToggled,
-    MessageLog, MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken, PlayRequested,
+    MediaBrowserChanged, MessageLog, MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken,
+    PlayRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
@@ -82,6 +83,11 @@ impl Root {
         Self::share_drafts(&view, &wiring.chat_list, cx);
         Self::share_contacts(&view, pane, wiring, window, cx);
         Self::share_stickers(&wiring.stickers, &view, pane, &wiring.messages, cx);
+        // The shell draws the media, links and docs window over the
+        // whole window, so opening or closing it redraws the shell:
+        // inside the conversation it never showed with no chat open.
+        cx.subscribe(&view, |_, _, _: &MediaBrowserChanged, cx| cx.notify())
+            .detach();
         view
     }
 

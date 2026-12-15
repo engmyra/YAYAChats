@@ -654,6 +654,17 @@ impl Render for Root {
         self.remember_panes(cx);
         let shortcuts = self.shortcuts_layer(window, cx);
         let palette = self.palette_layer(window, cx);
+        // The media, links and docs windows of the shown panes, over
+        // the whole window: inside a conversation they never showed
+        // while no chat was open, nor over the channels place.
+        let browsers: Vec<_> = if locked.is_none() {
+            self.numbered_pane_views()
+                .iter()
+                .filter_map(|(_, view)| view.read(cx).media_browser())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let content = div()
             .size_full()
             .relative()
@@ -708,6 +719,7 @@ impl Render for Root {
             .children(shortcuts)
             .children(palette)
             .children(self.switcher.clone())
+            .children(browsers)
             .children(self.locked_chats_layer())
             .into_any_element()
     }

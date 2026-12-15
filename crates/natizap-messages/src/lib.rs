@@ -85,6 +85,7 @@ pub use settings_view::ChatSettings;
 pub use storage_view::StorageSettings;
 pub use view::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView, DraftsChanged,
-    DraggedPane, HeaderNotes, HeaderTag, MaximizeToggled, MuteRequested, PlanDismissed, PlanOffer,
-    PlanTaken, PlayRequested, ProfileRequested, StickerFavoriteToggled, Tiling,
+    DraggedPane, HeaderNotes, HeaderTag, MaximizeToggled, MediaBrowserChanged, MuteRequested,
+    PlanDismissed, PlanOffer, PlanTaken, PlayRequested, ProfileRequested, StickerFavoriteToggled,
+    Tiling,
 };

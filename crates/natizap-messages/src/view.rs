@@ -111,6 +111,7 @@ pub(crate) use transcribing::{transcribe_button, transcript_block};
 pub(crate) use translating::translation_line;
 use tray::Tray;
 use unread::UnreadBand;
+pub use viewer::MediaBrowserChanged;
 
 /// Width of the column a community's announcements read in.
 const CENTERED_WIDTH: f32 = 720.0;
@@ -337,6 +338,7 @@ impl EventEmitter<ChatRequested> for ConversationView {}
 impl EventEmitter<ContactsRequested> for ConversationView {}
 
 impl EventEmitter<ChatClosed> for ConversationView {}
+impl EventEmitter<MediaBrowserChanged> for ConversationView {}
 impl EventEmitter<MaximizeToggled> for ConversationView {}
 
 impl EventEmitter<MuteRequested> for ConversationView {}
@@ -545,7 +547,9 @@ impl ConversationView {
             self.auto_draft_saved = None;
             self.photo_drafts = Vec::new();
             self.refresh_photo_drafts(cx);
-            self.browsing = None;
+            if self.browsing.take().is_some() {
+                cx.emit(MediaBrowserChanged);
+            }
             self.find = None;
             self.contact_filter = None;
             self.voices.stop();
@@ -714,6 +718,7 @@ impl ConversationView {
         } else if self.carousel.is_some() {
             self.close_carousel(cx);
         } else if self.viewing.take().is_some() || self.browsing.take().is_some() {
+            cx.emit(MediaBrowserChanged);
             cx.notify();
         } else if self.sending.is_some() {
             // Backing out of the preview keeps its draft, as closing
@@ -971,7 +976,6 @@ impl Render for ConversationView {
             .children(self.corrections_menu(cx))
             .children(self.poll_dialog(window, cx))
             .children(self.votes_dialog(window, cx))
-            .children(self.browsing.clone())
             .children(self.picture_viewer(window, cx))
             .children(self.carousel_view(window, cx))
             .children(self.photo_editor_view(window, cx))

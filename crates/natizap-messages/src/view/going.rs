@@ -6,7 +6,7 @@ use std::time::Instant;
 use gpui::{App, Context, SharedString};
 use natizap_protocol::ChatId;
 
-use super::{ChatRequested, ConversationView};
+use super::{ChatRequested, ConversationView, MediaBrowserChanged};
 use crate::items::Item;
 
 /// A message being gone to, from the media, docs and links.
@@ -55,7 +55,9 @@ impl ConversationView {
         chats: Vec<ChatId>,
         cx: &mut Context<Self>,
     ) {
-        self.browsing = None;
+        if self.browsing.take().is_some() {
+            cx.emit(MediaBrowserChanged);
+        }
         self.viewing = None;
         self.carousel = None;
         let open = self

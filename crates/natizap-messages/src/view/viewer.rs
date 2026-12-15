@@ -1,7 +1,7 @@
 //! Opening photos, videos and stickers large, and the window of a chat's
 //! media, links and docs they can be opened from.
 
-use gpui::{AnyElement, AppContext as _, Context, SharedString, Window};
+use gpui::{AnyElement, AppContext as _, Context, IntoElement as _, SharedString, Window};
 use natizap_protocol::{ChatId, ContentKind};
 
 use super::ConversationView;
@@ -12,7 +12,21 @@ use crate::media_browser::{
 };
 use crate::overview::MediaTile;
 
+/// The media, links and docs window opened or closed. The shell
+/// draws it over the whole window, so it must redraw when this
+/// changes: drawn inside the conversation, it never showed while
+/// no chat was open, nor over the channels place.
+pub struct MediaBrowserChanged;
+
 impl ConversationView {
+    /// The media, links and docs window now open, for the shell to
+    /// draw over the window.
+    pub fn media_browser(&self) -> Option<AnyElement> {
+        self.browsing
+            .clone()
+            .map(|browser| browser.into_any_element())
+    }
+
     /// A thumbnail in a bubble was clicked: open it, unless a second
     /// click follows at once, which replies to its message instead
     /// (the bubble's double-click handler cancels this). The short
@@ -198,10 +212,12 @@ impl ConversationView {
         cx.subscribe(&browser, |this, _, _: &BrowserClosed, cx| {
             this.browsing = None;
             this.refocus = true;
+            cx.emit(MediaBrowserChanged);
             cx.notify();
         })
         .detach();
         self.browsing = Some(browser);
+        cx.emit(MediaBrowserChanged);
         cx.notify();
     }
 
