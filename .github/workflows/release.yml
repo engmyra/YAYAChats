@@ -233,6 +233,30 @@ jobs:
             carch: x86_64
             runner: windows-2022
     runs-on: ${{ matrix.runner }}
+    # whisper.cpp's ggml defaults to GGML_NATIVE, which probes the
+    # runner and compiles AVX512/AVX2/FMA/BMI2 kernels into the
+    # executable: on a user's older processor the transcribe helper
+    # then dies with 0xc000001d (illegal instruction) before hearing
+    # a word. Pin the SSE4.2 baseline every Windows x86-64 machine
+    # of the last decade and a half has; the model runs slower on
+    # new processors, and works on old ones. whisper-rs-sys hands
+    # every GGML_* variable on to CMake.
+    env:
+      GGML_NATIVE: "OFF"
+      GGML_SSE42: "ON"
+      GGML_AVX: "OFF"
+      GGML_AVX_VNNI: "OFF"
+      GGML_AVX2: "OFF"
+      GGML_BMI2: "OFF"
+      GGML_FMA: "OFF"
+      GGML_F16C: "OFF"
+      GGML_AVX512: "OFF"
+      GGML_AVX512_VBMI: "OFF"
+      GGML_AVX512_VNNI: "OFF"
+      GGML_AVX512_BF16: "OFF"
+      GGML_AMX_TILE: "OFF"
+      GGML_AMX_INT8: "OFF"
+      GGML_AMX_BF16: "OFF"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -310,7 +334,7 @@ jobs:
           # artifacts of a debug Check all crates, which the release
           # check below no longer makes, and an exact-key hit is never
           # re-saved, so the dead half would have stayed forever.
-          key: ffmpeg-portable-v2
+          key: ffmpeg-portable-v3-sse42-whisper
           # Save even when the job fails (the default is success only).
           # Check all crates is meant to fail with the whole error list;
           # without this, exactly those runs saved nothing and every fix
