@@ -88,7 +88,7 @@ pub use log_file::{
     install_panic_log, note as log_note, note_synced as log_note_synced, set_log_path,
 };
 pub use photo_edit::{EditClosed, EditSend, PhotoEdit};
-pub use pictures::{PictureSize, pictures};
+pub use pictures::{PictureSize, pictures, preload_picture};
 pub use shortcut::Shortcut;
 pub use zoom::{Vec2, Zoom};
 

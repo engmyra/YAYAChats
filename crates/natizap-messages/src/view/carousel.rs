@@ -18,7 +18,7 @@ use natizap_ui::i18n::month_name;
 use natizap_ui::motion::{fade_in, slide_in};
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, TextInput, fill};
-use natizap_ui::{PictureSize, Zoom, pictures};
+use natizap_ui::{PictureSize, Zoom, pictures, preload_picture};
 
 use super::ConversationView;
 use crate::carousel::{Carousel, Moved, Scan, ScanState, Toward};
@@ -92,6 +92,8 @@ impl ConversationView {
             cx.focus_handle(),
             reading,
         ));
+        // Decode what opens now, before its first frame draws it.
+        self.preload_carousel(cx);
         self.settle_carousel(cx);
         cx.notify();
     }
@@ -117,7 +119,29 @@ impl ConversationView {
             .await;
         });
         strip::reveal(carousel);
+        // The shelf is read: preload the photo each side of what
+        // shows, so the first step either way is instant.
+        self.preload_carousel(cx);
         cx.notify();
+    }
+
+    /// Decodes what the carousel shows and the photo each side of it
+    /// into the full-size picture cache ahead of drawing, downloaded
+    /// photos only: stepping next or previous then shows at once,
+    /// with no decode wait. Nothing is downloaded for this.
+    pub(super) fn preload_carousel(&mut self, cx: &mut Context<Self>) {
+        let Some(carousel) = &self.carousel else {
+            return;
+        };
+        let mut items = vec![carousel.current().clone()];
+        items.extend(carousel.neighbours());
+        for media in items {
+            if media.fetch.kind == ContentKind::Photo
+                && let Some(file) = on_disk(&media)
+            {
+                preload_picture(PictureSize::Full, file, cx);
+            }
+        }
     }
 
     /// Moves the carousel one item `toward`, if there is one.
@@ -146,6 +170,7 @@ impl ConversationView {
         if let Some(carousel) = &self.carousel {
             strip::reveal(carousel);
         }
+        self.preload_carousel(cx);
         self.settle_carousel(cx);
         cx.notify();
     }

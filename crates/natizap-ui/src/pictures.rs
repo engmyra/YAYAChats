@@ -65,7 +65,10 @@ impl PictureSize {
             Self::Avatar => 4 * MB,
             Self::Sticker => 6 * MB,
             Self::Inline => 10 * MB,
-            Self::Full => 12 * MB,
+            // The photo showing and the one each side of it, preloaded
+            // so stepping to a neighbour is instant: three decoded
+            // photos at the size they are drawn.
+            Self::Full => 48 * MB,
         }
     }
 }
@@ -75,6 +78,21 @@ impl PictureSize {
 #[must_use]
 pub fn pictures(size: PictureSize) -> gpui::ImageCacheElement {
     gpui::image_cache(Provider(size))
+}
+
+/// Decodes the picture at `path` into the cache for `size` before it is
+/// drawn, so drawing it later is instant: the carousel preloads the
+/// photo each side of the one showing. Already held or decoding, it
+/// only counts as used now, so the trim lets older pictures go first.
+pub fn preload_picture(size: PictureSize, path: std::path::PathBuf, cx: &mut App) {
+    if !cx.has_global::<Caches>() {
+        let caches = Caches::new(cx);
+        cx.set_global(caches);
+    }
+    let cache = cx.global::<Caches>().of(size);
+    cache.update(cx, |pictures, cx| {
+        pictures.preload(&Resource::from(path), cx);
+    });
 }
 
 struct Provider(PictureSize);
@@ -258,6 +276,28 @@ impl Pictures {
         })
     }
 
+    /// Starts decoding `resource` without drawing it, or counts it as
+    /// used now when it is already held.
+    fn preload(&mut self, resource: &Resource, cx: &mut App) {
+        let key = hash(resource);
+        if let Some(held) = self.held.get_mut(&key) {
+            held.used = Instant::now();
+            return;
+        }
+        let task = self.decode(key, resource, cx);
+        self.held.insert(
+            key,
+            Held {
+                state: State::Decoding {
+                    waiting: Vec::new(),
+                    _task: task,
+                },
+                used: Instant::now(),
+                drawn: SmallVec::new(),
+            },
+        );
+    }
+
     fn finish(
         &mut self,
         key: u64,
@@ -267,6 +307,9 @@ impl Pictures {
         let Some(held) = self.held.get_mut(&key) else {
             return;
         };
+        // A preloaded picture counts from when it is ready, not from
+        // when its decode started, or a slow decode is trimmed first.
+        held.used = Instant::now();
         if let State::Decoding { waiting, .. } = &held.state {
             for view in waiting {
                 cx.notify(*view);

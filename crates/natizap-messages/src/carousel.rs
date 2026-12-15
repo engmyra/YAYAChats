@@ -177,6 +177,20 @@ impl Carousel {
         self.shelf = Arc::from(items);
     }
 
+    /// The items a step each way from what shows, once the shelf is
+    /// read: preloaded so stepping to either is instant.
+    pub(crate) fn neighbours(&self) -> Vec<MediaView> {
+        let Some(at) = self.at else {
+            return Vec::new();
+        };
+        [at.checked_sub(1), Some(at + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| self.shelf.get(index))
+            .map(|item| item.media.clone())
+            .collect()
+    }
+
     /// Whether there is an item `toward` from what shows.
     pub(crate) fn can_step(&self, toward: Toward) -> bool {
         self.at

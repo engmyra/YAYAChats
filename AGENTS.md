@@ -262,7 +262,9 @@ land, hovering another parent swaps to it, and a row opening no
 submenu or leaving the menu counts as away — while Escape or a press
 outside both panels closes them; clearing or deleting it emits `ChatForgotten`, which the binary
 answers with `MessageLog::forget`, closing the chat if it was open. Photos and videos open in the
-conversation's carousel, whose bar offers Scan text on a photo: the
+conversation's carousel (what opens and the downloaded photo each side of it are decoded into
+the full-size picture cache ahead of drawing, `preload_picture`, so opening and stepping next
+or previous show at once; nothing downloads for the preload), whose bar offers Scan text on a photo: the
 words are read on this computer with the same `natizap-ocr` models
 photo search uses (asking before their one download; ocrs finds the
 lines and reads Latin, PaddleOCR's Arabic recognition model reads

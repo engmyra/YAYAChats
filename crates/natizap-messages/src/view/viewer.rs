@@ -100,6 +100,7 @@ impl ConversationView {
     /// closing it is the last of it.
     pub(crate) fn open_sealed(&mut self, media: &MediaView, cx: &mut Context<Self>) {
         self.carousel = Some(Carousel::sealed(media.clone(), cx.focus_handle()));
+        self.preload_carousel(cx);
         self.settle_carousel(cx);
         cx.notify();
     }
