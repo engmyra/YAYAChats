@@ -90,6 +90,22 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// A view-once stub was clicked: ask the phone to resend its
+    /// content here, where it then opens like any sealed message.
+    pub(crate) fn request_sealed(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        sender: Option<ChatId>,
+        sent_at: i64,
+        kind: ContentKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.log.update(cx, |log, cx| {
+            log.request_view_once(chat, id, sender, sent_at, kind, cx)
+        });
+    }
+
     /// Opens a photo or video from a chat's profile.
     pub fn show_tile(&mut self, tile: &MediaTile, cx: &mut Context<Self>) {
         if let Some(media) = &tile.media {

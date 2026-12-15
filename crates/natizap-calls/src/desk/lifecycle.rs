@@ -273,6 +273,10 @@ impl CallDesk {
                         cx,
                     );
                 }
+                // The recording's main picture follows the peer's
+                // video coming and going, not only camera/share
+                // changes.
+                self.retap_recording();
                 return cx.notify();
             }
             CallProgress::VideoRequested(request) => {

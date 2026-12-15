@@ -1,8 +1,9 @@
 //! Showing only some people's messages in the open chat: the header's
 //! filter button opens a bar under it, its Contacts picker lists
 //! everyone who wrote in the messages loaded so far with how many
-//! each wrote, and ticking people narrows the conversation to their
-//! messages alone. Nothing ticked shows everyone, as before. A press
+//! each wrote (one person under both a LID and a phone-number
+//! address is one entry, their counts added), and ticking people
+//! narrows the conversation to their messages alone. Nothing ticked shows everyone, as before. A press
 //! anywhere outside the bar and its picker collapses the picker list
 //! (the bar and whoever is ticked stay), as Escape does first.
 
@@ -35,8 +36,12 @@ pub(super) struct ContactFilter {
     search: Entity<TextInput>,
     /// The Contacts picker is open under the bar.
     picker: bool,
-    /// Who is ticked, by sender key; empty shows everyone.
+    /// Who is ticked, by every sender address of theirs; empty
+    /// shows everyone.
     chosen: HashSet<String>,
+    /// How many people are ticked: one person may hold several
+    /// addresses in `chosen`, so this is not its length.
+    people: usize,
 }
 
 impl std::fmt::Debug for ContactFilter {
@@ -48,11 +53,148 @@ impl std::fmt::Debug for ContactFilter {
     }
 }
 
-/// One person who wrote in the loaded messages.
+/// One person who wrote in the loaded messages, under every
+/// address their messages name them by: a LID and a phone-number
+/// address for the same person are one entry, so ticking it shows
+/// their messages under either address.
 struct Sender {
-    key: String,
+    keys: Vec<String>,
     name: SharedString,
     count: usize,
+    /// Their number as shown beside a chosen name, when known:
+    /// what ties a LID entry to the same person's number entry.
+    phone: Option<SharedString>,
+}
+
+impl Sender {
+    /// The address naming this entry in the picker.
+    fn key(&self) -> &str {
+        self.keys.first().map_or("", String::as_str)
+    }
+
+    /// Whether this person is ticked, under any of their addresses.
+    fn chosen(&self, chosen: &HashSet<String>) -> bool {
+        self.keys.iter().any(|key| chosen.contains(key))
+    }
+}
+
+/// Every address `bubble` names its writer by: the profile address
+/// the filter ticks by, the address the message itself carries and
+/// the quoted sender. One person may appear under a LID in some
+/// messages and their phone-number address in others, and a ticked
+/// entry must hold both or half their messages stay hidden.
+fn sender_addresses(bubble: &Bubble) -> Vec<String> {
+    if bubble.from_me {
+        return vec!["me".to_owned()];
+    }
+    let mut addresses: Vec<String> = Vec::new();
+    let mut push = |address: &str| {
+        if !addresses.iter().any(|known| known == address) {
+            addresses.push(address.to_owned());
+        }
+    };
+    if let Some(sender) = &bubble.sender {
+        push(sender.profile.as_str());
+        push(sender.id.as_str());
+    }
+    if let Some(participant) = &bubble.participant {
+        push(participant.as_str());
+    }
+    if let Some(sender) = &bubble.reply.sender {
+        push(sender.as_str());
+    }
+    addresses
+}
+
+/// The digits of `sender`'s number, from the number shown beside
+/// their name or from a phone-number address of theirs.
+fn phone_digits(sender: &Sender) -> Option<String> {
+    if let Some(phone) = &sender.phone {
+        let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        if !digits.is_empty() {
+            return Some(digits);
+        }
+    }
+    sender.keys.iter().find_map(|key| {
+        key.strip_suffix("@s.whatsapp.net")
+            .map(str::to_owned)
+            .filter(|digits| !digits.is_empty())
+    })
+}
+
+/// A name as people are matched by it: the `~` of a chosen name and
+/// the case it was written in do not make two people.
+fn matched_name(name: &str) -> String {
+    name.trim().trim_start_matches('~').trim().to_lowercase()
+}
+
+/// Whether `a` and `b` are one person under two addresses: they
+/// share an address, or a number, or — a LID entry beside a
+/// phone-number entry — the same name, which is how a person whose
+/// LID was never tied to their number still shows twice. Two
+/// entries with different known numbers are two people however
+/// alike their names, and so are two LIDs or two numbers.
+fn same_person(a: &Sender, b: &Sender) -> bool {
+    if a.keys.iter().any(|key| b.keys.contains(key)) {
+        return true;
+    }
+    if let (Some(one), Some(other)) = (phone_digits(a), phone_digits(b)) {
+        return one == other;
+    }
+    let name = matched_name(&a.name);
+    if name.is_empty()
+        || name != matched_name(&b.name)
+        || name.contains('@')
+        || name
+            .chars()
+            .all(|character| character.is_ascii_digit() || "+- ".contains(character))
+    {
+        return false;
+    }
+    let lid = |sender: &Sender| sender.keys.iter().any(|key| key.ends_with("@lid"));
+    let number = |sender: &Sender| {
+        sender
+            .keys
+            .iter()
+            .any(|key| key.ends_with("@s.whatsapp.net"))
+    };
+    (lid(a) && number(b)) || (number(a) && lid(b))
+}
+
+/// `senders` with each person once: entries for one person under
+/// two addresses merged, counts added and addresses held together,
+/// so the picker never lists anyone twice.
+fn merged(senders: Vec<Sender>) -> Vec<Sender> {
+    let mut people: Vec<Sender> = Vec::new();
+    for sender in senders {
+        match people
+            .iter_mut()
+            .find(|person| same_person(person, &sender))
+        {
+            Some(person) => {
+                // The name of the side that wrote more, or that
+                // knows the number, is the one shown.
+                if sender.count > person.count
+                    || (sender.count == person.count
+                        && person.phone.is_none()
+                        && sender.phone.is_some())
+                {
+                    person.name = sender.name;
+                }
+                if person.phone.is_none() {
+                    person.phone = sender.phone;
+                }
+                for key in sender.keys {
+                    if !person.keys.contains(&key) {
+                        person.keys.push(key);
+                    }
+                }
+                person.count += sender.count;
+            }
+            None => people.push(sender),
+        }
+    }
+    people
 }
 
 /// Who wrote `bubble`, as a key the filter ticks by: this account is
@@ -115,6 +257,7 @@ impl ConversationView {
             search,
             picker: true,
             chosen: HashSet::new(),
+            people: 0,
         });
         cx.notify();
     }
@@ -185,11 +328,20 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn toggle_sender(&mut self, key: String, cx: &mut Context<Self>) {
-        if let Some(filter) = self.contact_filter.as_mut()
-            && !filter.chosen.remove(&key)
-        {
-            filter.chosen.insert(key);
+    /// Ticks or unticks one person, under every address of theirs
+    /// at once, so their messages show whichever address each
+    /// carries.
+    fn toggle_sender(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        if let Some(filter) = self.contact_filter.as_mut() {
+            if keys.iter().any(|key| filter.chosen.contains(key)) {
+                for key in &keys {
+                    filter.chosen.remove(key);
+                }
+                filter.people = filter.people.saturating_sub(1);
+            } else {
+                filter.chosen.extend(keys);
+                filter.people += 1;
+            }
         }
         self.refill_filtered(cx);
     }
@@ -214,16 +366,32 @@ impl ConversationView {
             } else {
                 title.clone()
             };
+            let addresses = sender_addresses(bubble);
+            let phone = bubble
+                .sender
+                .as_ref()
+                .and_then(|sender| sender.phone.clone());
             by_key
-                .entry(key.clone())
-                .and_modify(|sender| sender.count += 1)
+                .entry(key)
+                .and_modify(|sender: &mut Sender| {
+                    sender.count += 1;
+                    for address in &addresses {
+                        if !sender.keys.contains(address) {
+                            sender.keys.push(address.clone());
+                        }
+                    }
+                    if sender.phone.is_none() {
+                        sender.phone.clone_from(&phone);
+                    }
+                })
                 .or_insert(Sender {
-                    key,
+                    keys: addresses,
                     name,
                     count: 1,
+                    phone,
                 });
         }
-        let mut senders: Vec<Sender> = by_key.into_values().collect();
+        let mut senders = merged(by_key.into_values().collect());
         senders.sort_by(|a, b| {
             b.count
                 .cmp(&a.count)
@@ -258,7 +426,10 @@ impl ConversationView {
             .filter(|sender| {
                 query.is_empty()
                     || sender.name.to_lowercase().contains(&query)
-                    || sender.key.to_lowercase().contains(&query)
+                    || sender
+                        .keys
+                        .iter()
+                        .any(|key| key.to_lowercase().contains(&query))
             })
             .collect()
     }
@@ -297,7 +468,7 @@ impl ConversationView {
     fn contact_filter_bar(&self, title: &SharedString, cx: &mut Context<Self>) -> Option<Div> {
         let theme = *cx.theme();
         let filter = self.contact_filter.as_ref()?;
-        let chosen = filter.chosen.len();
+        let chosen = filter.people;
         let shown = if chosen == 0 {
             cx.tr("All contacts").to_owned()
         } else {
@@ -382,6 +553,7 @@ impl ConversationView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(filter) = this.contact_filter.as_mut() {
                                     filter.chosen.clear();
+                                    filter.people = 0;
                                 }
                                 this.refill_filtered(cx);
                             })),
@@ -449,5 +621,63 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    fn sender(keys: &[&str], name: &str, count: usize) -> Sender {
+        Sender {
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+            name: name.to_owned().into(),
+            count,
+            phone: None,
+        }
+    }
+
+    #[test]
+    fn a_lid_and_a_number_for_one_person_merge_with_counts_added() {
+        // The live case: most messages under the number, one under
+        // the LID, the same saved name on both.
+        let people = merged(vec![
+            sender(&["260971234567@s.whatsapp.net"], "Mohamed Salah LTS", 48),
+            sender(&["123456789012345@lid"], "Mohamed Salah LTS", 1),
+            sender(&["260979999999@s.whatsapp.net"], "Someone Else", 3),
+        ]);
+        assert_eq!(people.len(), 2);
+        let mohamed = &people[0];
+        assert_eq!(mohamed.count, 49);
+        assert_eq!(mohamed.keys.len(), 2);
+        // Ticking the merged entry holds both addresses, so the
+        // filter keeps the messages under either.
+        let chosen: HashSet<String> = mohamed.keys.iter().cloned().collect();
+        assert!(mohamed.chosen(&chosen));
+        assert!(chosen.contains("123456789012345@lid"));
+        assert!(chosen.contains("260971234567@s.whatsapp.net"));
+    }
+
+    #[test]
+    fn two_numbers_with_one_name_stay_two_people() {
+        let people = merged(vec![
+            sender(&["260971111111@s.whatsapp.net"], "Ahmed", 5),
+            sender(&["260972222222@s.whatsapp.net"], "Ahmed", 2),
+            sender(&["111111111111111@lid"], "Ahmed", 1),
+            sender(&["222222222222222@lid"], "Ahmed", 1),
+        ]);
+        // The LID entries each merge into a number entry of the
+        // same name — indistinguishable from one person's two
+        // addresses — but the two numbers never merge together.
+        assert_eq!(people.len(), 2);
+        assert_eq!(people.iter().map(|person| person.count).sum::<usize>(), 9);
+    }
+
+    #[test]
+    fn a_known_number_ties_a_lid_entry_to_its_number_entry() {
+        let mut lid = sender(&["123456789012345@lid"], "~ Mohamed", 1);
+        lid.phone = Some("+260 97 1234567".into());
+        let people = merged(vec![
+            sender(&["260971234567@s.whatsapp.net"], "Mohamed Salah LTS", 48),
+            lid,
+        ]);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].count, 49);
+        assert_eq!(people[0].name.as_ref(), "Mohamed Salah LTS");
     }
 }

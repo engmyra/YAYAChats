@@ -40,14 +40,14 @@ pub(super) fn view_once_body(
         .clone()
         .filter(|media| matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Video));
     let note = match state {
-        ViewOnce::OnPhone => Some(cx.tr("For your privacy, it opens only on your phone")),
+        ViewOnce::OnPhone => Some(cx.tr("View once · Click to request it here")),
         ViewOnce::Sealed if bubble.sealed.is_none() => {
             Some(cx.tr("It could not be fetched; open it on your phone"))
         }
         ViewOnce::Sealed if opens.is_some() => Some(cx.tr("View once · Click to open")),
         _ => None,
     };
-    let lit = state == ViewOnce::Sealed;
+    let lit = matches!(state, ViewOnce::Sealed | ViewOnce::OnPhone);
     let row = div()
         .id(SharedString::from(format!("view-once-{}", bubble.id)))
         .min_w(px(180.0))
@@ -89,8 +89,21 @@ pub(super) fn view_once_body(
                         .child(note.unwrap_or_else(|| cx.tr("View once"))),
                 ),
         );
-    let row = match opens {
-        Some(media) => {
+    // A stub with no content here asks the phone for it on a click;
+    // when the content lands it overwrites the stub and the next
+    // click opens it. WhatsApp may still refuse, but the bubble no
+    // longer sends the user to their phone without trying.
+    let stub = (state == ViewOnce::OnPhone && !bubble.from_me).then(|| {
+        (
+            bubble.chat.clone(),
+            bubble.id.to_string(),
+            bubble.participant.clone(),
+            bubble.sent_at,
+            kind,
+        )
+    });
+    let row = match (opens, stub) {
+        (Some(media), _) => {
             let view = view.clone();
             row.cursor_pointer()
                 .hover(|row| row.opacity(0.85))
@@ -104,7 +117,29 @@ pub(super) fn view_once_body(
                     let _ = view.update(cx, |view, cx| view.open_sealed(&media, cx));
                 })
         }
-        None => row,
+        (None, Some((chat, id, sender, sent_at, kind))) => {
+            let view = view.clone();
+            row.cursor_pointer()
+                .hover(|row| row.opacity(0.85))
+                .on_mouse_down(gpui::MouseButton::Left, |event, _, cx| {
+                    if event.click_count >= 2 {
+                        cx.stop_propagation();
+                    }
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.request_sealed(
+                            chat.clone(),
+                            id.clone(),
+                            sender.clone(),
+                            sent_at,
+                            kind,
+                            cx,
+                        );
+                    });
+                })
+        }
+        (None, None) => row,
     };
     div().child(row)
 }

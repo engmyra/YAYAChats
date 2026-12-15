@@ -20,9 +20,10 @@ use natizap_protocol::ChatId;
 use super::Shell;
 
 /// How big the floating ringing box is: who calls beside its answers.
-// Wide enough for Silence, Message, Reject with message and both
-// answers beside the caller's name without squeezing it away.
-const RING_SIZE: gpui::Size<gpui::Pixels> = size(px(760.0), px(96.0));
+// Compact, like a phone's heads-up call: the caller's name beside
+// icon-only Silence, Message and Reject with message, and the two
+// answers. It must never sprawl across the screen.
+const RING_SIZE: gpui::Size<gpui::Pixels> = size(px(380.0), px(84.0));
 /// How big the reply box over it is: the quick replies over a field.
 const REPLY_SIZE: gpui::Size<gpui::Pixels> = size(px(400.0), px(304.0));
 /// How far from the screen's corner, over the clock, it sits.

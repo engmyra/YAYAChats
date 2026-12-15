@@ -120,17 +120,19 @@ impl Quiet {
     }
 
     /// Whether `arrival` shows in the system's notifications: while
-    /// natizap is in the background, and also in use when the message
-    /// breaks through a muted or archived chat (an alert word, or a
-    /// mention with the mentions setting on) and its chat is not the
-    /// one on screen — the box, not only the chime. Never for silent
-    /// chats.
+    /// natizap is in the background, and also in use whenever its chat
+    /// is not the one on screen (the other-chats choice governs that,
+    /// as it does the chime; a breakthrough — an alert word, or a
+    /// mention with the mentions setting on — shows either way) — the
+    /// box, not only the chime. The chat on screen never boxes, and
+    /// silent chats never do.
     pub(crate) fn shows(&self, arrival: &Arrival, preferences: &Preferences) -> bool {
         preferences.popups
             && !self.is_silent(arrival, preferences.archived_mentions)
             && (!self.focused
-                || (self.breaks_through(arrival, preferences.archived_mentions)
-                    && !self.is_open(arrival)))
+                || (!self.is_open(arrival)
+                    && (preferences.other_chats
+                        || self.breaks_through(arrival, preferences.archived_mentions))))
     }
 
     /// Whether `arrival` is one that notifies despite its chat being
@@ -318,10 +320,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn shows_notifications_only_in_the_background() {
+    fn shows_notifications_in_the_background_and_for_other_chats_in_use() {
         let preferences = Preferences::default();
         assert!(quiet(false, &[PERSON], &[]).shows(&arrival(&[PERSON]), &preferences));
-        assert!(!quiet(true, &[], &[]).shows(&arrival(&[OTHER]), &preferences));
+        // Window in use, another chat on screen: box and chime.
+        let in_use = quiet(true, &[PERSON], &[]);
+        assert!(in_use.shows(&arrival(&[OTHER]), &preferences));
+        assert!(in_use.tone_for(&arrival(&[OTHER]), &preferences).is_some());
+        // The chat on screen: neither box nor chime.
+        assert!(!in_use.shows(&arrival(&[PERSON]), &preferences));
+        assert!(in_use.tone_for(&arrival(&[PERSON]), &preferences).is_none());
+        // Other chats kept quiet while in use: no box either.
+        let hushed = Preferences {
+            other_chats: false,
+            ..Preferences::default()
+        };
+        assert!(!in_use.shows(&arrival(&[OTHER]), &hushed));
     }
 
     #[test]

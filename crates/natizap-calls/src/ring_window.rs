@@ -101,9 +101,9 @@ impl Render for RingWindow {
             .size_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_4()
-            .py_3()
+            .gap_2()
+            .px_3()
+            .py_2()
             .font(base_font())
             .text_color(rgb(theme.text))
             .cursor(CursorStyle::OpenHand)
@@ -136,8 +136,8 @@ impl Render for RingWindow {
             )
             .child(ringed(
                 "ring-window-pulse",
-                avatar(shown.as_str(), &title, picture, px(52.0)),
-                52.0,
+                avatar(shown.as_str(), &title, picture, px(40.0)),
+                40.0,
                 true,
                 theme,
             ))
@@ -150,14 +150,14 @@ impl Render for RingWindow {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(16.0))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(px(11.5))
                             .text_color(rgb(theme.muted))
                             .child(kind),
                     ),
@@ -171,17 +171,17 @@ impl Render for RingWindow {
                     .child(
                         Button::new("ring-window-silence")
                             .icon(Icon::Bell)
-                            .label(cx.tr(if silenced { "Silenced" } else { "Silence" }))
                             .variant(if silenced {
                                 ButtonVariant::Primary
                             } else {
                                 ButtonVariant::Ghost
                             })
-                            .size(ButtonSize::Medium)
+                            .size(ButtonSize::Small)
+                            .round()
                             .tooltip(cx.tr(if silenced {
                                 "Silenced — press to ring again"
                             } else {
-                                "Silence the ringtone; the box stays"
+                                "Silence"
                             }))
                             .on_click(cx.listener(|ring, _, _, cx| {
                                 cx.stop_propagation();
@@ -197,9 +197,9 @@ impl Render for RingWindow {
                     .child(
                         Button::new("ring-window-reply")
                             .icon(Icon::Chats)
-                            .label(cx.tr("Message"))
                             .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Medium)
+                            .size(ButtonSize::Small)
+                            .round()
                             .tooltip(cx.tr("Reply by message and decline the call"))
                             .on_click(cx.listener(|ring, _, _, cx| {
                                 cx.stop_propagation();
@@ -213,9 +213,9 @@ impl Render for RingWindow {
                     .child(
                         Button::new("ring-window-message")
                             .icon(Icon::Record)
-                            .label(cx.tr("Reject with message"))
                             .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Medium)
+                            .size(ButtonSize::Small)
+                            .round()
                             .tooltip(cx.tr(
                                 "Reject: the caller hears the recorded message, then it hangs up",
                             ))
@@ -232,7 +232,7 @@ impl Render for RingWindow {
                         Button::new("ring-window-decline")
                             .icon(Icon::CallEnd)
                             .variant(ButtonVariant::Danger)
-                            .size(ButtonSize::Large)
+                            .size(ButtonSize::Medium)
                             .round()
                             .tooltip(cx.tr("Decline"))
                             .on_click(cx.listener(|ring, _, _, cx| {
@@ -248,7 +248,7 @@ impl Render for RingWindow {
                         Button::new("ring-window-answer")
                             .icon(if ring.video { Icon::Video } else { Icon::Call })
                             .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Large)
+                            .size(ButtonSize::Medium)
                             .round()
                             .tooltip(cx.tr("Answer"))
                             .on_click(cx.listener(|ring, _, _, cx| {

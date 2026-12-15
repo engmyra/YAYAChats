@@ -1,8 +1,9 @@
 //! One chat's row in the list: picture, name, time, its last message or
 //! what shows in place of it, and its marks. The mute, pin and unread
-//! count marks sit in fixed slots at the row's right, always reserved
-//! whether shown or not, so they line up down the list and nothing
-//! shifts when one appears or goes.
+//! count marks sit in fixed slots right of the date and time, always
+//! reserved whether shown or not, so they line up down the list, the
+//! date ends in the same place on every row, and nothing shifts when
+//! a mark appears or goes.
 
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
@@ -63,6 +64,7 @@ pub(super) fn chat_row(
     let badge = has_unread.then(|| unread_badge(row, theme));
     let dots = (!label_dots.is_empty()).then(|| {
         div()
+            .flex_none()
             .flex()
             .items_center()
             .gap_1()
@@ -99,7 +101,7 @@ pub(super) fn chat_row(
                 .child(
                     div()
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .gap_2()
                         .child(
                             div()
@@ -125,11 +127,12 @@ pub(super) fn chat_row(
                                 })
                                 .when(row.verified && !hide_name, |title| {
                                     title.child(verified_seal(15.0, theme))
-                                }),
+                                })
+                                .children(dots),
                         )
-                        .children(dots)
                         .child(
                             div()
+                                .flex_none()
                                 .text_size(px(12.0))
                                 .text_color(rgb(if has_unread && !row.muted {
                                     theme.accent
@@ -137,6 +140,35 @@ pub(super) fn chat_row(
                                     theme.muted
                                 }))
                                 .child(time),
+                        )
+                        // Mute, pin and count in fixed slots right
+                        // of the date, in that order, reserved even
+                        // when empty: each mark keeps its place down
+                        // the list, and the date's right edge never
+                        // moves with them.
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(mark_slot(
+                                    MARK_SLOT,
+                                    row.muted.then(|| status_icon(Icon::Muted, theme)),
+                                ))
+                                .child(mark_slot(
+                                    MARK_SLOT,
+                                    row.pinned.then(|| status_icon(Icon::Pin, theme)),
+                                ))
+                                .child(
+                                    div()
+                                        .w(px(COUNT_SLOT))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .children(badge),
+                                ),
                         ),
                 )
                 .child(
@@ -181,35 +213,7 @@ pub(super) fn chat_row(
                                     cx.tr("until {time}"),
                                     &[("time", &wake_label(until, now, |text| cx.tr(text)))],
                                 ))
-                        }))
-                        // Mute, pin and count in fixed slots, in
-                        // that order, reserved even when empty: each
-                        // mark keeps its place down the list, and
-                        // the preview's room never changes with them.
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(mark_slot(
-                                    MARK_SLOT,
-                                    row.muted.then(|| status_icon(Icon::Muted, theme)),
-                                ))
-                                .child(mark_slot(
-                                    MARK_SLOT,
-                                    row.pinned.then(|| status_icon(Icon::Pin, theme)),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(COUNT_SLOT))
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .children(badge),
-                                ),
-                        ),
+                        })),
                 ),
         )
 }

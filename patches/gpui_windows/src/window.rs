@@ -1151,8 +1151,27 @@ impl accesskit::ActionHandler for A11yActionHandler {
     }
 }
 
+// natizap: a drag from a mail program carries no file paths. Outlook
+// and Thunderbird offer a message (or an attachment) as a virtual
+// file — a `FileGroupDescriptorW` naming it (`.msg`, `.eml`, ...)
+// and `FileContents` holding its bytes — never `CF_HDROP`, so the
+// drop was refused outright and no mail file could be dragged in.
+// Such a drag is accepted here: the names become placeholder paths
+// in a fresh folder under the system temp folder, so the drop zone
+// shows as for real files, and the bytes are written to those paths
+// when the drop lands, before the app is told. Any file type goes
+// through; what it is sent as is the app's business.
+#[derive(Default)]
+struct DragState {
+    /// The drag under way carries files this window takes.
+    accepted: bool,
+    /// Virtual files of the drag under way: their place in the
+    /// descriptor and the path their bytes land at on drop.
+    virtual_files: Vec<(i32, PathBuf)>,
+}
+
 #[implement(IDropTarget)]
-struct WindowsDragDropHandler(pub Rc<WindowsWindowInner>);
+struct WindowsDragDropHandler(pub Rc<WindowsWindowInner>, RefCell<DragState>);
 
 impl WindowsDragDropHandler {
     fn handle_drag_drop(&self, input: PlatformInput) {
@@ -1160,6 +1179,236 @@ impl WindowsDragDropHandler {
             func(input);
             self.0.state.callbacks.input.set(Some(func));
         }
+    }
+
+    /// Forgets the drag under way, taking its placeholder folder
+    /// with it when the files never landed.
+    fn clear_drag(&self, landed: bool) {
+        let state = self.1.take();
+        if !landed {
+            for (_, path) in &state.virtual_files {
+                let _ = std::fs::remove_file(path);
+                if let Some(folder) = path.parent() {
+                    let _ = std::fs::remove_dir(folder);
+                }
+            }
+        }
+    }
+}
+
+/// A registered clipboard format by name, as a `FORMATETC` wants it.
+fn registered_format(name: windows::core::PCWSTR) -> Option<u16> {
+    let format = unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(name) };
+    u16::try_from(format).ok().filter(|format| *format != 0)
+}
+
+/// The bytes behind an `HGLOBAL` medium, copied out.
+fn global_bytes(global: HGLOBAL) -> Option<Vec<u8>> {
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    if global.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let size = GlobalSize(global);
+        let locked = GlobalLock(global);
+        if locked.is_null() || size == 0 {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(locked.cast::<u8>(), size).to_vec();
+        let _ = GlobalUnlock(global);
+        Some(bytes)
+    }
+}
+
+/// The files a `FileGroupDescriptorW` names: each one's name and
+/// whether it is a folder. The layout is `FILEGROUPDESCRIPTORW`:
+/// a count, then one packed `FILEDESCRIPTORW` (592 bytes) per file,
+/// its attributes at 36 and its 260-wide name at 72.
+fn descriptor_files(bytes: &[u8]) -> Vec<(String, bool)> {
+    const DESCRIPTOR: usize = 592;
+    const ATTRIBUTES: usize = 36;
+    const NAME: usize = 72;
+    const DIRECTORY: u32 = 0x10; // FILE_ATTRIBUTE_DIRECTORY
+    let Some(count) = bytes
+        .get(..4)
+        .map(|count| u32::from_le_bytes(count.try_into().unwrap_or_default()) as usize)
+    else {
+        return Vec::new();
+    };
+    (0..count.min(256))
+        .filter_map(|index| {
+            let at = 4 + index * DESCRIPTOR;
+            let entry = bytes.get(at..at + DESCRIPTOR)?;
+            let attributes = u32::from_le_bytes(entry[ATTRIBUTES..ATTRIBUTES + 4].try_into().ok()?);
+            let name: Vec<u16> = entry[NAME..NAME + 520]
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .take_while(|unit| *unit != 0)
+                .collect();
+            Some((String::from_utf16_lossy(&name), attributes & DIRECTORY != 0))
+        })
+        .collect()
+}
+
+/// A virtual file's name as a plain file name in the placeholder
+/// folder: no folders, nothing Windows refuses in a name.
+fn plain_file_name(name: &str) -> String {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let cleaned: String = base
+        .chars()
+        .map(|character| {
+            if character.is_control() || "<>:\"/\\|?*".contains(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_owned();
+    if cleaned.is_empty() {
+        "file".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// The virtual files `data` offers, as placeholder paths in a fresh
+/// temp folder; empty when it offers none. Folders in the
+/// descriptor are left out — their files, when listed, still come.
+fn virtual_files(data: &IDataObject) -> Vec<(i32, PathBuf)> {
+    let Some(format) = registered_format(CFSTR_FILEDESCRIPTORW) else {
+        return Vec::new();
+    };
+    let config = FORMATETC {
+        cfFormat: format,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as _,
+    };
+    let bytes = unsafe {
+        if data.QueryGetData(&config as _) != S_OK {
+            return Vec::new();
+        }
+        let Some(mut medium) = data.GetData(&config as _).log_err() else {
+            return Vec::new();
+        };
+        let bytes = global_bytes(medium.u.hGlobal);
+        ReleaseStgMedium(&mut medium);
+        bytes
+    };
+    let Some(bytes) = bytes else {
+        return Vec::new();
+    };
+    let files: Vec<(i32, String)> = descriptor_files(&bytes)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, folder))| !folder)
+        .filter_map(|(index, (name, _))| {
+            i32::try_from(index)
+                .ok()
+                .map(|index| (index, plain_file_name(&name)))
+        })
+        .collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    static DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!(
+        "yayachats-drop-{}-{}",
+        std::process::id(),
+        DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if std::fs::create_dir_all(&folder).is_err() {
+        return Vec::new();
+    }
+    let mut taken: Vec<PathBuf> = Vec::new();
+    files
+        .into_iter()
+        .map(|(index, name)| {
+            let mut path = folder.join(&name);
+            let mut suffix = 2;
+            while taken.contains(&path) {
+                let stem = path
+                    .file_stem()
+                    .map_or_else(|| name.clone(), |stem| stem.to_string_lossy().into_owned());
+                let extension = path
+                    .extension()
+                    .map(|extension| format!(".{}", extension.to_string_lossy()))
+                    .unwrap_or_default();
+                path = folder.join(format!("{stem}-{suffix}{extension}"));
+                suffix += 1;
+            }
+            taken.push(path.clone());
+            (index, path)
+        })
+        .collect()
+}
+
+/// Writes virtual file `index` of `data` to `path`, from its
+/// `FileContents` stream or memory. Says whether the file landed.
+fn write_virtual_file(data: &IDataObject, index: i32, path: &PathBuf) -> bool {
+    use std::io::Write as _;
+    // WhatsApp's ceiling for one file; past it the app would only
+    // refuse the file, so do not write gigabytes to temp first.
+    const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    let Some(format) = registered_format(CFSTR_FILECONTENTS) else {
+        return false;
+    };
+    let config = FORMATETC {
+        cfFormat: format,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: index,
+        tymed: (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as _,
+    };
+    unsafe {
+        let Some(mut medium) = data.GetData(&config as _).log_err() else {
+            return false;
+        };
+        let landed = (|| {
+            let mut file = std::fs::File::create(path).ok()?;
+            if medium.tymed == TYMED_ISTREAM.0 as u32 {
+                let stream = (*medium.u.pstm).clone()?;
+                let mut written = 0u64;
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    let mut read = 0u32;
+                    let result = stream.Read(
+                        buffer.as_mut_ptr().cast(),
+                        u32::try_from(buffer.len()).unwrap_or(u32::MAX),
+                        Some(&mut read),
+                    );
+                    if read == 0 {
+                        break;
+                    }
+                    written += u64::from(read);
+                    if written > MOST_BYTES {
+                        return None;
+                    }
+                    file.write_all(&buffer[..read as usize]).ok()?;
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            } else if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+                let bytes = global_bytes(medium.u.hGlobal)?;
+                if bytes.len() as u64 > MOST_BYTES {
+                    return None;
+                }
+                file.write_all(&bytes).ok()?;
+            } else {
+                return None;
+            }
+            file.flush().ok()?;
+            Some(())
+        })()
+        .is_some();
+        ReleaseStgMedium(&mut medium);
+        if !landed {
+            let _ = std::fs::remove_file(path);
+        }
+        landed
     }
 }
 
@@ -1182,22 +1431,40 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 tymed: TYMED_HGLOBAL.0 as _,
             };
             let cursor_position = POINT { x: pt.x, y: pt.y };
-            if idata_obj.QueryGetData(&config as _) == S_OK {
-                *pdweffect = DROPEFFECT_COPY;
-                let Some(mut idata) = idata_obj.GetData(&config as _).log_err() else {
-                    return Ok(());
-                };
-                if idata.u.hGlobal.is_invalid() {
-                    return Ok(());
+            let mut paths = SmallVec::<[PathBuf; 2]>::new();
+            if idata_obj.QueryGetData(&config as _) == S_OK
+                && let Some(mut idata) = idata_obj.GetData(&config as _).log_err()
+            {
+                if !idata.u.hGlobal.is_invalid() {
+                    let hdrop = HDROP(idata.u.hGlobal.0);
+                    with_file_names(hdrop, |file_name| {
+                        if let Some(path) = PathBuf::from_str(&file_name).log_err() {
+                            paths.push(path);
+                        }
+                    });
                 }
-                let hdrop = HDROP(idata.u.hGlobal.0);
-                let mut paths = SmallVec::<[PathBuf; 2]>::new();
-                with_file_names(hdrop, |file_name| {
-                    if let Some(path) = PathBuf::from_str(&file_name).log_err() {
-                        paths.push(path);
-                    }
-                });
                 ReleaseStgMedium(&mut idata);
+            }
+            // natizap: no paths — a mail program's virtual files
+            // (see `virtual_files`) still drop here, by name.
+            let virtuals = if paths.is_empty() {
+                let virtuals = virtual_files(idata_obj);
+                paths.extend(virtuals.iter().map(|(_, path)| path.clone()));
+                virtuals
+            } else {
+                Vec::new()
+            };
+            let accepted = !paths.is_empty();
+            *self.1.borrow_mut() = DragState {
+                accepted,
+                virtual_files: virtuals,
+            };
+            *pdweffect = if accepted {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
+            if accepted {
                 let mut cursor_position = cursor_position;
                 ScreenToClient(self.0.hwnd, &mut cursor_position)
                     .ok()
@@ -1212,8 +1479,6 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                     paths: ExternalPaths(paths),
                 });
                 self.handle_drag_drop(input);
-            } else {
-                *pdweffect = DROPEFFECT_NONE;
             }
             self.0
                 .drop_target_helper
@@ -1230,8 +1495,15 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+        // natizap: a drag this window refused at DragEnter stays
+        // refused, instead of turning into a copy here.
+        let accepted = self.1.borrow().accepted;
         unsafe {
-            *pdweffect = DROPEFFECT_COPY;
+            *pdweffect = if accepted {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
             self.0
                 .drop_target_helper
                 .DragOver(&cursor_position, *pdweffect)
@@ -1240,20 +1512,23 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 .ok()
                 .log_err();
         }
-        let scale_factor = self.0.state.scale_factor.get();
-        let input = PlatformInput::FileDrop(FileDropEvent::Pending {
-            position: logical_point(
-                cursor_position.x as f32,
-                cursor_position.y as f32,
-                scale_factor,
-            ),
-        });
-        self.handle_drag_drop(input);
+        if accepted {
+            let scale_factor = self.0.state.scale_factor.get();
+            let input = PlatformInput::FileDrop(FileDropEvent::Pending {
+                position: logical_point(
+                    cursor_position.x as f32,
+                    cursor_position.y as f32,
+                    scale_factor,
+                ),
+            });
+            self.handle_drag_drop(input);
+        }
 
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        self.clear_drag(false);
         unsafe {
             self.0.drop_target_helper.DragLeave().log_err();
         }
@@ -1272,8 +1547,25 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     ) -> windows::core::Result<()> {
         let idata_obj = pdataobj.ok()?;
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+        let (accepted, virtuals) = {
+            let state = self.1.borrow();
+            (state.accepted, state.virtual_files.clone())
+        };
+        // natizap: virtual files land on disk now, at the
+        // placeholder paths the app already holds, so the drop it
+        // hears about names real files of any type.
+        let landed = virtuals
+            .iter()
+            .filter(|(index, path)| write_virtual_file(idata_obj, *index, path))
+            .count();
+        let taken = accepted && (virtuals.is_empty() || landed > 0);
+        self.clear_drag(taken);
         unsafe {
-            *pdweffect = DROPEFFECT_COPY;
+            *pdweffect = if taken {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
             self.0
                 .drop_target_helper
                 .Drop(idata_obj, &cursor_position, *pdweffect)
@@ -1282,14 +1574,18 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 .ok()
                 .log_err();
         }
-        let scale_factor = self.0.state.scale_factor.get();
-        let input = PlatformInput::FileDrop(FileDropEvent::Submit {
-            position: logical_point(
-                cursor_position.x as f32,
-                cursor_position.y as f32,
-                scale_factor,
-            ),
-        });
+        let input = if taken {
+            let scale_factor = self.0.state.scale_factor.get();
+            PlatformInput::FileDrop(FileDropEvent::Submit {
+                position: logical_point(
+                    cursor_position.x as f32,
+                    cursor_position.y as f32,
+                    scale_factor,
+                ),
+            })
+        } else {
+            PlatformInput::FileDrop(FileDropEvent::Exited)
+        };
         self.handle_drag_drop(input);
 
         Ok(())
@@ -1532,7 +1828,7 @@ fn get_module_handle() -> HMODULE {
 
 fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
     let window_handle = window.hwnd;
-    let handler = WindowsDragDropHandler(window.clone());
+    let handler = WindowsDragDropHandler(window.clone(), RefCell::default());
     // The lifetime of `IDropTarget` is handled by Windows, it won't release until
     // we call `RevokeDragDrop`.
     // So, it's safe to drop it here.
@@ -1702,7 +1998,7 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::ClickState;
+    use super::{ClickState, descriptor_files, plain_file_name};
     use gpui::{DevicePixels, MouseButton, point};
     use std::time::Duration;
 
@@ -1753,5 +2049,29 @@ mod tests {
             state.update(MouseButton::Right, point(DevicePixels(10), DevicePixels(0))),
             1
         );
+    }
+
+    // natizap: a mail drag's descriptor names its virtual files.
+    #[test]
+    fn descriptor_names_virtual_files_and_folders() {
+        let mut bytes = 2u32.to_le_bytes().to_vec();
+        for (name, attributes) in [("Invoice mail.eml", 0u32), ("Folder", 0x10)] {
+            let mut entry = vec![0u8; 592];
+            entry[36..40].copy_from_slice(&attributes.to_le_bytes());
+            for (at, unit) in name.encode_utf16().enumerate() {
+                entry[72 + at * 2..74 + at * 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            bytes.extend(entry);
+        }
+        assert_eq!(
+            descriptor_files(&bytes),
+            vec![
+                ("Invoice mail.eml".to_owned(), false),
+                ("Folder".to_owned(), true),
+            ]
+        );
+        assert_eq!(plain_file_name("Folder\\mail.msg"), "mail.msg");
+        assert_eq!(plain_file_name("a<b>.eml"), "a_b_.eml");
+        assert!(descriptor_files(&[]).is_empty());
     }
 }

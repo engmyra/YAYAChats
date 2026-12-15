@@ -200,7 +200,14 @@ message sent there (`MessageSent`) or a double click keeps it; the
 list's `ChatOpenedInTab` (a middle click, or Open in new tab) and Ctrl+T
 open a kept one beside it; its `ChatOpenedInWindow` (Open in new window)
 opens a second main window on the same account with that chat open —
-the features are shared, each window keeps its own panes. Call
+the features are shared, each window keeps its own panes. A call
+with video records to MP4 even while neither end is showing yet (the canvas is black until a
+picture arrives, and the taps follow peer, camera and share
+changes); if the video writer cannot start, the sound-alone WAV
+fallback is shown to the user with its reason, never silent, and
+the fragmented MP4's header carries the avcC parameter sets
+(primed from the encoder) so players show the video, not only the
+sound. Call
 recordings are listed in the all-chats media window's Recordings tab
 (Open / Show in folder, searched by contact and date folder), not in
 Settings; only the tab shown is open in `MessageLog`, and a pane closes with
@@ -245,8 +252,18 @@ words are read on this computer with the same `natizap-ocr` models
 photo search uses (asking before their one download; ocrs finds the
 lines and reads Latin, PaddleOCR's Arabic recognition model reads
 Arabic lines, the fitting reading kept per line), shown selectable
-in a side panel with Copy all, never for what opens only once; its
-bar and right-click menu (and a photo
+in a side panel with Copy all, never for what opens only once; a
+received view-once photo, video or voice message opens here on a
+click (downloading first, its file deleted and WhatsApp told it was
+read once closed or heard out) — WhatsApp withholds view-once
+ciphertext from web/UWP-class companions, fanning out a bare stub,
+so pairing declares an Android-class platform type (with the
+Android login profile) while keeping the full-history sync row,
+which takes effect only on the next link; a stub already here
+asks the phone to resend its content on a click instead of sending
+the user to their phone, and sealed content overwrites the stub
+even when the two were filed under the chat's LID and phone
+addresses apart; its bar and right-click menu (and a photo
 message's menu) offer Edit and Edit and resend: `natizap-ui`'s photo
 editor (crop, rotate/flip/straighten, filters and adjustment sliders,
 pen, shapes, highlight, text, emoji stamps, numbered markers, mosaic,
@@ -266,7 +283,9 @@ Redo and Close; Escape closes the preview), never grown over the whole
 window (a channel photo's
 editor likewise, its picture bounded inside the editor and the
 preview); Edit and resend skips the bar straight to the attach
-preview, where pasted, dropped or picked files wait in a capped
+preview, where pasted, dropped or picked files of any type wait
+(a mail program's drag, which carries no file paths, drops its
+virtual `.msg`/`.eml` file the same way on Windows) in a capped
 panel inside the chat's borders between the header and the composer
 (the composer stays showing and working, its right-click options
 included), the picture fitted and clipped in its own room at its
@@ -293,7 +312,11 @@ sound off rather than losing the sticker. Every text field
 word, triple click a line, dragging past its edge still extends) and
 opens its own right-click Copy/Cut/Paste/Select all/Delete menu; the
 composer's owner menu (corrections, formatting) replaces that one. A double click anywhere in a message's row, the empty space beside the bubble included, replies to it (controls and links keep their own double clicks, and bulk-select marking wins over it), as its
-Reply action does; hovering a bubble also offers Copy beside its
+Reply action does, and however a reply is picked — hover button,
+menu, double click, thread panel, carousel or keyboard — the
+keyboard lands in the composer (focused again after the press and
+at the next draw, since a press that picks a reply would otherwise
+take the keyboard back out of it); hovering a bubble also offers Copy beside its
 react button when it has text or a caption, confirming with a brief
 Copied note over the composer. A message with replies carries a replies-count chip under it and a View replies menu action, opening a local thread panel that gathers the message and every loaded message quoting it, directly or through another reply; replying from the panel quotes the thread's message as an ordinary WhatsApp reply, so the phone sees a normal reply and no thread exists outside this computer. Links keep their own clicks, and a thumbnail's
 single click waits a beat to tell the two apart. `MessageLog`
@@ -421,8 +444,9 @@ contacts are, and the chat list who has a status
 hands to `MessageLog::file_calls` so each shows in its chat. The calls'
 `CallDesk` lives in the `Shell` with the other features, so a call goes
 on with the window closed; its `CallRang` opens a closed window. A call ringing shows as the
-calls' `RingWindow`, a small always-on-top box over the clock with
-who calls and Answer and Decline, instead of a system notification
+calls' `RingWindow`, a compact always-on-top box (380x84) over the
+clock with who calls, icon-only Silence, Message and Reject with
+message, and Answer and Decline, instead of a system notification
 and without opening the main window, unless that choice is turned
 off in the Calls settings; it goes when the ringing ends, and Do Not
 Disturb still keeps a hushed call in the window only. The
@@ -522,9 +546,11 @@ or its close button asks first when changes were made; backing out of
 that question keeps editing.
 The conversation header's filter button narrows the open chat to the
 ticked people's messages alone: its Contacts picker lists everyone
-who wrote in the loaded messages with their counts, searched and
-ticked several at once, nothing ticked shows everyone, and Escape
-closes the picker first, then the filter.
+who wrote in the loaded messages with their counts — one person
+under both a LID and a phone-number address is one entry, counts
+added, and ticking it shows their messages under either address —
+searched and ticked several at once, nothing ticked shows
+everyone, and Escape closes the picker first, then the filter.
 
 With no chat open, the binary shows its own empty state for the place
 the rail shows (`natizap-ui`'s `empty_state`) instead of the
@@ -616,7 +642,10 @@ archived. Muted and archived chats stay silent unless the
 archived-mentions setting is on, when a group message mentioning or
 replying to the user notifies with the notification box and a chime,
 even while the window is in use and the chat is not on screen; alert
-words notify the same way there, never through a snooze. Exporting a chat asks its format (text, page, both, or one
+words notify the same way there, never through a snooze. A message
+in a chat that is not on screen notifies with the box and a chime
+even while the window is in use (the other-chats choice governs
+both); the chat on screen neither boxes nor chimes. Exporting a chat asks its format (text, page, both, or one
 zip with the attachments), whether attachments go too and how far back;
 only what is on this computer goes, and a locked chat cannot be
 exported.

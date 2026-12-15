@@ -28,8 +28,8 @@ impl ConversationView {
         let rows: Vec<Stateful<Div>> = shown
             .iter()
             .map(|sender| {
-                let chosen = filter.chosen.contains(&sender.key);
-                let key = sender.key.clone();
+                let chosen = sender.chosen(&filter.chosen);
+                let keys = sender.keys.clone();
                 let count = if sender.count == 1 {
                     cx.tr("1 message").to_owned()
                 } else {
@@ -39,7 +39,10 @@ impl ConversationView {
                     )
                 };
                 div()
-                    .id(SharedString::from(format!("contact-filter-{}", sender.key)))
+                    .id(SharedString::from(format!(
+                        "contact-filter-{}",
+                        sender.key()
+                    )))
                     .h(px(ROW_HEIGHT))
                     .flex_none()
                     .flex()
@@ -49,7 +52,7 @@ impl ConversationView {
                     .cursor_pointer()
                     .hover(|row| row.bg(rgb(theme.raised)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_sender(key.clone(), cx);
+                        this.toggle_sender(keys.clone(), cx);
                     }))
                     .child(check_box(chosen, theme))
                     .child(
@@ -69,7 +72,9 @@ impl ConversationView {
                     )
             })
             .collect();
-        let shown_keys: Vec<String> = shown.iter().map(|sender| sender.key.clone()).collect();
+        // Every address of everyone shown: ticking them all holds
+        // a merged person's LID and number alike.
+        let shown_keys: Vec<Vec<String>> = shown.iter().map(|sender| sender.keys.clone()).collect();
         Some(
             div()
                 .flex_none()
@@ -143,7 +148,12 @@ impl ConversationView {
                                 .variant(ButtonVariant::Ghost)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(filter) = this.contact_filter.as_mut() {
-                                        filter.chosen.extend(shown_keys.iter().cloned());
+                                        for keys in &shown_keys {
+                                            if !keys.iter().any(|key| filter.chosen.contains(key)) {
+                                                filter.people += 1;
+                                            }
+                                            filter.chosen.extend(keys.iter().cloned());
+                                        }
                                     }
                                     this.refill_filtered(cx);
                                 })),
@@ -155,6 +165,7 @@ impl ConversationView {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(filter) = this.contact_filter.as_mut() {
                                         filter.chosen.clear();
+                                        filter.people = 0;
                                     }
                                     this.refill_filtered(cx);
                                 })),

@@ -12,7 +12,6 @@ use natizap_protocol::ChatId;
 use natizap_ui::{TextInput, Tr as _};
 
 use super::sharing::Sharing;
-use super::video::CameraState;
 use super::{Call, CallDesk, Phase, RecordingShown};
 use crate::recording::{BACKLOG, Recording, RecordingHome, VideoTaps};
 
@@ -45,17 +44,18 @@ pub(super) struct RecordingGoing {
     _ticking: Task<()>,
 }
 
-/// The pictures a recording of `call` takes, when the call has any
-/// showing: the other end large with the user's own (or the shared
-/// screen) in the corner, or the user's own large while the other
-/// end shows none. `None` for a voice call, which records sound
-/// alone. The taps start empty; [`CallDesk::retap_recording`]
-/// points them at the feeds.
+/// The pictures a recording of `call` takes: the other end large
+/// with the user's own (or the shared screen) in the corner, or the
+/// user's own large while the other end shows none. Any call with
+/// video records to MP4, even while neither end is showing yet
+/// (auto-record at connect, the peer's video not yet signalled, the
+/// camera still opening): deciding by who happens to be showing at
+/// that moment locked such recordings into sound alone for the
+/// whole call. `None` only for a voice call. The taps start empty;
+/// [`CallDesk::retap_recording`] points them at the feeds, and the
+/// canvas is black until a picture arrives.
 fn taps_for(call: &Call) -> Option<VideoTaps> {
-    let video = call.video.as_ref()?;
-    let own_showing = matches!(video.camera, CameraState::On | CameraState::Opening)
-        || video.sharing == Sharing::On;
-    (video.peer_on || own_showing).then(VideoTaps::default)
+    call.video.as_ref().map(|_| VideoTaps::default())
 }
 
 impl CallDesk {
@@ -220,15 +220,19 @@ impl CallDesk {
         };
         let mut started = attempt(&path, taps.clone());
         // A video recording that cannot start (no encoder, a rate
-        // AAC refuses) still records the sound alone, as before,
-        // rather than not recording at all.
+        // AAC refuses) still records the sound alone rather than
+        // not recording at all — but never silently: the reason is
+        // logged and shown to the user once the sound recording is
+        // going, so a video call never quietly becomes audio-only.
         let mut taps = taps;
+        let mut video_failed: Option<String> = None;
         if matches!(started, Ok(Err(_))) && taps.is_some() {
             if let Ok(Err(error)) = &started {
                 tracing::warn!(%error, "video recording could not start; recording sound alone");
                 natizap_ui::log_note(&format!(
                     "video recording could not start ({error}); recording sound alone"
                 ));
+                video_failed = Some(error.to_string());
             }
             let _ = std::fs::remove_file(&path);
             taps = None;
@@ -266,8 +270,12 @@ impl CallDesk {
                 return;
             }
         };
-        self.record_error = None;
-        tracing::info!(path = %path.display(), "call recording started");
+        self.record_error = video_failed.map(|error| {
+            format!(
+                "The video part could not start ({error}), so this recording is sound alone (WAV). The call is still recording."
+            )
+        });
+        tracing::info!(path = %path.display(), video = taps.is_some(), "call recording started");
         // Redrawn several times a second while recording, so the
         // voice waveform walks with the speech it measures; the
         // clock rides along.

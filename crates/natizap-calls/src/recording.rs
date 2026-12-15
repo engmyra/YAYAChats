@@ -102,6 +102,7 @@ impl Recording {
                             main: None,
                             inset: None,
                             frames: 0,
+                            seen: 0,
                             started: Instant::now(),
                         },
                         Err(error) => {
@@ -181,6 +182,8 @@ enum Sink {
         main: Option<(Picture, Instant)>,
         inset: Option<(Picture, Instant)>,
         frames: u64,
+        /// Pictures the taps actually delivered.
+        seen: u64,
         started: Instant,
     },
 }
@@ -236,6 +239,7 @@ impl Sink {
             main,
             inset,
             frames,
+            seen,
             started,
         } = self
         else {
@@ -248,6 +252,7 @@ impl Sink {
                 .clone();
             if let Some(receiver) = receiver {
                 while let Ok(picture) = receiver.try_recv() {
+                    *seen += 1;
                     *held = Some((picture, Instant::now()));
                 }
                 if receiver.is_closed() && receiver.is_empty() {
@@ -284,7 +289,28 @@ impl Sink {
                     tracing::warn!(%error, "could not finish the recording");
                 }
             }
-            Self::Video { writer, .. } => {
+            Self::Video {
+                mut writer,
+                main,
+                inset,
+                frames,
+                seen,
+                ..
+            } => {
+                if seen == 0 {
+                    tracing::warn!(
+                        "the video recording's taps delivered no pictures; the file is black with sound"
+                    );
+                }
+                // A recording stopped before its first picture was
+                // due still holds one, so the video track is never
+                // empty beside the sound.
+                if frames == 0
+                    && let Err(error) =
+                        writer.write_picture(0, fresh_picture(&main), fresh_picture(&inset))
+                {
+                    tracing::warn!(%error, "could not write the recording's only picture");
+                }
                 if let Err(error) = writer.finish() {
                     tracing::warn!(%error, "could not finish the recording");
                 }

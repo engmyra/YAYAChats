@@ -38,6 +38,8 @@ pub(crate) enum Item {
 #[derive(Debug, Clone)]
 pub(crate) struct Bubble {
     pub(crate) id: SharedString,
+    /// The chat address the message was filed under.
+    pub(crate) chat: ChatId,
     pub(crate) from_me: bool,
     /// Sender name and its color; only on the first bubble of a burst in a
     /// group.
@@ -354,6 +356,7 @@ fn bubble(
     let quote = quote_preview(message, by_id, contact, senders);
     Bubble {
         id: message.id.clone().into(),
+        chat: message.chat.clone(),
         from_me: message.from_me,
         author,
         forwarding: message.forwarding,

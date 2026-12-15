@@ -7,7 +7,7 @@ use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, Me
 use whatsapp_rust::{Jid, MessageId, MessageRef, PinDuration, RevokeType};
 
 use crate::ChatId;
-use crate::content::{Card, Extra};
+use crate::content::{Card, ContentKind, Extra};
 
 /// The client of the current connection, while there is one.
 #[derive(Clone, Default)]
@@ -559,6 +559,48 @@ pub(crate) async fn mark_read(
             .map_err(|error| ActionError::Rejected(error.to_string()))?;
     }
     Ok(())
+}
+
+/// Asks the account's phone for the content behind a placeholder
+/// stub (a view-once message fanned out without its ciphertext).
+/// Explicit, on the user's click only: the phone may answer with
+/// nothing for view-once, and an unasked request would also surface
+/// a spurious sync notice on the phone for every stub received.
+pub(crate) async fn request_placeholder(
+    client: Arc<Client>,
+    chat: Jid,
+    id: String,
+    sender: Option<Jid>,
+    sent_at: i64,
+    kind: ContentKind,
+) -> Result<(), ActionError> {
+    use whatsapp_rust::types::message::{MessageInfo, MessageSource};
+    use whatsapp_rust::wacore::types::wire_enums::EncMediaType;
+    use whatsapp_rust::wacore_binary::JidExt as _;
+
+    let is_group = chat.is_group();
+    let info = MessageInfo {
+        source: MessageSource {
+            sender: sender.unwrap_or_else(|| chat.clone()),
+            chat,
+            is_from_me: false,
+            is_group,
+            ..MessageSource::default()
+        },
+        id: MessageId::new(&id).map_err(|error| ActionError::Rejected(error.to_string()))?,
+        timestamp: whatsapp_rust::time::from_secs_or_now(sent_at),
+        media_type: Some(match kind {
+            ContentKind::Video => EncMediaType::Video,
+            ContentKind::VoiceMessage | ContentKind::Audio => EncMediaType::Ptt,
+            _ => EncMediaType::Image,
+        }),
+        ..MessageInfo::default()
+    };
+    client
+        .retry_pdo_placeholder_resend_request(&Arc::new(info))
+        .await
+        .map(|_| ())
+        .map_err(|error| ActionError::Rejected(error.to_string()))
 }
 
 #[cfg(test)]

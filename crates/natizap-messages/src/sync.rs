@@ -214,8 +214,10 @@ fn view_once(view_once: bool, from_me: bool) -> Option<ViewOnce> {
     })
 }
 
-/// A view-once message WhatsApp keeps for the phone: linked devices get
-/// only word that it came, and what kind it is.
+/// A view-once message WhatsApp withheld from this device: the stub
+/// says only that it came, and what kind it is, with no ciphertext
+/// to open. Android-class companions are sent the content itself
+/// instead (see the pairing identity in `natizap-protocol`).
 fn kept_on_phone(unavailable: &UndecryptableMessage) -> Option<MessageChange> {
     if unavailable.unavailable_type != UnavailableType::ViewOnce {
         return None;
@@ -254,7 +256,11 @@ fn kept_on_phone(unavailable: &UndecryptableMessage) -> Option<MessageChange> {
         media_poster: None,
         starred: false,
         pinned_until: None,
-        sender_phone: None,
+        sender_phone: in_group
+            .then_some(source.sender_alt.as_ref())
+            .flatten()
+            .map(|alt| ChatId::new(&alt.to_string()))
+            .filter(|alt| alt.phone_number().is_some()),
         edited: false,
         deleted: false,
         delivery: Delivery::Sent,

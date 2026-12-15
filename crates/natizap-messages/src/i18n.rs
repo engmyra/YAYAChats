@@ -929,6 +929,10 @@ pub const PT_BR: Catalog = &[
         "Visualização única · Clique para abrir",
     ),
     (
+        "View once · Click to request it here",
+        "Visualização única · Clique para pedir aqui",
+    ),
+    (
         "For your privacy, it opens only on your phone",
         "Para sua privacidade, ela só abre no seu celular",
     ),

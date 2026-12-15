@@ -116,6 +116,52 @@ mod tests {
     }
 
     #[test]
+    fn a_stub_under_the_other_address_meets_its_sealed_content() -> rusqlite::Result<()> {
+        // The stub filed under the LID, the content under the phone
+        // number (or the other way round): one message, and it opens.
+        for stub_first in [true, false] {
+            let mut store = MessageStore::in_memory()?;
+            let mut stub = phone_placeholder();
+            stub.chat = ChatId::new("208@lid");
+            let photo = sealed_photo();
+            let chats = [stub.chat.clone(), photo.chat.clone()];
+            let (first, second) = if stub_first {
+                (stub, photo)
+            } else {
+                (photo, stub)
+            };
+            store.apply(&[MessageChange::Received(first)])?;
+            store.apply(&[MessageChange::Received(second)])?;
+
+            let kept = store.latest(&chats, 10)?;
+            assert_eq!(kept.len(), 1, "stub first: {stub_first}");
+            assert_eq!(kept[0].view_once, Some(ViewOnce::Sealed));
+            assert!(kept[0].media.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_stub_with_its_media_here_stands_sealed() -> rusqlite::Result<()> {
+        // A row stuck as the phone-only placeholder although the
+        // media columns are filled (filed before the resealing
+        // migration, or under the other address): reading it back
+        // stands it sealed, so it opens here.
+        let mut store = MessageStore::in_memory()?;
+        let mut stuck = sealed_photo();
+        stuck.view_once = Some(ViewOnce::OnPhone);
+        stuck.media.as_mut().expect("media").media_key = vec![7];
+        let chats = [stuck.chat.clone()];
+        store.apply(&[MessageChange::Received(stuck)])?;
+
+        let kept = store.latest(&chats, 1)?.remove(0);
+        assert_eq!(kept.view_once, Some(ViewOnce::Sealed));
+        assert!(kept.media.is_some());
+        assert!(kept.media_file.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn once_opened_nothing_of_it_shows_even_if_the_history_brings_it_back() -> rusqlite::Result<()>
     {
         let mut store = MessageStore::in_memory()?;

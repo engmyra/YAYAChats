@@ -57,6 +57,8 @@ pub struct CallVideoWriter {
     pending: Vec<f32>,
     /// Samples handed to the sound encoder, its clock.
     sound_pts: i64,
+    /// Pictures actually written to the file.
+    pictures: u64,
 }
 
 impl std::fmt::Debug for CallVideoWriter {
@@ -75,6 +77,19 @@ impl CallVideoWriter {
     /// nothing usable is recorded then.
     pub fn start(path: &Path, sound_rate: u32) -> Result<Self, CallRecordError> {
         ffmpeg::init()?;
+        // The fragmented MP4 writes its moov (and the video track's
+        // avcC) in the header, before any picture is encoded, so the
+        // parameter sets must be known by then: without them strict
+        // players (Windows' own) play the sound and show no video.
+        // Prime the encoder with a black keyframe and take its
+        // SPS/PPS for the header; the picture itself is not written.
+        let mut encoder = H264Encoder::new(Source::Screen)?;
+        let mut black = frame::Video::new(Pixel::YUV420P, CALL_RECORD_WIDTH, CALL_RECORD_HEIGHT);
+        black.data_mut(0).fill(16);
+        black.data_mut(1).fill(128);
+        black.data_mut(2).fill(128);
+        let primed = encoder.encode(&black, true)?;
+        let avcc = avcc(&primed).ok_or(ffmpeg::Error::InvalidData)?;
         let mut output = format::output_as(&path, "mp4")?;
         let rate = Rational::new(1, i32::try_from(FRAME_RATE).unwrap_or(15));
         let mut context = codec::Context::new_with_codec(
@@ -86,6 +101,7 @@ impl CallVideoWriter {
         context.set_height(CALL_RECORD_HEIGHT);
         context.set_format(Pixel::YUV420P);
         context.set_time_base(rate);
+        context.set_extradata(Some(avcc));
         {
             let mut stream = output.add_stream(None::<ffmpeg::Codec>)?;
             stream.set_parameters(&context);
@@ -111,13 +127,14 @@ impl CallVideoWriter {
         )?;
         Ok(Self {
             output,
-            encoder: H264Encoder::new(Source::Screen)?,
+            encoder,
             scaler,
             canvas: vec![0; (CALL_RECORD_WIDTH * CALL_RECORD_HEIGHT * 4) as usize],
             sound,
             sound_rate,
             pending: Vec::new(),
             sound_pts: 0,
+            pictures: 0,
         })
     }
 
@@ -151,6 +168,7 @@ impl CallVideoWriter {
             .encoder
             .encode(&yuv, index.is_multiple_of(KEYFRAME_EVERY))?;
         if unit.is_empty() {
+            tracing::warn!(index, "the recording's encoder gave no picture");
             return Ok(());
         }
         let at = i64::try_from(index).unwrap_or(i64::MAX);
@@ -171,6 +189,7 @@ impl CallVideoWriter {
             stored,
         );
         packet.write_interleaved(&mut self.output)?;
+        self.pictures += 1;
         Ok(())
     }
 
@@ -206,6 +225,11 @@ impl CallVideoWriter {
         self.sound.send_eof()?;
         self.drain_sound()?;
         self.output.write_trailer()?;
+        if self.pictures == 0 {
+            tracing::warn!("the video recording finished with no pictures written");
+        } else {
+            tracing::info!(pictures = self.pictures, "video recording written");
+        }
         Ok(())
     }
 
@@ -242,6 +266,59 @@ impl CallVideoWriter {
         }
         Ok(())
     }
+}
+
+/// The avcC record for the SPS and PPS in an Annex-B access unit,
+/// as the MP4 header must carry them before the first picture.
+fn avcc(unit: &[u8]) -> Option<Vec<u8>> {
+    let (mut sps, mut pps) = (None, None);
+    for nal in nals(unit) {
+        match nal.first().map(|head| head & 0x1f) {
+            Some(7) if nal.len() >= 4 => sps = Some(nal),
+            Some(8) => pps = Some(nal),
+            _ => {}
+        }
+    }
+    let (sps, pps) = (sps?, pps?);
+    let mut record = vec![1, sps[1], sps[2], sps[3], 0xff, 0xe1];
+    record.extend_from_slice(&u16::try_from(sps.len()).ok()?.to_be_bytes());
+    record.extend_from_slice(sps);
+    record.push(1);
+    record.extend_from_slice(&u16::try_from(pps.len()).ok()?.to_be_bytes());
+    record.extend_from_slice(pps);
+    Some(record)
+}
+
+/// The NAL units in an Annex-B access unit, start codes stripped.
+fn nals(unit: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at + 3 <= unit.len() {
+        if unit[at..at + 3] == [0, 0, 1] {
+            starts.push((at, at + 3));
+            at += 3;
+        } else if at + 4 <= unit.len() && unit[at..at + 4] == [0, 0, 0, 1] {
+            starts.push((at, at + 4));
+            at += 4;
+        } else {
+            at += 1;
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &(_, from))| {
+            let to = starts.get(index + 1).map_or(unit.len(), |&(next, _)| next);
+            let nal = &unit[from..to];
+            // Trailing zero bytes belong to the next start code's
+            // leading zeros, not to this unit.
+            let end = nal
+                .iter()
+                .rposition(|byte| *byte != 0)
+                .map_or(0, |last| last + 1);
+            (end > 0).then_some(&nal[..end])
+        })
+        .collect()
 }
 
 /// An AAC encoder for mono sound at `rate`, its stream added to
@@ -363,7 +440,7 @@ fn draw(canvas: &mut [u8], picture: &Picture, (x, y, width, height): (u32, u32, 
 
 #[cfg(test)]
 mod tests {
-    use super::{CALL_RECORD_HEIGHT, CALL_RECORD_WIDTH, CallVideoWriter, compose};
+    use super::{CALL_RECORD_HEIGHT, CALL_RECORD_WIDTH, CallVideoWriter, avcc, compose};
     use crate::Picture;
 
     fn picture(width: u32, height: u32, shade: u8) -> Picture {
@@ -411,6 +488,25 @@ mod tests {
     }
 
     #[test]
+    fn the_avcc_record_carries_the_parameter_sets() {
+        // SPS (profile 66, level 30) and PPS behind start codes,
+        // then an IDR picture that must not leak into the record.
+        let unit = [
+            0, 0, 0, 1, 0x67, 66, 0, 30, 0xda, 0, 0, 1, 0x68, 0xce, 0x38, 0x80, 0, 0, 0, 1, 0x65,
+            0x88,
+        ];
+        let record = avcc(&unit).unwrap();
+        assert_eq!(
+            record,
+            [
+                1, 66, 0, 30, 0xff, 0xe1, 0, 5, 0x67, 66, 0, 30, 0xda, 1, 0, 4, 0x68, 0xce, 0x38,
+                0x80,
+            ]
+        );
+        assert_eq!(avcc(&[0, 0, 1, 0x65, 0x88]), None);
+    }
+
+    #[test]
     fn a_recording_writes_an_mp4_with_pictures_and_sound() -> Result<(), Box<dyn std::error::Error>>
     {
         let path =
@@ -433,8 +529,21 @@ mod tests {
         // The sound is really in it: the file decodes with a picture
         // and is far larger than a silent black two seconds would be
         // is not asserted; the container holding both streams is.
-        let input = ffmpeg_next::format::input(&path)?;
+        // The header carries avcC (the fragmented moov is written
+        // before the first picture, so without it players show no
+        // video), and video packets really landed in the file.
+        let bytes = std::fs::read(&path)?;
+        assert!(
+            bytes.windows(4).any(|window| window == b"avcC"),
+            "no avcC in the recording"
+        );
+        let mut input = ffmpeg_next::format::input(&path)?;
         assert_eq!(input.streams().count(), 2);
+        let video_packets = input
+            .packets()
+            .filter(|(stream, _)| stream.index() == 0)
+            .count();
+        assert!(video_packets >= 25, "only {video_packets} video packets");
         std::fs::remove_file(&path)?;
         Ok(())
     }

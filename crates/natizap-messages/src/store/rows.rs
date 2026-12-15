@@ -96,9 +96,28 @@ fn quote_from_row(row: &Row<'_>) -> rusqlite::Result<Option<Quote>> {
 pub(super) fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     let kind: String = row.get("kind")?;
     let delivery: String = row.get("delivery")?;
-    let view_once = row
+    let stored = row
         .get::<_, Option<u8>>("view_once")?
         .and_then(ViewOnce::from_code);
+    // A stub whose content is here after all (its media columns
+    // filled by a copy filed under the chat's other address, or
+    // before the resealing migration) stands sealed, whatever the
+    // row still says: it opens here on a click.
+    let fetchable = row
+        .get::<_, Option<String>>("media_direct_path")?
+        .is_some_and(|path| !path.is_empty())
+        && (row
+            .get::<_, Option<Vec<u8>>>("media_key")?
+            .is_some_and(|key| !key.is_empty())
+            || row
+                .get::<_, Option<String>>("media_file")?
+                .is_some_and(|file| !file.is_empty()));
+    let view_once = match stored {
+        Some(ViewOnce::OnPhone) if fetchable && !row.get::<_, bool>("from_me")? => {
+            Some(ViewOnce::Sealed)
+        }
+        other => other,
+    };
     // What opened once, or opens on the phone alone, shows nothing of
     // itself here, whatever a resent history brought back.
     let shown = !matches!(view_once, Some(ViewOnce::Opened | ViewOnce::OnPhone));

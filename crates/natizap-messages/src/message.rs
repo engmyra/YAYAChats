@@ -56,8 +56,10 @@ pub(crate) enum ViewOnce {
     Sealed,
     /// Received and opened: its file is gone.
     Opened,
-    /// Received, but WhatsApp keeps it for the phone: linked devices are
-    /// never sent what opens only once.
+    /// Received as a bare stub: WhatsApp withheld the content from
+    /// this device (web/UWP-class companions get no view-once
+    /// ciphertext), so there is nothing here to open yet. A click
+    /// asks the phone to resend it.
     OnPhone,
     /// Sent by this account; it never opens here, as on the phone.
     Sent,

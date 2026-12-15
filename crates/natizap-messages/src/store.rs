@@ -274,6 +274,24 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (chat, message_id, at, pinned)
      );
      CREATE INDEX pin_notices_by_chat ON pin_notices (chat, at);",
+    // View-once rows still stuck as the phone-only placeholder
+    // although their content is here: filed under the chat's other
+    // address (LID vs phone) the sealed copy never met the stub,
+    // and a downloaded file beside the stub was ignored. A stub
+    // whose media can be fetched, or whose file already downloaded,
+    // stands sealed; a stub shadowed by a sealed or opened copy of
+    // the same message under another address goes.
+    "DELETE FROM messages
+     WHERE view_once = 3 AND from_me = 0
+       AND EXISTS (SELECT 1 FROM messages AS kept
+                   WHERE kept.id = messages.id
+                     AND kept.chat <> messages.chat
+                     AND kept.view_once IN (1, 2));
+     UPDATE messages SET view_once = 1
+     WHERE view_once = 3 AND from_me = 0
+       AND media_direct_path IS NOT NULL AND media_direct_path <> ''
+       AND ((media_key IS NOT NULL AND length(media_key) > 0)
+            OR (media_file IS NOT NULL AND media_file <> ''));",
 ];
 
 /// Every table holding one account's data: what a different
@@ -1076,6 +1094,36 @@ fn star(tx: &rusqlite::Transaction<'_>, message_id: &str, starred: bool) -> rusq
 /// opens here, while the placeholder, or a resent history, never
 /// downgrades sealed or opened.
 fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result<()> {
+    // A view-once stub and its sealed content can be filed under
+    // the chat's two addresses (LID vs phone), where the conflict
+    // below never meets them: the stub would stand phone-only
+    // beside a copy that opens. Reconcile by message id alone, as
+    // edits and deletions already do.
+    match message.view_once {
+        Some(ViewOnce::OnPhone) => {
+            let kept: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages
+                                WHERE id = ?1 AND view_once IN (?2, ?3))",
+                params![message.id, ViewOnce::Sealed.code(), ViewOnce::Opened.code()],
+                |row| row.get(0),
+            )?;
+            if kept {
+                return Ok(());
+            }
+        }
+        Some(ViewOnce::Sealed) if message.media.is_some() => {
+            tx.prepare_cached(
+                "DELETE FROM messages
+                 WHERE id = ?1 AND chat <> ?2 AND view_once = ?3",
+            )?
+            .execute(params![
+                message.id,
+                message.chat.as_str(),
+                ViewOnce::OnPhone.code()
+            ])?;
+        }
+        _ => {}
+    }
     let quote = message.quote.as_ref();
     let media = message.media.as_ref();
     let hd = media.and_then(|media| media.hd_thumbnail.as_ref());

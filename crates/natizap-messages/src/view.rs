@@ -603,6 +603,19 @@ impl ConversationView {
             color,
         });
         window.focus(&self.composer.focus_handle(cx), cx);
+        // Some ways of picking a reply run on the press itself —
+        // a double click on the row, a menu row — and the press
+        // goes on to the window's own focus handling after this,
+        // which took the keyboard straight back out of the
+        // composer. Focus again once the press has finished
+        // (deferred) and at the next draw (`refocus`), so the
+        // keyboard lands in the composer however the reply was
+        // picked: hover button, menu, double click, thread panel,
+        // carousel or keyboard.
+        self.refocus = true;
+        cx.defer_in(window, |this, window, cx| {
+            window.focus(&this.composer.focus_handle(cx), cx);
+        });
         cx.notify();
     }
 
@@ -757,7 +770,11 @@ impl Render for ConversationView {
             self.composer
                 .update(cx, |composer, cx| composer.clear(window, cx));
         }
-        if std::mem::take(&mut self.refocus) {
+        // While messages are being marked the marking bar stands
+        // where the composer would: keep the refocus waiting until
+        // the composer is drawn again, or it focuses a field that
+        // is not on screen and the keyboard is lost.
+        if self.marking.is_none() && std::mem::take(&mut self.refocus) {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
         let open = self

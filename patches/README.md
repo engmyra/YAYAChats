@@ -62,7 +62,12 @@ From [Zed](https://github.com/zed-industries/zed) at the commit the root
 `Cargo.toml` pins, Apache-2.0 licensed; its manifest is written out from
 Zed's workspace with the Git dependencies pinned to the same commit. The
 changes, all marked `natizap:`, are in `src/direct_write.rs` (plus its
-tests) and in the window icon: `src/platform.rs` loads the embedded icon
+tests), in the file drop in `src/window.rs` (a drag carrying no file
+paths — a mail program's virtual `.msg`/`.eml` file, offered as
+`FileGroupDescriptorW`/`FileContents` instead of `CF_HDROP` — is
+accepted, its bytes written to a temp folder on drop so the app
+hears of real files of any type; a refused drag stays refused
+through `DragOver`), and in the window icon: `src/platform.rs` loads the embedded icon
 at both the big and the small system size (and logs a failure instead of
 silently showing none), and `src/window.rs` registers the window class
 with `WNDCLASSEXW` so it carries the small icon (`hIconSm`) the taskbar

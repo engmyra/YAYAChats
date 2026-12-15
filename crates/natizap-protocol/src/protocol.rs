@@ -586,6 +586,34 @@ impl Protocol {
         self.connection
             .run(cx, move |client| actions::mark_read(client, chat, messages))
     }
+
+    /// Asks the account's phone to resend the content of the message
+    /// `id` in `chat` (written by `sender` in a group, at `sent_at`),
+    /// for a view-once message WhatsApp fanned out to this device as
+    /// a bare stub. The phone may still refuse view-once content;
+    /// when it answers, the content arrives as an ordinary message
+    /// event and overwrites the stub.
+    pub fn request_placeholder(
+        &self,
+        chat: &ChatId,
+        id: String,
+        sender: Option<ChatId>,
+        sent_at: i64,
+        kind: ContentKind,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        let chat = match actions::jid(chat) {
+            Ok(chat) => chat,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let sender = match sender.as_ref().map(actions::jid).transpose() {
+            Ok(sender) => sender,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        self.connection.run(cx, move |client| {
+            actions::request_placeholder(client, chat, id, sender, sent_at, kind)
+        })
+    }
 }
 
 /// What to do with the stored keys when starting a client.
@@ -641,17 +669,21 @@ async fn run(
 
     let bot = Bot::builder()
         .with_backend(store)
-        // The win_hybrid row, whole: a desktop client asking for a
-        // full history backfill and advertising on-demand history.
-        // The browser row (require_full_sync false, on_demand_ready
-        // unset) left fresh links with chat names but no messages,
-        // and the phone ignored on-demand requests for empty chats.
-        // Device props travel at pairing, so this takes effect on
-        // the next link.
+        // The win_hybrid sync row (a full history backfill and
+        // on-demand history; the browser row left fresh links with
+        // chat names but no messages, and the phone ignored
+        // on-demand requests for empty chats), but an Android-class
+        // platform type: WhatsApp withholds view-once content from
+        // web/UWP-class companions, fanning out only an
+        // `<unavailable type="view_once">` stub with no ciphertext
+        // to open, while Android-class companions are sent the
+        // sealed content itself. Device props travel at pairing,
+        // so this takes effect on the next link; a link made as
+        // UWP keeps getting stubs until it is relinked.
         .with_device_props(
             DevicePropsOverride::new()
                 .with_os(DEVICE_NAME)
-                .with_platform_type(wa::device_props::PlatformType::UWP)
+                .with_platform_type(wa::device_props::PlatformType::ANDROID_PHONE)
                 .with_require_full_sync(true)
                 .with_history_sync_config(
                     default_history_sync_config()
@@ -665,6 +697,13 @@ async fn run(
         .await
         .map_err(StartError::Client)?;
 
+    // The Android identity the device props declare, in the login
+    // payload too: a web user agent beside Android device props is
+    // a shape no real client sends, and view-once fanout is decided
+    // by the class of device WhatsApp takes this to be.
+    bot.client()
+        .set_client_profile(whatsapp_rust::wacore::client_profile::ClientProfile::android("13"))
+        .await;
     connection.set(Some(bot.client()));
     // Raw stanzas are what tells which chat the account read on its other
     // devices (see `read_elsewhere`); the client forwards them while held.

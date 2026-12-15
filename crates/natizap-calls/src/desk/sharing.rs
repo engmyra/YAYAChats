@@ -380,6 +380,8 @@ impl CallDesk {
             return;
         }
         video.sharing = Sharing::On;
+        // Now the share is the recording's own picture.
+        self.retap_recording();
         cx.notify();
     }
 
@@ -467,6 +469,8 @@ impl CallDesk {
         video.share_told = false;
         let camera_on = matches!(video.camera, CameraState::On | CameraState::Opening);
         let stop_pictures = !camera_on && video.sending.stop();
+        // The recording falls back to the camera (or nothing).
+        self.retap_recording();
         cx.notify();
         if told_sharing || stop_pictures {
             self.tell_stopped(serial, live, told_sharing, stop_pictures, cx);

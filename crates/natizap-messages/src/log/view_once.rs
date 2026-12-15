@@ -2,13 +2,36 @@
 //! their file goes and they cannot be opened again, as on the phone.
 
 use gpui::{AppContext as _, Context};
-use natizap_protocol::Unread;
+use natizap_protocol::{ChatId, ContentKind, Unread};
 
 use super::{Input, MessageLog};
 use crate::media::Fetch;
 use crate::message::MessageChange;
 
 impl MessageLog {
+    /// Asks the account's phone to resend a view-once message that
+    /// arrived here as a bare stub, so it can open on this computer.
+    pub(crate) fn request_view_once(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        sender: Option<ChatId>,
+        sent_at: i64,
+        kind: ContentKind,
+        cx: &mut Context<Self>,
+    ) {
+        let asking = self
+            .protocol
+            .read(cx)
+            .request_placeholder(&chat, id, sender, sent_at, kind, cx);
+        cx.background_spawn(async move {
+            if let Err(error) = asking.await {
+                tracing::warn!(%error, "could not ask the phone for what opens once");
+            }
+        })
+        .detach();
+    }
+
     /// Marks the view-once message `fetch` downloaded as opened, and
     /// deletes its file and any still taken of it. WhatsApp is told
     /// it was read, as opening the chat tells it: there is no
