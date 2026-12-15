@@ -54,6 +54,7 @@ impl KindFilter {
 struct ContactChoice {
     chat: ChatId,
     title: SharedString,
+    number: Option<String>,
     count: usize,
 }
 
@@ -76,6 +77,7 @@ fn contact_choices<'a>(
                 } else {
                     title.clone()
                 },
+                number: chat.phone_number(),
                 count: 0,
             });
         choice.count += 1;
@@ -265,7 +267,15 @@ impl MediaBrowser {
         let shown: Vec<ContactChoice> = self
             .choices()
             .into_iter()
-            .filter(|choice| query.is_empty() || choice.title.to_lowercase().contains(&query))
+            .filter(|choice| {
+                query.is_empty()
+                    || choice.title.to_lowercase().contains(&query)
+                    || choice.number.as_deref().is_some_and(|number| {
+                        let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+                        let wanted: String = query.chars().filter(char::is_ascii_digit).collect();
+                        !wanted.is_empty() && digits.contains(&wanted)
+                    })
+            })
             .collect();
         let shown_chats: Vec<ChatId> = shown.iter().map(|choice| choice.chat.clone()).collect();
         let panel = div()
@@ -381,6 +391,21 @@ impl MediaBrowser {
                                     .truncate()
                                     .text_size(px(13.5))
                                     .child(choice.title),
+                            )
+                            .when_some(
+                                choice
+                                    .number
+                                    .clone()
+                                    .filter(|number| number.as_str() != choice.title.as_ref()),
+                                |row, number| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(theme.muted))
+                                            .child(number),
+                                    )
+                                },
                             )
                             .child(
                                 div()
