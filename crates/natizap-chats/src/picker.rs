@@ -141,6 +141,7 @@ impl ChatPicker {
         list: Entity<ChatList>,
         pictures: Entity<ProfilePictures>,
         caption: Option<String>,
+        with_note: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

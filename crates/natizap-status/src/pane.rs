@@ -176,6 +176,10 @@ impl StatusPane {
         // The press is the star's own: it must not reach the row,
         // whose click opens the status.
         div()
+            .id(SharedString::from(format!(
+                "status-favourite-wrap-{}",
+                chat.as_str()
+            )))
             .flex_none()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())

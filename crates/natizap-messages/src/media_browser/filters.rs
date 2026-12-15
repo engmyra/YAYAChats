@@ -364,6 +364,10 @@ impl MediaBrowser {
                     .children(shown.into_iter().map(|choice| {
                         let ticked = self.contact_filter.contains(&choice.chat);
                         let chat = choice.chat.clone();
+                        let number = choice
+                            .number
+                            .clone()
+                            .filter(|number| number.as_str() != choice.title.as_ref());
                         div()
                             .id(SharedString::from(format!(
                                 "contact-filter-{}",
@@ -392,21 +396,15 @@ impl MediaBrowser {
                                     .text_size(px(13.5))
                                     .child(choice.title),
                             )
-                            .when_some(
-                                choice
-                                    .number
-                                    .clone()
-                                    .filter(|number| number.as_str() != choice.title.as_ref()),
-                                |row, number| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(theme.muted))
-                                            .child(number),
-                                    )
-                                },
-                            )
+                            .when_some(number, |row, number| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(theme.muted))
+                                        .child(number),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(px(12.5))

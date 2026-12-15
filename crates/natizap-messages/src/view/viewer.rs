@@ -1,6 +1,7 @@
 //! Opening photos, videos and stickers large, and the window of a chat's
 //! media, links and docs they can be opened from.
 
+use gpui::prelude::*;
 use gpui::{AnyElement, AppContext as _, Context, SharedString, Window};
 use natizap_protocol::{ChatId, ContentKind};
 
