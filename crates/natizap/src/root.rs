@@ -629,7 +629,7 @@ impl Render for Root {
                 .gap_3()
                 .children(connection_note(self.session.read(cx).state(), theme, cx))
                 .when(self.chat_only.is_none(), |title| {
-                    title.child(self.space_row(theme, cx))
+                    title.children(self.space_row(theme, cx))
                 })
                 .when(locked.is_none() && self.chat_only.is_none(), |title| {
                     title
