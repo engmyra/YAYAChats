@@ -29,17 +29,17 @@ const CATALOGS: &[Catalog] = &[
     natizap_update::PT_BR,
     natizap_tray::PT_BR,
     natizap_player::PT_BR,
+];
+
+/// The binary's own text: the rail, the settings' categories, what shows
+/// with no chat open and the shortcuts it declares.
+const PT_BR: Catalog = &[
     ("Restore a backup first", "Restaurar um backup primeiro"),
     ("Back to linking", "Voltar para conectar"),
     (
         "Restoring a backup? Do it before linking: after the restart, link again with the QR code — the link is never in a backup.",
         "Vai restaurar um backup? Faça isso antes de conectar: depois de reiniciar, conecte de novo com o código QR — a conexão nunca está no backup.",
     ),
-];
-
-/// The binary's own text: the rail, the settings' categories, what shows
-/// with no chat open and the shortcuts it declares.
-const PT_BR: Catalog = &[
     ("Chats", "Conversas"),
     ("Downloads", "Downloads"),
     ("Storage", "Armazenamento"),
