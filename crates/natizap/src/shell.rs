@@ -358,7 +358,7 @@ impl Shell {
     /// placeholder icon behind, and its folder is marked to go at
     /// the next start. The one on screen (its pairing code
     /// showing) stays until the user leaves it or it links.
-    fn drop_cancelled(&mut self, cx: &mut App) {
+    fn drop_cancelled(&mut self, cx: &mut Context<Self>) {
         let cancelled: Vec<AccountId> = self
             .accounts
             .iter()
