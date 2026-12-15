@@ -215,6 +215,6 @@ impl CallDesk {
         if self.ringer.as_ref().map(|(tone, _)| tone.clone()) == wanted {
             return;
         }
-        self.ringer = wanted.map(|tone| (tone, tone.ring(cx)));
+        self.ringer = wanted.map(|tone| (tone.clone(), tone.ring(cx)));
     }
 }

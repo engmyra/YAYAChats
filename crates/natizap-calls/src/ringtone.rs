@@ -75,7 +75,7 @@ pub(crate) enum Ringing {
 
 impl Ringing {
     /// How long one round lasts, its tail included; the next starts then.
-    fn every(self) -> Duration {
+    fn every(&self) -> Duration {
         Duration::from_millis(match self {
             Self::Incoming(Ringtone::Kalimba) => 3_200,
             Self::Incoming(Ringtone::Guitar | Ringtone::Piano) => 3_600,

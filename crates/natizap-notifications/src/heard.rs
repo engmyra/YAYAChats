@@ -407,14 +407,14 @@ pub(crate) mod tests {
         // Off by default: archived stays silent, mention or not.
         assert!(!hushed.shows(&mention, &Preferences::default()));
         // On: the mention chimes and shows, other messages do not.
-        assert!(hushed.tone_for(&mention, on).is_some());
-        assert!(hushed.shows(&mention, on));
-        assert!(!hushed.shows(&arrival(&[GROUP]), on));
+        assert!(hushed.tone_for(&mention, &on).is_some());
+        assert!(hushed.shows(&mention, &on));
+        assert!(!hushed.shows(&arrival(&[GROUP]), &on));
         // A muted chat's mention gets through too, with the setting on;
         // without it, muted stays silent even for a mention.
         let muted = quiet(false, &[], &[GROUP]);
-        assert!(muted.shows(&mention, on));
-        assert!(muted.tone_for(&mention, on).is_some());
+        assert!(muted.shows(&mention, &on));
+        assert!(muted.tone_for(&mention, &on).is_some());
         assert!(!muted.shows(&mention, &Preferences::default()));
     }
     #[test]
@@ -428,24 +428,24 @@ pub(crate) mod tests {
             ..Preferences::default()
         };
         let mut hushed = quiet(true, &[PERSON], &[GROUP]);
-        assert!(hushed.shows(&alerted(&[GROUP]), on));
-        assert!(hushed.tone_for(&alerted(&[GROUP]), on).is_some());
+        assert!(hushed.shows(&alerted(&[GROUP]), &on));
+        assert!(hushed.tone_for(&alerted(&[GROUP]), &on).is_some());
         hushed.muted.clear();
         hushed.archived = [ChatId::new(GROUP)].into();
         let mention = Arrival {
             mentions_me: true,
             ..arrival(&[GROUP])
         };
-        assert!(hushed.shows(&mention, on));
-        assert!(hushed.tone_for(&mention, on).is_some());
+        assert!(hushed.shows(&mention, &on));
+        assert!(hushed.tone_for(&mention, &on).is_some());
         // A plain message in use still shows no box, and the chat on
         // screen never boxes, alert word or not.
-        assert!(!hushed.shows(&arrival(&[OTHER]), on));
+        assert!(!hushed.shows(&arrival(&[OTHER]), &on));
         let open = quiet(true, &[GROUP], &[GROUP]);
-        assert!(!open.shows(&alerted(&[GROUP]), on));
+        assert!(!open.shows(&alerted(&[GROUP]), &on));
         // Snoozed still wins over the box.
         let mut snoozed = quiet(true, &[PERSON], &[GROUP]);
         snoozed.snoozed = [ChatId::new(GROUP)].into();
-        assert!(!snoozed.shows(&alerted(&[GROUP]), on));
+        assert!(!snoozed.shows(&alerted(&[GROUP]), &on));
     }
 }

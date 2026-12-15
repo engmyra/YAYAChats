@@ -33,7 +33,7 @@ impl MediaBrowser {
                 }
                 Line::Doc(index) => picks.push(Pick::Doc(*index)),
                 Line::Link(index) => picks.push(Pick::Link(*index)),
-                Line::Month(_) | Line::Starred(_) => {}
+                Line::Month(_) | Line::Starred(_) | Line::Recording(_) => {}
             }
         }
         picks
