@@ -1,38 +1,104 @@
-//! The backups natizap keeps: where they go, how often, the key they are
-//! sealed with, and the one running now.
+//! The backups natizap keeps: where they go (a folder, Google Drive or
+//! OneDrive), how often, what seals them (the key or a password), and
+//! the one running now, with its progress.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, SharedString};
 
 use crate::archive;
-use crate::key::BackupKey;
-use crate::preferences::{Preferences, Schedule};
+use crate::cloud::{self, CloudBackup, CloudConf, Provider, SignIn};
+use crate::key::{BackupKey, Opener, Sealer};
+use crate::preferences::{Destination, Encryption, Kind, Preferences, Schedule};
 
-/// How many backups stay in the folder; older ones make room.
+/// How many backups of each kind stay in the folder; older ones make room.
 const KEPT: usize = 3;
 /// The extension backup files carry.
 pub(crate) const EXTENSION: &str = "natizap-backup";
 /// How often the schedule is looked at. A folder on a drive that was away
-/// is tried again then.
+/// is tried again then, and an upload left unfinished is resumed.
 const CHECK_EVERY: Duration = Duration::from_mins(30);
 /// How long after starting the first look waits, so a backup never slows
 /// natizap's start.
 const FIRST_CHECK: Duration = Duration::from_secs(90);
+
+/// What a running job is doing, and how far it is: `done` of `total`
+/// bytes (a total of 0 means the stage has no measure, like checking a
+/// sealed backup whole).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub(crate) stage: Stage,
+    pub(crate) done: u64,
+    pub(crate) total: u64,
+}
+
+impl Progress {
+    fn new(stage: Stage) -> Self {
+        Self {
+            stage,
+            done: 0,
+            total: 0,
+        }
+    }
+
+    /// How far, in percent, when the stage is measured.
+    pub(crate) fn percent(&self) -> Option<u64> {
+        (self.total > 0).then(|| (self.done.saturating_mul(100) / self.total).min(100))
+    }
+}
+
+/// The stage of a backup, upload, download or restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Packing,
+    Verifying,
+    Uploading,
+    Downloading,
+    Restoring,
+    Connecting,
+    Listing,
+}
+
+impl Stage {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Packing => "Packing the backup…",
+            Self::Verifying => "Checking the backup…",
+            Self::Uploading => "Uploading…",
+            Self::Downloading => "Downloading…",
+            Self::Restoring => "Restoring…",
+            Self::Connecting => "Waiting for sign-in in the browser…",
+            Self::Listing => "Listing cloud backups…",
+        }
+    }
+}
 
 /// What the backups are doing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Activity {
     #[default]
     Idle,
-    BackingUp,
-    Restoring,
+    Working(Progress),
     /// A backup or restore went wrong, and why.
     Failed(SharedString),
     /// A restore waits for natizap to start again.
     Restored,
+}
+
+impl Activity {
+    pub(crate) fn busy(&self) -> bool {
+        matches!(self, Self::Working(_))
+    }
+}
+
+/// What a finished job hands back.
+enum Done {
+    BackedUp(Kind, u64),
+    Restored,
+    Listed(Vec<CloudBackup>),
 }
 
 /// Keeps backups of the data folder by the user's schedule; its page in
@@ -43,6 +109,18 @@ pub struct Backups {
     conf: PathBuf,
     preferences: Preferences,
     activity: Activity,
+    /// Whether each cloud account is signed in, as `cloud.conf` says.
+    google_connected: bool,
+    onedrive_connected: bool,
+    /// Whether this build carries an OAuth client ID for each.
+    google_configured: bool,
+    onedrive_configured: bool,
+    /// Whether a backup password is kept on this computer.
+    password_set: bool,
+    /// An upload left unfinished, waiting to resume.
+    pending_upload: Option<Provider>,
+    /// The cloud backups last listed, newest first.
+    cloud_list: Vec<CloudBackup>,
 }
 
 impl Backups {
@@ -57,8 +135,22 @@ impl Backups {
                 cx.background_executor().timer(wait).await;
                 wait = CHECK_EVERY;
                 let Ok(()) = backups.update(cx, |backups, cx| {
-                    if backups.activity != Activity::BackingUp && backups.preferences.due(now()) {
-                        backups.back_up(cx);
+                    if backups.activity.busy() {
+                        return;
+                    }
+                    backups.refresh_cloud();
+                    // An upload interrupted by closing the app or losing
+                    // the network finishes before a new backup starts.
+                    if backups.pending_upload.is_some() {
+                        backups.resume_upload(cx);
+                    } else if backups.ready() {
+                        // Each kind by its own schedule; the full one
+                        // first, the settings one right after it.
+                        if backups.preferences.due_kind(Kind::Full, now()) {
+                            backups.back_up(Kind::Full, cx);
+                        } else if backups.preferences.due_kind(Kind::Light, now()) {
+                            backups.back_up(Kind::Light, cx);
+                        }
                     }
                 }) else {
                     return;
@@ -66,12 +158,21 @@ impl Backups {
             }
         })
         .detach();
-        Self {
+        let mut backups = Self {
             data_dir: data_dir.to_owned(),
             conf,
             preferences,
             activity: Activity::Idle,
-        }
+            google_connected: false,
+            onedrive_connected: false,
+            google_configured: false,
+            onedrive_configured: false,
+            password_set: false,
+            pending_upload: None,
+            cloud_list: Vec::new(),
+        };
+        backups.refresh_cloud();
+        backups
     }
 
     pub(crate) fn data_dir(&self) -> &Path {
@@ -93,6 +194,58 @@ impl Backups {
         &self.activity
     }
 
+    pub(crate) fn connected(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::GoogleDrive => self.google_connected,
+            Provider::OneDrive => self.onedrive_connected,
+        }
+    }
+
+    pub(crate) fn configured(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::GoogleDrive => self.google_configured,
+            Provider::OneDrive => self.onedrive_configured,
+        }
+    }
+
+    pub(crate) fn password_set(&self) -> bool {
+        self.password_set
+    }
+
+    pub(crate) fn pending_upload(&self) -> Option<Provider> {
+        self.pending_upload
+    }
+
+    pub(crate) fn cloud_list(&self) -> &[CloudBackup] {
+        &self.cloud_list
+    }
+
+    /// Reads `cloud.conf` again: tokens are refreshed in the background,
+    /// so what is kept there is the truth.
+    fn refresh_cloud(&mut self) {
+        let conf = CloudConf::load(&self.data_dir);
+        self.google_connected = conf.connected(Provider::GoogleDrive);
+        self.onedrive_connected = conf.connected(Provider::OneDrive);
+        self.google_configured = conf.configured(Provider::GoogleDrive);
+        self.onedrive_configured = conf.configured(Provider::OneDrive);
+        self.password_set = conf.password().is_some();
+        self.pending_upload = cloud::pending_upload(&self.data_dir);
+    }
+
+    /// Whether a backup can run now: somewhere to go, and something to
+    /// seal it with.
+    pub(crate) fn ready(&self) -> bool {
+        let sealed = match self.preferences.encryption {
+            Encryption::Key => self.preferences.lock.is_some(),
+            Encryption::Password => self.password_set,
+        };
+        let somewhere = match self.preferences.destination {
+            Destination::Local => self.preferences.folder.is_some(),
+            destination => Provider::of(destination).is_some_and(|p| self.connected(p)),
+        };
+        sealed && somewhere
+    }
+
     /// Makes a new backup key, returning its secret half for the user to
     /// keep: natizap keeps only the public half. Backups sealed with an
     /// earlier key still need that key.
@@ -106,12 +259,35 @@ impl Backups {
         self.change(cx, |preferences| preferences.folder = Some(folder));
     }
 
-    pub(crate) fn set_schedule(&mut self, schedule: Schedule, cx: &mut Context<Self>) {
-        self.change(cx, |preferences| preferences.schedule = schedule);
+    pub(crate) fn set_schedule(&mut self, kind: Kind, schedule: Schedule, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| match kind {
+            Kind::Full => preferences.schedule = schedule,
+            Kind::Light => preferences.light_schedule = schedule,
+        });
     }
 
-    pub(crate) fn set_media(&mut self, media: bool, cx: &mut Context<Self>) {
-        self.change(cx, |preferences| preferences.media = media);
+    pub(crate) fn set_destination(&mut self, destination: Destination, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| preferences.destination = destination);
+        if let Some(provider) = Provider::of(destination)
+            && self.connected(provider)
+            && !self.activity.busy()
+        {
+            self.refresh_list(provider, cx);
+        }
+    }
+
+    pub(crate) fn set_encryption(&mut self, encryption: Encryption, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| preferences.encryption = encryption);
+    }
+
+    /// Keeps the backup password on this computer (in `cloud.conf`,
+    /// which no backup includes) so scheduled backups can seal with it,
+    /// or forgets it. Restoring anywhere still asks for it.
+    pub(crate) fn set_password(&mut self, password: Option<String>, cx: &mut Context<Self>) {
+        let mut conf = CloudConf::load(&self.data_dir);
+        conf.set_password(&self.data_dir, password.as_deref());
+        self.refresh_cloud();
+        cx.notify();
     }
 
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {
@@ -130,71 +306,297 @@ impl Backups {
         .detach();
     }
 
-    /// Writes a backup now, into the folder chosen, sealed with the key.
-    pub(crate) fn back_up(&mut self, cx: &mut Context<Self>) {
-        let (Some(folder), Some(lock)) = (
-            self.preferences.folder.clone(),
-            self.preferences.lock.clone(),
-        ) else {
-            return;
-        };
-        let (data_dir, media) = (self.data_dir.clone(), self.preferences.media);
-        self.activity = Activity::BackingUp;
-        cx.notify();
-        let writing = cx.background_spawn(async move {
-            let name = chrono::Local::now().format("natizap-%Y-%m-%d-%H%M%S");
-            let out = folder.join(format!("{name}.{EXTENSION}"));
-            let size = archive::pack(&data_dir, &out, &lock, media)?;
-            prune(&folder);
-            Ok::<_, crate::BackupError>(size)
-        });
-        cx.spawn(async move |backups, cx| {
-            let written = writing.await;
-            let _ = backups.update(cx, |backups, cx| {
-                backups.activity = match written {
-                    Ok(size) => {
-                        tracing::info!(size, "backed up");
-                        backups.change(cx, |preferences| preferences.last = Some(now()));
-                        Activity::Idle
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "could not back up");
-                        Activity::Failed(error.to_string().into())
-                    }
-                };
-                cx.notify();
-            });
-        })
-        .detach();
+    /// What seals the next backup, when it can run.
+    fn sealer(&self) -> Option<Sealer> {
+        match self.preferences.encryption {
+            Encryption::Key => self.preferences.lock.clone().map(Sealer::Key),
+            Encryption::Password => CloudConf::load(&self.data_dir)
+                .password()
+                .map(|password| Sealer::Password(password.to_owned())),
+        }
     }
 
-    /// Opens the backup at `file` with `key`; it takes the place of the
-    /// data when natizap starts again.
-    pub(crate) fn restore(&mut self, file: PathBuf, key: BackupKey, cx: &mut Context<Self>) {
-        let data_dir = self.data_dir.clone();
-        self.activity = Activity::Restoring;
-        cx.notify();
-        let unpacking = cx.background_spawn(async move { archive::unpack(&file, &key, &data_dir) });
-        cx.spawn(async move |backups, cx| {
-            let unpacked = unpacking.await;
-            let _ = backups.update(cx, |backups, cx| {
-                backups.activity = match unpacked {
-                    Ok(()) => Activity::Restored,
-                    Err(error) => {
-                        tracing::warn!(%error, "could not restore");
-                        Activity::Failed(error.to_string().into())
+    /// Writes a `kind` backup now: packed, checked, then kept in the
+    /// folder chosen or uploaded to the cloud account chosen.
+    pub(crate) fn back_up(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.activity.busy() {
+            return;
+        }
+        self.refresh_cloud();
+        // Finish an interrupted upload rather than packing over it.
+        if self.pending_upload.is_some() {
+            self.resume_upload(cx);
+            return;
+        }
+        let Some(sealer) = self.sealer() else {
+            return;
+        };
+        let (data_dir, destination, folder) = (
+            self.data_dir.clone(),
+            self.preferences.destination,
+            self.preferences.folder.clone(),
+        );
+        self.run(cx, Stage::Packing, move |report| {
+            let name = format!(
+                "{}{}.{EXTENSION}",
+                kind.prefix(),
+                chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+            );
+            let out = match Provider::of(destination) {
+                Some(_) => {
+                    let staging = data_dir.join(cloud::STAGING);
+                    fs::create_dir_all(&staging)
+                        .map_err(|e| crate::BackupError::io(&staging, e))?;
+                    staging.join(&name)
+                }
+                None => folder
+                    .ok_or_else(|| crate::BackupError::Cloud("no folder chosen".into()))?
+                    .join(&name),
+            };
+            let size = archive::pack(&data_dir, &out, &sealer, kind, &|done, total| {
+                report(Progress {
+                    stage: Stage::Packing,
+                    done,
+                    total,
+                });
+            })?;
+            report(Progress::new(Stage::Verifying));
+            archive::verify(&out, &sealer)?;
+            match Provider::of(destination) {
+                Some(provider) => {
+                    cloud::upload(&data_dir, provider, &out, &|done, total| {
+                        report(Progress {
+                            stage: Stage::Uploading,
+                            done,
+                            total,
+                        });
+                    })?;
+                }
+                None => {
+                    if let Some(folder) = out.parent() {
+                        prune(folder, kind);
                     }
-                };
-                cx.notify();
+                }
+            }
+            Ok(Done::BackedUp(kind, size))
+        });
+    }
+
+    /// Continues an upload an interruption left behind.
+    pub(crate) fn resume_upload(&mut self, cx: &mut Context<Self>) {
+        if self.activity.busy() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let kind = cloud::pending_kind(&data_dir).unwrap_or(Kind::Full);
+        self.run(cx, Stage::Uploading, move |report| {
+            cloud::resume_upload(&data_dir, &|done, total| {
+                report(Progress {
+                    stage: Stage::Uploading,
+                    done,
+                    total,
+                });
+            })?;
+            Ok(Done::BackedUp(kind, 0))
+        });
+    }
+
+    /// Opens the backup at `file` with `opener` (its key or password);
+    /// it takes the place of the data when natizap starts again.
+    pub(crate) fn restore(&mut self, file: PathBuf, opener: Opener, cx: &mut Context<Self>) {
+        if self.activity.busy() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        self.run(cx, Stage::Restoring, move |report| {
+            archive::unpack(&file, &opener, &data_dir, &|done, total| {
+                report(Progress {
+                    stage: Stage::Restoring,
+                    done,
+                    total,
+                });
+            })?;
+            Ok(Done::Restored)
+        });
+    }
+
+    /// Downloads `backup` from `provider` (resuming a partial download)
+    /// and opens it with `opener`, staged for the next start. The link
+    /// to the phone is never in a backup, so after the restart
+    /// YAYAChats asks to link again with a fresh QR code.
+    pub(crate) fn restore_cloud(
+        &mut self,
+        provider: Provider,
+        backup: CloudBackup,
+        opener: Opener,
+        cx: &mut Context<Self>,
+    ) {
+        if self.activity.busy() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        self.run(cx, Stage::Downloading, move |report| {
+            let file = cloud::download(&data_dir, provider, &backup, &|done, total| {
+                report(Progress {
+                    stage: Stage::Downloading,
+                    done,
+                    total,
+                });
+            })?;
+            let unpacked = archive::unpack(&file, &opener, &data_dir, &|done, total| {
+                report(Progress {
+                    stage: Stage::Restoring,
+                    done,
+                    total,
+                });
             });
+            if unpacked.is_ok() {
+                let _ = fs::remove_file(&file);
+            }
+            unpacked?;
+            Ok(Done::Restored)
+        });
+    }
+
+    /// Signs in to `provider`: the browser opens its page, and the
+    /// answer comes back to a loopback listener (OAuth PKCE).
+    pub(crate) fn connect(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        if self.activity.busy() {
+            return;
+        }
+        let sign_in = match SignIn::begin(&self.data_dir, provider) {
+            Ok(sign_in) => sign_in,
+            Err(error) => {
+                self.activity = Activity::Failed(error.to_string().into());
+                cx.notify();
+                return;
+            }
+        };
+        cx.open_url(&sign_in.url);
+        let data_dir = self.data_dir.clone();
+        self.run(cx, Stage::Connecting, move |_| {
+            sign_in.finish(&data_dir)?;
+            let listed = cloud::list(&data_dir, provider).unwrap_or_default();
+            Ok(Done::Listed(listed))
+        });
+    }
+
+    pub(crate) fn disconnect(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        let mut conf = CloudConf::load(&self.data_dir);
+        conf.disconnect(&self.data_dir, provider);
+        self.cloud_list.clear();
+        self.refresh_cloud();
+        cx.notify();
+    }
+
+    /// Lists the backups `provider` holds, newest first.
+    pub(crate) fn refresh_list(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        if self.activity.busy() {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        self.run(cx, Stage::Listing, move |_| {
+            Ok(Done::Listed(cloud::list(&data_dir, provider)?))
+        });
+    }
+
+    /// Runs `job` in the background, showing its progress (polled from
+    /// what it reports) until it hands back what it did.
+    fn run(
+        &mut self,
+        cx: &mut Context<Self>,
+        stage: Stage,
+        job: impl FnOnce(&dyn Fn(Progress)) -> Result<Done, crate::BackupError> + Send + 'static,
+    ) {
+        self.activity = Activity::Working(Progress::new(stage));
+        cx.notify();
+        let progress = Arc::new(Mutex::new(Progress::new(stage)));
+        let result: Arc<Mutex<Option<Result<Done, crate::BackupError>>>> =
+            Arc::new(Mutex::new(None));
+        let (job_progress, job_result) = (progress.clone(), result.clone());
+        cx.background_spawn(async move {
+            let report = move |update: Progress| {
+                if let Ok(mut kept) = job_progress.lock() {
+                    *kept = update;
+                }
+            };
+            let done = job(&report);
+            if let Ok(mut slot) = job_result.lock() {
+                *slot = Some(done);
+            }
+        })
+        .detach();
+        cx.spawn(async move |backups, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let finished = result.lock().ok().and_then(|mut slot| slot.take());
+                let seen = progress
+                    .lock()
+                    .map(|kept| *kept)
+                    .unwrap_or_else(|_| Progress::new(stage));
+                let keep_going = finished.is_none();
+                let updated = backups.update(cx, |backups, cx| {
+                    match finished {
+                        None => {
+                            if backups.activity.busy() {
+                                backups.activity = Activity::Working(seen);
+                            }
+                        }
+                        Some(Ok(done)) => {
+                            backups.refresh_cloud();
+                            let backed_up = match &done {
+                                Done::BackedUp(kind, _) => Some(*kind),
+                                _ => None,
+                            };
+                            backups.activity = match done {
+                                Done::BackedUp(kind, size) => {
+                                    tracing::info!(size, ?kind, "backed up");
+                                    backups.change(cx, |preferences| match kind {
+                                        Kind::Full => preferences.last = Some(now()),
+                                        Kind::Light => {
+                                            preferences.last_light = Some(now());
+                                        }
+                                    });
+                                    Activity::Idle
+                                }
+                                Done::Restored => Activity::Restored,
+                                Done::Listed(listed) => {
+                                    backups.cloud_list = listed;
+                                    Activity::Idle
+                                }
+                            };
+                            // Both kinds were due: the other follows
+                            // straight away, its own file and schedule.
+                            if let Some(kind) = backed_up
+                                && backups.ready()
+                                && backups.preferences.due_kind(kind.other(), now())
+                            {
+                                backups.back_up(kind.other(), cx);
+                            }
+                        }
+                        Some(Err(error)) => {
+                            tracing::warn!(%error, "the backup job failed");
+                            backups.refresh_cloud();
+                            backups.activity = Activity::Failed(error.to_string().into());
+                        }
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() || !keep_going {
+                    return;
+                }
+            }
         })
         .detach();
     }
 }
 
-/// Deletes all but the newest backups in `folder`. Their names start with
-/// the time they were taken, so they sort by it.
-fn prune(folder: &Path) {
+/// Deletes all but the newest backups of `kind` in `folder`; the other
+/// kind is left alone. Their names start with the kind and the time
+/// they were taken, so they sort by it.
+fn prune(folder: &Path, kind: Kind) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -204,9 +606,10 @@ fn prune(folder: &Path) {
         .filter(|path| {
             path.extension()
                 .is_some_and(|extension| extension == EXTENSION)
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("natizap-"))
+                && path.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy();
+                    name.starts_with("natizap-") && Kind::of_name(&name) == kind
+                })
         })
         .collect();
     backups.sort();

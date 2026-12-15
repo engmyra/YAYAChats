@@ -5295,16 +5295,20 @@ name = "natizap-backup"
 version = "1.0.0"
 dependencies = [
  "age",
+ "base64 0.22.1",
  "chrono",
  "flate2",
+ "getrandom 0.4.3",
  "gpui",
  "natizap-ui",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tar",
  "thiserror 2.0.21",
  "tracing",
+ "ureq",
 ]
 
 [[package]]

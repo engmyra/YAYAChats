@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{
     Context, Entity, FocusHandle, MouseButton, NavigationDirection, Window, WindowHandle, div, rgb,
 };
+use natizap_backup::BackupSettings;
 use natizap_calendar::Calendar;
 use natizap_calls::{CallDesk, CallLog, CallWindow};
 use natizap_channels::ChannelBook;
@@ -106,6 +107,10 @@ pub(crate) struct Root {
     session: Entity<Session>,
     chats: Entity<ChatList>,
     pairing: Entity<PairingView>,
+    /// The backups page over the pairing screen, while restoring before
+    /// linking; built when first asked for.
+    backup_settings: Option<Entity<BackupSettings>>,
+    backup_shown: bool,
     chat_list: Entity<ChatListView>,
     /// The chat area's panes, each a conversation.
     panes: Panes,
@@ -317,6 +322,8 @@ impl Root {
             session,
             chats,
             pairing,
+            backup_settings: None,
+            backup_shown: false,
             chat_list,
             panes,
             spaces,

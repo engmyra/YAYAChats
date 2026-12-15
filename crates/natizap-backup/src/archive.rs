@@ -1,6 +1,11 @@
-//! A backup file: the data folder as a gzipped tar, encrypted with age to
-//! the backup key. Databases go in as snapshots, so a backup taken while
-//! natizap writes to them is still consistent.
+//! A backup file: a gzipped tar sealed with age, of one of two kinds.
+//! A full backup is the whole data folder — every account, messages,
+//! media, recordings, models, settings — with only the login keys,
+//! this computer's cloud tokens and restore staging left out, so
+//! restoring asks to link again. A settings (light) backup is the
+//! settings entries alone (see `settings_zip::collect`), with no
+//! message or media databases. Databases go in as snapshots, so a
+//! backup taken while natizap writes to them is still consistent.
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read as _, Write};
@@ -11,7 +16,8 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 
 use crate::BackupError;
-use crate::key::{BackupKey, Lock};
+use crate::key::{Opener, Sealer};
+use crate::preferences::Kind;
 
 /// The entry that marks a tar as natizap's backup and says where it came
 /// from.
@@ -25,32 +31,38 @@ pub(crate) const PENDING: &str = "restore.pending";
 /// Where the accounts added after the first keep their data.
 const ACCOUNTS: &str = "accounts";
 
-/// What is left out of a backup, by name at the top of the data folder or
-/// of an account's folder in it: the link's keys, which belong to this
-/// one computer, and what natizap fetches or builds again by itself.
+/// What is left out of a full backup, by name at the top of the data
+/// folder or of an account's folder in it: the link's keys (restoring
+/// links again with a fresh QR code), this computer's cloud tokens and
+/// backup password, its running-instance files, and restore staging.
+/// Everything else goes in: media and its thumbnails, recordings,
+/// models, icons, avatars, downloaded updates, dictionaries.
 const LEFT_OUT: &[&str] = &[
     "session.db",
+    // Cloud sign-in tokens, the backup password and an upload session
+    // belong to this one computer: never in a backup, so a restored
+    // backup cannot hand them to whoever opens it.
+    "cloud.conf",
+    "cloud-upload.conf",
+    "cloud-staging",
     "natizap.lock",
     "natizap.port",
-    "updates",
-    "models",
-    "icons",
-    "avatars",
     UNPACKING,
     PENDING,
 ];
 
-/// Writes a backup of `data_dir` to `out`, readable only with the key
-/// `lock` belongs to; photos, videos and documents only when `media`.
-/// Returns its size in bytes.
+/// Writes a `kind` backup of `data_dir` to `out`, sealed by `sealer`.
+/// `progress` is told the bytes packed of the bytes to pack as files
+/// go in. Returns its size.
 pub(crate) fn pack(
     data_dir: &Path,
     out: &Path,
-    lock: &Lock,
-    media: bool,
+    sealer: &Sealer,
+    kind: Kind,
+    progress: &dyn Fn(u64, u64),
 ) -> Result<u64, BackupError> {
     let partial = out.with_extension("partial");
-    let written = write_archive(data_dir, &partial, lock, media).and_then(|()| {
+    let written = write_archive(data_dir, &partial, sealer, kind, progress).and_then(|()| {
         fs::rename(&partial, out).map_err(|error| BackupError::io(out, error))?;
         fs::metadata(out)
             .map(|metadata| metadata.len())
@@ -66,21 +78,57 @@ pub(crate) fn pack(
 fn write_archive(
     data_dir: &Path,
     partial: &Path,
-    lock: &Lock,
-    media: bool,
+    sealer: &Sealer,
+    kind: Kind,
+    progress: &dyn Fn(u64, u64),
 ) -> Result<(), BackupError> {
     let file = File::create(partial).map_err(|error| BackupError::io(partial, error))?;
-    let sealed = lock.seal(BufWriter::new(file))?;
+    let sealed = sealer.seal(BufWriter::new(file))?;
     let mut tar = tar::Builder::new(GzEncoder::new(sealed, Compression::fast()));
-    let manifest = format!("format={FORMAT}\ndata_dir={}\n", data_dir.display());
+    let manifest = format!(
+        "format={FORMAT}\nkind={}\ndata_dir={}\n",
+        kind.key(),
+        data_dir.display()
+    );
     let mut header = tar::Header::new_gnu();
     header.set_size(manifest.len() as u64);
     header.set_mode(0o600);
     header.set_cksum();
     tar.append_data(&mut header, MANIFEST, manifest.as_bytes())
         .map_err(|error| BackupError::io(partial, error))?;
-    let snapshots = Snapshots::new()?;
-    add_dir(&mut tar, data_dir, Path::new(""), media, &snapshots)?;
+    match kind {
+        Kind::Full => {
+            let snapshots = Snapshots::new()?;
+            let total = kept_bytes(data_dir, Path::new(""));
+            let mut packed = 0_u64;
+            progress(0, total);
+            add_dir(
+                &mut tar,
+                data_dir,
+                Path::new(""),
+                &snapshots,
+                &mut packed,
+                total,
+                progress,
+            )?;
+        }
+        Kind::Light => {
+            let (_, entries) = crate::settings_zip::collect(data_dir)?;
+            let total: u64 = entries.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+            let mut packed = 0_u64;
+            progress(0, total);
+            for (name, bytes) in &entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o600);
+                header.set_cksum();
+                tar.append_data(&mut header, name, bytes.as_slice())
+                    .map_err(|error| BackupError::io(partial, error))?;
+                packed += bytes.len() as u64;
+                progress(packed.min(total), total);
+            }
+        }
+    }
     let gzip = tar
         .into_inner()
         .map_err(|error| BackupError::io(partial, error))?;
@@ -99,27 +147,49 @@ fn write_archive(
         .map_err(|error| BackupError::io(partial, error))
 }
 
+/// How many bytes of `dir` a backup would pack, for progress.
+fn kept_bytes(dir: &Path, relative: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| kept(&relative.join(entry.file_name())))
+        .map(|entry| {
+            let inside = relative.join(entry.file_name());
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => kept_bytes(&entry.path(), &inside),
+                Ok(kind) if kind.is_file() => entry.metadata().map(|m| m.len()).unwrap_or_default(),
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
 /// Adds what `dir`, at `relative` in the data folder, holds.
+#[allow(clippy::too_many_arguments)]
 fn add_dir<W: Write>(
     tar: &mut tar::Builder<W>,
     dir: &Path,
     relative: &Path,
-    media: bool,
     snapshots: &Snapshots,
+    packed: &mut u64,
+    total: u64,
+    progress: &dyn Fn(u64, u64),
 ) -> Result<(), BackupError> {
     let entries = fs::read_dir(dir).map_err(|error| BackupError::io(dir, error))?;
     for entry in entries {
         let entry = entry.map_err(|error| BackupError::io(dir, error))?;
         let path = entry.path();
         let inside = relative.join(entry.file_name());
-        if !kept(&inside, media) {
+        if !kept(&inside) {
             continue;
         }
         let kind = entry
             .file_type()
             .map_err(|error| BackupError::io(&path, error))?;
         if kind.is_dir() {
-            add_dir(tar, &path, &inside, media, snapshots)?;
+            add_dir(tar, &path, &inside, snapshots, packed, total, progress)?;
         } else if kind.is_file() {
             let add = |tar: &mut tar::Builder<W>, from: &Path| {
                 tar.append_path_with_name(from, &inside)
@@ -132,15 +202,19 @@ fn add_dir<W: Write>(
             } else {
                 add(tar, &path)?;
             }
+            *packed += entry.metadata().map(|m| m.len()).unwrap_or_default();
+            progress((*packed).min(total), total);
         }
     }
     Ok(())
 }
 
-/// Whether the backup keeps what lies at `relative` in the data folder.
-fn kept(relative: &Path, media: bool) -> bool {
+/// Whether a full backup keeps what lies at `relative` in the data
+/// folder: everything but [`LEFT_OUT`], database journals (folded
+/// into their snapshots, so the restored database is the snapshot
+/// alone) and half-written `.partial` files.
+fn kept(relative: &Path) -> bool {
     let name = relative.to_string_lossy();
-    // A database's journal is folded into its snapshot.
     if name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with(".partial") {
         return false;
     }
@@ -157,18 +231,9 @@ fn kept(relative: &Path, media: bool) -> bool {
         return match parts.next() {
             None => true,
             Some(Component::Normal(_)) => {
-                parts.as_path().as_os_str().is_empty() || kept(parts.as_path(), media)
+                parts.as_path().as_os_str().is_empty() || kept(parts.as_path())
             }
             Some(_) => false,
-        };
-    }
-    if top == "media" {
-        return match parts.next() {
-            // Small copies, drawn again from the files.
-            Some(Component::Normal(sub)) if sub == "thumbs" => false,
-            // The favorite stickers' own files: the phone sends them once.
-            Some(Component::Normal(sub)) if sub == "stickers" => true,
-            _ => media,
         };
     }
     true
@@ -211,16 +276,30 @@ impl Drop for Snapshots {
     }
 }
 
-/// Opens the backup at `backup` with `key` and unpacks it beside the data
-/// in `data_dir`, where it waits for natizap to start again: the stores
-/// are open while it runs.
-pub(crate) fn unpack(backup: &Path, key: &BackupKey, data_dir: &Path) -> Result<(), BackupError> {
+/// Opens the backup at `backup` with `opener` (its key or its password)
+/// and unpacks it beside the data in `data_dir`, where it waits for
+/// natizap to start again: the stores are open while it runs.
+/// `progress` is told the sealed bytes read of the file's size.
+pub(crate) fn unpack(
+    backup: &Path,
+    opener: &Opener,
+    data_dir: &Path,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), BackupError> {
     let unpacking = data_dir.join(UNPACKING);
     let _ = fs::remove_dir_all(&unpacking);
     fs::create_dir_all(&unpacking).map_err(|error| BackupError::io(&unpacking, error))?;
+    let total = fs::metadata(backup).map(|m| m.len()).unwrap_or_default();
     let unpacked = File::open(backup)
         .map_err(|error| BackupError::io(backup, error))
-        .and_then(|file| key.open(BufReader::new(file)))
+        .and_then(|file| {
+            opener.open(BufReader::new(Counting {
+                inner: file,
+                read: 0,
+                total,
+                progress,
+            }))
+        })
         .and_then(|opened| {
             tar::Archive::new(GzDecoder::new(opened))
                 .unpack(&unpacking)
@@ -231,7 +310,23 @@ pub(crate) fn unpack(backup: &Path, key: &BackupKey, data_dir: &Path) -> Result<
             File::open(unpacking.join(MANIFEST))
                 .and_then(|mut file| file.read_to_string(&mut manifest))
                 .map_err(|_| BackupError::NotABackup)?;
-            Manifest::parse(&manifest).ok_or(BackupError::NotABackup)?;
+            let manifest = Manifest::parse(&manifest).ok_or(BackupError::NotABackup)?;
+            // Whatever the file claims, the login keys and this
+            // computer's cloud tokens are never replaced by a restore:
+            // a backup made here never holds them, and one made
+            // elsewhere must not smuggle them in.
+            strip_left_out(&unpacking);
+            if manifest.kind == Kind::Light {
+                // A settings backup may hold only the allowlisted
+                // settings entries, and this computer's lock password
+                // stays, as with a settings import.
+                check_light(&unpacking)?;
+                let lock = unpacking.join("lock.conf");
+                if let Ok(bytes) = fs::read(&lock) {
+                    let kept = crate::settings_zip::with_this_lock_password(&bytes, data_dir);
+                    fs::write(&lock, kept).map_err(|e| BackupError::io(&lock, e))?;
+                }
+            }
             Ok(())
         });
     if let Err(error) = unpacked {
@@ -243,21 +338,122 @@ pub(crate) fn unpack(backup: &Path, key: &BackupKey, data_dir: &Path) -> Result<
     fs::rename(&unpacking, &pending).map_err(|error| BackupError::io(&pending, error))
 }
 
+/// Removes what a restore must never replace from the unpacked
+/// backup: every account's `session.db` and the cloud files.
+fn strip_left_out(unpacking: &Path) {
+    for name in ["session.db", "cloud.conf", "cloud-upload.conf"] {
+        let _ = fs::remove_file(unpacking.join(name));
+    }
+    let _ = fs::remove_dir_all(unpacking.join("cloud-staging"));
+    if let Ok(accounts) = fs::read_dir(unpacking.join(ACCOUNTS)) {
+        for account in accounts.filter_map(Result::ok) {
+            let _ = fs::remove_file(account.path().join("session.db"));
+        }
+    }
+}
+
+/// Whether every file unpacked from a settings backup is on the
+/// settings allowlist (the backup's own manifest aside).
+fn check_light(unpacking: &Path) -> Result<(), BackupError> {
+    fn walk(dir: &Path, relative: &Path) -> Result<(), BackupError> {
+        let entries = fs::read_dir(dir).map_err(|_| BackupError::Damaged)?;
+        for entry in entries.filter_map(Result::ok) {
+            let inside = relative.join(entry.file_name());
+            let kind = entry.file_type().map_err(|_| BackupError::Damaged)?;
+            if kind.is_dir() {
+                walk(&entry.path(), &inside)?;
+            } else if inside != Path::new(MANIFEST)
+                && !crate::settings_zip::allowed(&inside.to_string_lossy())
+            {
+                return Err(BackupError::NotABackup);
+            }
+        }
+        Ok(())
+    }
+    walk(unpacking, Path::new(""))
+}
+
+/// A reader telling `progress` how much of it has been read.
+struct Counting<'a, R> {
+    inner: R,
+    read: u64,
+    total: u64,
+    progress: &'a dyn Fn(u64, u64),
+}
+
+impl<R: std::io::Read> std::io::Read for Counting<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.read += read as u64;
+        (self.progress)(self.read.min(self.total), self.total);
+        Ok(read)
+    }
+}
+
+/// Checks a backup just packed, before it is uploaded or kept: sealed
+/// with a password it is opened and read whole (manifest first, every
+/// entry to its end, so the age stream's authentication is checked);
+/// sealed with the key only its header can be checked here, where the
+/// secret half is never kept.
+pub(crate) fn verify(backup: &Path, sealer: &Sealer) -> Result<(), BackupError> {
+    let file = File::open(backup).map_err(|error| BackupError::io(backup, error))?;
+    let Some(password) = sealer.password() else {
+        return if crate::key::header_matches(BufReader::new(file), false) {
+            Ok(())
+        } else {
+            Err(BackupError::Damaged)
+        };
+    };
+    let opened = Opener::Password(password.to_owned()).open(BufReader::new(file))?;
+    let mut archive = tar::Archive::new(GzDecoder::new(opened));
+    let mut entries = archive.entries().map_err(|_| BackupError::Damaged)?;
+    let mut first = true;
+    for entry in &mut entries {
+        let mut entry = entry.map_err(|_| BackupError::Damaged)?;
+        if first {
+            first = false;
+            let mut manifest = String::new();
+            entry
+                .read_to_string(&mut manifest)
+                .map_err(|_| BackupError::Damaged)?;
+            if entry
+                .path()
+                .map(|path| path.as_os_str() != MANIFEST)
+                .unwrap_or(true)
+                || Manifest::parse(&manifest).is_none()
+            {
+                return Err(BackupError::NotABackup);
+            }
+        } else {
+            std::io::copy(&mut entry, &mut std::io::sink()).map_err(|_| BackupError::Damaged)?;
+        }
+    }
+    if first {
+        return Err(BackupError::Damaged);
+    }
+    Ok(())
+}
+
 /// What a backup says about itself.
 struct Manifest {
     /// The data folder it was taken from, which the databases' paths to
     /// files start with.
     data_dir: PathBuf,
+    /// Which of the two backups it is; files from before there were
+    /// two kinds are full ones.
+    kind: Kind,
 }
 
 impl Manifest {
     fn parse(text: &str) -> Option<Self> {
         let mut format = None;
         let mut data_dir = None;
+        let mut kind = Kind::Full;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "format" => format = value.parse::<u32>().ok(),
                 "data_dir" => data_dir = Some(PathBuf::from(value)),
+                "kind" if value == Kind::Light.key() => kind = Kind::Light,
                 _ => {}
             }
         }
@@ -265,6 +461,7 @@ impl Manifest {
         format.filter(|format| *format <= FORMAT)?;
         Some(Self {
             data_dir: data_dir?,
+            kind,
         })
     }
 }
@@ -383,49 +580,59 @@ fn place(from: &Path, to: &Path, databases: &mut Vec<PathBuf>) -> Result<(), Bac
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key::BackupKey;
 
-    fn kept_names(names: &[&str], media: bool) -> Vec<String> {
+    fn kept_names(names: &[&str]) -> Vec<String> {
         names
             .iter()
-            .filter(|name| kept(Path::new(name), media))
+            .filter(|name| kept(Path::new(name)))
             .map(ToString::to_string)
             .collect()
     }
 
     #[test]
-    fn leaves_out_the_link_journals_and_what_natizap_rebuilds() {
+    fn a_full_backup_keeps_everything_but_the_link_and_this_computer() {
         let names = [
             "messages.db",
             "messages.db-wal",
             "session.db",
-            "session.db-wal",
             "themes.conf",
             "models/ggml.bin",
+            "icons/app.png",
+            "avatars/a.jpg",
+            "updates/pkg.bin",
             "media/A.jpg",
             "media/thumbs/A.jpg",
             "media/stickers/B.webp",
+            "media/recordings/call.mp4",
             "natizap.port",
+            "natizap.lock",
             "accounts/2/session.db",
             "accounts/2/chats.db",
             "accounts/2/media/thumbs/C.jpg",
+            "accounts/2/models/m.bin",
+            "cloud.conf",
+            "cloud-upload.conf",
+            "cloud-staging/natizap-full-x.natizap-backup",
+            "restore.pending/themes.conf",
+            "download.partial",
         ];
         assert_eq!(
-            kept_names(&names, true),
+            kept_names(&names),
             [
                 "messages.db",
                 "themes.conf",
+                "models/ggml.bin",
+                "icons/app.png",
+                "avatars/a.jpg",
+                "updates/pkg.bin",
                 "media/A.jpg",
+                "media/thumbs/A.jpg",
                 "media/stickers/B.webp",
-                "accounts/2/chats.db"
-            ]
-        );
-        assert_eq!(
-            kept_names(&names, false),
-            [
-                "messages.db",
-                "themes.conf",
-                "media/stickers/B.webp",
-                "accounts/2/chats.db"
+                "media/recordings/call.mp4",
+                "accounts/2/chats.db",
+                "accounts/2/media/thumbs/C.jpg",
+                "accounts/2/models/m.bin",
             ]
         );
     }
@@ -493,16 +700,16 @@ mod tests {
         let (key, lock) = BackupKey::generate();
         let backup = root.join("one.natizap-backup");
         // Written while the store is open, its last write still in the journal.
-        pack(&old, &backup, &lock, true)?;
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
         drop(database);
         let (wrong, _) = BackupKey::generate();
         assert!(matches!(
-            unpack(&backup, &wrong, &new),
+            unpack(&backup, &Opener::Key(wrong), &new, &|_, _| {}),
             Err(BackupError::WrongKey)
         ));
         assert!(!finish(&new)?, "nothing waits after a failed restore");
 
-        unpack(&backup, &key, &new)?;
+        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
         assert!(finish(&new)?);
         assert_eq!(fs::read(new.join("session.db"))?, b"new keys");
         assert_eq!(fs::read(new.join("themes.conf"))?, b"theme=Nord\n");
@@ -518,6 +725,39 @@ mod tests {
             .query_row("SELECT file FROM c", [], |row| row.get(0))?;
         assert_eq!(file, new.join(&second).join("a.jpg").to_string_lossy());
         assert!(!new.join(PENDING).exists());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+    #[test]
+    fn a_settings_backup_carries_no_databases_and_keeps_the_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("natizap-light-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        fs::create_dir_all(&old)?;
+        fs::create_dir_all(&new)?;
+        fs::write(old.join("crm.conf"), b"notes")?;
+        fs::write(old.join("focus.conf"), b"dnd=on\n")?;
+        fs::write(old.join("session.db"), b"old keys")?;
+        fs::write(old.join("cloud.conf"), b"google_refresh=secret\n")?;
+        rusqlite::Connection::open(old.join("messages.db"))?
+            .execute_batch("CREATE TABLE m (t TEXT); INSERT INTO m VALUES ('hi');")?;
+        fs::write(new.join("session.db"), b"new keys")?;
+        fs::write(new.join("crm.conf"), b"other notes")?;
+
+        let (key, lock) = BackupKey::generate();
+        let backup = root.join("natizap-settings-x.natizap-backup");
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Light, &|_, _| {})?;
+        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
+        assert!(finish(&new)?);
+        assert_eq!(fs::read(new.join("crm.conf"))?, b"notes");
+        assert_eq!(fs::read(new.join("focus.conf"))?, b"dnd=on\n");
+        assert_eq!(fs::read(new.join("session.db"))?, b"new keys");
+        assert!(
+            !new.join("messages.db").exists(),
+            "no databases in a light backup"
+        );
+        assert!(!new.join("cloud.conf").exists(), "no cloud tokens either");
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }

@@ -35,14 +35,6 @@ pub const PT_BR: Catalog = &[
     ("Manually", "Manual"),
     ("Daily", "Diário"),
     ("Weekly", "Semanal"),
-    (
-        "Include photos, videos and documents",
-        "Incluir fotos, vídeos e documentos",
-    ),
-    (
-        "Larger backups, but nothing to download again.",
-        "Backups maiores, mas nada para baixar de novo.",
-    ),
     ("Backing up…", "Fazendo backup…"),
     (
         "The last backup failed: {error}",
@@ -68,8 +60,8 @@ pub const PT_BR: Catalog = &[
     ("Cancel", "Cancelar"),
     ("that is not a backup key", "isso não é uma chave de backup"),
     (
-        "this key does not open this backup",
-        "esta chave não abre este backup",
+        "this key or password does not open this backup",
+        "esta chave ou senha não abre este backup",
     ),
     (
         "this is not a YAYAChats backup this version can read",
@@ -109,4 +101,103 @@ pub const PT_BR: Catalog = &[
         "Feito em {when}. Importar substitui as configurações; reinicie.",
     ),
     ("Import", "Importar"),
+    ("Encryption", "Criptografia"),
+    ("Backup key", "Chave de backup"),
+    ("Password", "Senha"),
+    ("This computer", "Este computador"),
+    ("Google Drive", "Google Drive"),
+    ("OneDrive", "OneDrive"),
+    (
+        "A backup is sealed with the key or the password, not both. Restoring asks for whichever sealed it.",
+        "Um backup é selado com a chave ou com a senha, não com as duas. A restauração pede a que o selou.",
+    ),
+    (
+        "Backups are sealed with your password",
+        "Os backups são selados com a sua senha",
+    ),
+    ("Set a backup password", "Defina uma senha de backup"),
+    (
+        "Kept only on this computer so backups can run by themselves; never in a backup. Type it again to restore anywhere.",
+        "Guardada só neste computador para os backups rodarem sozinhos; nunca dentro de um backup. Digite-a de novo para restaurar em qualquer lugar.",
+    ),
+    ("Set password", "Definir senha"),
+    ("Change password", "Trocar senha"),
+    ("Forget", "Esquecer"),
+    (
+        "Use a password of at least 8 characters",
+        "Use uma senha de pelo menos 8 caracteres",
+    ),
+    ("Signed in to {provider}", "Conectado ao {provider}"),
+    ("Not signed in to {provider}", "Não conectado ao {provider}"),
+    (
+        "{provider} is not set up in this build yet",
+        "O {provider} ainda não está configurado nesta versão",
+    ),
+    (
+        "Backups go to YAYAChats' own folder there, sealed before they leave this computer. The newest 3 are kept.",
+        "Os backups vão para a pasta própria do YAYAChats lá, selados antes de sair deste computador. Os 3 mais novos são mantidos.",
+    ),
+    ("Connect {provider}", "Conectar {provider}"),
+    ("Disconnect", "Desconectar"),
+    ("Backups in {provider}", "Backups no {provider}"),
+    ("Refresh list", "Atualizar lista"),
+    ("Restore latest…", "Restaurar o mais novo…"),
+    ("Restore…", "Restaurar…"),
+    (
+        "No cloud backups listed yet. Refresh the list.",
+        "Nenhum backup na nuvem listado ainda. Atualize a lista.",
+    ),
+    ("Resume upload", "Continuar envio"),
+    (
+        "An upload was interrupted; resuming sends only what is missing.",
+        "Um envio foi interrompido; continuar envia só o que falta.",
+    ),
+    ("Packing the backup…", "Empacotando o backup…"),
+    ("Checking the backup…", "Verificando o backup…"),
+    ("Uploading…", "Enviando…"),
+    ("Downloading…", "Baixando…"),
+    ("Restoring…", "Restaurando…"),
+    (
+        "Waiting for sign-in in the browser…",
+        "Aguardando o login no navegador…",
+    ),
+    ("Listing cloud backups…", "Listando backups na nuvem…"),
+    (
+        "Type the backup's key or password",
+        "Digite a chave ou a senha do backup",
+    ),
+    (
+        "YAYAChats puts it in place when it starts again, then asks to link again with a QR code: the link is never in a backup.",
+        "O YAYAChats o coloca no lugar quando abrir de novo e pede para conectar outra vez com o código QR: a conexão nunca está no backup.",
+    ),
+    (
+        "Replaces chats and messages here. Restoring before linking works too; after the restart, link again with the QR code.",
+        "Substitui conversas e mensagens aqui. Restaurar antes de conectar também funciona; depois de reiniciar, conecte de novo com o código QR.",
+    ),
+    ("Full backup", "Backup completo"),
+    ("Settings backup", "Backup de configurações"),
+    (
+        "Everything: all accounts, messages, media, recordings, models and settings. Only the login keys stay out, so restoring links again with a QR code.",
+        "Tudo: todas as contas, mensagens, mídia, gravações, modelos e configurações. Só as chaves de login ficam de fora, então restaurar conecta de novo com o código QR.",
+    ),
+    (
+        "Settings only: preferences, themes, notes, labels, scheduled messages. No messages or media, so it stays small.",
+        "Só configurações: preferências, temas, notas, etiquetas, mensagens agendadas. Sem mensagens nem mídia, então fica pequeno.",
+    ),
+    ("{kind} — {last}", "{kind} — {last}"),
+    ("Back up {kind} now", "Fazer {kind} agora"),
+    ("Restore latest {kind}…", "Restaurar o {kind} mais novo…"),
+    ("Restore a {kind}", "Restaurar um {kind}"),
+    (
+        "Chats, messages, media and settings",
+        "Conversas, mensagens, mídia e configurações",
+    ),
+    (
+        "Settings, notes and labels only",
+        "Só configurações, notas e etiquetas",
+    ),
+    (
+        "A full backup replaces everything here but the login; a settings backup replaces only the settings. Restoring before linking works too; after the restart, link again with the QR code.",
+        "Um backup completo substitui tudo aqui, menos o login; um backup de configurações substitui só as configurações. Restaurar antes de conectar também funciona; depois de reiniciar, conecte de novo com o código QR.",
+    ),
 ];

@@ -45,6 +45,7 @@ const CONFS: &[&str] = &[
     "calls.conf",
     "channels.conf",
     "conversation.conf",
+    "focus.conf",
     "crm.conf",
     "focus.conf",
     "labels.conf",
@@ -142,6 +143,16 @@ fn account_dirs(data_dir: &Path) -> Vec<(String, PathBuf)> {
 
 /// Writes the settings of `data_dir` as one zip at `out`.
 pub(crate) fn export(data_dir: &Path, out: &Path) -> Result<Summary, BackupError> {
+    let (summary, entries) = collect(data_dir)?;
+    let bytes = zip_bytes(&entries).ok_or(BackupError::Damaged)?;
+    fs::write(out, bytes).map_err(|error| BackupError::io(out, error))?;
+    Ok(summary)
+}
+
+/// The settings of `data_dir` as named entries: what the plain zip
+/// carries, and what the sealed settings backup packs. Allowlisted
+/// only — no databases, no login keys, no lock password, no `mcp.conf`.
+pub(crate) fn collect(data_dir: &Path) -> Result<(Summary, Vec<(String, Vec<u8>)>), BackupError> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut summary = Summary {
         created_at: crate::keeper::now(),
@@ -202,9 +213,7 @@ pub(crate) fn export(data_dir: &Path, out: &Path) -> Result<Summary, BackupError
     entries.push((MANIFEST.into(), json(&manifest)?));
     entries.push((STATE.into(), json(&state)?));
     summary.files = entries.len();
-    let bytes = zip_bytes(&entries).ok_or(BackupError::Damaged)?;
-    fs::write(out, bytes).map_err(|error| BackupError::io(out, error))?;
-    Ok(summary)
+    Ok((summary, entries))
 }
 
 /// `lock.conf` without its password hash: the blur and timing are
@@ -216,6 +225,21 @@ fn without_password(bytes: &[u8]) -> Vec<u8> {
         .map(|line| format!("{line}\n"))
         .collect::<String>()
         .into_bytes()
+}
+
+/// An imported `lock.conf`'s bytes with this computer's lock password
+/// kept: the blur and timing come from the import, the password never
+/// travels.
+pub(crate) fn with_this_lock_password(bytes: &[u8], data_dir: &Path) -> Vec<u8> {
+    let mut kept = without_password(bytes);
+    if let Ok(current) = fs::read_to_string(data_dir.join("lock.conf"))
+        && let Some(password) = current
+            .lines()
+            .find(|line| line.trim_start().starts_with("password="))
+    {
+        kept.extend_from_slice(format!("{password}\n").as_bytes());
+    }
+    kept
 }
 
 fn json<T: Serialize>(value: &T) -> Result<Vec<u8>, BackupError> {
@@ -340,7 +364,7 @@ pub(crate) fn inspect(path: &Path) -> Result<(Summary, Vec<(String, Vec<u8>)>), 
 /// an allowlisted conf (the first account's or another's), the spelling
 /// words, or one of the user's themes. Nothing else, and no way out of
 /// the data folder.
-fn allowed(name: &str) -> bool {
+pub(crate) fn allowed(name: &str) -> bool {
     if name == MANIFEST || name == STATE || name == "spelling.txt" {
         return true;
     }
@@ -374,14 +398,7 @@ pub(crate) fn stage(data_dir: &Path, entries: &[(String, Vec<u8>)]) -> Result<()
             }
             let mut bytes = bytes.clone();
             if name == "lock.conf" {
-                bytes = without_password(&bytes);
-                if let Ok(current) = fs::read_to_string(data_dir.join("lock.conf"))
-                    && let Some(password) = current
-                        .lines()
-                        .find(|line| line.trim_start().starts_with("password="))
-                {
-                    bytes.extend_from_slice(format!("{password}\n").as_bytes());
-                }
+                bytes = with_this_lock_password(&bytes, data_dir);
             }
             let to = unpacking.join(name);
             if let Some(parent) = to.parent() {

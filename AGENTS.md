@@ -159,7 +159,7 @@ the percent), and fetches them into the download folder, while Save all to…
 copies only the already-downloaded files to a folder the user
 picks — album pills, message and channel menus, the marking bar
 and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether natizap shows in the tray and closing leaves it there (off, no tray icon shows and closing quits), `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
-as tabs, `backup.conf` for where and how often backups go, `models/` for the speech model voice notes are transcribed, dictation written down and calls captioned with, the models photos are read with for search and the ones messages are translated with (each downloaded
+as tabs, `backup.conf` for where and how often backups go, `cloud.conf` for the cloud sign-in tokens and backup password (never backed up), `models/` for the speech model voice notes are transcribed, dictation written down and calls captioned with, the models photos are read with for search and the ones messages are translated with (each downloaded
 once, when the user agrees), `dictionaries/` for the spelling
 dictionaries the system lacks and `spelling.txt` for the words the user
 added to them, `media/` for downloaded
@@ -619,13 +619,53 @@ its folder to go at the next start, so a cancelled add leaves no
 not-connected placeholder. A
 notification or a call from an account not shown shows it.
 
-The backups' `Backups` write the data
-folder, sealed with a key only the user keeps (natizap keeps just its
-public half), into a folder they choose, by a schedule or when asked;
-its page in the settings is `BackupSettings`. A restore is unpacked
+The backups' `Backups` write two separate backups, each its own file
+(`natizap-full-<time>` and `natizap-settings-<time>`), schedule, last
+time, restore entry and keep-newest-three pruning per kind: a full
+backup of the whole data folder — every account, messages, media,
+recordings, models, icons, avatars, updates and settings, with only
+the login keys (`session.db` in each account), this computer's cloud
+tokens/password, instance files, restore staging and half-written
+`.partial`/journal files left out (journals fold into the database
+snapshots) — and a settings (light) backup of the settings entries
+alone (the allowlisted `.conf` files incl. `focus.conf`, themes,
+spelling words, and the local chat state read out of the databases:
+notes and labels ride in their `.conf` files, snoozes, download
+rules, locked/blurred chats, scheduled messages, reminders and quick
+replies as JSON; no message or media databases, no `mcp.conf`, no
+lock password). Both are sealed with a key only the user keeps (natizap keeps just its
+public half) or with a password (age's scrypt passphrase; age cannot
+mix the two, so a backup uses one or the other, and restoring asks for
+whichever sealed it; the password is kept only in `cloud.conf` on this
+computer so scheduled backups can run, never in a backup), into a
+folder they choose or the app's own folder in their Google Drive
+(`drive.appdata`) or OneDrive (`Files.ReadWrite.AppFolder`), by a
+schedule or when asked (each kind by its own schedule, the other
+following straight away when both are due), keeping the newest three
+of each kind at the destination and showing
+pack/check/upload/download/restore progress in percent;
+its page in the settings is `BackupSettings`, also reachable from the
+pairing screen so a restore can come before linking. Cloud sign-in is
+OAuth PKCE through a loopback redirect (the client IDs in
+`natizap-backup`'s cloud module are placeholders for the build's own
+registered apps, overridable by environment or `cloud.conf`); tokens
+live in `cloud.conf`, which no backup includes. A packed backup is
+checked before it goes anywhere (read whole when password-sealed; its
+age header when key-sealed, the secret half never being kept here).
+Uploads use each provider's resumable session in chunks with the
+session kept in `cloud-upload.conf` beside the staged file in
+`cloud-staging/` (both left out of backups), so an interrupted upload
+resumes where it stopped, by itself after a restart; downloads resume
+into a `.partial` with `Range` requests and are size-checked before
+restoring. A restore is unpacked
 while natizap runs and put in place at the next start by
 `natizap_backup::finish_restore`, before any store opens; the link's
-keys (`session.db`) are never backed up nor replaced. The same page
+keys (`session.db`) are never backed up nor replaced (an unpacked
+restore has any `session.db`/cloud files stripped, and a settings
+backup holding anything off the settings allowlist is refused), so
+after a restore's restart YAYAChats asks to link again with a fresh
+QR code; a settings restore keeps this computer's lock password and
+leaves chats and messages untouched. The same page
 exports the settings alone as one plain zip (the `.conf` files, the
 user's themes, and the local chat state read out of the databases —
 snoozes, download rules, locked and blurred chats, scheduled messages,

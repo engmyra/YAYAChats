@@ -10,14 +10,15 @@ use gpui::{
 };
 use natizap_ui::theme::{ActiveTheme as _, MONO_FONT, Theme};
 use natizap_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Icon, Switch, TextInput, Tr as _, fill, separator,
+    Alert, AlertTone, Button, ButtonVariant, Icon, TextInput, Tr as _, fill, progress, separator,
 };
 
 mod zip_section;
 
-use crate::keeper::{Activity, Backups};
-use crate::key::BackupKey;
-use crate::preferences::Schedule;
+use crate::cloud::{CloudBackup, Provider};
+use crate::keeper::{Activity, Backups, Progress};
+use crate::key::Opener;
+use crate::preferences::{Destination, Encryption, Kind, Schedule};
 use crate::settings_zip::Summary;
 
 /// Changes how [`Backups`] are kept, and restores one: the backups page
@@ -27,9 +28,13 @@ pub struct BackupSettings {
     backups: Entity<Backups>,
     /// A key just made, shown until the user says it is kept.
     fresh_key: Option<SharedString>,
-    /// The backup picked to restore, while its key is asked for.
+    /// The backup picked to restore, while its key or password is
+    /// asked for.
     restoring: Option<PathBuf>,
+    /// The cloud backup picked to restore, likewise.
+    restoring_cloud: Option<(Provider, CloudBackup)>,
     key_field: Entity<TextInput>,
+    password_field: Entity<TextInput>,
     /// Why the key typed was refused.
     key_problem: Option<SharedString>,
     /// A settings zip picked to import, checked and waiting for the
@@ -44,12 +49,15 @@ impl BackupSettings {
     /// Shows and changes `backups`.
     pub fn new(backups: Entity<Backups>, cx: &mut Context<Self>) -> Self {
         cx.observe(&backups, |_, _, cx| cx.notify()).detach();
-        let key_field = cx.new(|cx| TextInput::new("AGE-SECRET-KEY-PQ-1…", cx));
+        let key_field = cx.new(|cx| TextInput::new("AGE-SECRET-KEY-PQ-1… or password", cx));
+        let password_field = cx.new(|cx| TextInput::new("Backup password", cx));
         Self {
             backups,
             fresh_key: None,
             restoring: None,
+            restoring_cloud: None,
             key_field,
+            password_field,
             key_problem: None,
             importing: None,
             zip_note: None,
@@ -112,16 +120,22 @@ impl BackupSettings {
     }
 
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.restoring.clone() else {
+        if self.restoring.is_none() && self.restoring_cloud.is_none() {
             return;
-        };
-        match BackupKey::parse(self.key_field.read(cx).text()) {
-            Ok(key) => {
+        }
+        match Opener::parse(self.key_field.read(cx).text()) {
+            Ok(opener) => {
                 self.key_problem = None;
                 self.key_field
                     .update(cx, |field, cx| field.clear(window, cx));
-                self.backups
-                    .update(cx, |backups, cx| backups.restore(file, key, cx));
+                if let Some((provider, backup)) = self.restoring_cloud.clone() {
+                    self.backups.update(cx, |backups, cx| {
+                        backups.restore_cloud(provider, backup, opener, cx);
+                    });
+                } else if let Some(file) = self.restoring.clone() {
+                    self.backups
+                        .update(cx, |backups, cx| backups.restore(file, opener, cx));
+                }
             }
             Err(error) => {
                 self.key_problem = Some(cx.tr_text(&error.to_string()).to_owned().into());
@@ -132,10 +146,128 @@ impl BackupSettings {
 }
 
 impl BackupSettings {
-    fn key_section(&self, has_key: bool, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn key_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let backups = self.backups.read(cx);
+        let encryption = backups.preferences().encryption;
+        let has_key = backups.preferences().lock.is_some();
+        let password_set = backups.password_set();
+        let entity = self.backups.clone();
+        let mut page = section(theme, cx.tr("Encryption"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(Encryption::ALL.map(|choice| {
+                        let backups = entity.clone();
+                        Button::new(SharedString::from(format!(
+                            "backup-encryption-{}",
+                            choice.name()
+                        )))
+                        .label(cx.tr(choice.name()))
+                        .variant(if choice == encryption {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .on_click(move |_, _, cx| {
+                            backups.update(cx, |backups, cx| {
+                                backups.set_encryption(choice, cx);
+                            });
+                        })
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "A backup is sealed with the key or the password, not both. \
+                         Restoring asks for whichever sealed it.",
+                    )),
+            );
+        if encryption == Encryption::Password {
+            page = page
+                .child(row(
+                    if password_set {
+                        cx.tr("Backups are sealed with your password")
+                    } else {
+                        cx.tr("Set a backup password")
+                    },
+                    cx.tr(
+                        "Kept only on this computer so backups can run by themselves; \
+                         never in a backup. Type it again to restore anywhere.",
+                    ),
+                    theme,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_3()
+                                .h(px(36.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.0))
+                                .bg(rgb(theme.raised))
+                                .text_size(px(13.0))
+                                .child(self.password_field.clone()),
+                        )
+                        .child(
+                            Button::new("backup-password-set")
+                                .icon(Icon::Lock)
+                                .label(cx.tr(if password_set {
+                                    "Change password"
+                                } else {
+                                    "Set password"
+                                }))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let password = this.password_field.read(cx).text().to_owned();
+                                    if password.len() < 8 || password.contains('\n') {
+                                        this.key_problem = Some(
+                                            cx.tr("Use a password of at least 8 characters")
+                                                .to_owned()
+                                                .into(),
+                                        );
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.key_problem = None;
+                                    this.password_field
+                                        .update(cx, |field, cx| field.clear(window, cx));
+                                    this.backups.update(cx, |backups, cx| {
+                                        backups.set_password(Some(password), cx);
+                                    });
+                                })),
+                        )
+                        .when(password_set, |buttons| {
+                            buttons.child(
+                                Button::new("backup-password-forget")
+                                    .label(cx.tr("Forget"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.backups.update(cx, |backups, cx| {
+                                            backups.set_password(None, cx);
+                                        });
+                                    })),
+                            )
+                        }),
+                )
+                .children(self.key_problem.clone().map(|problem| {
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.alert))
+                        .child(problem)
+                }));
+            return page;
+        }
         if let Some(key) = self.fresh_key.clone() {
             let copied = key.clone();
-            return section(theme, cx.tr("Your backup key"))
+            return page
                 .child(
                     Alert::new(AlertTone::Warning, cx.tr("Keep this key somewhere safe"))
                         .description(cx.tr("Keep this key safe")),
@@ -187,7 +319,7 @@ impl BackupSettings {
                 );
         }
         if has_key {
-            return section(theme, cx.tr("Backup key")).child(
+            return page.child(
                 row(
                     cx.tr("Backups are sealed with your key"),
                     cx.tr("New key; old backups need the old key"),
@@ -201,7 +333,7 @@ impl BackupSettings {
                 ),
             );
         }
-        section(theme, cx.tr("Backup key")).child(
+        page.child(
             row(
                 cx.tr("Turn on backups"),
                 cx.tr("Sealed with your key"),
@@ -224,10 +356,90 @@ impl BackupSettings {
             || cx.tr("No folder chosen").to_owned(),
             |folder| folder.display().to_string(),
         );
-        let backups_entity = self.backups.clone();
-        let media_entity = self.backups.clone();
-        section(theme, cx.tr("Where and when"))
-            .child(
+        let destination_entity = self.backups.clone();
+        let schedule_entity = self.backups.clone();
+        let provider = Provider::of(preferences.destination);
+        let connected = provider.is_some_and(|provider| backups.connected(provider));
+        let configured = provider.is_some_and(|provider| backups.configured(provider));
+        let busy = backups.activity().busy();
+        let mut page = section(theme, cx.tr("Where and when")).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(Destination::ALL.map(|choice| {
+                    let backups = destination_entity.clone();
+                    Button::new(SharedString::from(format!(
+                        "backup-destination-{}",
+                        choice.key()
+                    )))
+                    .label(cx.tr(choice.name()))
+                    .variant(if choice == preferences.destination {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        backups.update(cx, |backups, cx| {
+                            backups.set_destination(choice, cx);
+                        });
+                    })
+                })),
+        );
+        if let Some(provider) = provider {
+            let connect_entity = self.backups.clone();
+            let disconnect_entity = self.backups.clone();
+            page = page.child(
+                row(
+                    if connected {
+                        fill(
+                            cx.tr("Signed in to {provider}"),
+                            &[("provider", provider.name())],
+                        )
+                    } else if configured {
+                        fill(
+                            cx.tr("Not signed in to {provider}"),
+                            &[("provider", provider.name())],
+                        )
+                    } else {
+                        fill(
+                            cx.tr("{provider} is not set up in this build yet"),
+                            &[("provider", provider.name())],
+                        )
+                    },
+                    cx.tr("Backups go to YAYAChats' own folder there, sealed before \
+                         they leave this computer. The newest 3 are kept."),
+                    theme,
+                )
+                .when(connected && !busy, |row| {
+                    row.child(
+                        Button::new("backup-cloud-disconnect")
+                            .label(cx.tr("Disconnect"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(move |_, _, cx| {
+                                disconnect_entity.update(cx, |backups, cx| {
+                                    backups.disconnect(provider, cx);
+                                });
+                            }),
+                    )
+                })
+                .when(!connected && configured && !busy, |row| {
+                    row.child(
+                        Button::new("backup-cloud-connect")
+                            .label(fill(
+                                cx.tr("Connect {provider}"),
+                                &[("provider", provider.name())],
+                            ))
+                            .on_click(move |_, _, cx| {
+                                connect_entity.update(cx, |backups, cx| {
+                                    backups.connect(provider, cx);
+                                });
+                            }),
+                    )
+                }),
+            );
+        } else {
+            page = page.child(
                 row(cx.tr("Folder"), folder, theme).child(
                     Button::new("backup-folder")
                         .label(cx.tr("Choose…"))
@@ -239,71 +451,221 @@ impl BackupSettings {
                             });
                         })),
                 ),
-            )
-            .child(
+            );
+        }
+        for kind in Kind::ALL {
+            let chosen = match kind {
+                Kind::Full => preferences.schedule,
+                Kind::Light => preferences.light_schedule,
+            };
+            let detail = match kind {
+                Kind::Full => cx.tr(
+                    "Everything: all accounts, messages, media, recordings, models \
+                     and settings. Only the login keys stay out, so restoring \
+                     links again with a QR code.",
+                ),
+                Kind::Light => cx.tr(
+                    "Settings only: preferences, themes, notes, labels, scheduled \
+                     messages. No messages or media, so it stays small.",
+                ),
+            };
+            page = page.child(row(cx.tr(kind.name()), detail, theme)).child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
                     .children(Schedule::ALL.map(|schedule| {
-                        let backups = backups_entity.clone();
+                        let backups = schedule_entity.clone();
                         Button::new(SharedString::from(format!(
-                            "backup-every-{}",
+                            "backup-every-{}-{}",
+                            kind.key(),
                             schedule.name()
                         )))
                         .label(cx.tr(schedule.name()))
-                        .variant(if schedule == preferences.schedule {
+                        .variant(if schedule == chosen {
                             ButtonVariant::Primary
                         } else {
                             ButtonVariant::Secondary
                         })
                         .on_click(move |_, _, cx| {
-                            backups.update(cx, |backups, cx| backups.set_schedule(schedule, cx));
+                            backups.update(cx, |backups, cx| {
+                                backups.set_schedule(kind, schedule, cx);
+                            });
                         })
                     })),
-            )
-            .child(
-                row(
-                    cx.tr("Include photos, videos and documents"),
-                    cx.tr("Larger backups, but nothing to download again."),
-                    theme,
-                )
-                .child(Switch::new("backup-media", preferences.media).on_toggle(
-                    move |media, _, cx| {
-                        media_entity.update(cx, |backups, cx| backups.set_media(media, cx));
-                    },
-                )),
-            )
+            );
+        }
+        page
     }
 
     fn now_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let backups = self.backups.read(cx);
-        let preferences = backups.preferences();
-        let ready = preferences.folder.is_some() && preferences.lock.is_some();
-        let status: SharedString = match backups.activity() {
-            Activity::BackingUp => cx.tr("Backing up…").to_owned().into(),
-            Activity::Failed(error) if self.restoring.is_none() => fill(
-                cx.tr("The last backup failed: {error}"),
-                &[("error", error)],
-            )
-            .into(),
-            _ => match preferences.last {
-                Some(last) => fill(cx.tr("Last backup: {when}"), &[("when", &when(last))]).into(),
-                None => cx.tr("No backup yet").to_owned().into(),
-            },
-        };
-        let busy = backups.activity() == &Activity::BackingUp;
-        section(theme, cx.tr("Back up now")).child(
-            row(status, SharedString::default(), theme).when(ready && !busy, |row| {
-                row.child(
-                    Button::new("backup-now")
-                        .label(cx.tr("Back up now"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.backups.update(cx, Backups::back_up);
-                        })),
+        let preferences = backups.preferences().clone();
+        let ready = backups.ready();
+        let busy = backups.activity().busy();
+        let pending = backups.pending_upload();
+        let (status, progress): (Option<SharedString>, Option<Progress>) = match backups.activity()
+        {
+            Activity::Working(progress) => (Some(progress_text(*progress, cx)), Some(*progress)),
+            Activity::Failed(error)
+                if self.restoring.is_none() && self.restoring_cloud.is_none() =>
+            {
+                (
+                    Some(
+                        fill(
+                            cx.tr("The last backup failed: {error}"),
+                            &[("error", error)],
+                        )
+                        .into(),
+                    ),
+                    None,
                 )
-            }),
+            }
+            _ => (None, None),
+        };
+        let mut page = section(theme, cx.tr("Back up now"));
+        if let Some(status) = status {
+            page = page.child(row(status, SharedString::default(), theme));
+        }
+        page = page.children(progress.map(|progress| progress_bar(progress, theme)));
+        for kind in Kind::ALL {
+            let last = match preferences.last_of(kind) {
+                Some(last) => fill(cx.tr("Last backup: {when}"), &[("when", &when(last))]),
+                None => cx.tr("No backup yet").to_owned(),
+            };
+            page = page.child(
+                row(
+                    fill(
+                        cx.tr("{kind} — {last}"),
+                        &[("kind", cx.tr(kind.name())), ("last", &last)],
+                    ),
+                    SharedString::default(),
+                    theme,
+                )
+                .when(ready && !busy && pending.is_none(), |row| {
+                    row.child(
+                        Button::new(SharedString::from(format!("backup-now-{}", kind.key())))
+                            .label(fill(
+                                cx.tr("Back up {kind} now"),
+                                &[("kind", cx.tr(kind.name()))],
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.backups
+                                    .update(cx, |backups, cx| backups.back_up(kind, cx));
+                            })),
+                    )
+                }),
+            );
+        }
+        page.when(pending.is_some() && !busy, |page| {
+            page.child(
+                row(
+                    cx.tr("An upload was interrupted; resuming sends only what is missing."),
+                    SharedString::default(),
+                    theme,
+                )
+                .child(
+                    Button::new("backup-resume-upload")
+                        .label(cx.tr("Resume upload"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.backups.update(cx, Backups::resume_upload);
+                        })),
+                ),
+            )
+        })
+    }
+
+    fn cloud_section(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let backups = self.backups.read(cx);
+        let provider = Provider::of(backups.preferences().destination)?;
+        if !backups.connected(provider) {
+            return None;
+        }
+        let busy = backups.activity().busy();
+        let list = backups.cloud_list().to_vec();
+        let refresh_entity = self.backups.clone();
+        let mut page = section(
+            theme,
+            &fill(
+                cx.tr("Backups in {provider}"),
+                &[("provider", provider.name())],
+            ),
         )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("backup-cloud-refresh")
+                        .label(cx.tr("Refresh list"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(move |_, _, cx| {
+                            refresh_entity.update(cx, |backups, cx| {
+                                backups.refresh_list(provider, cx);
+                            });
+                        }),
+                )
+                .children(Kind::ALL.into_iter().filter_map(|kind| {
+                    let latest = list.iter().find(|backup| backup.kind() == kind)?.clone();
+                    (!busy).then(|| {
+                        Button::new(SharedString::from(format!(
+                            "backup-cloud-latest-{}",
+                            kind.key()
+                        )))
+                        .label(fill(
+                            cx.tr("Restore latest {kind}…"),
+                            &[("kind", cx.tr(kind.name()))],
+                        ))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.restoring = None;
+                            this.restoring_cloud = Some((provider, latest.clone()));
+                            this.key_problem = None;
+                            cx.notify();
+                        }))
+                    })
+                })),
+        );
+        if list.is_empty() {
+            page = page.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("No cloud backups listed yet. Refresh the list.")),
+            );
+        }
+        for backup in list {
+            let chosen = backup.clone();
+            page = page.child(
+                row(
+                    backup.name.clone(),
+                    format!(
+                        "{} · {} · {}",
+                        cx.tr(backup.kind().name()),
+                        size_text(backup.size),
+                        backup.modified
+                    ),
+                    theme,
+                )
+                .when(!busy, |row| {
+                    row.child(
+                        Button::new(SharedString::from(format!(
+                            "backup-cloud-restore-{}",
+                            backup.id
+                        )))
+                        .label(cx.tr("Restore…"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.restoring = None;
+                            this.restoring_cloud = Some((provider, chosen.clone()));
+                            this.key_problem = None;
+                            cx.notify();
+                        })),
+                    )
+                }),
+            );
+        }
+        Some(page)
     }
 
     fn restore_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -313,7 +675,9 @@ impl BackupSettings {
             return section.child(
                 row(
                     cx.tr("The backup is ready"),
-                    cx.tr("YAYAChats puts it in place when it starts again."),
+                    cx.tr(
+                        "YAYAChats puts it in place when it starts again, then asks to link again with a QR code: the link is never in a backup.",
+                    ),
                     theme,
                 )
                 .child(
@@ -323,36 +687,65 @@ impl BackupSettings {
                 ),
             );
         }
-        let Some(file) = self.restoring.clone() else {
-            return section.child(
-                row(
-                    cx.tr("Restore from a backup"),
-                    cx.tr("Replaces chats and messages here"),
-                    theme,
-                )
-                .child(
-                    Button::new("backup-restore-pick")
+        if self.restoring.is_none() && self.restoring_cloud.is_none() {
+            let mut page = section.child(row(
+                cx.tr("Restore from a backup"),
+                cx.tr(
+                    "A full backup replaces everything here but the login; a settings \
+                     backup replaces only the settings. Restoring before linking \
+                     works too; after the restart, link again with the QR code.",
+                ),
+                theme,
+            ));
+            for kind in Kind::ALL {
+                page = page.child(
+                    row(
+                        fill(cx.tr("Restore a {kind}"), &[("kind", cx.tr(kind.name()))]),
+                        match kind {
+                            Kind::Full => cx.tr("Chats, messages, media and settings"),
+                            Kind::Light => cx.tr("Settings, notes and labels only"),
+                        },
+                        theme,
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "backup-restore-pick-{}",
+                            kind.key()
+                        )))
                         .label(cx.tr("Choose a backup…"))
                         .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(|_, _, _, cx| {
                             Self::pick(true, cx, |this, file, cx| {
                                 this.restoring = Some(file);
+                                this.restoring_cloud = None;
                                 this.key_problem = None;
                                 cx.notify();
                             });
                         })),
-                ),
-            );
-        };
+                    ),
+                );
+            }
+            return page;
+        }
         let problem = self.key_problem.clone().or(match &activity {
             Activity::Failed(error) => Some(error.clone()),
             _ => None,
         });
-        let name = file
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let name = match (&self.restoring, &self.restoring_cloud) {
+            (_, Some((provider, backup))) => {
+                format!("{} · {}", provider.name(), backup.name)
+            }
+            (Some(file), None) => file
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            (None, None) => String::new(),
+        };
+        let progress = match &activity {
+            Activity::Working(progress) => Some(*progress),
+            _ => None,
+        };
         section
-            .child(row(cx.tr("Type the backup's key"), name, theme))
+            .child(row(cx.tr("Type the backup's key or password"), name, theme))
             .child(
                 div()
                     .px_3()
@@ -370,6 +763,14 @@ impl BackupSettings {
                     .text_color(rgb(theme.alert))
                     .child(cx.tr_text(&problem).to_owned())
             }))
+            .children(progress.map(|progress| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(progress_text(progress, cx))
+                    .child(progress_bar(progress, theme))
+            }))
             .child(
                 div()
                     .flex()
@@ -381,11 +782,12 @@ impl BackupSettings {
                             .variant(ButtonVariant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.restoring = None;
+                                this.restoring_cloud = None;
                                 this.key_problem = None;
                                 cx.notify();
                             })),
                     )
-                    .when(activity != Activity::Restoring, |buttons| {
+                    .when(!activity.busy(), |buttons| {
                         buttons.child(
                             Button::new("backup-restore")
                                 .label(cx.tr("Restore"))
@@ -401,7 +803,6 @@ impl BackupSettings {
 impl Render for BackupSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let has_key = self.backups.read(cx).preferences().lock.is_some();
         div()
             .flex()
             .flex_col()
@@ -413,12 +814,17 @@ impl Render for BackupSettings {
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("Back up your history")),
             )
-            .child(self.key_section(has_key, theme, cx))
-            .when(has_key && self.fresh_key.is_none(), |page| {
-                page.child(div().px_5().py_1().child(separator(theme)))
-                    .child(self.where_and_when(cx))
-                    .child(self.now_section(theme, cx))
-            })
+            .child(self.key_section(theme, cx))
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(self.where_and_when(cx))
+            .child(self.now_section(theme, cx))
+            .children(self.cloud_section(theme, cx).map(|cloud| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().px_5().py_1().child(separator(theme)))
+                    .child(cloud)
+            }))
             .child(div().px_5().py_1().child(separator(theme)))
             .child(self.settings_zip_section(theme, cx))
             .child(div().px_5().py_1().child(separator(theme)))
@@ -466,4 +872,40 @@ fn when(at: i64) -> String {
             .format("%d/%m/%Y %H:%M")
             .to_string()
     })
+}
+
+/// "Uploading… 45% (12 MB of 27 MB)", or the stage alone while it has
+/// no measure.
+fn progress_text(progress: Progress, cx: &mut Context<BackupSettings>) -> SharedString {
+    let stage = cx.tr(progress.stage.name()).to_owned();
+    match progress.percent() {
+        Some(percent) => format!(
+            "{stage} {percent}% ({} of {})",
+            size_text(progress.done),
+            size_text(progress.total)
+        )
+        .into(),
+        None => stage.into(),
+    }
+}
+
+/// The progress bar under a running job.
+fn progress_bar(done: Progress, theme: Theme) -> Div {
+    progress(done.percent().unwrap_or(0) as f32 / 100.0, theme)
+}
+
+/// A byte count as the settings say it.
+fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
 }

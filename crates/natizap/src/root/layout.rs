@@ -71,6 +71,71 @@ impl Root {
         }
     }
 
+    /// The pairing screen, or the backups page over it while restoring
+    /// before linking, with the way between them at the top.
+    fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let shown = self.backup_shown;
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_5()
+            .py_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "Restoring a backup? Do it before linking: after the restart, \
+                         link again with the QR code — the link is never in a backup.",
+                    )),
+            )
+            .child(
+                Button::new("pairing-restore-first")
+                    .label(cx.tr(if shown {
+                        "Back to linking"
+                    } else {
+                        "Restore a backup first"
+                    }))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|root, _, _, cx| {
+                        root.backup_shown = !root.backup_shown;
+                        cx.notify();
+                    })),
+            );
+        let body: AnyElement = if shown {
+            let backups = self.shared.backups.clone();
+            let settings = self
+                .backup_settings
+                .get_or_insert_with(|| {
+                    cx.new(|cx| natizap_backup::BackupSettings::new(backups, cx))
+                })
+                .clone();
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(settings)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.pairing.clone())
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(body)
+            .into_any_element()
+    }
+
     /// The window's content, laid out for a window `width` wide, with the
     /// title `strip` where it belongs (its room left empty without one).
     pub(super) fn content(
@@ -80,21 +145,19 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.shows_chats(cx) {
+            // Restoring can come before linking: the backups page opens
+            // over the pairing screen, and after the restart the QR
+            // code links again (the link is never in a backup).
+            let main = self.pairing_or_backup(cx);
             // An account being linked leaves the way back to the others.
             if self.shared.accounts.read(cx).others().next().is_none() {
-                return under_strip(strip, self.pairing.clone()).into_any_element();
+                return under_strip(strip, main).into_any_element();
             }
             let row = div()
                 .size_full()
                 .flex()
                 .child(self.other_accounts(Rail::new(), cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.pairing.clone()),
-                );
+                .child(div().flex_1().min_w_0().h_full().child(main));
             return under_strip(strip, row).into_any_element();
         }
         if self.chat_only.is_some() {

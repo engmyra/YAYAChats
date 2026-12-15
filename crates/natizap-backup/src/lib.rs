@@ -1,15 +1,21 @@
 //! Backups of natizap's local data: WhatsApp sends a linked device its
 //! history once, so what is lost here cannot be synced again.
 //!
-//! [`Backups`] writes the data folder, sealed with a key only the user
-//! keeps, into a folder they choose, by a schedule or when asked, and
-//! restores one; [`BackupSettings`] is its page in the settings. A restore
+//! [`Backups`] writes two backups — the whole data folder (full) and
+//! the settings alone (light), each its own file and schedule — sealed
+//! with a key only the user
+//! keeps or with a password, into a folder they choose or the app's own
+//! folder in their Google Drive or OneDrive, by a schedule or when
+//! asked, and restores one; [`BackupSettings`] is its page in the
+//! settings, also reachable from the pairing screen before linking, so
+//! a restore can come first. A restore
 //! is unpacked while natizap runs and put in place by [`finish_restore`]
 //! when it starts again, before any store opens. The page also exports
 //! the settings alone as one plain zip (no login keys, no app-lock
 //! password) and imports one back the same staged way.
 
 mod archive;
+mod cloud;
 mod i18n;
 mod keeper;
 mod key;
@@ -58,9 +64,12 @@ pub enum BackupError {
     /// What was typed is not a backup key.
     #[error("that is not a backup key")]
     BadKey,
-    /// The key does not open this backup.
-    #[error("this key does not open this backup")]
+    /// The key or password does not open this backup.
+    #[error("this key or password does not open this backup")]
     WrongKey,
+    /// The cloud account refused, or could not be reached.
+    #[error("{0}")]
+    Cloud(String),
     /// The file is not a natizap backup, or one from a newer version.
     #[error("this is not a YAYAChats backup this version can read")]
     NotABackup,
