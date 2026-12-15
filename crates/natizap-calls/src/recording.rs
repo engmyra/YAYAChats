@@ -82,30 +82,46 @@ impl Recording {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        // Made here, not on the writer thread, so a video writer
-        // that cannot start fails the start and the desk can fall
-        // back to recording the sound alone.
-        let sink = match video {
-            Some(taps) => Sink::Video {
-                writer: CallVideoWriter::start(&path, rate)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?,
-                taps,
-                main: None,
-                inset: None,
-                frames: 0,
-                started: Instant::now(),
-            },
-            None => {
-                let mut file = std::fs::File::create(&path)?;
-                file.write_all(&header(rate, 0))?;
-                Sink::Sound(file)
-            }
-        };
+        // Made on the writer thread, never sent to it: the video
+        // writer holds FFmpeg contexts that cannot cross threads.
+        // It reports back before this returns, so a video writer
+        // that cannot start still fails the start and the desk can
+        // fall back to recording the sound alone.
         let heard = Arc::new(Mutex::new(Heard::new(Instant::now())));
         let writing = Arc::clone(&heard);
+        let (report, started) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let file = path.clone();
         let writer = std::thread::Builder::new()
             .name("natizap-call-recording".into())
             .spawn(move || {
+                let sink = match video {
+                    Some(taps) => match CallVideoWriter::start(&file, rate) {
+                        Ok(writer) => Sink::Video {
+                            writer,
+                            taps,
+                            main: None,
+                            inset: None,
+                            frames: 0,
+                            started: Instant::now(),
+                        },
+                        Err(error) => {
+                            let _ = report.send(Err(error.to_string()));
+                            return;
+                        }
+                    },
+                    None => match std::fs::File::create(&file)
+                        .and_then(|mut file| file.write_all(&header(rate, 0)).map(|()| file))
+                    {
+                        Ok(file) => Sink::Sound(file),
+                        Err(error) => {
+                            let _ = report.send(Err(error.to_string()));
+                            return;
+                        }
+                    },
+                };
+                if report.send(Ok(())).is_err() {
+                    return;
+                }
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     write(sink, rate, &microphone, &speaker, &writing);
                 }))
@@ -114,6 +130,19 @@ impl Recording {
                     tracing::warn!("the recording writer panicked and stopped");
                 }
             })?;
+        match started.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                let _ = writer.join();
+                return Err(std::io::Error::other(error));
+            }
+            Err(_) => {
+                let _ = writer.join();
+                return Err(std::io::Error::other(
+                    "the recording writer stopped before it started",
+                ));
+            }
+        }
         Ok(Self {
             path,
             since: Instant::now(),
@@ -230,12 +259,9 @@ impl Sink {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) * VIDEO_FPS / 1000;
         let mut burst = 0;
         while *frames < due && burst < VIDEO_FPS {
-            let fresh = |held: &Option<(Picture, Instant)>| {
-                held.as_ref()
-                    .filter(|(_, at)| at.elapsed() < PICTURE_STALE)
-                    .map(|(picture, _)| picture)
-            };
-            if let Err(error) = writer.write_picture(*frames, fresh(main), fresh(inset)) {
+            if let Err(error) =
+                writer.write_picture(*frames, fresh_picture(main), fresh_picture(inset))
+            {
                 tracing::warn!(%error, "could not write the recording's picture");
                 // Skip this picture's turn; the next may land.
                 *frames = due;
@@ -265,6 +291,13 @@ impl Sink {
             }
         }
     }
+}
+
+/// The picture `held` still counts as, while it is fresh enough.
+fn fresh_picture<'a>(held: &'a Option<(Picture, Instant)>) -> Option<&'a Picture> {
+    held.as_ref()
+        .filter(|(_, at)| at.elapsed() < PICTURE_STALE)
+        .map(|(picture, _)| picture)
 }
 
 /// Mixes both sides into `sink` until both ends close, then writes
