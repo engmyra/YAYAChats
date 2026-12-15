@@ -457,7 +457,7 @@ impl SignIn {
                     let request = String::from_utf8_lossy(&request[..read]).into_owned();
                     let answer = self.answer(&request);
                     let page = match &answer {
-                        Ok(()) => "Signed in. You can close this tab and go back to YAYAChats.",
+                        Ok(_) => "Signed in. You can close this tab and go back to YAYAChats.",
                         Err(_) => "Sign-in did not finish. Go back to YAYAChats and try again.",
                     };
                     let _ = write!(
@@ -701,7 +701,7 @@ fn expect(answer: &Answer, provider: Provider, what: &str) -> Result<(), BackupE
 pub(crate) fn list(data_dir: &Path, provider: Provider) -> Result<Vec<CloudBackup>, BackupError> {
     let mut conf = CloudConf::load(data_dir);
     let token = conf.access_token(data_dir, provider)?;
-    let mut backups = match provider {
+    let mut backups: Vec<CloudBackup> = match provider {
         Provider::GoogleDrive => {
             let query = encode("'appDataFolder' in parents and trashed = false");
             let url = format!(

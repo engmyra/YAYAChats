@@ -504,8 +504,8 @@ impl BackupSettings {
         let ready = backups.ready();
         let busy = backups.activity().busy();
         let pending = backups.pending_upload();
-        let (status, progress): (Option<SharedString>, Option<Progress>) = match backups.activity()
-        {
+        let activity = backups.activity().clone();
+        let (status, progress): (Option<SharedString>, Option<Progress>) = match &activity {
             Activity::Working(progress) => (Some(progress_text(*progress, cx)), Some(*progress)),
             Activity::Failed(error)
                 if self.restoring.is_none() && self.restoring_cloud.is_none() =>
