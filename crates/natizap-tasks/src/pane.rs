@@ -4,7 +4,8 @@
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, Entity, EventEmitter, FontWeight, SharedString, Window, div, px, rgb, svg,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, SharedString, Stateful, Window, div,
+    px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
@@ -161,7 +162,7 @@ impl TasksPane {
 
     fn chip(
         &self,
-        id: impl Into<SharedString>,
+        id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         chosen: bool,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -306,7 +307,7 @@ impl TasksPane {
         row
     }
 
-    fn row(&self, task: &Task, now: i64, cx: &mut Context<Self>) -> Div {
+    fn row(&self, task: &Task, now: i64, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
         let id = task.id;
         let done = task.status == Status::Done;
@@ -580,7 +581,7 @@ fn check_box(
     theme: Theme,
     cx: &mut Context<TasksPane>,
     on_click: impl Fn(&mut TasksPane, &mut Context<TasksPane>) + 'static,
-) -> Div {
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(22.0))

@@ -1,7 +1,7 @@
 //! The tasks in the window: their place on the rail, and a task's chat
 //! opened from it.
 
-use gpui::{Context, Entity, Window};
+use gpui::{AppContext as _, Context, Entity, Window};
 use natizap_chats::ChatList;
 use natizap_tasks::{TaskBook, TaskChatRequested, TasksPane};
 
