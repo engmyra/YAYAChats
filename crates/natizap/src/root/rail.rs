@@ -29,13 +29,14 @@ use super::{Place, Root};
 
 /// The places the rail leads to, in its order, with their buttons' ids
 /// and icons.
-const PLACES: [(Place, &str, Icon); 6] = [
+const PLACES: [(Place, &str, Icon); 7] = [
     (Place::Chats, "rail-chats", Icon::Chats),
     (Place::Status, "rail-status", Icon::Status),
     (Place::Calls, "rail-calls", Icon::Call),
     (Place::Communities, "rail-communities", Icon::Community),
     (Place::Channels, "rail-channels", Icon::Channel),
     (Place::Calendar, "rail-calendar", Icon::Calendar),
+    (Place::Tasks, "rail-tasks", Icon::Tasks),
 ];
 
 impl Root {
@@ -54,6 +55,10 @@ impl Root {
                 "Calendar · plans to add"
             }
             Place::Calendar => "Calendar",
+            Place::Tasks if self.tasks.read(cx).overdue_count(natizap_tasks::unix_now()) > 0 => {
+                "Tasks · overdue"
+            }
+            Place::Tasks => "Tasks",
         }
     }
 
@@ -73,6 +78,7 @@ impl Root {
             Place::Communities => self.show_communities_place(cx),
             Place::Channels => self.show_channels_place(window, cx),
             Place::Calendar => self.show_calendar_place(window, cx),
+            Place::Tasks => self.show_tasks_place(window, cx),
         }
     }
 

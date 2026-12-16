@@ -45,6 +45,12 @@ pub(super) fn home(place: Place, theme: Theme, cx: &App) -> Div {
             &[],
             theme,
         ),
+        Place::Tasks => empty_state(
+            Icon::Tasks,
+            cx.tr("Pick a task to open its chat"),
+            &[],
+            theme,
+        ),
         Place::Calendar => empty_state(
             Icon::Calendar,
             cx.tr("Pick an event to open its chat"),

@@ -12,6 +12,7 @@ const CATALOGS: &[Catalog] = &[
     natizap_protocol::PT_BR,
     natizap_themes::PT_BR,
     natizap_calendar::PT_BR,
+    natizap_tasks::PT_BR,
     natizap_channels::PT_BR,
     natizap_groups::PT_BR,
     natizap_session::PT_BR,
@@ -47,6 +48,12 @@ const PT_BR: Catalog = &[
     ("Status · new updates", "Status · novas atualizações"),
     ("Calls", "Chamadas"),
     ("Calendar", "Agenda"),
+    ("Tasks", "Tarefas"),
+    ("Tasks · overdue", "Tarefas · atrasadas"),
+    (
+        "Pick a task to open its chat",
+        "Escolha uma tarefa para abrir a conversa",
+    ),
     ("Channels", "Canais"),
     ("Communities", "Comunidades"),
     (

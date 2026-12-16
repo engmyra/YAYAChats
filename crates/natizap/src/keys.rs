@@ -35,6 +35,8 @@ actions!(
         ShowChannels,
         /// Shows the calendar in the side column.
         ShowCalendar,
+        /// Shows the tasks in the side column.
+        ShowTasks,
         /// Splits a new pane off the focused one, to its right.
         SplitRight,
         /// Splits a new pane off the focused one, under it.
@@ -108,6 +110,7 @@ pub(crate) fn hotkeys() -> Rc<[HotkeyGroup]> {
         Hotkey::new(Shortcut::new("alt-4"), "Communities", ShowCommunities),
         Hotkey::new(Shortcut::new("alt-5"), "Channels", ShowChannels),
         Hotkey::new(Shortcut::new("alt-6"), "Calendar", ShowCalendar),
+        Hotkey::new(Shortcut::new("alt-7"), "Tasks", ShowTasks),
     ];
     // As editors split theirs; Ctrl+Alt and an arrow moves between them,
     // listed once for the four.

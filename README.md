@@ -90,6 +90,10 @@ fraction of the memory of WhatsApp Web or the official Windows app.
   to reply), reactions, forwarding with caption edit/remove/add,
   starring, editing, deleting, bulk select (download all / forward /
   export / delete).
+- **Tasks:** right-click a message → Add to Tasks, or add one in the
+  Tasks place (Alt+7) — assignee, due time with reminder, priority,
+  open/doing/done status, checklist inside each task, open/overdue/
+  high/done filters, and a link back to the chat it came from.
 - Message reminders with custom date/time (calendar + time picker),
   scheduled messages with a manager window and daily/weekly/monthly
   repeat, smart reply chips, spell checking.

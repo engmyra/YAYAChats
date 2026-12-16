@@ -26,6 +26,7 @@ use natizap_protocol::{ChatId, PersonName, Protocol};
 use natizap_session::{PairingView, Session, SessionState};
 use natizap_status::{StatusBook, StatusComposer, StatusViewer};
 use natizap_stickers::StickerShelf;
+use natizap_tasks::TaskBook;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
 use natizap_ui::{
@@ -69,6 +70,7 @@ mod rail;
 mod search;
 mod status;
 mod stickers;
+mod tasks;
 
 /// The features the main window shows, built by `main` once for the whole
 /// run: they outlive the window, which comes and goes.
@@ -86,6 +88,7 @@ pub(crate) struct Features {
     pub(crate) status: Entity<StatusBook>,
     pub(crate) calls: Entity<CallLog>,
     pub(crate) calendar: Entity<Calendar>,
+    pub(crate) tasks: Entity<TaskBook>,
     pub(crate) channels: Entity<ChannelBook>,
     pub(crate) communities: Entity<CommunityBook>,
     pub(crate) desk: Entity<CallDesk>,
@@ -151,6 +154,7 @@ pub(crate) struct Root {
     place: Place,
     calls: Entity<CallLog>,
     calendar: Entity<Calendar>,
+    tasks: Entity<TaskBook>,
     channels: Entity<ChannelBook>,
     communities: Entity<CommunityBook>,
     desk: Entity<CallDesk>,
@@ -208,6 +212,7 @@ impl Root {
             status,
             calls,
             calendar,
+            tasks,
             channels,
             communities,
             desk,
@@ -304,6 +309,7 @@ impl Root {
         Self::feed_notifier(&notifier, &chats, messages, window, cx);
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
         Self::follow_calendar(&calendar, &chats, cx);
+        Self::follow_tasks(&tasks, &chats, cx);
         Self::follow_communities(&communities, &chats, cx);
         Self::search_messages(&chat_list, &chats, messages, cx);
         Self::follow_status(&status, &chats, &chat_list, window, cx);
@@ -347,6 +353,7 @@ impl Root {
             place: Place::Chats,
             calls,
             calendar,
+            tasks,
             channels,
             communities,
             places: PlaceViews::default(),
@@ -385,6 +392,7 @@ impl Root {
             status: self.status.clone(),
             calls: self.calls.clone(),
             calendar: self.calendar.clone(),
+            tasks: self.tasks.clone(),
             channels: self.channels.clone(),
             communities: self.communities.clone(),
             desk: self.desk.clone(),

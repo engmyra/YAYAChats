@@ -7,6 +7,7 @@ use natizap_calls::CallsPane;
 use natizap_channels::{ChannelFeed, ChannelsPane};
 use natizap_groups::CommunitiesPane;
 use natizap_status::StatusPane;
+use natizap_tasks::TasksPane;
 
 /// The views of the places other than the chats, each built the first
 /// time its place opens and kept after.
@@ -15,6 +16,7 @@ pub(super) struct PlaceViews {
     pub(super) status: Option<Entity<StatusPane>>,
     pub(super) calls: Option<Entity<CallsPane>>,
     pub(super) calendar: Option<Entity<CalendarPane>>,
+    pub(super) tasks: Option<Entity<TasksPane>>,
     /// The channels followed, and the open channel's posts.
     pub(super) channels: Option<(Entity<ChannelsPane>, Entity<ChannelFeed>)>,
     pub(super) communities: Option<Entity<CommunitiesPane>>,
@@ -27,6 +29,7 @@ pub(crate) enum Place {
     Status,
     Calls,
     Calendar,
+    Tasks,
     Channels,
     Communities,
 }

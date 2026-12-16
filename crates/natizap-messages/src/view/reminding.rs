@@ -43,6 +43,27 @@ impl ConversationView {
         })
     }
 
+    /// Add to Tasks: the message becomes a task linked to this chat.
+    pub(super) fn with_task(
+        menu: Menu,
+        bubble: &Bubble,
+        view: &WeakEntity<Self>,
+        cx: &App,
+    ) -> Menu {
+        let view = view.clone();
+        let id = bubble.id.to_string();
+        let title = summary(bubble, cx);
+        menu.action(Icon::Tasks, cx.tr("Add to Tasks"), move |_, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.close_message_popup(cx);
+                let pane = view.pane;
+                view.log.update(cx, |log, cx| {
+                    log.request_task(pane, id.clone(), title.clone(), cx);
+                });
+            });
+        })
+    }
+
     /// When to be reminded: the times offered to send a message later.
     pub(super) fn remind_dialog(&self, bubble: &Bubble, cx: &mut Context<Self>) -> AlertDialog {
         let view = cx.weak_entity();

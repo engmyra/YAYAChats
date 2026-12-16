@@ -15,7 +15,7 @@ use natizap_ui::{CommandChosen, CommandPalette, PaletteDismissed, dialog, shortc
 use super::{Place, Root};
 use crate::keys::{
     AccountAt, GoBack, GoForward, OpenSettings, ShowCalendar, ShowCalls, ShowChannels, ShowChats,
-    ShowCommunities, ShowPalette, ShowShortcuts, ShowStatus,
+    ShowCommunities, ShowPalette, ShowShortcuts, ShowStatus, ShowTasks,
 };
 
 impl Root {
@@ -50,6 +50,7 @@ impl Root {
             .on_action(Self::go_to::<ShowCommunities>(Place::Communities, cx))
             .on_action(Self::go_to::<ShowChannels>(Place::Channels, cx))
             .on_action(Self::go_to::<ShowCalendar>(Place::Calendar, cx))
+            .on_action(Self::go_to::<ShowTasks>(Place::Tasks, cx))
             .on_action(cx.listener(|root, _: &SwitchChat, window, cx| {
                 root.open_switcher(false, window, cx);
             }))

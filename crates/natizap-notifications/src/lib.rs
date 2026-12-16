@@ -349,6 +349,32 @@ impl Notifier {
         }
     }
 
+    /// Rings a task that fell due: through its chat when it came from
+    /// one (so a hidden or locked chat stays hidden), else as a plain
+    /// YAYAChats reminder.
+    pub fn remind_task(&mut self, chat: Option<&ChatId>, summary: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = chat {
+            self.remind(chat, summary, cx);
+            return;
+        }
+        let popup = gpui::SystemNotification {
+            // An empty tag: a click just opens the window, no chat.
+            tag: "".into(),
+            title: cx.tr("Task due").into(),
+            body: if self.directory.private {
+                cx.tr("A task you asked to be reminded of").into()
+            } else {
+                summary.to_owned().into()
+            },
+            actions: Vec::new(),
+        };
+        cx.show_system_notification(responses::tagged(self.number, popup));
+        let alert = self.preferences.messages;
+        if alert.sound {
+            self.play(alert.tone);
+        }
+    }
+
     fn hear(&mut self, arrivals: &[Arrival], cx: &mut Context<Self>) {
         // A locked chat's alert words do not make it speak up, and
         // neither do any while YAYAChats itself is locked: the lock

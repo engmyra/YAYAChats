@@ -8,7 +8,7 @@ use chrono::Local;
 use gpui::Context;
 use natizap_protocol::ChatId;
 
-use super::{Aside, Input, MessageLog, Pane};
+use super::{Aside, Input, MessageLog, Pane, TaskRequested};
 use crate::repeat::Repeat;
 use crate::store::Reminder;
 
@@ -174,6 +174,25 @@ impl MessageLog {
     }
 
     /// When message `message_id` is to be reminded of, if it is.
+    /// Asks the app to keep message `message_id` in `pane`'s chat as
+    /// a task titled `title`.
+    pub(crate) fn request_task(
+        &self,
+        pane: Pane,
+        message_id: String,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
+            return;
+        };
+        cx.emit(TaskRequested {
+            chat,
+            message_id,
+            title,
+        });
+    }
+
     pub(crate) fn reminder_at(&self, message_id: &str) -> Option<i64> {
         self.reminders
             .waiting

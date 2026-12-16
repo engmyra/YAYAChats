@@ -102,7 +102,7 @@ else `media/status-saved/` in the same shape; it stays after the
 status expires or is deleted, and saving never marks a status seen
 — status media already downloads in the background for everyone, so
 saving only copies the file), `calls.db` for
-the call history, `calendar.db` for the calendar's events and the plans
+the call history, `tasks.db` for the tasks made by hand or from a message (assignee, due time and its reminder, priority, status, checklist, the chat and message it came from), `calendar.db` for the calendar's events and the plans
 waiting to be added, `channels.db` for the channels followed, their
 latest posts, the account's own reactions and each channel's
 automatic-download rule, `channels.conf` for whether channel media

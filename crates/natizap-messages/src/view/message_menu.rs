@@ -205,6 +205,7 @@ impl ConversationView {
             if taken {
                 menu = Self::with_live_actions(menu, bubble, pinned, &view, cx);
                 menu = Self::with_reminder(menu, bubble, reminder, &view, cx);
+                menu = Self::with_task(menu, bubble, &view, cx);
             }
             if taken && bubble.from_me {
                 let (showing, shown) = (view.clone(), bubble.clone());

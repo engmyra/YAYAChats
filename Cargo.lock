@@ -5271,6 +5271,7 @@ dependencies = [
  "natizap-spelling",
  "natizap-status",
  "natizap-stickers",
+ "natizap-tasks",
  "natizap-themes",
  "natizap-tray",
  "natizap-ui",
@@ -5621,6 +5622,18 @@ dependencies = [
 name = "natizap-stickers"
 version = "1.0.0"
 dependencies = [
+ "gpui",
+ "natizap-protocol",
+ "natizap-ui",
+ "rusqlite",
+ "tracing",
+]
+
+[[package]]
+name = "natizap-tasks"
+version = "1.0.0"
+dependencies = [
+ "chrono",
  "gpui",
  "natizap-protocol",
  "natizap-ui",

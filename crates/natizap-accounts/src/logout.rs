@@ -56,6 +56,7 @@ const ALWAYS_DELETED: &[&str] = &[
     "status.db",
     "calls.db",
     "calendar.db",
+    "tasks.db",
     "channels.db",
     "channels.conf",
     "communities.db",

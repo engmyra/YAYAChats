@@ -4,6 +4,11 @@ use natizap_ui::Catalog;
 
 /// The translations of this crate's text.
 pub const PT_BR: Catalog = &[
+    ("Task due", "Tarefa vencida"),
+    (
+        "A task you asked to be reminded of",
+        "Uma tarefa da qual você pediu para ser lembrado",
+    ),
     ("{chat} · {count} messages", "{chat} · {count} mensagens"),
     ("New message", "Nova mensagem"),
     ("{count} new messages", "{count} novas mensagens"),

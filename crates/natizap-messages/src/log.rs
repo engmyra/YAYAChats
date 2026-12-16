@@ -378,6 +378,7 @@ impl EventEmitter<SoundReady> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
 impl EventEmitter<FileSendRequested> for MessageLog {}
 impl EventEmitter<ReminderDue> for MessageLog {}
+impl EventEmitter<TaskRequested> for MessageLog {}
 
 /// One of the open chat's pinned messages, as the bar over the
 /// messages and its list show it; the chat's pins stand newest
@@ -461,6 +462,15 @@ pub struct FileSendRequested {
     /// Forwarding it, rather than sending it: only the picker's
     /// heading differs.
     pub forward: bool,
+}
+
+/// The user wants a message kept as a task: the app hands it to the
+/// account's tasks, linked back to its chat and message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRequested {
+    pub chat: ChatId,
+    pub message_id: String,
+    pub title: String,
 }
 
 /// One chat's automatic download rule, as the chat list knows it: the

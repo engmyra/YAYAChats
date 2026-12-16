@@ -14,11 +14,12 @@ use natizap_groups::CommunityBook;
 use natizap_layout::Layout;
 use natizap_lock::AppLock;
 use natizap_mcp::McpServer;
-use natizap_messages::{ArchivedHold, ReminderDue};
+use natizap_messages::{ArchivedHold, ReminderDue, TaskRequested};
 use natizap_notifications::{Focus, Notifier};
 use natizap_profiles::ProfilePictures;
 use natizap_session::SessionState;
 use natizap_spelling::Spelling;
+use natizap_tasks::{NewTask, TaskBook, TaskDue};
 use natizap_themes::ThemeBook;
 use natizap_tray::KeepRunning;
 use natizap_ui::HotkeyGroup;
@@ -89,6 +90,9 @@ impl Account {
         let pictures =
             cx.new(|cx| ProfilePictures::new(protocol.clone(), path.join("avatars"), cx));
         let notifier = cx.new(|cx| Notifier::new(&protocol, path.join("notifications.conf"), cx));
+        // Built here, not in Stores: headless runs Stores alone, and a
+        // task clock there would mark reminders rung with nobody to ring.
+        let tasks = cx.new(|cx| TaskBook::new(path.join("tasks.db"), cx));
         // A reminder rings with the window closed too.
         let reminding = notifier.clone();
         cx.subscribe(&messages, move |_, due: &ReminderDue, cx| {
@@ -103,6 +107,31 @@ impl Account {
         cx.subscribe(&chats, move |_, due: &FollowUpDue, cx| {
             following_up.update(cx, |notifier, cx| {
                 notifier.remind(&due.chat, &due.summary, cx);
+            });
+        })
+        .detach();
+        // A task rings at its due time with the window closed too.
+        let tasking = notifier.clone();
+        cx.subscribe(&tasks, move |_, due: &TaskDue, cx| {
+            tasking.update(cx, |notifier, cx| {
+                notifier.remind_task(due.chat.as_ref(), &due.summary, cx);
+            });
+        })
+        .detach();
+        // A message made into a task lands in this account's tasks,
+        // linked back to its chat.
+        let tasking_book = tasks.clone();
+        cx.subscribe(&messages, move |_, asked: &TaskRequested, cx| {
+            tasking_book.update(cx, |book, cx| {
+                book.add(
+                    NewTask {
+                        title: asked.title.clone(),
+                        chat: Some(asked.chat.clone()),
+                        message_id: Some(asked.message_id.clone()),
+                        ..NewTask::default()
+                    },
+                    cx,
+                );
             });
         })
         .detach();
@@ -157,6 +186,7 @@ impl Account {
             status,
             calls,
             calendar,
+            tasks,
             channels,
             communities,
             desk,

@@ -4,6 +4,7 @@ use natizap_ui::Catalog;
 
 /// The translations of this crate's text.
 pub const PT_BR: Catalog = &[
+    ("Add to Tasks", "Adicionar às tarefas"),
     // The privacy blur's cover.
     ("Blurred", "Desfocado"),
     (
