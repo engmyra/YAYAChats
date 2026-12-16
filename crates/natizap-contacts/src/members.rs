@@ -81,7 +81,7 @@ pub(crate) fn listed(
                 (
                     phone
                         .clone()
-                        .unwrap_or_else(|| member.address.as_str().to_owned()),
+                        .unwrap_or_else(|| "Unknown contact".to_owned()),
                     None,
                 )
             };
@@ -330,7 +330,7 @@ fn origin(group: &GroupInfo, names: &HashMap<ChatId, PersonName>, cx: &App) -> O
                 known.and_then(|known| known.chosen.as_ref().map(|name| format!("~ {name}")))
             })
             .or_else(|| creator.phone_number())
-            .unwrap_or_else(|| creator.as_str().to_owned())
+            .unwrap_or_else(|| "Unknown contact".to_owned())
     });
     match (creator, created) {
         (Some(creator), Some((date, time))) => Some(fill(
@@ -394,7 +394,7 @@ mod tests {
             shown,
             [
                 ("You", None),
-                ("3@lid", None),
+                ("Unknown contact", None),
                 ("Bia", None),
                 ("~ Caio", Some("+55 11 91111-1111")),
             ]

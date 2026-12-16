@@ -163,7 +163,7 @@ enum Input {
 enum Aside {
     /// What was written in a chat and not sent, by the chat's address;
     /// `None` forgets it.
-    Draft(String, Option<String>),
+    Draft(String, Option<(String, i64)>),
     /// A message to send later, kept until it goes.
     Schedule(Scheduled),
     /// A message sent or given up, by id.

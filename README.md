@@ -77,7 +77,8 @@ fraction of the memory of WhatsApp Web or the official Windows app.
   clear, delete, snooze (1 hour / tonight / tomorrow / custom).
 - Contact picker with search by name or number, number shown, and
   multi-select.
-- Drafts auto-save per chat (text, image and caption) and restore when
+- Drafts auto-save per chat (text, image and caption), lift the chat in
+  the list like a sent message until cleared or sent, and restore when
   you return; no manual Save button.
 
 ### Messages

@@ -292,6 +292,10 @@ const MIGRATIONS: &[&str] = &[
        AND media_direct_path IS NOT NULL AND media_direct_path <> ''
        AND ((media_key IS NOT NULL AND length(media_key) > 0)
             OR (media_file IS NOT NULL AND media_file <> ''));",
+    // When each draft last changed, so the chat list can order a chat
+    // with a draft by that time, as if a message had been sent then.
+    // Drafts kept before this have no known time and stay in place.
+    "ALTER TABLE drafts ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Every table holding one account's data: what a different

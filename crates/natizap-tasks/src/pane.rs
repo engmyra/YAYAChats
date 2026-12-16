@@ -581,13 +581,13 @@ impl TasksPane {
 
     /// The picked time lands where the picker was opened for.
     fn apply_pick(&mut self, cx: &mut Context<Self>) {
-        let Some((target, picker)) = &self.picking else {
+        let Some((target, picker)) = self.picking.clone() else {
             return;
         };
         let Some(at) = picker.read(cx).timestamp() else {
             return;
         };
-        match *target {
+        match target {
             PickTarget::NewDue => self.new_due = Some(at),
             PickTarget::Due(id) => {
                 self.book.update(cx, |book, cx| {
@@ -1395,7 +1395,7 @@ impl TasksPane {
     /// checklist, due date and time, notes, who it is for (a contact
     /// from the droplist, or a name typed by hand), its reminder, the
     /// chat and message it came from, and finishing or removing it.
-    fn detail(&self, task: &Task, now: i64, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn detail_panel(&self, task: &Task, now: i64, theme: Theme, cx: &mut Context<Self>) -> Div {
         let id = task.id;
         let done = task.status == Status::Done;
         let color = status_color(task, now, theme);
@@ -1951,7 +1951,7 @@ impl Render for TasksPane {
                     .cloned()
             });
             return match selected {
-                Some(task) => self.detail(&task, now, theme, cx).into_any_element(),
+                Some(task) => self.detail_panel(&task, now, theme, cx).into_any_element(),
                 None => div()
                     .relative()
                     .size_full()

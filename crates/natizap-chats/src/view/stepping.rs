@@ -1,6 +1,8 @@
 //! Moving through the chat list from the keyboard: the next or previous
 //! chat, the next one with unread messages, or the one at a place.
 
+use std::collections::{HashMap, HashSet};
+
 use gpui::{Action, App, Context, ScrollStrategy, actions};
 use natizap_protocol::ChatId;
 
@@ -97,6 +99,10 @@ impl ChatListView {
                 .unwrap_or(source.len());
             source.insert(at, locked.clone());
         }
+        // A chat with a draft stands where its draft's time puts it,
+        // as if a message had been sent then; without the draft it
+        // falls back to its last message's place.
+        let source = draft_order(source, &self.drafts, &self.unlocked);
         let mut rows = narrowed(&source, self.filter, query);
         // A search also answers to the notes kept about a contact:
         // their notes, tags and company find the chat.
@@ -122,6 +128,60 @@ impl ChatListView {
             _ => rows,
         }
     }
+}
+
+/// `rows` with each chat holding a draft moved to where the draft's
+/// time puts it among the rest, newest draft first. Pinned chats stay
+/// in the pinned group and locked-shut chats keep their places, so a
+/// draft never lifts a chat past either. A draft no newer than the
+/// chat's last message moves nothing.
+fn draft_order(
+    rows: Vec<ChatRow>,
+    drafts: &HashMap<ChatId, (gpui::SharedString, i64)>,
+    unlocked: &HashSet<ChatId>,
+) -> Vec<ChatRow> {
+    let draft_at = |row: &ChatRow| {
+        row.addresses
+            .iter()
+            .chain([&row.id])
+            .filter_map(|address| drafts.get(address))
+            .map(|(_, at)| *at)
+            .max()
+    };
+    let shut = |row: &ChatRow| {
+        row.locked
+            && !row
+                .addresses
+                .iter()
+                .chain([&row.id])
+                .any(|address| unlocked.contains(address))
+    };
+    let (mut moved, mut rest): (Vec<ChatRow>, Vec<ChatRow>) = rows.into_iter().partition(|row| {
+        !shut(row) && draft_at(row).is_some_and(|at| at > row.sent_at.unwrap_or(0))
+    });
+    if moved.is_empty() {
+        return rest;
+    }
+    moved.sort_by_key(|row| std::cmp::Reverse(draft_at(row).unwrap_or(0)));
+    for row in moved {
+        let at = draft_at(&row).unwrap_or(0);
+        let place = rest
+            .iter()
+            .position(|other| {
+                !shut(other)
+                    && if row.pinned {
+                        // Top of the pinned group, below any pinned
+                        // chat whose draft is newer.
+                        !other.pinned || draft_at(other).is_none_or(|other_at| other_at < at)
+                    } else {
+                        !other.pinned
+                            && other.sent_at.unwrap_or(0).max(draft_at(other).unwrap_or(0)) < at
+                    }
+            })
+            .unwrap_or(rest.len());
+        rest.insert(place, row);
+    }
+    rest
 }
 
 /// Where in `rows` `step` leads from the chat `open`: nowhere past either
@@ -178,6 +238,70 @@ mod tests {
             locked: false,
             archived: false,
         }
+    }
+
+    fn sent(id: &str, sent_at: i64, pinned: bool) -> ChatRow {
+        ChatRow {
+            sent_at: Some(sent_at),
+            pinned,
+            ..row(id, 0)
+        }
+    }
+
+    fn drafts_of(entries: &[(&str, i64)]) -> HashMap<ChatId, (gpui::SharedString, i64)> {
+        entries
+            .iter()
+            .map(|(id, at)| (ChatId::new(id), ("draft".into(), *at)))
+            .collect()
+    }
+
+    fn ids(rows: &[ChatRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_draft_lifts_its_chat_and_clearing_it_lets_it_fall_back() {
+        let rows = vec![
+            sent("a", 300, false),
+            sent("b", 200, false),
+            sent("c", 100, false),
+        ];
+        let lifted = draft_order(rows.clone(), &drafts_of(&[("c", 400)]), &HashSet::new());
+        assert_eq!(ids(&lifted), ["c", "a", "b"]);
+        // No draft: the last messages order them again.
+        let back = draft_order(rows, &HashMap::new(), &HashSet::new());
+        assert_eq!(ids(&back), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn drafts_order_by_their_time_and_old_drafts_move_nothing() {
+        let rows = vec![
+            sent("a", 300, false),
+            sent("b", 200, false),
+            sent("c", 100, false),
+        ];
+        let both = draft_order(
+            rows.clone(),
+            &drafts_of(&[("b", 500), ("c", 600)]),
+            &HashSet::new(),
+        );
+        assert_eq!(ids(&both), ["c", "b", "a"]);
+        let old = draft_order(rows, &drafts_of(&[("c", 50)]), &HashSet::new());
+        assert_eq!(ids(&old), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_draft_never_lifts_a_chat_past_the_pinned_or_locked() {
+        let mut locked = sent("l", 250, false);
+        locked.locked = true;
+        let rows = vec![
+            sent("p", 10, true),
+            sent("a", 300, false),
+            locked,
+            sent("c", 100, false),
+        ];
+        let lifted = draft_order(rows, &drafts_of(&[("c", 400), ("l", 500)]), &HashSet::new());
+        assert_eq!(ids(&lifted), ["p", "c", "a", "l"]);
     }
 
     fn rows() -> Vec<ChatRow> {

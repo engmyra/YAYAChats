@@ -932,7 +932,9 @@ fn log_error(result: rusqlite::Result<()>, context: &str) {
 /// quick replies, transcripts and reminders.
 fn keep_aside(store: &MessageStore, aside: &Aside) {
     let kept = match aside {
-        Aside::Draft(chat, text) => store.keep_draft(chat, text.as_deref()),
+        Aside::Draft(chat, draft) => {
+            store.keep_draft(chat, draft.as_ref().map(|(text, at)| (text.as_str(), *at)))
+        }
         Aside::Schedule(scheduled) => store.schedule(scheduled),
         Aside::Unschedule(id) => store.unschedule(id),
         Aside::QuickReply(word, text) => store.keep_quick_reply(word, text.as_deref()),

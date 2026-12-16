@@ -76,18 +76,49 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
         Event::ClearChatUpdate(clear) => vec![ChatChange::Cleared(id(&clear.jid))],
         Event::DeleteChatUpdate(delete) => vec![ChatChange::Deleted(id(&delete.jid))],
         Event::ContactUpdate(contact) => {
+            // A saved contact carries both addresses: the LID the
+            // chat may be listed under and the phone number the
+            // name was saved under. Learning only the name left
+            // the LID chat nameless, its number hidden, and the
+            // phone-number chat apart until a message arrived
+            // carrying the other address.
             let name = contact
                 .action
                 .full_name
                 .clone()
                 .or_else(|| contact.action.first_name.clone());
-            name.filter(|name| !name.is_empty())
-                .map(|name| ChatChange::ContactName(id(&contact.jid), name))
-                .into_iter()
-                .collect()
+            contact_changes(
+                [
+                    Some(id(&contact.jid)),
+                    contact.action.lid_jid.as_deref().map(ChatId::new),
+                    contact.action.pn_jid.as_deref().map(ChatId::new),
+                ],
+                name,
+            )
         }
         _ => Vec::new(),
     }
+}
+
+/// A saved contact's addresses folded together, with its name
+/// kept under every one: the chat shows once, named as saved,
+/// with its number, whichever address it arrived under.
+fn contact_changes(addresses: [Option<ChatId>; 3], name: Option<String>) -> Vec<ChatChange> {
+    let mut addresses: Vec<ChatId> = addresses.into_iter().flatten().collect();
+    addresses.sort();
+    addresses.dedup();
+    let mut changes = Vec::new();
+    if let Some((first, rest)) = addresses.split_first() {
+        for other in rest {
+            changes.push(ChatChange::SameChat(first.clone(), other.clone()));
+        }
+    }
+    if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+        for address in addresses {
+            changes.push(ChatChange::ContactName(address, name.clone()));
+        }
+    }
+    changes
 }
 
 fn mute_from(end: i64) -> Mute {
@@ -198,6 +229,22 @@ fn history_changes(history: &LazyHistorySync) -> Vec<ChatChange> {
             changes.push(ChatChange::SameChat(ChatId::new(lid), ChatId::new(phone)));
         }
     }
+    // The address book rides inline in the history sync: a saved
+    // contact's LID, number and name together, before any message
+    // from them teaches the same pairing the slow way.
+    for contact in &history.inline_contacts {
+        changes.extend(contact_changes(
+            [
+                contact.lid_jid.as_deref().map(ChatId::new),
+                contact.pn_jid.as_deref().map(ChatId::new),
+                None,
+            ],
+            contact
+                .full_name
+                .clone()
+                .or_else(|| contact.first_name.clone()),
+        ));
+    }
     for conversation in &history.conversations {
         let id = ChatId::new(&conversation.id);
         for other in [
@@ -302,4 +349,32 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
 
 fn timestamp(seconds: Option<u64>) -> i64 {
     seconds.and_then(|s| i64::try_from(s).ok()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_contact_links_its_lid_and_number_before_any_message() {
+        let changes = contact_changes(
+            [
+                Some(ChatId::new("576123456789012@lid")),
+                Some(ChatId::new("260961717804@s.whatsapp.net")),
+                Some(ChatId::new("576123456789012@lid")),
+            ],
+            Some("Ana".into()),
+        );
+        assert_eq!(
+            changes,
+            [
+                ChatChange::SameChat(
+                    ChatId::new("260961717804@s.whatsapp.net"),
+                    ChatId::new("576123456789012@lid"),
+                ),
+                ChatChange::ContactName(ChatId::new("260961717804@s.whatsapp.net"), "Ana".into(),),
+                ChatChange::ContactName(ChatId::new("576123456789012@lid"), "Ana".into()),
+            ]
+        );
+    }
 }

@@ -10,39 +10,53 @@ use super::ConversationView;
 use crate::log::MessageLog;
 
 /// What was written and not sent changed, by chat: the chat list shows
-/// it in place of their last message.
+/// it in place of their last message and orders the chat by when the
+/// draft last changed, as if that were its latest message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftsChanged(pub HashMap<ChatId, SharedString>);
+pub struct DraftsChanged(pub HashMap<ChatId, (SharedString, i64)>);
 
-/// The unsent text of each chat left with some in its composer.
+/// The unsent text of each chat with some in its composer, and when it
+/// last changed, in Unix seconds.
 #[derive(Debug, Default)]
-pub(super) struct Drafts(HashMap<SharedString, String>);
+pub(super) struct Drafts(HashMap<SharedString, (String, i64)>);
 
 impl Drafts {
-    /// Keeps `text` as `chat`'s draft, or forgets it when blank. Returns
-    /// the draft kept, if any.
-    fn keep(&mut self, chat: SharedString, text: &str) -> Option<String> {
+    /// Keeps `text` as `chat`'s draft, stamped `at`, or forgets it when
+    /// blank. Re-keeping the same text keeps its first stamp, so merely
+    /// visiting a chat does not move it. Returns the draft kept, if any,
+    /// and whether anything changed.
+    fn keep(&mut self, chat: SharedString, text: &str, at: i64) -> (Option<(String, i64)>, bool) {
         if text.trim().is_empty() {
-            self.0.remove(&chat);
-            None
+            let changed = self.0.remove(&chat).is_some();
+            (None, changed)
+        } else if let Some(kept) = self.0.get(&chat).filter(|(kept, _)| kept == text) {
+            (Some(kept.clone()), false)
         } else {
-            self.0.insert(chat, text.to_owned());
-            Some(text.to_owned())
+            self.0.insert(chat, (text.to_owned(), at));
+            (Some((text.to_owned(), at)), true)
         }
     }
 
     /// Every draft, by chat.
-    fn by_chat(&self) -> HashMap<ChatId, SharedString> {
+    fn by_chat(&self) -> HashMap<ChatId, (SharedString, i64)> {
         self.0
             .iter()
-            .map(|(chat, text)| (ChatId::new(chat), text.clone().into()))
+            .map(|(chat, (text, at))| (ChatId::new(chat), (text.clone().into(), *at)))
             .collect()
     }
 
-    /// `chat`'s draft, no longer kept: it is back in the composer.
-    fn take(&mut self, chat: &str) -> Option<String> {
-        self.0.remove(chat)
+    /// `chat`'s draft text, for putting back in the composer. It stays
+    /// kept while the chat is open, so the list keeps its place.
+    fn text(&self, chat: &str) -> Option<String> {
+        self.0.get(chat).map(|(text, _)| text.clone())
     }
+}
+
+/// Now, in Unix seconds.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
 }
 
 impl ConversationView {
@@ -52,9 +66,9 @@ impl ConversationView {
         cx.spawn(async move |this, cx| {
             let kept = kept.await;
             let _ = this.update(cx, |this, cx| {
-                for (chat, text) in kept {
+                for (chat, text, at) in kept {
                     // Something written since it opened wins.
-                    this.drafts.0.entry(chat.into()).or_insert(text);
+                    this.drafts.0.entry(chat.into()).or_insert((text, at));
                 }
                 cx.emit(DraftsChanged(this.drafts.by_chat()));
             });
@@ -77,17 +91,37 @@ impl ConversationView {
             && !was_editing
         {
             let text = self.composer.read(cx).text().to_owned();
-            let kept = self.drafts.keep(left.clone(), &text);
+            let (kept, _) = self.drafts.keep(left.clone(), &text, now());
             self.log.read(cx).keep_draft(&left, kept);
         }
-        let draft = opened.and_then(|opened| self.drafts.take(opened));
+        let draft = opened.and_then(|opened| self.drafts.text(opened));
         cx.emit(DraftsChanged(self.drafts.by_chat()));
+        self.swapping_drafts = true;
         self.composer.update(cx, |composer, cx| {
             composer.clear(window, cx);
             if let Some(draft) = draft {
                 composer.insert(&draft, window, cx);
             }
         });
+        self.swapping_drafts = false;
+    }
+    /// The composer changed in the open chat: its draft follows at
+    /// once, so the chat list moves the chat as if a message had just
+    /// been sent, and lets it fall back to its last message's place
+    /// when the text is cleared or sent. An edit under way is not a
+    /// draft. Keeping it across launches still happens on leaving.
+    pub(super) fn draft_typed(&mut self, cx: &mut Context<Self>) {
+        if self.swapping_drafts || self.editing.is_editing() {
+            return;
+        }
+        let Some(chat) = self.shown_chat.clone() else {
+            return;
+        };
+        let text = self.composer.read(cx).text().to_owned();
+        let (_, changed) = self.drafts.keep(chat, &text, now());
+        if changed {
+            cx.emit(DraftsChanged(self.drafts.by_chat()));
+        }
     }
 }
 
@@ -96,12 +130,20 @@ mod tests {
     use super::Drafts;
 
     #[test]
-    fn a_draft_comes_back_once_and_blank_text_is_none() {
+    fn a_draft_keeps_its_stamp_until_it_changes_or_is_cleared() {
         let mut drafts = Drafts::default();
-        drafts.keep("a".into(), "see you at");
-        drafts.keep("b".into(), "   ");
-        assert_eq!(drafts.take("a").as_deref(), Some("see you at"));
-        assert_eq!(drafts.take("a"), None);
-        assert_eq!(drafts.take("b"), None);
+        assert_eq!(
+            drafts.keep("a".into(), "see you at", 100).0,
+            Some(("see you at".to_owned(), 100))
+        );
+        // The same text kept again does not move the chat.
+        assert_eq!(drafts.keep("a".into(), "see you at", 200).0.unwrap().1, 100);
+        assert_eq!(
+            drafts.keep("a".into(), "see you at 8", 300).0.unwrap().1,
+            300
+        );
+        assert_eq!(drafts.text("a").as_deref(), Some("see you at 8"));
+        assert_eq!(drafts.keep("a".into(), "   ", 400).0, None);
+        assert_eq!(drafts.text("a"), None);
     }
 }

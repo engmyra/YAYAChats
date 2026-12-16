@@ -274,8 +274,13 @@ own; the focused pane takes what the list, search and the keyboard open,
 closing a chat closes its pane, and the binary hides the chat list while
 the window is too narrow for it and two panes; `MessageLog` emits `MessageSent`, which the
 binary forwards to the chat list's preview. `ConversationView` emits
-`DraftsChanged`, which the binary hands to `ChatListView::set_drafts`, so
-a chat left with unsent text says so. Files staged in the send
+`DraftsChanged` (draft text with when it last changed, kept in the
+store's `drafts.updated_at`), which the binary hands to
+`ChatListView::set_drafts`, so a chat with unsent text says so and
+stands in the list where that time puts it, as if a message had been
+sent then; clearing or sending the draft lets it fall back to its last
+message's place, and a draft never lifts a chat past the pinned group
+or a locked-shut chat. Files staged in the send
 preview keep themselves as that chat's draft automatically — on
 staging, on every change (debounced, updated in place in the drafts
 folder), and on closing the preview or leaving the chat; there is no

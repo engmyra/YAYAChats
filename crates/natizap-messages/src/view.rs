@@ -151,6 +151,9 @@ pub struct ConversationView {
     editing: EditState,
     /// What was being written in the chats not on screen.
     drafts: Drafts,
+    /// The composer is being swapped between chats: its clearing and
+    /// refilling is not typing, and must not touch either draft.
+    swapping_drafts: bool,
     /// The messages chosen to act on together, while choosing.
     marking: Option<Marking>,
     /// Where the chats left were scrolled to.
@@ -374,6 +377,7 @@ impl ConversationView {
         // The send button turns into a microphone when the field empties,
         // and an `@` offers the group's members.
         cx.observe(&composer, |this, _, cx| {
+            this.draft_typed(cx);
             this.follow_mention(cx);
             this.check_spelling(cx);
             cx.notify();
@@ -434,6 +438,7 @@ impl ConversationView {
             thread: None,
             editing: EditState::Idle,
             drafts: Drafts::default(),
+            swapping_drafts: false,
             marking: None,
             places: Places::default(),
             unread: UnreadBand::default(),

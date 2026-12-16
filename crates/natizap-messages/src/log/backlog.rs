@@ -44,7 +44,7 @@ pub struct StoredStatus {
 impl MessageLog {
     /// The drafts kept from before, as `(chat, text)`. Read off the UI
     /// thread.
-    pub(crate) fn kept_drafts(&self, cx: &App) -> Task<Vec<(String, String)>> {
+    pub(crate) fn kept_drafts(&self, cx: &App) -> Task<Vec<(String, String, i64)>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move { read(&path, MessageStore::drafts) })
     }
@@ -89,8 +89,8 @@ impl MessageLog {
     }
 
     /// Keeps `text` as `chat`'s draft for the next launch, or forgets it.
-    pub(crate) fn keep_draft(&self, chat: &str, text: Option<String>) {
-        self.send_input(Input::Aside(Aside::Draft(chat.to_owned(), text)));
+    pub(crate) fn keep_draft(&self, chat: &str, draft: Option<(String, i64)>) {
+        self.send_input(Input::Aside(Aside::Draft(chat.to_owned(), draft)));
     }
 
     /// The status updates the store kept since `since`, oldest first.

@@ -458,12 +458,17 @@ impl ProfilePanel {
                     .child(name)
                     .when(verified, |name| name.child(verified_seal(20.0, theme))),
             )
-            .children(self.chat.phone_number().map(|phone| {
-                div()
-                    .text_size(px(15.0))
-                    .text_color(rgb(theme.muted))
-                    .child(phone)
-            }))
+            .children(
+                self.chat
+                    .phone_number()
+                    .or_else(|| self.seen_as.phone_number())
+                    .map(|phone| {
+                        div()
+                            .text_size(px(15.0))
+                            .text_color(rgb(theme.muted))
+                            .child(phone)
+                    }),
+            )
             .children(self.group.as_ref().map(|group| {
                 let kind = cx.tr(if group.community.is_some() {
                     "Community group"

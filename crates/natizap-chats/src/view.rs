@@ -83,8 +83,9 @@ pub struct ChatListView {
     agents: HashMap<ChatId, SharedString>,
     /// A chat's right-click menu or one of its questions, when open.
     popup: Option<ChatPopup>,
-    /// What was written in which chats and not sent yet.
-    drafts: HashMap<ChatId, SharedString>,
+    /// What was written in which chats and not sent yet, and when it
+    /// last changed: the chat orders by that time while it stands.
+    drafts: HashMap<ChatId, (SharedString, i64)>,
     /// Folded to a column of pictures, too narrow for names.
     folded: bool,
     /// The label whose chats alone show, when a pill is lit.
@@ -241,7 +242,11 @@ impl ChatListView {
 
     /// Shows, in place of their last message, what was written in these
     /// chats and not sent yet.
-    pub fn set_drafts(&mut self, drafts: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
+    pub fn set_drafts(
+        &mut self,
+        drafts: HashMap<ChatId, (SharedString, i64)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.drafts != drafts {
             self.drafts = drafts;
             cx.notify();
@@ -515,13 +520,27 @@ impl ChatListView {
                             .chain([&row.id])
                             .find_map(|address| this.agents.get(address).cloned());
                         // A draft shows only away from the chat: in it, the
-                        // composer holds the text.
-                        let draft = this
-                            .drafts
-                            .get(&row.id)
-                            .filter(|_| !selected)
-                            .cloned()
-                            .map(Line::Draft);
+                        // composer holds the text. The open chat may be
+                        // known by its other address (LID against the
+                        // row's number, or the reverse), so every
+                        // address counts, not the row's alone.
+                        let in_chat = this
+                            .selected
+                            .as_ref()
+                            .is_some_and(|open| open == &row.id || row.addresses.contains(open));
+                        let draft = row
+                            .addresses
+                            .iter()
+                            .chain([&row.id])
+                            .find_map(|address| this.drafts.get(address))
+                            .filter(|_| !in_chat)
+                            // One line only: its breaks become spaces
+                            // and the row's ellipsis cuts the rest.
+                            .map(|(text, _)| {
+                                Line::Draft(
+                                    text.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+                                )
+                            });
                         // A shut locked chat says nothing of its
                         // last message, draft or typing either.
                         let line = if locked_shut {
