@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, SharedString};
+use gpui::{App, AppContext as _, Context, EventEmitter, SharedString};
 
 use crate::archive;
 use crate::cloud::{self, CloudBackup, CloudConf, Provider, SignIn};
@@ -15,7 +15,7 @@ use crate::key::{BackupKey, Opener, Sealer};
 use crate::preferences::{Destination, Encryption, Kind, Preferences, Schedule};
 
 /// How many backups of each kind stay in the folder; older ones make room.
-const KEPT: usize = 3;
+const KEPT: usize = 2;
 /// The extension backup files carry.
 pub(crate) const EXTENSION: &str = "natizap-backup";
 /// How often the schedule is looked at. A folder on a drive that was away
@@ -99,7 +99,16 @@ enum Done {
     BackedUp(Kind, u64),
     Restored,
     Listed(Vec<CloudBackup>),
+    /// A cloud sign-in finished in the browser; the backups it holds.
+    Connected(Vec<CloudBackup>),
 }
+
+/// A cloud sign-in finished: the binary brings its window to the
+/// front, since the user is looking at the browser.
+#[derive(Debug)]
+pub struct CloudSignedIn;
+
+impl EventEmitter<CloudSignedIn> for Backups {}
 
 /// Keeps backups of the data folder by the user's schedule; its page in
 /// the settings is [`crate::BackupSettings`].
@@ -477,7 +486,7 @@ impl Backups {
         self.run(cx, Stage::Connecting, move |_| {
             sign_in.finish(&data_dir)?;
             let listed = cloud::list(&data_dir, provider).unwrap_or_default();
-            Ok(Done::Listed(listed))
+            Ok(Done::Connected(listed))
         });
     }
 
@@ -550,6 +559,7 @@ impl Backups {
                                 Done::BackedUp(kind, _) => Some(*kind),
                                 _ => None,
                             };
+                            let signed_in = matches!(done, Done::Connected(_));
                             backups.activity = match done {
                                 Done::BackedUp(kind, size) => {
                                     tracing::info!(size, ?kind, "backed up");
@@ -562,13 +572,16 @@ impl Backups {
                                     Activity::Idle
                                 }
                                 Done::Restored => Activity::Restored,
-                                Done::Listed(listed) => {
+                                Done::Listed(listed) | Done::Connected(listed) => {
                                     backups.cloud_list = listed;
                                     Activity::Idle
                                 }
                             };
                             // Both kinds were due: the other follows
                             // straight away, its own file and schedule.
+                            if signed_in {
+                                cx.emit(CloudSignedIn);
+                            }
                             if let Some(kind) = backed_up
                                 && backups.ready()
                                 && backups.preferences.due_kind(kind.other(), now())

@@ -296,6 +296,12 @@ const MIGRATIONS: &[&str] = &[
     // with a draft by that time, as if a message had been sent then.
     // Drafts kept before this have no known time and stay in place.
     "ALTER TABLE drafts ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;",
+    // The same stamp for a media draft: when its files or captions
+    // last changed, so its chat lifts and shows the draft in the list
+    // like a text one. Drafts kept before this stamp from when they
+    // were saved, which every keeping used to overwrite.
+    "ALTER TABLE photo_drafts ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+     UPDATE photo_drafts SET updated_at = created_at WHERE updated_at = 0;",
 ];
 
 /// Every table holding one account's data: what a different
@@ -573,6 +579,7 @@ impl MessageStore {
                 id TEXT PRIMARY KEY,
                 chat TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0,
                 as_document INTEGER NOT NULL,
                 view_once INTEGER NOT NULL
              );
@@ -594,6 +601,24 @@ impl MessageStore {
              CREATE TABLE IF NOT EXISTS owner (jid TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
         )?;
+        // The same skew, one column on: a store whose version ran past
+        // the photo drafts' updated_at without the column gets it here,
+        // stamped from when each draft was saved, rather than every
+        // draft read failing on the missing column.
+        let stamped: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('photo_drafts')
+             WHERE name = 'updated_at'",
+            [],
+            |row| row.get(0),
+        )?;
+        if stamped == 0 {
+            connection.execute_batch(
+                "ALTER TABLE photo_drafts
+                     ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+                 UPDATE photo_drafts SET updated_at = created_at
+                     WHERE updated_at = 0;",
+            )?;
+        }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         // WAL + NORMAL: a sync flood does not fsync every slice.
         connection.pragma_update(None, "synchronous", "NORMAL")?;

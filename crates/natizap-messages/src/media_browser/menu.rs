@@ -12,7 +12,7 @@ use gpui::{
 use natizap_ui::Tr as _;
 use natizap_ui::{Icon, Menu};
 
-use natizap_protocol::ContentKind;
+use natizap_protocol::{ChatId, ContentKind};
 
 use super::{MediaBrowser, MediaChosen, MediaUse, MessageWanted, Pick};
 
@@ -67,28 +67,36 @@ impl MediaBrowser {
                 .with_priority(3),
             );
         }
-        let mut menu = Menu::new()
-            .action(
-                Icon::Maximize,
-                cx.tr(open_label(pick)),
-                act(Action::Use(MediaUse::Open)),
-            )
-            .action(Icon::Chats, cx.tr("Go to message"), act(Action::GoTo))
-            .action(
-                Icon::Check,
-                cx.tr(if self.selected.contains(&pick) {
-                    "Deselect"
-                } else {
-                    "Select"
-                }),
-                act(Action::ToggleSelect),
-            );
+        let mut menu = Menu::new().action(
+            Icon::Maximize,
+            cx.tr(open_label(pick)),
+            act(Action::Use(MediaUse::Open)),
+        );
+        // A status item has no message in a chat to go to.
+        if !matches!(pick, Pick::Status(_)) {
+            menu = menu.action(Icon::Chats, cx.tr("Go to message"), act(Action::GoTo));
+        }
+        let mut menu = menu.action(
+            Icon::Check,
+            cx.tr(if self.selected.contains(&pick) {
+                "Deselect"
+            } else {
+                "Select"
+            }),
+            act(Action::ToggleSelect),
+        );
         if matches!(pick, Pick::Link(_)) {
             menu = menu.action(Icon::Copy, cx.tr("Copy link"), act(Action::Copy));
         } else {
-            let photo = matches!(pick, Pick::Media(index) if self.library.as_ref()
-                .and_then(|library| library.media.get(index))
-                .is_some_and(|item| item.media.fetch.kind == ContentKind::Photo));
+            let photo = self
+                .library
+                .as_ref()
+                .and_then(|library| match pick {
+                    Pick::Media(index) => library.media.get(index),
+                    Pick::Status(index) => library.status.get(index),
+                    _ => None,
+                })
+                .is_some_and(|item| item.media.fetch.kind == ContentKind::Photo);
             if photo {
                 menu = menu.action(
                     Icon::Copy,
@@ -101,9 +109,22 @@ impl MediaBrowser {
                 cx.tr("Save as…"),
                 act(Action::Use(MediaUse::SaveAs)),
             );
-            // The downloaded file only; a link has none, and the
-            // message itself is never touched from here.
-            menu = menu.danger(Icon::Trash, cx.tr("Remove file"), act(Action::Remove));
+            // The downloaded file only; a link has none, a
+            // status item not downloaded yet has none either,
+            // and the message itself is never touched from here.
+            let removable = self
+                .library
+                .as_ref()
+                .and_then(|library| match pick {
+                    Pick::Media(index) => library.media.get(index),
+                    Pick::Doc(index) => library.docs.get(index),
+                    Pick::Status(index) => library.status.get(index),
+                    _ => None,
+                })
+                .is_some_and(|item| item.downloaded && item.media.file.is_some());
+            if removable {
+                menu = menu.danger(Icon::Trash, cx.tr("Remove file"), act(Action::Remove));
+            }
         }
         let menu = menu.on_dismiss(move |_, cx| {
             let _ = dismiss.update(cx, |this, cx| {
@@ -153,13 +174,21 @@ impl MediaBrowser {
         let (media, link) = match pick {
             Pick::Media(index) => (library.media.get(index), None),
             Pick::Doc(index) => (library.docs.get(index), None),
+            Pick::Status(index) => (library.status.get(index), None),
             Pick::Link(index) => (None, library.links.get(index)),
             Pick::Recording(_) => (None, None),
         };
         match action {
             Action::Use(how) => {
                 if let Some(item) = media {
-                    cx.emit(MediaChosen(item.media.clone(), how));
+                    let chats = if matches!(pick, Pick::Status(_)) {
+                        vec![ChatId::new("status@broadcast")]
+                    } else if self.global {
+                        vec![item.chat.clone()]
+                    } else {
+                        self.chats.clone()
+                    };
+                    cx.emit(MediaChosen(item.media.clone(), how, chats));
                 } else if let Some(link) = link {
                     cx.open_url(&link.target);
                 }
@@ -219,7 +248,7 @@ enum Action {
 
 fn open_label(pick: Pick) -> &'static str {
     match pick {
-        Pick::Media(_) | Pick::Doc(_) | Pick::Recording(_) => "Open",
+        Pick::Media(_) | Pick::Doc(_) | Pick::Status(_) | Pick::Recording(_) => "Open",
         Pick::Link(_) => "Open link",
     }
 }

@@ -294,7 +294,7 @@ fn channel_act(
 /// "12,4 mil seguidores" style counts, as WhatsApp shortens them;
 /// `None` when the count is unknown, so no line shows at all.
 pub(crate) fn followers(count: Option<u64>, cx: &gpui::App) -> Option<String> {
-    let count = count.filter(|count| *count > 0)?;
+    let count = count?;
     #[expect(
         clippy::cast_precision_loss,
         reason = "a follower count shown to one decimal place"

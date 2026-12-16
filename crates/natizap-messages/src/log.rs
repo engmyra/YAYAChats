@@ -844,6 +844,11 @@ impl MessageLog {
                     shown = true;
                 }
                 if shown {
+                    // The rows paint first: starting the downloads
+                    // below checks the disk for every attachment
+                    // shown, and doing that before notifying kept
+                    // the just-opened chat blank until it finished.
+                    cx.notify();
                     let starting: Vec<Fetch> = fetch
                         .into_iter()
                         .filter(|fetch| self.starts_on_its_own(&chat, fetch, cx))
@@ -861,7 +866,6 @@ impl MessageLog {
                             self.make_poster(job, cx);
                         }
                     }
-                    cx.notify();
                     // Preview newer than newest shown: ask phone
                     // once for the recent page, exact anchor.
                     let newest = items.iter().rev().find_map(|item| match item {

@@ -39,6 +39,10 @@ const MIGRATIONS: &[&str] = &[
     // This channel's automatic-download rule: always, never, or NULL
     // to follow the account setting (off unless turned on).
     "ALTER TABLE channels ADD COLUMN auto_download TEXT;",
+    // A zero kept before the count was really read meant unknown,
+    // not no followers; -1 says unknown, so a zero read from
+    // WhatsApp from now on is a real zero.
+    "UPDATE channels SET followers = -1 WHERE followers = 0;",
 ];
 
 /// How many posts of each channel are kept.
@@ -121,7 +125,9 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name, description = excluded.description,
-                    followers = excluded.followers, verified = excluded.verified,
+                    followers = CASE WHEN excluded.followers >= 0
+                        THEN excluded.followers ELSE channels.followers END,
+                    verified = excluded.verified,
                     invite = excluded.invite, muted = excluded.muted",
             )?;
             for channel in channels {
@@ -129,8 +135,9 @@ impl Store {
                     channel.id.as_str(),
                     channel.name,
                     channel.description,
-                    // -1: WhatsApp did not say; rows kept
-                    // before this read their zero the same way.
+                    // -1: WhatsApp did not say. The update above
+                    // keeps a count already known over this -1, so
+                    // one failed read does not blank the line.
                     channel
                         .followers
                         .map_or(-1, |count| i64::try_from(count).unwrap_or(i64::MAX)),
@@ -196,9 +203,9 @@ impl Store {
                     id: ChatId::new(&row.get::<_, String>("id")?),
                     name: row.get("name")?,
                     description: row.get("description")?,
-                    followers: u64::try_from(row.get::<_, i64>("followers")?)
-                        .ok()
-                        .filter(|count| *count > 0),
+                    // -1 is unknown; any other value, zero
+                    // included, is the count WhatsApp sent.
+                    followers: u64::try_from(row.get::<_, i64>("followers")?).ok(),
                     verified: row.get("verified")?,
                     invite: row.get("invite")?,
                     muted: row.get("muted")?,

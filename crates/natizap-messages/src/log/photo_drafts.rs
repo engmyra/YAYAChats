@@ -41,16 +41,25 @@ impl MessageLog {
                 tracing::warn!(%error, "could not read the photo drafts");
                 Vec::new()
             });
-            let mut whole = Vec::new();
-            for draft in kept {
-                if draft.whole(&root) {
-                    whole.push(draft);
-                } else {
-                    let _ = store.forget_photo_draft(&draft.id);
-                    photo_drafts::remove(&root, &draft.id);
-                }
-            }
-            whole
+            whole_drafts(&store, &root, kept)
+        })
+    }
+
+    /// Every chat's photo drafts, oldest first, for the chat list to
+    /// order and preview from before any chat is opened. Broken ones
+    /// are forgotten, as in `photo_drafts_here`.
+    pub(crate) fn all_photo_drafts(&self, cx: &App) -> Task<Vec<PhotoDraft>> {
+        let path = self.store_path.clone();
+        cx.background_spawn(async move {
+            let root = photo_drafts::drafts_dir(&path);
+            let Ok(store) = MessageStore::open_reading(&path) else {
+                return Vec::new();
+            };
+            let kept = store.all_photo_drafts().unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read the photo drafts");
+                Vec::new()
+            });
+            whole_drafts(&store, &root, kept)
         })
     }
 
@@ -58,7 +67,9 @@ impl MessageLog {
     /// `chat`: copied into the drafts folder and indexed, so they
     /// survive a restart whatever happens to the originals. With
     /// `replace`, that draft is updated in place under its own id, so
-    /// keeping the draft on every change copies nothing twice.
+    /// keeping the draft on every change copies nothing twice. A chat
+    /// keeps at most three such drafts: saving a fourth removes the
+    /// oldest (folder and index alike), never the one just saved.
     pub(crate) fn save_photo_draft(
         &self,
         chat: String,
@@ -69,6 +80,25 @@ impl MessageLog {
         cx: &App,
     ) -> Task<Result<PhotoDraft, String>> {
         let path = self.store_path.clone();
+        // Every address this chat is known under, so drafts kept
+        // under its LID and phone addresses count towards the one
+        // cap; a chat no longer open counts under its own address.
+        let chats: Vec<String> = self
+            .open_chats()
+            .find(|(_, open)| {
+                open.id.as_str() == chat
+                    || open
+                        .addresses
+                        .iter()
+                        .any(|address| address.as_str() == chat)
+            })
+            .map(|(_, open)| {
+                open.addresses
+                    .iter()
+                    .map(|address| address.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![chat.clone()]);
         cx.background_spawn(async move {
             let root = photo_drafts::drafts_dir(&path);
             let id = replace
@@ -76,22 +106,36 @@ impl MessageLog {
                 .unwrap_or_else(photo_drafts::new_id);
             let kept = photo_drafts::copy_in_replacing(&root, &id, &files)
                 .map_err(|error| error.to_string())?;
+            // Every keeping stamps updated_at now, so the chat list
+            // lifts the chat and previews the draft as it does a text
+            // one; re-keeping under the same id keeps its created_at
+            // in the store.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
             let draft = PhotoDraft {
                 id,
                 chat,
-                created_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0)),
+                created_at: now,
+                updated_at: now,
                 as_document,
                 view_once,
                 files: kept,
             };
+            let addresses: Vec<&str> = chats.iter().map(String::as_str).collect();
             let indexed = MessageStore::open(&path)
-                .and_then(|store| store.keep_photo_draft(&draft))
+                .and_then(|store| store.keep_photo_draft(&draft, &addresses))
                 .map_err(|error| error.to_string());
-            if let Err(error) = indexed {
-                photo_drafts::remove(&root, &draft.id);
-                return Err(error);
+            let evicted = match indexed {
+                Ok(evicted) => evicted,
+                Err(error) => {
+                    photo_drafts::remove(&root, &draft.id);
+                    return Err(error);
+                }
+            };
+            for id in &evicted {
+                tracing::info!(draft = %id, "oldest photo draft removed: a chat keeps three");
+                photo_drafts::remove(&root, id);
             }
             Ok(draft)
         })
@@ -123,6 +167,26 @@ impl MessageLog {
             Ok(copied)
         })
     }
+}
+
+/// The drafts of `kept` whose files are all still on disk; one no
+/// longer whole is forgotten, folder and index alike, rather than
+/// offered broken.
+fn whole_drafts(
+    store: &MessageStore,
+    root: &std::path::Path,
+    kept: Vec<PhotoDraft>,
+) -> Vec<PhotoDraft> {
+    let mut whole = Vec::new();
+    for draft in kept {
+        if draft.whole(root) {
+            whole.push(draft);
+        } else {
+            let _ = store.forget_photo_draft(&draft.id);
+            photo_drafts::remove(root, &draft.id);
+        }
+    }
+    whole
 }
 
 /// Forgets one draft's folder and index row.

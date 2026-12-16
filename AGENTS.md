@@ -48,7 +48,10 @@ record button on every call view (a recording already going keeps
 its stop button and badge, never silent), the Call recording
 settings section and the media window's Recordings tab; status
 download off hides the viewer's Save, the saver stars, menus,
-gallery and settings page. The recorded auto-answer message is
+gallery, settings page and the all-chats media window's Status
+tab (status photos and videos live only in that tab, never in
+its Media images/videos, and no status item shows anywhere in
+the window while the switch is off). The recorded auto-answer message is
 not call recording and stays.
 Never rename the file, its keys, or the branch in its URL without
 shipping that change first, or the signal stops reaching copies
@@ -274,19 +277,28 @@ own; the focused pane takes what the list, search and the keyboard open,
 closing a chat closes its pane, and the binary hides the chat list while
 the window is too narrow for it and two panes; `MessageLog` emits `MessageSent`, which the
 binary forwards to the chat list's preview. `ConversationView` emits
-`DraftsChanged` (draft text with when it last changed, kept in the
-store's `drafts.updated_at`), which the binary hands to
-`ChatListView::set_drafts`, so a chat with unsent text says so and
-stands in the list where that time puts it, as if a message had been
-sent then; clearing or sending the draft lets it fall back to its last
-message's place, and a draft never lifts a chat past the pinned group
-or a locked-shut chat. Files staged in the send
+`DraftsChanged` (what a chat holds unsent with when it last changed:
+draft text, kept in the store's `drafts.updated_at`, and media drafts,
+kept in `photo_drafts.updated_at`, previewed by their first caption
+or file name), which the binary hands to
+`ChatListView::set_drafts`, so a chat with an unsent draft says so —
+one line under its name, shown once the chat is left, not while it is
+open — and stands in the list where that time puts it, as if a message
+had been sent then; clearing, discarding or sending the draft lets it
+fall back to its last message's place, and a draft never lifts a chat
+past the pinned group or a locked-shut chat. Files staged in the send
 preview keep themselves as that chat's draft automatically — on
 staging, on every change (debounced, updated in place in the drafts
-folder), and on closing the preview or leaving the chat; there is no
-save button, Discard (or removing every file) throws the draft away,
-sending clears it, and the bar over the composer offers it again on
-return. A right click on a chat in the list
+folder, `updated_at` stamped afresh so the chat lifts then and stays
+lifted on leaving), and on closing the preview or leaving the chat;
+there is no save button, Discard (or removing every file) throws the
+draft away, sending clears it, and the bar over the composer offers
+it again on return; a chat keeps at most three such staged-file
+drafts, saving a fourth removes the oldest by when it was last saved
+(folder and index alike, drafts under the chat's phone and LID
+addresses counting together), and the draft just saved or being
+edited is never the one removed — unsent text stays its own single
+draft per chat. A right click on a chat in the list
 archives, mutes, pins, marks it read or blocks through `ChatList`
 itself; its submenus (download files automatically, labels and their
 edit picker, snooze) fly out beside the menu, which stays showing,
@@ -563,7 +575,7 @@ offers each chat's waiting plans to the conversation
 coming up with that person (`ProfilePanel::set_upcoming`). A plan is only
 ever suggested: nothing enters the calendar until the user adds it. The
 rail's Channels button shows the channels' `ChannelsPane` beside and
-their `ChannelFeed` in the chat's area, both reading the `ChannelBook` (a channel's follower count is read from the MEX answer itself, whose `subscribers_count` is a JSON number the library's parser drops to zero; an unknown count shows no line, never "0 followers");
+their `ChannelFeed` in the chat's area, both reading the `ChannelBook` (a channel's follower count is read per channel from the one-channel MEX query, the only newsletter query carrying `subscribers_count` — the subscribed-list query has no such field, and the library's parser reads the JSON number as a string and drops it to zero; a count WhatsApp sends shows as sent, zero included, an unread one keeps the last known count, and only a truly unknown count shows no line);
 a right click on a channel's name in the list opens its menu, its
 automatic-download rule a ticked submenu flying out beside it as a
 chat's does, and a right click on a post offers react (its own
@@ -669,7 +681,7 @@ notification or a call from an account not shown shows it.
 
 The backups' `Backups` write two separate backups, each its own file
 (`natizap-full-<time>` and `natizap-settings-<time>`), schedule, last
-time, restore entry and keep-newest-three pruning per kind: a full
+time, restore entry and keep-newest-two pruning per kind: a full
 backup of the whole data folder — every account, messages, media,
 recordings, models, icons, avatars, updates and settings, with only
 the login keys (`session.db` in each account), this computer's cloud
@@ -689,7 +701,7 @@ computer so scheduled backups can run, never in a backup), into a
 folder they choose or the app's own folder in their Google Drive
 (`drive.appdata`) or OneDrive (`Files.ReadWrite.AppFolder`), by a
 schedule or when asked (each kind by its own schedule, the other
-following straight away when both are due), keeping the newest three
+following straight away when both are due), keeping the newest two
 of each kind at the destination and showing
 pack/check/upload/download/restore progress in percent;
 its page in the settings is `BackupSettings`, also reachable from the

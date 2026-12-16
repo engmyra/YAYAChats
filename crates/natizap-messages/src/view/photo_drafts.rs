@@ -15,7 +15,10 @@ use crate::send_preview::{PreviewDrafted, SendPreview};
 
 impl ConversationView {
     /// Reads the open chat's photo drafts again, for the bar over the
-    /// composer. A chat left behind while reading keeps its own.
+    /// composer. A chat left behind while reading keeps its own. What
+    /// is read also settles the chat list's keeping of this chat's
+    /// media drafts, so one deleted or sent elsewhere stops lifting
+    /// it here.
     pub(super) fn refresh_photo_drafts(&mut self, cx: &mut Context<Self>) {
         let chat = self.shown_chat.clone();
         let drafts = self.log.read(cx).photo_drafts_here(self.pane, cx);
@@ -23,6 +26,29 @@ impl ConversationView {
             let drafts = drafts.await;
             let _ = this.update(cx, |this, cx| {
                 if this.shown_chat == chat {
+                    let mut changed = false;
+                    if let Some(chat) = &chat {
+                        let kept: Vec<&str> =
+                            drafts.iter().map(|draft| draft.id.as_str()).collect();
+                        let stale: Vec<String> = this
+                            .drafts
+                            .media
+                            .iter()
+                            .filter(|(id, (kept_chat, _, _))| {
+                                kept_chat == chat && !kept.contains(&id.as_str())
+                            })
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        for id in stale {
+                            changed |= this.drafts.forget_media(&id);
+                        }
+                    }
+                    for draft in &drafts {
+                        changed |= this.drafts.keep_media(draft);
+                    }
+                    if changed {
+                        this.emit_drafts(cx);
+                    }
                     this.photo_drafts = drafts;
                     cx.notify();
                 }
@@ -47,14 +73,7 @@ impl ConversationView {
                 .children(self.photo_drafts.iter().map(|draft| {
                     let open = draft.clone();
                     let delete = draft.id.clone();
-                    let first = draft.files.first();
-                    let label = first
-                        .map(|file| file.caption.trim())
-                        .filter(|caption| !caption.is_empty())
-                        .map_or_else(
-                            || first.map_or_else(String::new, |file| file.name.clone()),
-                            str::to_owned,
-                        );
+                    let label = draft.preview();
                     div()
                         .flex()
                         .items_center()
@@ -79,11 +98,7 @@ impl ConversationView {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(rgb(theme.muted))
-                                .child(if draft.files.len() > 1 {
-                                    format!("{label} · {}", draft.files.len())
-                                } else {
-                                    label
-                                }),
+                                .child(label),
                         )
                         .child(
                             Button::new(SharedString::from(format!(
@@ -159,6 +174,11 @@ impl ConversationView {
             self.close_preview(window, cx);
             cx.notify();
             return;
+        }
+        // The list lets the chat fall back at once, not when the
+        // deleting lands.
+        if self.drafts.forget_media(id) {
+            self.emit_drafts(cx);
         }
         self.photo_drafts.retain(|draft| draft.id != id);
         let deleting = self.log.read(cx).delete_photo_draft(id.to_owned(), cx);
@@ -239,6 +259,15 @@ impl ConversationView {
                 this.saving_photo_draft = false;
                 match saved {
                     Ok(draft) if this.auto_draft_gen == generation => {
+                        // Kept: the list lifts the chat by the draft's
+                        // stamp and previews it once the chat is left
+                        // (in it, the preview itself is the draft).
+                        // This lands even when the keeping was flushed
+                        // by leaving the chat, so the chat moves up
+                        // then, not only while staging.
+                        if this.drafts.keep_media(&draft) {
+                            this.emit_drafts(cx);
+                        }
                         // The preview now points at the draft's copies,
                         // so the next keeping updates them in place.
                         if this.shown_chat.as_deref() == Some(chat.as_str())
@@ -257,7 +286,10 @@ impl ConversationView {
                     }
                     Ok(draft) => {
                         // Sent or thrown away while copying: the draft
-                        // must not come back.
+                        // must not come back, in the list either.
+                        if this.drafts.forget_media(&draft.id) {
+                            this.emit_drafts(cx);
+                        }
                         let deleting = this.log.read(cx).delete_photo_draft(draft.id.clone(), cx);
                         cx.spawn(async move |this, cx| {
                             deleting.await;
@@ -291,6 +323,9 @@ impl ConversationView {
         }
         self.auto_draft_saved = None;
         if let Some(id) = self.photo_draft_open.take() {
+            if self.drafts.forget_media(&id) {
+                self.emit_drafts(cx);
+            }
             let deleting = self.log.read(cx).delete_photo_draft(id, cx);
             cx.spawn(async move |this, cx| {
                 deleting.await;

@@ -208,11 +208,25 @@ impl ConversationView {
     /// Shows `browser` over the conversation, answering what is
     /// chosen in it.
     fn open_browser(&mut self, browser: gpui::Entity<MediaBrowser>, cx: &mut Context<Self>) {
-        cx.subscribe(&browser, |this, _, MediaChosen(media, how), cx| match how {
-            MediaUse::Open => this.show_media(media, cx),
-            MediaUse::SaveAs => Self::save_media_as(media, cx),
-            MediaUse::CopyImage => this.copy_media_image(media, cx),
-        })
+        cx.subscribe(
+            &browser,
+            |this, _, MediaChosen(media, how, chats), cx| match how {
+                MediaUse::Open => {
+                    // A photo opens in the carousel among its own
+                    // chat's (or the status shelf's) photos and
+                    // videos, not whatever chat happens to be open.
+                    if matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Video)
+                        && !chats.is_empty()
+                    {
+                        this.open_carousel(media, chats.clone(), cx);
+                    } else {
+                        this.show_media(media, cx);
+                    }
+                }
+                MediaUse::SaveAs => Self::save_media_as(media, cx),
+                MediaUse::CopyImage => this.copy_media_image(media, cx),
+            },
+        )
         .detach();
         cx.subscribe(&browser, |this, _, batch: &MediaBatchChosen, cx| {
             this.act_on_batch(batch.clone(), cx);

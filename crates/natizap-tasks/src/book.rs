@@ -199,6 +199,10 @@ pub struct TaskDue {
 pub struct TaskBook {
     tasks: Vec<Task>,
     names: HashMap<ChatId, SharedString>,
+    /// Saved contacts only, for the assign droplist: kept apart from
+    /// `names`, which holds every chat's title (groups, channels and
+    /// unsaved people included).
+    contacts: HashMap<ChatId, SharedString>,
     store: Store,
     notice: Option<SharedString>,
     _clock: GpuiTask<()>,
@@ -232,6 +236,7 @@ impl TaskBook {
         Self {
             tasks,
             names: HashMap::new(),
+            contacts: HashMap::new(),
             store,
             notice,
             _clock: Self::clock(cx),
@@ -250,6 +255,19 @@ impl TaskBook {
         cx.notify();
     }
 
+    /// Learns who is saved in the address book, for the assign
+    /// droplist. Only saved contacts are passed in; people met only
+    /// in a group, and anyone not saved, are left out (a custom name
+    /// typed by hand still covers them).
+    pub fn set_contacts(
+        &mut self,
+        contacts: HashMap<ChatId, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.contacts = contacts;
+        cx.notify();
+    }
+
     /// What the chat at `address` is called: its name, or its number.
     #[must_use]
     pub fn name(&self, address: &ChatId) -> SharedString {
@@ -259,17 +277,18 @@ impl TaskBook {
         })
     }
 
-    /// My contacts that can be assigned a task, by name, for the
-    /// assign droplist: individual people only. Groups, channels and
-    /// broadcast lists are chats too and share the names map, but a
-    /// task is assigned to a person (a custom name typed by hand
-    /// still covers anyone not listed). The same person known under
-    /// both a phone address and a privacy (LID) address appears
-    /// once, under the phone address where there is one.
+    /// My saved contacts that can be assigned a task, by name, for
+    /// the assign droplist: individual people saved in the address
+    /// book only, from the separate contacts map. Group participants
+    /// and other unsaved people, groups, channels and broadcast
+    /// lists are not listed (a custom name typed by hand still
+    /// covers anyone not listed). The same person known under both
+    /// a phone address and a privacy (LID) address appears once,
+    /// under the phone address where there is one.
     #[must_use]
     pub fn contacts(&self) -> Vec<(ChatId, SharedString)> {
         let mut contacts: Vec<(ChatId, SharedString)> = self
-            .names
+            .contacts
             .iter()
             .filter(|(chat, _)| is_person(chat))
             .map(|(chat, name)| (chat.clone(), name.clone()))
@@ -365,7 +384,31 @@ impl TaskBook {
         let remind_was = (task.remind_at, task.remind_off);
         let status_was = task.status;
         change(task);
-        if task.due_at != due_was || (task.remind_at, task.remind_off) != remind_was {
+        // Overdue itself is never stored: the row, the detail panel,
+        // the stat cards, the tab counts and filters and the rail all
+        // compute it from `due_at` when drawn, so a due time moved to
+        // the future clears it everywhere on the notify below. What
+        // did stay stale was the reminder. One set a fixed stretch
+        // before the due time ("1 hour before", "1 day before") is
+        // kept as an absolute time, so moving the due time left it in
+        // the past: the row kept a past bell, no reminder chip
+        // matched, and re-arming rang it at once although the task
+        // was no longer overdue. Move such a reminder with the due
+        // time (clearing the due time clears it too); a custom
+        // reminder time, or one changed in this same edit, is left
+        // exactly where it was put.
+        if task.due_at != due_was && task.remind_at == remind_was.0 {
+            task.remind_at = shifted_reminder(due_was, task.due_at, task.remind_at);
+        }
+        // Arm the reminder again only when the moment it rings
+        // actually changed. A due edit that leaves a custom reminder
+        // time untouched must not ring that time a second time.
+        let rang_at_was = if remind_was.1 {
+            None
+        } else {
+            remind_was.0.or(due_was)
+        };
+        if task.reminder_at() != rang_at_was {
             task.reminded = false;
         }
         if task.status == Status::Done && status_was != Status::Done {
@@ -490,6 +533,25 @@ fn is_lid(chat: &ChatId) -> bool {
     chat.as_str().ends_with("@lid")
 }
 
+/// The reminder time after the due time moved from `due_was` to
+/// `due_now`: a reminder set exactly one hour or one day before the
+/// old due time (the two stretches the reminder chips offer) keeps
+/// that stretch before the new one, and goes away with the due time
+/// when it is cleared. Any other reminder time is a custom one and
+/// stays where it was put.
+fn shifted_reminder(
+    due_was: Option<i64>,
+    due_now: Option<i64>,
+    remind_at: Option<i64>,
+) -> Option<i64> {
+    match (due_was, remind_at) {
+        (Some(was), Some(remind)) if matches!(was - remind, 3_600 | 86_400) => {
+            due_now.map(|due| due - (was - remind))
+        }
+        _ => remind_at,
+    }
+}
+
 /// Now, in Unix seconds.
 #[must_use]
 pub fn unix_now() -> i64 {
@@ -498,4 +560,41 @@ pub fn unix_now() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shifted_reminder;
+
+    #[test]
+    fn a_reminder_before_the_due_time_moves_with_it() {
+        // Due at 100_000, reminded an hour before; the due time moves
+        // a day later, so the reminder moves a day later too instead
+        // of staying in the past.
+        assert_eq!(
+            shifted_reminder(Some(100_000), Some(186_400), Some(96_400)),
+            Some(182_800)
+        );
+        // A day before, likewise.
+        assert_eq!(
+            shifted_reminder(Some(200_000), Some(300_000), Some(113_600)),
+            Some(213_600)
+        );
+        // Clearing the due time clears a reminder derived from it.
+        assert_eq!(shifted_reminder(Some(100_000), None, Some(96_400)), None);
+    }
+
+    #[test]
+    fn a_custom_reminder_time_stays_where_it_was_put() {
+        assert_eq!(
+            shifted_reminder(Some(100_000), Some(186_400), Some(50_000)),
+            Some(50_000)
+        );
+        // No due time before, or no reminder apart: nothing to shift.
+        assert_eq!(
+            shifted_reminder(None, Some(186_400), Some(50_000)),
+            Some(50_000)
+        );
+        assert_eq!(shifted_reminder(Some(100_000), Some(186_400), None), None);
+    }
 }

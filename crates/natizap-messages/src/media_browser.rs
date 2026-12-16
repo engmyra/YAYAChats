@@ -1,6 +1,10 @@
 //! Everything a chat shared, in one window: photos and videos, documents
 //! and audio files, and links, each in a tab of its own, grouped by month
-//! and searchable, as the phone's "Media, links and docs" screen.
+//! and searchable, as the phone's "Media, links and docs" screen. The
+//! all-chats window adds a Status tab of its own: status photos and
+//! videos live there, never among the Media tab's images and videos,
+//! and the whole tab goes while the owner's remote switch disables
+//! status downloading.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -32,10 +36,16 @@ mod starred;
 
 /// Photos and videos in a row of the grid.
 const COLUMNS: usize = 6;
-/// The user chose a photo, video, document or audio file, and what to do
-/// with it.
+/// The user chose a photo, video, document or audio file, what to do
+/// with it, and the chats its viewer's strip is read from (the
+/// item's own chat in the all-chats browser, `status@broadcast`
+/// for a status item, the open chat's addresses in its own).
 #[derive(Debug, Clone)]
-pub(crate) struct MediaChosen(pub(crate) MediaView, pub(crate) MediaUse);
+pub(crate) struct MediaChosen(
+    pub(crate) MediaView,
+    pub(crate) MediaUse,
+    pub(crate) Vec<ChatId>,
+);
 
 /// What the user wants done with a chosen attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,16 +99,20 @@ pub(crate) enum Tab {
     Media,
     Docs,
     Links,
+    /// Status photos and videos: only in the all-chats browser,
+    /// and only while status downloading is enabled.
+    Status,
     Starred,
     /// Call recordings: only in the all-chats browser.
     Recordings,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Media,
         Self::Docs,
         Self::Links,
+        Self::Status,
         Self::Starred,
         Self::Recordings,
     ];
@@ -108,6 +122,7 @@ impl Tab {
             Self::Media => "Media",
             Self::Docs => "Docs",
             Self::Links => "Links",
+            Self::Status => "Status",
             Self::Starred => "Starred",
             Self::Recordings => "Recordings",
         }
@@ -120,6 +135,7 @@ pub(crate) enum Pick {
     Media(usize),
     Doc(usize),
     Link(usize),
+    Status(usize),
     Recording(usize),
 }
 
@@ -133,6 +149,7 @@ enum Line {
     Tiles(Vec<usize>),
     Doc(usize),
     Link(usize),
+    Status(usize),
     Starred(usize),
     Recording(usize),
 }
@@ -179,8 +196,9 @@ pub(crate) struct MediaBrowser {
     focused: bool,
     /// The latest time the lines rose in.
     entrance: Option<Entrance>,
-    /// Small copies made while the window shows, by index into the media.
-    made: Arc<HashMap<usize, PathBuf>>,
+    /// Small copies made while the window shows, by the pick
+    /// they belong to (media and status items alike).
+    made: Arc<HashMap<Pick, PathBuf>>,
     _reading: Task<()>,
     /// Making the small copies the grid lacks; dropped with the window.
     making: Task<()>,
@@ -233,8 +251,13 @@ impl MediaBrowser {
         cx: &mut Context<Self>,
     ) -> Self {
         // Never open on the Recordings tab while the owner's
-        // remote switch disables recording: the tab is hidden.
-        let tab = if tab == Tab::Recordings && !natizap_ui::recording_enabled() {
+        // remote switch disables recording, nor on the Status
+        // tab while it disables status downloading (or in a
+        // chat's own browser, which has no Status tab): those
+        // tabs are hidden.
+        let tab = if (tab == Tab::Recordings && !natizap_ui::recording_enabled())
+            || (tab == Tab::Status && (!global || !natizap_ui::status_download_enabled()))
+        {
             Tab::Media
         } else {
             tab
@@ -248,6 +271,11 @@ impl MediaBrowser {
             // Channels are not chats: their posts never show here,
             // in a chat's browser or the all-chats one.
             library.drop_channels();
+            // While status downloading is disabled, no status
+            // item shows anywhere in the browser.
+            if !natizap_ui::status_download_enabled() {
+                library.drop_status();
+            }
             let _ = this.update(cx, |this, cx| {
                 this.library = Some(Arc::new(library));
                 this.arrange(cx);
@@ -288,9 +316,35 @@ impl MediaBrowser {
         let Some(library) = self.library.clone() else {
             return;
         };
-        let wanted = library.small_copies_wanted();
+        // Media and status thumbnails alike, each batch's
+        // copies handed back under the pick they belong to.
+        let mut picks: Vec<Pick> = Vec::new();
+        let mut wanted: Vec<thumbs::Wanted> = Vec::new();
+        for (pick, item) in library
+            .media
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (Pick::Media(index), item))
+            .chain(
+                library
+                    .status
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| (Pick::Status(index), item)),
+            )
+        {
+            if let Some(original) = &item.original {
+                wanted.push((picks.len(), original.clone(), item.small_path.clone()));
+                picks.push(pick);
+            }
+        }
+        let picks = Arc::new(picks);
         self.making = cx.spawn(async move |this, cx| {
             thumbs::make_in_batches(wanted, cx, |made, cx| {
+                let made: Vec<(Pick, PathBuf)> = made
+                    .into_iter()
+                    .filter_map(|(index, path)| picks.get(index).map(|pick| (*pick, path)))
+                    .collect();
                 this.update(cx, |this, cx| {
                     Arc::make_mut(&mut this.made).extend(made);
                     cx.notify();
@@ -358,6 +412,16 @@ impl MediaBrowser {
                 },
                 |items| items.iter().map(|&index| Line::Link(index)).collect(),
             ),
+            Tab::Status => lay_out(
+                &library.status,
+                |item| {
+                    natizap_ui::status_download_enabled()
+                        && matches(&item.words)
+                        && self.contact_kept(&item.chat)
+                        && self.kind_filter.keeps(item.media.fetch.kind)
+                },
+                |items| items.iter().map(|&index| Line::Status(index)).collect(),
+            ),
             Tab::Recordings => lay_out(
                 &library.recordings,
                 |recording| !recording.removed && matches(&recording.words),
@@ -389,6 +453,7 @@ impl Library {
             Tab::Media => self.media.iter().filter(|item| item.downloaded).count(),
             Tab::Docs => self.docs.iter().filter(|item| item.downloaded).count(),
             Tab::Links => self.links.len(),
+            Tab::Status => self.status.len(),
             Tab::Starred => self.starred.len(),
             Tab::Recordings => self.recordings.iter().filter(|r| !r.removed).count(),
         }

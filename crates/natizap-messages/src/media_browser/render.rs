@@ -43,11 +43,28 @@ impl Render for MediaBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         // The Recordings tab is hidden while the owner's remote
-        // switch disables recording; a browser left open on it
-        // falls back to Media rather than showing recordings.
-        if self.tab == Tab::Recordings && !natizap_ui::recording_enabled() {
+        // switch disables recording, and the Status tab while it
+        // disables status downloading; a browser left open on
+        // either falls back to Media rather than showing them,
+        // and any status items chosen meanwhile are unchosen.
+        if (self.tab == Tab::Recordings && !natizap_ui::recording_enabled())
+            || (self.tab == Tab::Status && !natizap_ui::status_download_enabled())
+        {
             self.tab = Tab::Media;
             self.arrange(cx);
+        }
+        if !natizap_ui::status_download_enabled()
+            && self
+                .selected
+                .iter()
+                .any(|pick| matches!(pick, Pick::Status(_)))
+        {
+            self.selected
+                .retain(|pick| !matches!(pick, Pick::Status(_)));
+            if self.selected.is_empty() {
+                self.selecting = false;
+                self.select_anchor = None;
+            }
         }
         if !std::mem::replace(&mut self.focused, true) {
             window.focus(&self.search.focus_handle(cx), cx);
@@ -159,6 +176,7 @@ impl MediaBrowser {
         let library = self.library.clone();
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1p5()
             .px(px(INSET))
@@ -168,8 +186,13 @@ impl MediaBrowser {
             .children(
                 Tab::ALL
                     .into_iter()
-                    .filter(|tab| {
-                        *tab != Tab::Recordings || (self.global && natizap_ui::recording_enabled())
+                    .filter(|tab| match tab {
+                        // Recordings and Status are all-chats
+                        // tabs, each hidden while its remote
+                        // switch is off.
+                        Tab::Recordings => self.global && natizap_ui::recording_enabled(),
+                        Tab::Status => self.global && natizap_ui::status_download_enabled(),
+                        _ => true,
                     })
                     .map(|tab| {
                         let on = tab == self.tab;
@@ -273,6 +296,7 @@ impl MediaBrowser {
                     (false, _, Tab::Media) => "No photos or videos yet",
                     (false, _, Tab::Docs) => "No documents yet",
                     (false, _, Tab::Links) => "No links yet",
+                    (false, _, Tab::Status) => "No status photos or videos yet",
                     (false, _, Tab::Starred) => "No starred messages",
                     (false, _, Tab::Recordings) => "No recordings yet.",
                 }),
@@ -325,7 +349,7 @@ fn notice(text: &'static str, theme: Theme) -> AnyElement {
 fn render_line(
     line: &Line,
     library: &Library,
-    made: &HashMap<usize, PathBuf>,
+    made: &HashMap<Pick, PathBuf>,
     choosing: &Option<Arc<HashSet<Pick>>>,
     browser: &WeakEntity<MediaBrowser>,
     theme: Theme,
@@ -348,7 +372,7 @@ fn render_line(
                 let item = library.media.get(index)?;
                 Some(tile(
                     item,
-                    made.get(&index),
+                    made.get(&Pick::Media(index)),
                     browser,
                     Pick::Media(index),
                     choosing
@@ -389,6 +413,22 @@ fn render_line(
                 )
             },
         ),
+        Line::Status(index) => library.status.get(*index).map_or_else(
+            || div().into_any_element(),
+            |item| {
+                status_row(
+                    item,
+                    made.get(&Pick::Status(*index)),
+                    browser,
+                    Pick::Status(*index),
+                    choosing
+                        .as_ref()
+                        .map(|set| set.contains(&Pick::Status(*index))),
+                    theme,
+                    cx,
+                )
+            },
+        ),
         Line::Starred(index) => library.starred.get(*index).map_or_else(
             || div().into_any_element(),
             |starred| super::starred::row(starred, browser, theme, cx),
@@ -411,9 +451,24 @@ fn render_line(
     }
 }
 
-fn choose(browser: &WeakEntity<MediaBrowser>, media: &MediaView, cx: &mut App) {
+fn choose(
+    browser: &WeakEntity<MediaBrowser>,
+    media: &MediaView,
+    chats: Vec<natizap_protocol::ChatId>,
+    cx: &mut App,
+) {
     let media = media.clone();
-    let _ = browser.update(cx, |_, cx| cx.emit(MediaChosen(media, MediaUse::Open)));
+    let _ = browser.update(cx, |this, cx| {
+        // In a chat's own browser the strip is that chat's; in
+        // the all-chats one it is the item's own chat (or
+        // `status@broadcast` for a status item).
+        let chats = if this.global {
+            chats
+        } else {
+            this.chats.clone()
+        };
+        cx.emit(MediaChosen(media, MediaUse::Open, chats));
+    });
 }
 
 fn tile(
@@ -427,6 +482,7 @@ fn tile(
 ) -> AnyElement {
     let right_click = on_right_click(browser, pick);
     let media = item.media.clone();
+    let chat = item.chat.clone();
     let browser = browser.clone();
     let video = media.fetch.kind == ContentKind::Video;
     div()
@@ -501,7 +557,7 @@ fn tile(
         .on_mouse_down(RIGHT, right_click)
         .on_click(move |event, _, cx| {
             if !choose_click(&browser, pick, event.modifiers().shift, cx) {
-                choose(&browser, &media, cx);
+                choose(&browser, &media, vec![chat.clone()], cx);
             }
         })
         .into_any_element()
@@ -652,6 +708,7 @@ fn doc(
 ) -> AnyElement {
     let right_click = on_right_click(browser, pick);
     let media = item.media.clone();
+    let chat = item.chat.clone();
     let browser = browser.clone();
     let audio = media.fetch.kind == ContentKind::Audio;
     let title = media
@@ -684,7 +741,7 @@ fn doc(
     .on_mouse_down(RIGHT, right_click)
     .on_click(move |event, _, cx| {
         if !choose_click(&browser, pick, event.modifiers().shift, cx) {
-            choose(&browser, &media, cx);
+            choose(&browser, &media, vec![chat.clone()], cx);
         }
     })
     .into_any_element()
@@ -755,6 +812,113 @@ fn link(
     .on_click(move |event, _, cx| {
         if !choose_click(&browser, pick, event.modifiers().shift, cx) {
             cx.open_url(&target);
+        }
+    })
+    .into_any_element()
+}
+
+/// A status photo or video: its thumbnail, who posted it, when,
+/// its caption or kind, and whether its file is downloaded. A
+/// click opens it in the viewer (among the other status items);
+/// a right click offers Open, Select, Copy image / Save as… and
+/// Remove file, as on a media tile. There is no message to go
+/// to: a status is not in a chat.
+fn status_row(
+    item: &Shelved,
+    made: Option<&PathBuf>,
+    browser: &WeakEntity<MediaBrowser>,
+    pick: Pick,
+    chosen: Option<bool>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let right_click = on_right_click(browser, pick);
+    let media = item.media.clone();
+    let browser = browser.clone();
+    let video = media.fetch.kind == ContentKind::Video;
+    // The preview that came with the status shows even before
+    // its file is downloaded, so the row is a picture, badged
+    // "Not downloaded", not a placeholder.
+    let leading = match item.strip_picture(made) {
+        Some(picture) => div()
+            .relative()
+            .size(px(LINK_PICTURE))
+            .flex_none()
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(rgb(theme.deep))
+            .child(
+                img(picture)
+                    .size(px(LINK_PICTURE))
+                    .flex_none()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .when(video, |thumb| {
+                thumb.child(
+                    div()
+                        .absolute()
+                        .bottom_1()
+                        .left_1()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .rounded_md()
+                        .bg(theme.scrim)
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text))
+                        .child(
+                            svg()
+                                .path(Icon::Video.path())
+                                .size(px(11.0))
+                                .text_color(rgb(theme.text)),
+                        )
+                        .children(media.detail.clone()),
+                )
+            })
+            .into_any_element(),
+        None => badge(
+            if video { Icon::Video } else { Icon::Camera },
+            LINK_PICTURE,
+            theme,
+        ),
+    };
+    let title = if item.chat_title.is_empty() {
+        cx.tr("Status").into()
+    } else if item.chat_title.as_ref() == "My status" {
+        cx.tr("My status").into()
+    } else {
+        item.chat_title.clone()
+    };
+    let caption = item.caption.clone();
+    let below = [
+        Some(short_day(item.sent_at, cx)),
+        caption.map(|caption| caption.replace('\n', " ")),
+        media.detail_in(cx).map(|detail| detail.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    entry(
+        SharedString::from(format!("status-{}", media.fetch.message_id)),
+        marked(leading, chosen, theme),
+        title,
+        theme.text,
+        vec![below.into()],
+        Some(downloaded_badge(item.downloaded, theme, cx)),
+        theme,
+    )
+    .on_mouse_down(RIGHT, right_click)
+    .on_click(move |event, _, cx| {
+        if !choose_click(&browser, pick, event.modifiers().shift, cx) {
+            choose(
+                &browser,
+                &media,
+                vec![natizap_protocol::ChatId::new("status@broadcast")],
+                cx,
+            );
         }
     })
     .into_any_element()

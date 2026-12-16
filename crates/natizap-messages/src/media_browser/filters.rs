@@ -22,7 +22,7 @@ use super::render::INSET;
 use super::select::select_box;
 use super::{MediaBrowser, Tab};
 
-/// Which of the Media tab's two kinds show.
+/// Which of the Media and Status tabs' two kinds show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KindFilter {
     All,
@@ -109,7 +109,8 @@ impl MediaBrowser {
     }
 
     /// The contacts who have something on the chosen tab (on
-    /// Media, of the kind the kind filter keeps), by name.
+    /// Media and Status, of the kind the kind filter keeps;
+    /// on Status, the contact who posted it), by name.
     fn choices(&self) -> Vec<ContactChoice> {
         let Some(library) = &self.library else {
             return Vec::new();
@@ -134,6 +135,13 @@ impl MediaBrowser {
                     .links
                     .iter()
                     .map(|link| (&link.chat, &link.chat_title)),
+            ),
+            Tab::Status => contact_choices(
+                library
+                    .status
+                    .iter()
+                    .filter(|item| self.kind_filter.keeps(item.media.fetch.kind))
+                    .map(|item| (&item.chat, &item.chat_title)),
             ),
             Tab::Recordings => Vec::new(),
             Tab::Starred => contact_choices(
@@ -220,7 +228,7 @@ impl MediaBrowser {
                         },
                     )),
                 )
-                .when(self.tab == Tab::Media, |bar| {
+                .when(matches!(self.tab, Tab::Media | Tab::Status), |bar| {
                     bar.children(KindFilter::ALL.into_iter().map(|kind| {
                         chip(
                             kind.label(),

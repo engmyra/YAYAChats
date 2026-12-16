@@ -410,7 +410,7 @@ impl BackupSettings {
                     fill(
                         cx.tr(
                             "After you connect, backups upload to your {provider} account, \
-                             sealed before they leave this computer. The newest 3 are kept.",
+                             sealed before they leave this computer. The newest 2 of each kind are kept.",
                         ),
                         &[("provider", provider.name())],
                     ),

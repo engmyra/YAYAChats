@@ -22,7 +22,7 @@ impl MediaBrowser {
     pub(super) fn can_select(&self) -> bool {
         matches!(
             self.tab,
-            Tab::Media | Tab::Docs | Tab::Links | Tab::Recordings
+            Tab::Media | Tab::Docs | Tab::Links | Tab::Status | Tab::Recordings
         )
     }
 
@@ -37,6 +37,7 @@ impl MediaBrowser {
                 }
                 Line::Doc(index) => picks.push(Pick::Doc(*index)),
                 Line::Link(index) => picks.push(Pick::Link(*index)),
+                Line::Status(index) => picks.push(Pick::Status(*index)),
                 Line::Recording(index) => picks.push(Pick::Recording(*index)),
                 Line::Month(_) | Line::Starred(_) => {}
             }
@@ -93,7 +94,8 @@ impl MediaBrowser {
             Pick::Media(index) => (0, index),
             Pick::Doc(index) => (1, index),
             Pick::Link(index) => (2, index),
-            Pick::Recording(index) => (3, index),
+            Pick::Status(index) => (3, index),
+            Pick::Recording(index) => (4, index),
         });
         let mut items = Vec::new();
         let mut links: Vec<SharedString> = Vec::new();
@@ -107,6 +109,15 @@ impl MediaBrowser {
                 }
                 Pick::Doc(index) => {
                     if let Some(item) = library.docs.get(index) {
+                        items.push(item.media.clone());
+                    }
+                }
+                Pick::Status(index) => {
+                    // Never batch a status item while status
+                    // downloading is disabled.
+                    if natizap_ui::status_download_enabled()
+                        && let Some(item) = library.status.get(index)
+                    {
                         items.push(item.media.clone());
                     }
                 }

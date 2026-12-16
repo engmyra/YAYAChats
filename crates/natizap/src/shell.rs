@@ -16,6 +16,7 @@ use natizap_accounts::{
     AccountAsked, AccountId, LogOutChoice, add_account, clear_logged_out, forget_account,
     mark_logged_out,
 };
+use natizap_backup::CloudSignedIn;
 use natizap_calls::{CallDesk, CallRang, RingMessageRequested};
 use natizap_chats::ChatList;
 use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
@@ -106,6 +107,12 @@ impl Shell {
                 } => shell.log_out(id, delete_downloads, cx),
             },
         )
+        .detach();
+        // A cloud sign-in ends in the browser: bring the window
+        // back to the front (opening it if it was closed).
+        cx.subscribe(&shared.backups, |shell, _, _: &CloudSignedIn, cx| {
+            shell.show(None, cx);
+        })
         .detach();
         let shell = cx.weak_entity();
         cx.on_window_closed(move |cx, closed| {

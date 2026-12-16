@@ -189,25 +189,40 @@ pub(super) async fn sync(
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
         for input in control {
-            worker.file(input, &lanes, &mut arrived, &mut shown);
+            worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
+            // A chat just opened shows at once, not after the rest
+            // of this pass: filing the whole control batch (live
+            // messages, names, members) first left its header over
+            // a blank area however long the batch took.
+            if !worker.flush_opened(&mut arrived, &outputs) {
+                return;
+            }
         }
-        // A chat just opened (or touched by a live message) shows
-        // now, before history and bulk are filed: filing those first
-        // left the header over a blank area until the backlog pass
-        // ended, however long the chunks took.
-        shown.extend(worker.collect_shown(&mut arrived));
+        shown.extend(worker.collect_shown(&mut arrived, false));
         for output in shown.drain(..) {
             if outputs.send(output).await.is_err() {
                 return;
             }
         }
-        for input in history {
-            worker.file(input, &lanes, &mut arrived, &mut shown);
+        // History and bulk are filed one input at a time, with the
+        // control lane checked between each: a chat opened while
+        // the backlog is filing waits for at most the input under
+        // way, never for the whole history and bulk pass. Before,
+        // an open filed between a history chunk's slices still had
+        // its rows read only after every remaining chunk and bulk
+        // event, so the chat stayed blank for the whole backlog.
+        for input in history.into_iter().chain(bulk) {
+            worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
+            let mut waiting = Vec::new();
+            drain(&lanes.control, CONTROL_PASS, &mut waiting);
+            for input in waiting {
+                worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
+                if !worker.flush_opened(&mut arrived, &outputs) {
+                    return;
+                }
+            }
         }
-        for input in bulk {
-            worker.file(input, &lanes, &mut arrived, &mut shown);
-        }
-        shown.extend(worker.collect_shown(&mut arrived));
+        shown.extend(worker.collect_shown(&mut arrived, false));
         for output in shown {
             if outputs.send(output).await.is_err() {
                 return;
@@ -228,10 +243,35 @@ fn drain(lane: &async_channel::Receiver<Input>, most: usize, into: &mut Vec<Inpu
 }
 
 impl Worker {
-    /// The rows of every seat opened or touched since last shown.
-    fn collect_shown(&mut self, arrived: &mut Vec<(ChatId, Unread)>) -> Vec<Output> {
+    /// Sends the rows of any seat just opened, now: the output
+    /// channel is unbounded, so this never waits. `false` when the
+    /// receiving end is gone and the worker should stop.
+    fn flush_opened(
+        &mut self,
+        arrived: &mut Vec<(ChatId, Unread)>,
+        outputs: &async_channel::Sender<Output>,
+    ) -> bool {
+        if !self.seats.values().any(|seat| seat.opened) {
+            return true;
+        }
+        self.collect_shown(arrived, true)
+            .into_iter()
+            .all(|output| outputs.try_send(output).is_ok())
+    }
+
+    /// The rows of every seat opened or touched since last shown;
+    /// with `only_opened`, only the just-opened ones, so a chat
+    /// opening does not wait on re-reading every other pane.
+    fn collect_shown(
+        &mut self,
+        arrived: &mut Vec<(ChatId, Unread)>,
+        only_opened: bool,
+    ) -> Vec<Output> {
         let mut shown = Vec::new();
         for seat in self.seats.values_mut() {
+            if only_opened && !seat.opened {
+                continue;
+            }
             if self.blocked {
                 if seat.opened || seat.refresh {
                     shown.push(Output::Thread {
@@ -259,6 +299,7 @@ impl Worker {
         &mut self,
         input: Input,
         lanes: &Lanes,
+        outputs: &async_channel::Sender<Output>,
         arrived: &mut Vec<(ChatId, Unread)>,
         shown: &mut Vec<Output>,
     ) {
@@ -382,7 +423,10 @@ impl Worker {
                         let mut waiting = Vec::new();
                         drain(&lanes.control, CONTROL_PASS, &mut waiting);
                         for input in waiting {
-                            self.file(input, lanes, arrived, shown);
+                            self.file(input, lanes, outputs, arrived, shown);
+                            // A chat opened during this chunk shows
+                            // between slices, not after the chunk.
+                            self.flush_opened(arrived, outputs);
                         }
                     }
                 } else {

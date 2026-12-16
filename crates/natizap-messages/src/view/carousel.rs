@@ -105,7 +105,12 @@ impl ConversationView {
             return;
         };
         let wanted = library.small_copies_wanted();
-        carousel.shelve(library.media);
+        // A status item's strip is the status shelf; a chat's
+        // is its media. Only one of the two is ever filled for
+        // the chats a carousel is read from.
+        let mut items = library.media;
+        items.extend(library.status);
+        carousel.shelve(items);
         carousel.making = cx.spawn(async move |this, cx| {
             thumbs::make_in_batches(wanted, cx, |made, cx| {
                 this.update(cx, |this, cx| {

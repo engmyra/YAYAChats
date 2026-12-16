@@ -17,8 +17,12 @@ use crate::thumbs;
 /// A chat's media, docs and links.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Library {
-    /// Photos and videos, newest first.
+    /// Photos and videos, newest first. Status updates never
+    /// sit here: they have their own shelf below.
     pub(crate) media: Vec<Shelved>,
+    /// Status photos and videos (`status@broadcast`), newest
+    /// first, each naming the contact who posted it.
+    pub(crate) status: Vec<Shelved>,
     /// Documents and audio files, newest first.
     pub(crate) docs: Vec<Shelved>,
     /// Web links in messages, newest first.
@@ -83,6 +87,9 @@ pub(crate) struct Shelved {
     pub(crate) downloaded: bool,
     /// Its caption, or a document's file name, to search by.
     pub(crate) words: String,
+    /// Its caption as written, when it has one: shown under a
+    /// status item's contact and date.
+    pub(crate) caption: Option<String>,
     /// The chat it is in, and what that chat is called: named in the
     /// all-chats browser, empty in a chat's own.
     pub(crate) chat: ChatId,
@@ -178,15 +185,26 @@ impl Library {
     pub(crate) fn drop_channels(&mut self) {
         let from_chat = |chat: &ChatId| !chat.as_str().ends_with("@newsletter");
         self.media.retain(|item| from_chat(&item.chat));
+        self.status.retain(|item| from_chat(&item.chat));
         self.docs.retain(|item| from_chat(&item.chat));
         self.links.retain(|link| from_chat(&link.chat));
         self.starred.retain(|starred| from_chat(&starred.chat));
     }
 
-    /// The small copies the photos and videos lack, newest first.
+    /// Drops every status item: while the owner's remote switch
+    /// disables status downloading, the browser shows no Status
+    /// tab and no status item anywhere in it.
+    pub(crate) fn drop_status(&mut self) {
+        self.status.clear();
+    }
+
+    /// The small copies the photos and videos lack, newest first,
+    /// status items after the media ones: the index is the place
+    /// in media-then-status order, as the carousel shelves them.
     pub(crate) fn small_copies_wanted(&self) -> Vec<thumbs::Wanted> {
         self.media
             .iter()
+            .chain(&self.status)
             .enumerate()
             .filter_map(|(index, item)| {
                 Some((index, item.original.clone()?, item.small_path.clone()))
@@ -251,8 +269,50 @@ impl Library {
     ) -> Self {
         let mut library = Self::default();
         for message in messages {
-            let chat_title = titles.get(&message.chat).cloned().unwrap_or_default();
-            if message.starred {
+            // A status update is filed under `status@broadcast`;
+            // the contact who posted it is its sender. Status
+            // photos and videos go to their own shelf, never the
+            // Media one, and nothing else of a status (a link in
+            // its caption, a star) shows in the browser at all.
+            let status = message.chat.as_str() == "status@broadcast";
+            let (chat, chat_title) = if status {
+                let sender = message.sender.clone();
+                let title = sender
+                    .as_ref()
+                    .and_then(|sender| titles.get(sender))
+                    .cloned()
+                    .filter(|title| !title.is_empty())
+                    .or_else(|| {
+                        message
+                            .author
+                            .clone()
+                            .filter(|author| !author.trim().is_empty())
+                            .map(Into::into)
+                    })
+                    .or_else(|| {
+                        sender
+                            .as_ref()
+                            .and_then(ChatId::phone_number)
+                            .map(Into::into)
+                    })
+                    .unwrap_or_else(|| {
+                        if message.from_me {
+                            "My status".into()
+                        } else {
+                            SharedString::default()
+                        }
+                    });
+                (sender.unwrap_or_else(|| message.chat.clone()), title)
+            } else {
+                (
+                    message.chat.clone(),
+                    titles.get(&message.chat).cloned().unwrap_or_default(),
+                )
+            };
+            if status && !matches!(message.kind, ContentKind::Photo | ContentKind::Video) {
+                continue;
+            }
+            if message.starred && !status {
                 library.starred.push(Starred {
                     summary: Summary::of(message),
                     author: (!message.from_me)
@@ -264,7 +324,7 @@ impl Library {
                 });
             }
             let text = message.text.as_deref().unwrap_or_default();
-            let links = web_links(text);
+            let links = if status { Vec::new() } else { web_links(text) };
             // The phone previews one link per message: the one it names,
             // or the only one there is.
             let previewed = message.link.as_ref().and_then(|link| {
@@ -299,12 +359,17 @@ impl Library {
                     chat_title: chat_title.clone(),
                 });
             }
-            let shelf = match message.kind {
-                ContentKind::Photo | ContentKind::Video => &mut library.media,
-                ContentKind::Document | ContentKind::Audio => &mut library.docs,
+            let shelf = match (status, message.kind) {
+                (true, ContentKind::Photo | ContentKind::Video) => &mut library.status,
+                (false, ContentKind::Photo | ContentKind::Video) => &mut library.media,
+                (false, ContentKind::Document | ContentKind::Audio) => &mut library.docs,
                 _ => continue,
             };
-            if downloaded_only && !is_downloaded(message.media_file.as_deref()) {
+            // Status items are shelved downloaded or not: their
+            // tab badges which, and opening one downloads it.
+            // Everything else in the all-chats browser is
+            // downloaded only.
+            if downloaded_only && !status && !is_downloaded(message.media_file.as_deref()) {
                 continue;
             }
             let Some(media) = media_view(message) else {
@@ -335,10 +400,11 @@ impl Library {
                 original,
                 small_path,
                 downloaded: is_downloaded(message.media_file.as_deref()),
+                caption: message.text.clone().filter(|text| !text.trim().is_empty()),
                 media,
                 sent_at: message.sent_at,
                 words,
-                chat: message.chat.clone(),
+                chat,
                 chat_title,
             });
         }

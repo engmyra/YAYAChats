@@ -137,6 +137,17 @@ impl ChannelBook {
                 let refreshed_first = !book.channels.is_empty();
                 if !refreshed_first {
                     book.channels = channels;
+                } else {
+                    // A count the refresh could not read stays the
+                    // one already kept, not unknown.
+                    for channel in &mut book.channels {
+                        if channel.followers.is_none() {
+                            channel.followers = channels
+                                .iter()
+                                .find(|kept| kept.id == channel.id)
+                                .and_then(|kept| kept.followers);
+                        }
+                    }
                 }
                 for (id, rule) in auto_rules {
                     book.auto_rules.entry(id).or_insert(rule);
@@ -311,6 +322,17 @@ impl ChannelBook {
             .await;
             let _ = this.update(cx, |book, cx| {
                 let mut channels = channels;
+                // A count this refresh could not read stays the one
+                // already shown, not unknown.
+                for channel in &mut channels {
+                    if channel.followers.is_none() {
+                        channel.followers = book
+                            .channels
+                            .iter()
+                            .find(|known| known.id == channel.id)
+                            .and_then(|known| known.followers);
+                    }
+                }
                 channels.sort_by_key(|channel| channel.name.to_lowercase());
                 book.channels = channels;
                 cx.notify();

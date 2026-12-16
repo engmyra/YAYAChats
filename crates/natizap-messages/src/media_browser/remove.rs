@@ -39,6 +39,7 @@ impl MediaBrowser {
         match pick {
             Pick::Media(index) => library.media.get(index),
             Pick::Doc(index) => library.docs.get(index),
+            Pick::Status(index) => library.status.get(index),
             Pick::Link(_) | Pick::Recording(_) => None,
         }
     }
@@ -194,9 +195,7 @@ impl MediaBrowser {
             add(item.media.poster.clone(), &mut paths);
             add(Some(item.small_path.clone()), &mut paths);
             add(Some(item.small_path.with_extension("part")), &mut paths);
-            if let Pick::Media(index) = pick {
-                add(self.made.get(&index).cloned(), &mut paths);
-            }
+            add(self.made.get(&pick).cloned(), &mut paths);
             jobs.push((pick, item.media.file.clone(), paths));
         }
         cx.notify();
@@ -235,6 +234,7 @@ impl MediaBrowser {
                         let item = match pick {
                             Pick::Media(index) => library.media.get_mut(*index),
                             Pick::Doc(index) => library.docs.get_mut(*index),
+                            Pick::Status(index) => library.status.get_mut(*index),
                             Pick::Link(_) | Pick::Recording(_) => None,
                         };
                         if let Some(item) = item {
@@ -242,9 +242,7 @@ impl MediaBrowser {
                             item.small = None;
                             item.original = None;
                         }
-                        if let Pick::Media(index) = pick {
-                            Arc::make_mut(&mut this.made).remove(index);
-                        }
+                        Arc::make_mut(&mut this.made).remove(pick);
                     }
                 }
                 this.arrange(cx);

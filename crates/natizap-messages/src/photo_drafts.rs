@@ -7,6 +7,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// How many staged-file drafts one chat keeps at most. Saving another
+/// removes the oldest ones (by when each was last saved) until three
+/// remain; the draft just saved is never the one removed. Unsent text
+/// is separate: one draft per chat, kept in the store's `drafts` table.
+pub(crate) const MAX_DRAFTS_PER_CHAT: usize = 3;
+
 /// One file of a photo draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DraftFile {
@@ -25,8 +31,11 @@ pub(crate) struct PhotoDraft {
     pub(crate) id: String,
     /// The chat they were staged in.
     pub(crate) chat: String,
-    /// When it was saved, in Unix seconds.
+    /// When it was first saved, in Unix seconds.
     pub(crate) created_at: i64,
+    /// When it last changed, in Unix seconds: every keeping stamps it,
+    /// so the chat list orders the chat by it, as for a text draft.
+    pub(crate) updated_at: i64,
     /// Every file goes as a document.
     pub(crate) as_document: bool,
     /// The one photo or video may be opened only once.
@@ -53,6 +62,25 @@ impl PhotoDraft {
                 )
             })
             .collect()
+    }
+
+    /// What the chat list and the bar over the composer say of it: the
+    /// first file's caption, else its name, with how many files wait
+    /// when more than one does.
+    pub(crate) fn preview(&self) -> String {
+        let first = self.files.first();
+        let label = first
+            .map(|file| file.caption.trim())
+            .filter(|caption| !caption.is_empty())
+            .map_or_else(
+                || first.map_or_else(String::new, |file| file.name.clone()),
+                str::to_owned,
+            );
+        if self.files.len() > 1 {
+            format!("{label} · {}", self.files.len())
+        } else {
+            label
+        }
     }
 
     /// Whether every file is still on disk.
@@ -302,6 +330,7 @@ mod tests {
             id: "draft-1".to_owned(),
             chat: "a@s.whatsapp.net".to_owned(),
             created_at: 1,
+            updated_at: 1,
             as_document: false,
             view_once: false,
             files,

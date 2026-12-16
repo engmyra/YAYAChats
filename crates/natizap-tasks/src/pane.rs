@@ -858,8 +858,8 @@ impl TasksPane {
         col
     }
 
-    /// The contacts droplist: my contacts (individuals only, no
-    /// groups or channels) by name, narrowed by what is
+    /// The contacts droplist: my saved contacts only (no group
+    /// participants, groups or channels) by name, narrowed by what is
     /// typed in the assign field. Picking one assigns that contact;
     /// typing a name and pressing Assign keeps it as a custom name.
     fn contacts_menu(

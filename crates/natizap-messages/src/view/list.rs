@@ -170,8 +170,14 @@ impl ConversationView {
             }))
             .when(dotted, |pane| pane.child(dot_grid(theme)))
             .children(loading.then(|| {
+                // Centered in the pane, so the wait reads as loading
+                // at once instead of a blank area under the header.
                 div()
-                    .pt_6()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_sm()
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("Loading messages\u{2026}"))

@@ -79,7 +79,8 @@ fraction of the memory of WhatsApp Web or the official Windows app.
   multi-select.
 - Drafts auto-save per chat (text, image and caption), lift the chat in
   the list like a sent message until cleared or sent, and restore when
-  you return; no manual Save button.
+  you return; no manual Save button. At most 3 staged-file drafts per
+  chat: saving a 4th removes the oldest automatically.
 
 ### Messages
 
@@ -191,7 +192,7 @@ Two separate, password-encrypted backups:
 
 Each can go to a **local folder**, **Google Drive** or **OneDrive**
 (after you connect, backups upload to *your own* account, sealed before
-they leave the computer; the newest 3 are kept). Backup and download show
+they leave the computer; the newest 2 of each kind are kept). Backup and download show
 progress and support resume after interruption or restart.
 
 Restore works **before linking**: install YAYAChats on the new PC, restore

@@ -76,7 +76,7 @@ pub(crate) const STAGING: &str = "cloud-staging";
 /// Upload chunk: a multiple of Google's 256 KiB and OneDrive's 320 KiB.
 const CHUNK: u64 = 5 * 1024 * 1024;
 /// How many cloud backups of each kind stay; older ones make room.
-const KEPT: usize = 3;
+const KEPT: usize = 2;
 const AGENT: &str = "YAYAChats backup";
 
 fn cloud_error(message: impl Into<String>) -> BackupError {
@@ -524,13 +524,11 @@ impl SignIn {
                     let read = stream.read(&mut request).unwrap_or(0);
                     let request = String::from_utf8_lossy(&request[..read]).into_owned();
                     let answer = self.answer(&request);
-                    let page = match &answer {
-                        Ok(_) => "Signed in. You can close this tab and go back to YAYAChats.",
-                        Err(_) => "Sign-in did not finish. Go back to YAYAChats and try again.",
-                    };
+                    let page = sign_in_page(self.provider, answer.is_ok());
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                         Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
                         page.len()
                     );
@@ -607,6 +605,56 @@ impl SignIn {
     }
 }
 
+/// The page the browser lands on after the provider redirects back.
+/// It never carries the authorization code, a token or the provider's
+/// error detail: the code stays in the app, and the script wipes it
+/// from the address bar too. On success it also tries to close the
+/// tab; browsers refuse for tabs they did not open by script, so the
+/// page says the tab can be closed either way.
+fn sign_in_page(provider: Provider, signed_in: bool) -> String {
+    let (mark, heading, note, script) = if signed_in {
+        (
+            "<svg viewBox=\"0 0 72 72\" aria-hidden=\"true\"><circle cx=\"36\" cy=\"36\" r=\"34\" fill=\"#12b886\"/><path d=\"M22 37.5 32 47 51 26\" fill=\"none\" stroke=\"#fff\" stroke-width=\"6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+            format!("Signed in to {}", provider.name()),
+            "You can close this tab and go back to YAYAChats.".to_owned(),
+            "<script>history.replaceState(null, '', location.pathname);\
+             setTimeout(function () { window.close(); }, 1500);</script>",
+        )
+    } else {
+        (
+            "<svg viewBox=\"0 0 72 72\" aria-hidden=\"true\"><circle cx=\"36\" cy=\"36\" r=\"34\" fill=\"#e03131\"/><path d=\"M26 26l20 20M46 26L26 46\" fill=\"none\" stroke=\"#fff\" stroke-width=\"6\" stroke-linecap=\"round\"/></svg>",
+            "Sign-in did not finish".to_owned(),
+            "Go back to YAYAChats and try again. You can close this tab.".to_owned(),
+            "<script>history.replaceState(null, '', location.pathname);</script>",
+        )
+    };
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>{heading} \u{b7} YAYAChats</title><style>\
+         :root {{ color-scheme: light dark; }}\
+         body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;\
+         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;\
+         background: #f4f6f5; color: #1a2420; }}\
+         main {{ text-align: center; padding: 40px 32px; max-width: 420px;\
+         background: #fff; border-radius: 20px;\
+         box-shadow: 0 12px 40px rgba(0, 0, 0, .10); margin: 16px; }}\
+         .brand {{ font-size: 26px; font-weight: 800; letter-spacing: .2px;\
+         margin-bottom: 24px; }}\
+         .brand b {{ color: #12b886; }}\
+         svg {{ width: 72px; height: 72px; }}\
+         h1 {{ font-size: 22px; margin: 20px 0 8px; }}\
+         p {{ margin: 0; color: #5b6b63; line-height: 1.5; }}\
+         @media (prefers-color-scheme: dark) {{\
+         body {{ background: #101613; color: #e8efec; }}\
+         main {{ background: #1a211e; box-shadow: none; }}\
+         p {{ color: #9db3a8; }} }}\
+         </style></head><body><main>\
+         <div class=\"brand\"><b>Y</b>AYAChats</div>{mark}\
+         <h1>{heading}</h1><p>{note}</p></main>{script}</body></html>"
+    )
+}
+
 /// Percent-decodes a query value (`+` is a space in a form value; an
 /// authorization code never carries a literal `+` unencoded).
 fn decode(text: &str) -> String {
@@ -657,6 +705,12 @@ fn request(
     body: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Answer, BackupError> {
+    // Every request sets max_redirects(0): Google answers a
+    // resumable chunk with 308 Resume Incomplete, which is also a
+    // redirect status, so a client that follows redirects demands a
+    // Location header Google never sends ("protocol: missing a
+    // location header") and the upload dies. No cloud answer here
+    // is a redirect to follow.
     let fail = |e: ureq::Error| cloud_error(format!("the cloud could not be reached: {e}"));
     let mut response = match (method, body) {
         ("GET", _) => {
@@ -670,6 +724,7 @@ fn request(
             builder
                 .config()
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .timeout_global(Some(timeout))
                 .build()
                 .call()
@@ -686,6 +741,7 @@ fn request(
             builder
                 .config()
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .timeout_global(Some(timeout))
                 .build()
                 .call()
@@ -702,6 +758,7 @@ fn request(
             builder
                 .config()
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .timeout_global(Some(timeout))
                 .build()
                 .send(body.unwrap_or_default())
@@ -718,6 +775,7 @@ fn request(
             builder
                 .config()
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .timeout_global(Some(timeout))
                 .build()
                 .send(body.unwrap_or_default())

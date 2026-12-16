@@ -1,8 +1,11 @@
 //! The tasks in the window: their place on the rail, and a task's chat
 //! opened from it.
 
-use gpui::{AppContext as _, Context, Entity, Window};
+use std::collections::HashMap;
+
+use gpui::{AppContext as _, Context, Entity, SharedString, Window};
 use natizap_chats::ChatList;
+use natizap_protocol::ChatId;
 use natizap_tasks::{TaskBook, TaskChatRequested, TaskSelected, TasksPane};
 
 use super::{Place, Root};
@@ -17,8 +20,30 @@ impl Root {
     ) {
         let naming = tasks.clone();
         cx.observe(chats, move |_, chats, cx| {
-            let titles = chats.read(cx).titles();
-            naming.update(cx, |book, cx| book.set_names(titles, cx));
+            let (titles, contacts) = {
+                let chats = chats.read(cx);
+                // The assign droplist lists saved contacts only:
+                // a person entry whose address-book (saved) name is
+                // known. Group participants and other unsaved
+                // people have no saved name, so they stay out; a
+                // custom name typed by hand still covers them.
+                let contacts: HashMap<ChatId, SharedString> = chats
+                    .names()
+                    .iter()
+                    .filter_map(|(chat, name)| {
+                        let saved = name.saved.as_ref()?;
+                        let person = chat.as_str().ends_with("@s.whatsapp.net")
+                            || chat.as_str().ends_with("@lid");
+                        (person && !saved.trim().is_empty())
+                            .then(|| (chat.clone(), SharedString::from(saved.clone())))
+                    })
+                    .collect();
+                (chats.titles(), contacts)
+            };
+            naming.update(cx, |book, cx| {
+                book.set_names(titles, cx);
+                book.set_contacts(contacts, cx);
+            });
         })
         .detach();
         cx.observe(tasks, |_, _, cx| cx.notify()).detach();

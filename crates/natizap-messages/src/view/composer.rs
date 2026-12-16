@@ -161,10 +161,17 @@ impl ConversationView {
                             .read(cx)
                             .open_chat(pane)
                             .map(|chat| chat.id.as_str().to_owned());
-                        let taking = this.log.read(cx).take_photo_draft(id, files, cx);
+                        let taking = this.log.read(cx).take_photo_draft(id.clone(), files, cx);
                         cx.spawn_in(window, async move |this, cx| match taking.await {
                             Ok(files) => {
                                 let _ = this.update(cx, |this, cx| {
+                                    // Taken to send: the list stops
+                                    // previewing it as a draft. (Kept
+                                    // again below if the chat was left,
+                                    // under its new id.)
+                                    if this.drafts.forget_media(&id) {
+                                        this.emit_drafts(cx);
+                                    }
                                     let still = this
                                         .log
                                         .read(cx)
@@ -193,8 +200,13 @@ impl ConversationView {
                                             cx,
                                         );
                                         cx.spawn(async move |this, cx| {
-                                            let _ = saving.await;
+                                            let saved = saving.await;
                                             let _ = this.update(cx, |this, cx| {
+                                                if let Ok(draft) = &saved
+                                                    && this.drafts.keep_media(draft)
+                                                {
+                                                    this.emit_drafts(cx);
+                                                }
                                                 this.refresh_photo_drafts(cx);
                                             });
                                         })

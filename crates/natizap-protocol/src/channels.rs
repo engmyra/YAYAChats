@@ -3,12 +3,12 @@
 //! Posts are not end-to-end encrypted and are fetched on request, not
 //! pushed like chat messages.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures::StreamExt as _;
 use gpui::{App, Task};
 use whatsapp_rust::prelude::Client;
-use whatsapp_rust::wacore::iq::mex_operations::{fetch_all_newsletters_metadata, fetch_newsletter};
+use whatsapp_rust::wacore::iq::mex_operations::fetch_newsletter;
 use whatsapp_rust::{NewsletterMessage, NewsletterMetadata, NewsletterVerification, mex_operation};
 
 use crate::actions::jid;
@@ -93,14 +93,33 @@ impl Protocol {
                 .await
                 .map(|channels| channels.into_iter().map(Channel::of).collect())
                 .map_err(|error| ActionError::Rejected(error.to_string()))?;
-            // The library reads `subscribers_count` as a string, but
-            // the server sends a JSON number, so its count is always
-            // zero; the same MEX answer read here carries the real
-            // one. A failure leaves the count unknown, never zero.
-            let counts = subscriber_counts(&client).await;
+            // The subscribed-list query carries no `subscribers_count`
+            // at all (its thread metadata has no such field), so the
+            // library's count is always zero here; only the
+            // one-channel query asks for it. Read that per channel,
+            // a few at a time. A failure leaves that count unknown
+            // (`None`, no line shown), never a made-up zero; a count
+            // WhatsApp does send is kept as sent, zero included.
+            let counts: Vec<(String, Option<u64>)> = futures::stream::iter(
+                channels
+                    .iter()
+                    .map(|channel| channel.id.as_str().to_owned()),
+            )
+            .map(|id| {
+                let client = client.clone();
+                async move {
+                    let count = subscriber_count(&client, &id).await;
+                    (id, count)
+                }
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
             for channel in &mut channels {
-                if let Some(count) = counts.get(channel.id.as_str()) {
-                    channel.followers = (*count > 0).then_some(*count);
+                if let Some((_, Some(count))) =
+                    counts.iter().find(|(id, _)| id == channel.id.as_str())
+                {
+                    channel.followers = Some(*count);
                 }
             }
             Ok(channels)
@@ -171,7 +190,7 @@ impl Protocol {
                 .map(Channel::of)
                 .map_err(|error| ActionError::Rejected(error.to_string()))?;
             if let Some(count) = subscriber_count(&client, channel.id.as_str()).await {
-                channel.followers = (count > 0).then_some(count);
+                channel.followers = Some(count);
             }
             Ok(channel)
         })
@@ -222,38 +241,11 @@ fn mex_count(value: &serde_json::Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|count| count.trim().parse().ok()))
 }
 
-/// Every followed channel's follower count, by address, read from
-/// the MEX answer itself (see `channels`). Empty when it cannot be
-/// read: the counts stay unknown rather than showing zero.
-async fn subscriber_counts(client: &Arc<Client>) -> HashMap<String, u64> {
-    let mut variables = fetch_all_newsletters_metadata::Variables::default();
-    variables.fetch_status_metadata = Some(false);
-    variables.fetch_wamo_sub = Some(false);
-    let request = mex_operation!(fetch_all_newsletters_metadata).request(variables);
-    let data = match client.mex().execute(request).await {
-        Ok(response) => response.data,
-        Err(error) => {
-            tracing::debug!(%error, "channel follower counts unavailable");
-            return HashMap::new();
-        }
-    };
-    let Some(newsletters) = data
-        .as_ref()
-        .and_then(|data| data["xwa2_newsletter_subscribed"].as_array())
-    else {
-        return HashMap::new();
-    };
-    newsletters
-        .iter()
-        .filter_map(|newsletter| {
-            let id = newsletter["id"].as_str()?;
-            let count = mex_count(&newsletter["thread_metadata"]["subscribers_count"])?;
-            Some((id.to_owned(), count))
-        })
-        .collect()
-}
-
-/// One channel's follower count, read the same way.
+/// One channel's follower count, from the one-channel MEX query:
+/// the only newsletter query whose thread metadata carries
+/// `subscribers_count` (a JSON number, which the library's parser
+/// reads as a string and so drops to zero). `None` when WhatsApp
+/// does not answer with one.
 async fn subscriber_count(client: &Arc<Client>, channel: &str) -> Option<u64> {
     let mut variables = fetch_newsletter::Variables::default();
     let mut input = fetch_newsletter::Input::default();
@@ -268,7 +260,13 @@ async fn subscriber_count(client: &Arc<Client>, channel: &str) -> Option<u64> {
     variables.fetch_status_metadata = Some(false);
     variables.fetch_wamo_sub = Some(false);
     let request = mex_operation!(fetch_newsletter).request(variables);
-    let response = client.mex().execute(request).await.ok()?;
+    let response = match client.mex().execute(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::debug!(%error, %channel, "channel follower count unavailable");
+            return None;
+        }
+    };
     mex_count(&response.data?["xwa2_newsletter"]["thread_metadata"]["subscribers_count"])
 }
 
@@ -292,6 +290,14 @@ pub fn channel_invite(link: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mex_count_is_a_number_a_string_or_absent() {
+        assert_eq!(mex_count(&serde_json::json!(1234)), Some(1234));
+        assert_eq!(mex_count(&serde_json::json!(0)), Some(0));
+        assert_eq!(mex_count(&serde_json::json!("1234")), Some(1234));
+        assert_eq!(mex_count(&serde_json::Value::Null), None);
+    }
 
     #[test]
     fn reads_the_code_of_a_channel_link() {

@@ -134,8 +134,8 @@ pub const PT_BR: Catalog = &[
         "O {provider} ainda não está configurado nesta versão",
     ),
     (
-        "After you connect, backups upload to your {provider} account, sealed before they leave this computer. The newest 3 are kept.",
-        "Depois de conectar, os backups são enviados para a sua conta {provider}, selados antes de sair deste computador. Os 3 mais novos são mantidos.",
+        "After you connect, backups upload to your {provider} account, sealed before they leave this computer. The newest 2 of each kind are kept.",
+        "Depois de conectar, os backups são enviados para a sua conta {provider}, selados antes de sair deste computador. Os 2 mais novos de cada tipo são mantidos.",
     ),
     ("Connect {provider}", "Conectar {provider}"),
     ("Disconnect", "Desconectar"),

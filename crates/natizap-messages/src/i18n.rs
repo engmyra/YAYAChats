@@ -340,6 +340,12 @@ pub const PT_BR: Catalog = &[
     ),
     ("Show in folder", "Mostrar na pasta"),
     ("Recordings", "Gravações"),
+    ("Status", "Status"),
+    ("My status", "Meu status"),
+    (
+        "No status photos or videos yet",
+        "Nenhuma foto ou vídeo de status ainda",
+    ),
     ("No recordings yet.", "Nenhuma gravação ainda."),
     // Removing a downloaded file or a recording, local only.
     ("Remove file", "Remover arquivo"),
