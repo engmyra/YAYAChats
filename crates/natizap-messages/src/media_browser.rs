@@ -232,12 +232,22 @@ impl MediaBrowser {
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Never open on the Recordings tab while the owner's
+        // remote switch disables recording: the tab is hidden.
+        let tab = if tab == Tab::Recordings && !natizap_ui::recording_enabled() {
+            Tab::Media
+        } else {
+            tab
+        };
         let search = cx.new(|cx| TextInput::new("Search", cx));
         cx.observe(&search, |this, _, cx| this.arrange(cx)).detach();
         let contact_search = cx.new(|cx| TextInput::new("Search contacts", cx));
         cx.observe(&contact_search, |_, _, cx| cx.notify()).detach();
         let reading = cx.spawn(async move |this, cx| {
-            let library = library.await;
+            let mut library = library.await;
+            // Channels are not chats: their posts never show here,
+            // in a chat's browser or the all-chats one.
+            library.drop_channels();
             let _ = this.update(cx, |this, cx| {
                 this.library = Some(Arc::new(library));
                 this.arrange(cx);

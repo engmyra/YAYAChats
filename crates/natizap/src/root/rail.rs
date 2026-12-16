@@ -279,7 +279,7 @@ impl Root {
             )
         };
         let diagnostics = messages.read(cx).diagnostics_lines();
-        let pages = vec![
+        let mut pages = vec![
             SettingsPage::new(
                 Icon::Palette,
                 "Appearance",
@@ -464,6 +464,12 @@ impl Root {
                 ("Copy diagnostics", "diagnostics log report bug crash copy"),
             ]),
         ];
+        // The Status page is the status saver whole; while the
+        // owner's remote switch disables saving statuses, the
+        // page is not listed at all.
+        if !natizap_ui::status_download_enabled() {
+            pages.retain(|page| page.title() != "Status");
+        }
         let settings = cx.new(|cx| match shown {
             Some(shown) => SettingsWindow::new_showing(pages, shown, cx),
             None => SettingsWindow::new(pages, cx),

@@ -302,6 +302,17 @@ impl StatusBook {
             let _ = this.update(cx, |book, cx| {
                 book.copying.remove(&key);
                 match copied {
+                    Ok(()) if !natizap_ui::status_download_enabled() => {
+                        // The owner's remote switch went off while
+                        // the copy was being made: the copy does
+                        // not stay, and nothing is recorded saved.
+                        book.pending_saves.remove(&key);
+                        let file = saved.file.clone();
+                        cx.background_spawn(async move {
+                            let _ = std::fs::remove_file(&file);
+                        })
+                        .detach();
+                    }
                     Ok(()) => {
                         book.pending_saves.remove(&key);
                         book.send(Change::Saved(Box::new(saved)));

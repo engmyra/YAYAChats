@@ -520,6 +520,14 @@ impl ChatList {
         self.send(Input::Open(id));
     }
 
+    /// Names group `chat` by its subject at once, as when it was
+    /// just made here: no history sync carries a new group yet, so
+    /// without this its row waits unnamed until a message or a
+    /// later sync names it. The row is made if it is not here yet.
+    pub fn note_group_subject(&self, chat: ChatId, subject: String, at: i64) {
+        self.send(Input::Change(ChatChange::Subject(chat, subject, at)));
+    }
+
     /// Reflects a message this computer sent in `chat`, before WhatsApp
     /// echoes it back: what it was, and its text or caption (empty for
     /// none).

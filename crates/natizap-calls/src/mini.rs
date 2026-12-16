@@ -159,7 +159,7 @@ impl Render for CallMiniWindow {
                     .child(speaker.clone()),
             )
             .children(recording_badge(&call, cx))
-            .child(record_button(
+            .children(record_button(
                 &call,
                 cx,
                 ButtonSize::Medium,

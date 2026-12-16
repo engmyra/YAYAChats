@@ -161,48 +161,55 @@ impl StatusPane {
                             .child(detail),
                     ),
             )
-            .child(self.favourite_button(&poster.poster, favourite, cx))
+            .children(self.favourite_button(&poster.poster, favourite, cx))
     }
 
     /// The star on a row: lit for a saver favourite, plain otherwise;
     /// a press adds or removes them without opening the status.
+    /// Hidden while the owner's remote switch disables saving
+    /// statuses, as every other saver surface is.
     fn favourite_button(
         &self,
         chat: &ChatId,
         favourite: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Option<impl IntoElement + use<>> {
+        if !natizap_ui::status_download_enabled() {
+            return None;
+        }
         let chat = chat.clone();
         // The press is the star's own: it must not reach the row,
         // whose click opens the status.
-        div()
-            .id(SharedString::from(format!(
-                "status-favourite-wrap-{}",
-                chat.as_str()
-            )))
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                Button::new(SharedString::from(format!(
-                    "status-favourite-{}",
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "status-favourite-wrap-{}",
                     chat.as_str()
                 )))
-                .icon(Icon::Star)
-                .variant(ButtonVariant::Ghost)
-                .round()
-                .selected(favourite)
-                .tooltip(cx.tr(if favourite {
-                    "Remove from status saver favourites"
-                } else {
-                    "Add to status saver favourites"
-                }))
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.book
-                        .update(cx, |book, cx| book.set_favourite(&chat, !favourite, cx));
-                    cx.notify();
-                })),
-            )
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "status-favourite-{}",
+                        chat.as_str()
+                    )))
+                    .icon(Icon::Star)
+                    .variant(ButtonVariant::Ghost)
+                    .round()
+                    .selected(favourite)
+                    .tooltip(cx.tr(if favourite {
+                        "Remove from status saver favourites"
+                    } else {
+                        "Add to status saver favourites"
+                    }))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.book
+                            .update(cx, |book, cx| book.set_favourite(&chat, !favourite, cx));
+                        cx.notify();
+                    })),
+                ),
+        )
     }
 
     /// A favourite with no status today: still shown, so the list
@@ -249,12 +256,15 @@ impl StatusPane {
                             .child(cx.tr("No status today")),
                     ),
             )
-            .child(self.favourite_button(chat, true, cx))
+            .children(self.favourite_button(chat, true, cx))
     }
 
     /// The menu a right click on a poster's row opens: favourite
     /// them for the saver, or keep copies of their statuses now.
     fn row_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !natizap_ui::status_download_enabled() {
+            return None;
+        }
         let (chat, at) = self.menu.clone()?;
         let book = self.book.read(cx);
         let favourite = book.is_favourite(&chat);
@@ -389,21 +399,27 @@ impl Render for StatusPane {
         let viewed = rows(&seen, false, self, cx);
         // Favourites with nothing posted today would otherwise be
         // invisible here; those with a post already show above.
-        let idle_favourites: Vec<_> = self
-            .book
-            .read(cx)
-            .favourites()
-            .into_iter()
-            .filter(|chat| {
-                !unseen
-                    .iter()
-                    .chain(&seen)
-                    .any(|poster| poster.poster == *chat)
-            })
-            .map(|chat| self.favourite_row(&chat, cx).into_any_element())
-            .collect();
+        // Saver favourites are not listed while the owner's
+        // remote switch disables saving statuses.
+        let idle_favourites: Vec<_> = if natizap_ui::status_download_enabled() {
+            self.book.read(cx).favourites()
+        } else {
+            Vec::new()
+        }
+        .into_iter()
+        .filter(|chat| {
+            !unseen
+                .iter()
+                .chain(&seen)
+                .any(|poster| poster.poster == *chat)
+        })
+        .map(|chat| self.favourite_row(&chat, cx).into_any_element())
+        .collect();
         let empty = recent.is_empty() && viewed.is_empty();
-        if self.gallery {
+        // The saved copies' gallery is hidden while the owner's
+        // remote switch disables saving statuses, even if it was
+        // open when the switch went off.
+        if self.gallery && natizap_ui::status_download_enabled() {
             return self.gallery_view(window, cx).into_any_element();
         }
         div()
@@ -426,7 +442,7 @@ impl Render for StatusPane {
                             .font_weight(FontWeight::BOLD)
                             .child(cx.tr("Status")),
                     )
-                    .child(
+                    .children(natizap_ui::status_download_enabled().then(|| {
                         Button::new("saved-statuses")
                             .icon(Icon::Archive)
                             .variant(ButtonVariant::Ghost)
@@ -439,8 +455,8 @@ impl Render for StatusPane {
                                 pane.saved_player = None;
                                 pane.asked_saved = None;
                                 cx.notify();
-                            })),
-                    )
+                            }))
+                    }))
                     .child(
                         Button::new("post-status")
                             .icon(Icon::Plus)

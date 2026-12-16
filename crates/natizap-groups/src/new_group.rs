@@ -20,6 +20,8 @@ pub struct GroupCreated {
     pub group: ChatId,
     /// Its name, until the chat has messages to name it.
     pub name: SharedString,
+    /// The people put in it, this account besides.
+    pub members: Vec<ChatId>,
 }
 
 /// The user backed out of making a group.
@@ -90,6 +92,7 @@ impl NewGroupForm {
             .read(cx)
             .create_group(name.clone(), &self.members, cx);
         let picture = self.picture.as_ref().map(|(_, jpeg)| jpeg.clone());
+        let members = self.members.clone();
         cx.spawn(async move |this, cx| {
             let group = match creating.await {
                 Ok(group) => group,
@@ -127,6 +130,7 @@ impl NewGroupForm {
                 cx.emit(GroupCreated {
                     group,
                     name: name.into(),
+                    members,
                 });
             });
         })

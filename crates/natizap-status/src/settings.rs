@@ -73,6 +73,12 @@ impl StatusSettings {
 
 impl Render for StatusSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // This page is the status saver whole; while the owner's
+        // remote switch disables saving statuses it shows
+        // nothing (and the settings list leaves the page out).
+        if !natizap_ui::status_download_enabled() {
+            return div().into_any_element();
+        }
         let theme = *cx.theme();
         let (on, favourites, saved, folder) = {
             let book = self.book.read(cx);
@@ -203,7 +209,7 @@ impl Render for StatusSettings {
                     ),
             );
         }
-        page
+        page.into_any_element()
     }
 }
 

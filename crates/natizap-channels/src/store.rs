@@ -129,7 +129,11 @@ impl Store {
                     channel.id.as_str(),
                     channel.name,
                     channel.description,
-                    i64::try_from(channel.followers).unwrap_or(i64::MAX),
+                    // -1: WhatsApp did not say; rows kept
+                    // before this read their zero the same way.
+                    channel
+                        .followers
+                        .map_or(-1, |count| i64::try_from(count).unwrap_or(i64::MAX)),
                     channel.verified,
                     channel.invite,
                     channel.muted,
@@ -192,7 +196,9 @@ impl Store {
                     id: ChatId::new(&row.get::<_, String>("id")?),
                     name: row.get("name")?,
                     description: row.get("description")?,
-                    followers: u64::try_from(row.get::<_, i64>("followers")?).unwrap_or(0),
+                    followers: u64::try_from(row.get::<_, i64>("followers")?)
+                        .ok()
+                        .filter(|count| *count > 0),
                     verified: row.get("verified")?,
                     invite: row.get("invite")?,
                     muted: row.get("muted")?,
@@ -418,7 +424,7 @@ mod tests {
             id: ChatId::new(id),
             name: name.into(),
             description: None,
-            followers: 1200,
+            followers: Some(1200),
             verified: true,
             invite: Some("0029Va".into()),
             muted: false,

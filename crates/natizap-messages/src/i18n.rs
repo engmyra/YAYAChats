@@ -52,6 +52,8 @@ pub const PT_BR: Catalog = &[
     ("Tomorrow at 09:00", "Amanhã às 09:00"),
     // The header.
     ("Group", "Grupo"),
+    ("{count} participant", "{count} participante"),
+    ("{count} participants", "{count} participantes"),
     ("typing…", "digitando…"),
     ("recording audio…", "gravando áudio…"),
     ("online", "online"),

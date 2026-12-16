@@ -191,7 +191,7 @@ impl CallBar {
                     bar.desk.update(cx, CallDesk::toggle_screen);
                 }),
             ))
-            .child(record_button(
+            .children(record_button(
                 &call,
                 cx,
                 ButtonSize::Small,

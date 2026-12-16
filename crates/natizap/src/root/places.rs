@@ -17,6 +17,8 @@ pub(super) struct PlaceViews {
     pub(super) calls: Option<Entity<CallsPane>>,
     pub(super) calendar: Option<Entity<CalendarPane>>,
     pub(super) tasks: Option<Entity<TasksPane>>,
+    /// The picked task's details, docked in the right panel.
+    pub(super) tasks_detail: Option<Entity<TasksPane>>,
     /// The channels followed, and the open channel's posts.
     pub(super) channels: Option<(Entity<ChannelsPane>, Entity<ChannelFeed>)>,
     pub(super) communities: Option<Entity<CommunitiesPane>>,

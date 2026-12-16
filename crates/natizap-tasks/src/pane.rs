@@ -1,17 +1,18 @@
-//! The Tasks place: what is due, overdue and done at a glance, the
-//! tasks in tabs, and one task's details floating over the list.
+//! The Tasks place: what is due, overdue and done at a glance and
+//! the tasks in tabs on the left; one task's details docked in the
+//! right panel beside the list, never floating over it.
 
 use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, ElementId, Entity, EventEmitter, FontWeight, SharedString, Stateful, Window, div,
-    px, rgb, svg,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, SharedString, Stateful,
+    Task as GpuiTask, Window, div, px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{
     Button, ButtonSize, ButtonVariant, DateTimePicker, Icon, Submitted, TextInput, Tr as _, avatar,
-    fill,
+    empty_state, fill,
 };
 
 use crate::book::{ChecklistItem, NewTask, Priority, Status, Task, TaskBook, unix_now};
@@ -19,6 +20,11 @@ use crate::book::{ChecklistItem, NewTask, Priority, Status, Task, TaskBook, unix
 /// The user picked a task's chat: the app opens it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskChatRequested(pub ChatId);
+
+/// The task picked in the list (or none, when its details were
+/// closed): the app shows it in the docked right panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskSelected(pub Option<i64>);
 
 /// Which tasks the list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -136,38 +142,23 @@ fn search_matches(task: &Task, query: &str, chat_name: Option<&str>) -> bool {
 /// The counts on the cards at the top.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Stats {
-    completed_week: usize,
+    total: usize,
+    open: usize,
     overdue: usize,
-    due_today: usize,
-    reminders: usize,
+    completed: usize,
 }
 
 fn stats(tasks: &[Task], now: i64) -> Stats {
-    let today = local_date(now);
-    let week_start = today.and_then(|today| {
-        today
-            .checked_sub_signed(chrono::Duration::days(i64::from(
-                today.weekday().num_days_from_monday(),
-            )))
-            .and_then(day_start)
-    });
     let mut stats = Stats::default();
     for task in tasks {
-        let done = task.status == Status::Done;
-        if done
-            && week_start
-                .is_some_and(|start| task.completed_at.is_some_and(|at| at >= start && at <= now))
-        {
-            stats.completed_week += 1;
+        stats.total += 1;
+        if task.status == Status::Done {
+            stats.completed += 1;
+        } else {
+            stats.open += 1;
         }
         if task.overdue(now) {
             stats.overdue += 1;
-        }
-        if !done && task.due_at.is_some_and(|at| local_date(at) == today) {
-            stats.due_today += 1;
-        }
-        if !done && task.reminder_at().is_some_and(|at| at > now) {
-            stats.reminders += 1;
         }
     }
     stats
@@ -243,6 +234,17 @@ pub struct TasksPane {
     new_due: Option<i64>,
     new_assignee_chat: Option<ChatId>,
     picking: Option<(PickTarget, Entity<DateTimePicker>)>,
+    /// This pane is the docked right panel (one task's details),
+    /// not the list on the left.
+    detail_only: bool,
+    /// A brief "saved" confirmation, with the generation that set it
+    /// so an older timer cannot clear a newer one.
+    feedback: Option<(SharedString, u64)>,
+    feedback_gen: u64,
+    sort_open: bool,
+    menu_open: Option<i64>,
+    menu_for: Option<i64>,
+    _feedback_timer: Option<GpuiTask<()>>,
 }
 
 impl std::fmt::Debug for TasksPane {
@@ -252,10 +254,26 @@ impl std::fmt::Debug for TasksPane {
 }
 
 impl EventEmitter<TaskChatRequested> for TasksPane {}
+impl EventEmitter<TaskSelected> for TasksPane {}
 
 impl TasksPane {
-    /// Shows `book` in `window`.
+    /// The list on the left, showing `book` in `window`.
     pub fn new(book: Entity<TaskBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(book, false, window, cx)
+    }
+
+    /// The docked right panel: the picked task's details, checklist,
+    /// due time, assignee and notes, beside the list.
+    pub fn detail(book: Entity<TaskBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(book, true, window, cx)
+    }
+
+    fn build(
+        book: Entity<TaskBook>,
+        detail_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&book, |_, _, cx| cx.notify()).detach();
         let adding = cx.new(|cx| TextInput::new("New task title", cx));
         cx.subscribe_in(&adding, window, Self::submit).detach();
@@ -287,7 +305,65 @@ impl TasksPane {
             new_due: None,
             new_assignee_chat: None,
             picking: None,
+            detail_only,
+            feedback: None,
+            feedback_gen: 0,
+            sort_open: false,
+            menu_open: None,
+            menu_for: None,
+            _feedback_timer: None,
         }
+    }
+
+    /// Shows a brief saved confirmation that dismisses itself.
+    fn saved(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        self.feedback_gen += 1;
+        let generation = self.feedback_gen;
+        self.feedback = Some((SharedString::from(cx.tr(label).to_owned()), generation));
+        self._feedback_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2_500))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane
+                    .feedback
+                    .as_ref()
+                    .is_some_and(|(_, set)| *set == generation)
+                {
+                    pane.feedback = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn feedback_toast(&self, theme: Theme) -> Option<Div> {
+        let (label, _) = self.feedback.clone()?;
+        Some(
+            div()
+                .absolute()
+                .bottom_4()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_full()
+                        .bg(rgb(theme.mint))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.accent_ink))
+                        .child(svg().path(Icon::Check.path()).size(px(15.0)).flex_none())
+                        .child(label),
+                ),
+        )
     }
 
     fn submit(
@@ -297,9 +373,15 @@ impl TasksPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.add_task(text.clone(), window, cx);
+    }
+
+    /// Adds the task in the new-task form, then hides the form again:
+    /// it shows only while a task is being written.
+    fn add_task(&mut self, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let assignee = self.assignee.read(cx).text().trim().to_owned();
         let task = NewTask {
-            title: text.clone(),
+            title,
             assignee,
             due_at: self.new_due,
             priority: self.new_priority,
@@ -319,6 +401,20 @@ impl TasksPane {
                 .update(cx, |input, cx| input.clear(window, cx));
             self.select(id, window, cx);
         }
+    }
+
+    /// Hides the new-task form without adding, clearing what was
+    /// typed so the next opening starts blank.
+    fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding_open = false;
+        self.assign_open = None;
+        self.picking = None;
+        self.new_due = None;
+        self.new_assignee_chat = None;
+        self.adding.update(cx, |input, cx| input.clear(window, cx));
+        self.assignee
+            .update(cx, |input, cx| input.clear(window, cx));
+        cx.notify();
     }
 
     fn submit_checklist(
@@ -344,6 +440,7 @@ impl TasksPane {
         });
         self.checklist
             .update(cx, |input, cx| input.clear(window, cx));
+        self.saved("Checklist saved", cx);
     }
 
     fn submit_notes(
@@ -354,6 +451,7 @@ impl TasksPane {
         cx: &mut Context<Self>,
     ) {
         self.save_notes(cx);
+        self.saved("Notes saved", cx);
     }
 
     fn save_notes(&mut self, cx: &mut Context<Self>) {
@@ -390,11 +488,26 @@ impl TasksPane {
                 cx,
             );
         });
+        self.saved("Assignee saved", cx);
     }
 
-    /// Opens task `id` in the floating details panel, its notes and
-    /// assignee loaded into their fields.
+    /// Picks task `id`: its details open in the docked right panel.
     fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_selected(Some(id), window, cx);
+        cx.emit(TaskSelected(Some(id)));
+    }
+
+    /// Shows the picked task (or none) without announcing it again:
+    /// the app forwards a pick from the list to the right panel, and
+    /// a close in the panel back to the list.
+    pub fn show_selected(&mut self, id: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            self.selected = None;
+            self.assign_open = None;
+            self.picking = None;
+            cx.notify();
+            return;
+        };
         self.selected = Some(id);
         self.assign_open = None;
         self.picking = None;
@@ -420,6 +533,7 @@ impl TasksPane {
         self.selected = None;
         self.assign_open = None;
         self.picking = None;
+        cx.emit(TaskSelected(None));
         cx.notify();
     }
 
@@ -494,7 +608,13 @@ impl TasksPane {
             }
         }
         self.picking = None;
-        cx.notify();
+        self.saved(
+            match target {
+                PickTarget::Reminder(_) => "Reminder saved",
+                _ => "Due time saved",
+            },
+            cx,
+        );
     }
 
     fn picker_area(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -580,12 +700,22 @@ impl TasksPane {
             .flex()
             .gap_2()
             .child(self.stat_card(
-                "task-stat-completed",
-                Icon::Check,
-                stats.completed_week,
-                "Completed this week",
-                theme.mint,
-                Tab::Completed,
+                "task-stat-total",
+                Icon::Tasks,
+                stats.total,
+                "Total",
+                theme.accent,
+                Tab::All,
+                theme,
+                cx,
+            ))
+            .child(self.stat_card(
+                "task-stat-open",
+                Icon::Clock,
+                stats.open,
+                "Open",
+                0x00f2_994a,
+                Tab::All,
                 theme,
                 cx,
             ))
@@ -600,22 +730,12 @@ impl TasksPane {
                 cx,
             ))
             .child(self.stat_card(
-                "task-stat-today",
-                Icon::Calendar,
-                stats.due_today,
-                "Due today",
-                theme.accent,
-                Tab::Today,
-                theme,
-                cx,
-            ))
-            .child(self.stat_card(
-                "task-stat-reminders",
-                Icon::Bell,
-                stats.reminders,
-                "Reminders",
-                0x00f2_994a,
-                Tab::Upcoming,
+                "task-stat-completed",
+                Icon::Check,
+                stats.completed,
+                "Completed",
+                theme.mint,
+                Tab::Completed,
                 theme,
                 cx,
             ))
@@ -640,52 +760,106 @@ impl TasksPane {
     }
 
     fn search_and_sort(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let mut sorts = div().flex().items_center().gap_1().flex_wrap().child(
+        let mut col = div().px_3().flex().flex_col().gap_2().child(
             div()
-                .text_size(px(12.0))
-                .text_color(rgb(theme.muted))
-                .child(cx.tr("Sort")),
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .h(px(36.0))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded_full()
+                        .bg(rgb(theme.raised))
+                        .text_size(px(14.0))
+                        .child(
+                            svg()
+                                .path(Icon::Search.path())
+                                .size(px(16.0))
+                                .flex_none()
+                                .text_color(rgb(theme.muted)),
+                        )
+                        .child(div().flex_1().min_w_0().child(self.search.clone())),
+                )
+                .child(
+                    Button::new("task-filter")
+                        .icon(Icon::Filter)
+                        .variant(ButtonVariant::Secondary)
+                        .round()
+                        .tooltip(cx.tr("Filter"))
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            // Cycle the tabs as the filter.
+                            pane.tab = match pane.tab {
+                                Tab::All => Tab::Today,
+                                Tab::Today => Tab::Upcoming,
+                                Tab::Upcoming => Tab::Overdue,
+                                Tab::Overdue => Tab::Completed,
+                                Tab::Completed => Tab::All,
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("task-sort-open")
+                        .icon(Icon::ChevronDown)
+                        .label(format!("{}: {}", cx.tr("Sort"), cx.tr(self.sort.label())))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .selected(self.sort_open)
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.sort_open = !pane.sort_open;
+                            cx.notify();
+                        })),
+                ),
         );
-        for sort in [SortBy::Due, SortBy::Priority, SortBy::Name, SortBy::Created] {
-            sorts = sorts.child(self.chip(
-                format!("task-sort-{}", sort.label()),
-                cx.tr(sort.label()),
-                self.sort == sort,
-                move |pane, _, cx| {
-                    pane.sort = sort;
-                    cx.notify();
-                },
-                cx,
-            ));
+        if self.sort_open {
+            let mut menu = div()
+                .flex()
+                .flex_col()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.panel));
+            for sort in [SortBy::Due, SortBy::Priority, SortBy::Name, SortBy::Created] {
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("task-sort-{}", sort.label())))
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .hover(|row| row.bg(theme.hover))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.sort = sort;
+                            pane.sort_open = false;
+                            cx.notify();
+                        }))
+                        .when(self.sort == sort, |row| {
+                            row.child(
+                                svg()
+                                    .path(Icon::Check.path())
+                                    .size(px(14.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.accent)),
+                            )
+                        })
+                        .child(div().text_size(px(13.5)).child(cx.tr(sort.label()))),
+                );
+            }
+            col = col.child(menu);
         }
-        div()
-            .px_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .px_3()
-                    .h(px(36.0))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_full()
-                    .bg(rgb(theme.raised))
-                    .text_size(px(14.0))
-                    .child(
-                        svg()
-                            .path(Icon::Search.path())
-                            .size(px(16.0))
-                            .flex_none()
-                            .text_color(rgb(theme.muted)),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
-            )
-            .child(sorts)
+        col
     }
 
-    /// The contacts droplist: every chat by name, narrowed by what is
+    /// The contacts droplist: my contacts (individuals only, no
+    /// groups or channels) by name, narrowed by what is
     /// typed in the assign field. Picking one assigns that contact;
     /// typing a name and pressing Assign keeps it as a custom name.
     fn contacts_menu(
@@ -775,6 +949,7 @@ impl TasksPane {
                                         cx,
                                     );
                                 });
+                                pane.saved("Assignee saved", cx);
                             }
                         }
                     }))
@@ -894,6 +1069,32 @@ impl TasksPane {
                     .text_size(px(12.0))
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("Enter adds the task. The reminder rings at the due time.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("task-new-cancel")
+                            .label(cx.tr("Cancel"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.cancel_form(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("task-new-add")
+                            .icon(Icon::Plus)
+                            .label(cx.tr("Add task"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                let title = pane.adding.read(cx).text().to_owned();
+                                pane.add_task(title, window, cx);
+                            })),
+                    ),
             )
     }
 
@@ -1016,21 +1217,14 @@ impl TasksPane {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .size(px(8.0))
-                                            .rounded_full()
-                                            .bg(rgb(priority_color(task.priority, theme))),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(priority_color(task.priority, theme)))
-                                            .child(cx.tr(task.priority.label())),
-                                    ),
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(rgb(priority_color(task.priority, theme)))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.accent_ink))
+                                    .child(cx.tr(task.priority.label())),
                             )
                             .when_some(task.due_at, |row, at| {
                                 row.child(
@@ -1089,6 +1283,103 @@ impl TasksPane {
                             }),
                     ),
             )
+            .child(
+                Button::new(SharedString::from(format!("task-{id}-menu")))
+                    .icon(Icon::More)
+                    .variant(ButtonVariant::Ghost)
+                    .round()
+                    .tooltip(cx.tr("More"))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        cx.stop_propagation();
+                        pane.menu_for = Some(id);
+                        pane.menu_open = if pane.menu_open == Some(id) {
+                            None
+                        } else {
+                            Some(id)
+                        };
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// The row's "..." menu, under the list: open its details,
+    /// finish or reopen it, or delete it.
+    fn row_menu(&self, task: &Task, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let id = task.id;
+        let done = task.status == Status::Done;
+        let item = |label: &'static str,
+                    icon: Icon,
+                    cx: &mut Context<Self>,
+                    on_click: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            div()
+                .id(SharedString::from(format!("task-{id}-menu-{label}")))
+                .px_3()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|row| row.bg(theme.hover))
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.menu_open = None;
+                    on_click(pane, window, cx);
+                }))
+                .child(
+                    svg()
+                        .path(icon.path())
+                        .size(px(15.0))
+                        .flex_none()
+                        .text_color(rgb(theme.muted)),
+                )
+                .child(div().text_size(px(13.5)).child(cx.tr(label)))
+        };
+        div()
+            .mx_2()
+            .flex()
+            .flex_col()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .child(item("Open details", Icon::Tasks, cx, |pane, window, cx| {
+                let Some(id) = pane.menu_task() else { return };
+                pane.select(id, window, cx);
+            }))
+            .child(item(
+                if done { "Reopen" } else { "Mark complete" },
+                Icon::Check,
+                cx,
+                |pane, _, cx| {
+                    let Some(id) = pane.menu_task() else { return };
+                    pane.book.update(cx, |book, cx| {
+                        book.update(
+                            id,
+                            |task| {
+                                task.status = if task.status == Status::Done {
+                                    Status::Open
+                                } else {
+                                    Status::Done
+                                };
+                            },
+                            cx,
+                        );
+                    });
+                },
+            ))
+            .child(item("Delete", Icon::Trash, cx, |pane, _, cx| {
+                let Some(id) = pane.menu_task() else { return };
+                if pane.selected == Some(id) {
+                    pane.selected = None;
+                    cx.emit(TaskSelected(None));
+                }
+                pane.book.update(cx, |book, cx| book.remove(id, cx));
+            }))
+    }
+
+    fn menu_task(&self) -> Option<i64> {
+        // The menu closes before its action runs; the task it was for
+        // is kept here until then.
+        self.menu_for
     }
 
     fn section(&self, label: &'static str, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -1100,7 +1391,7 @@ impl TasksPane {
             .child(cx.tr(label))
     }
 
-    /// One task's details, floating over the right of the list:
+    /// One task's details, docked in the right panel beside the list:
     /// checklist, due date and time, notes, who it is for (a contact
     /// from the droplist, or a name typed by hand), its reminder, the
     /// chat and message it came from, and finishing or removing it.
@@ -1134,6 +1425,13 @@ impl TasksPane {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.muted))
+                                    .child(cx.tr("Task details")),
+                            )
                             .child(
                                 div()
                                     .font_family(DISPLAY_FONT)
@@ -1182,24 +1480,21 @@ impl TasksPane {
                         },
                         cx,
                     ))
-                    .child(
-                        Button::new(SharedString::from(format!("task-{id}-detail-priority")))
-                            .label(fill(
-                                cx.tr("Priority: {level}"),
-                                &[("level", cx.tr(task.priority.label()))],
-                            ))
-                            .size(ButtonSize::Small)
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                cx.stop_propagation();
-                                pane.book.update(cx, |book, cx| {
-                                    book.update(
-                                        id,
-                                        |task| task.priority = task.priority.next(),
-                                        cx,
-                                    );
-                                });
-                            })),
+                    .children(
+                        [Priority::Low, Priority::Normal, Priority::High].map(|level| {
+                            self.chip(
+                                format!("task-{id}-detail-priority-{}", level.label()),
+                                cx.tr(level.label()),
+                                task.priority == level,
+                                move |pane, _, cx| {
+                                    pane.book.update(cx, |book, cx| {
+                                        book.update(id, |task| task.priority = level, cx);
+                                    });
+                                    pane.saved("Priority saved", cx);
+                                },
+                                cx,
+                            )
+                        }),
                     ),
             )
             // Checklist.
@@ -1229,6 +1524,7 @@ impl TasksPane {
                                     cx,
                                 );
                             });
+                            pane.saved("Checklist saved", cx);
                         },
                     ))
                     .child(
@@ -1306,6 +1602,7 @@ impl TasksPane {
                                     pane.book.update(cx, |book, cx| {
                                         book.update(id, |task| task.due_at = None, cx);
                                     });
+                                    pane.saved("Due time saved", cx);
                                 })),
                         )
                     }),
@@ -1394,7 +1691,10 @@ impl TasksPane {
                         .label(cx.tr("Save notes"))
                         .size(ButtonSize::Small)
                         .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| pane.save_notes(cx))),
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.save_notes(cx);
+                            pane.saved("Notes saved", cx);
+                        })),
                 ),
             );
         // The chat and message it came from.
@@ -1470,26 +1770,23 @@ impl TasksPane {
                             pane.assign_open = None;
                             pane.picking = None;
                             pane.book.update(cx, |book, cx| book.remove(id, cx));
+                            cx.emit(TaskSelected(None));
                         })),
                 ),
         );
-        // Floating over the right of the list, the list still showing
-        // at its left edge.
+        // Docked as the fixed right column, filling the panel the
+        // app gives it: not a floating overlay over the list.
         div()
-            .absolute()
-            .top_2()
-            .bottom_2()
-            .right_2()
-            .left(px(44.0))
+            .relative()
+            .size_full()
             .flex()
             .flex_col()
-            .rounded(px(20.0))
+            .rounded(px(26.0))
             .border_1()
             .border_color(rgb(theme.line))
             .bg(rgb(theme.panel))
-            .shadow_lg()
-            .occlude()
             .child(col)
+            .children(self.feedback_toast(theme))
     }
 
     fn reminder_chips(&self, task: &Task, cx: &mut Context<Self>) -> Div {
@@ -1644,6 +1941,35 @@ impl Render for TasksPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let now = unix_now();
+        if self.detail_only {
+            let selected = self.selected.and_then(|id| {
+                self.book
+                    .read(cx)
+                    .tasks()
+                    .iter()
+                    .find(|task| task.id == id)
+                    .cloned()
+            });
+            return match selected {
+                Some(task) => self.detail(&task, now, theme, cx).into_any_element(),
+                None => div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(26.0))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .bg(rgb(theme.panel))
+                    .text_color(rgb(theme.text))
+                    .child(empty_state(
+                        Icon::Tasks,
+                        cx.tr("Select a task to see its checklist and details"),
+                        &[],
+                        theme,
+                    ))
+                    .children(self.feedback_toast(theme))
+                    .into_any_element(),
+            };
+        }
         let query = self.search.read(cx).text().to_owned();
         let (mut tasks, counts, stats) = {
             let book = self.book.read(cx);
@@ -1668,14 +1994,6 @@ impl Render for TasksPane {
             (tasks, counts, stats(all, now))
         };
         sort_tasks(&mut tasks, self.sort);
-        let selected = self.selected.and_then(|id| {
-            self.book
-                .read(cx)
-                .tasks()
-                .iter()
-                .find(|task| task.id == id)
-                .cloned()
-        });
         let mut list = div()
             .id("task-list")
             .flex_1()
@@ -1703,6 +2021,9 @@ impl Render for TasksPane {
         }
         for task in &tasks {
             list = list.child(self.row(task, now, cx));
+            if self.menu_open == Some(task.id) {
+                list = list.child(self.row_menu(task, theme, cx));
+            }
         }
         div()
             .relative()
@@ -1720,26 +2041,78 @@ impl Render for TasksPane {
                     .gap_2()
                     .child(
                         div()
-                            .flex_1()
-                            .font_family(DISPLAY_FONT)
-                            .text_size(px(24.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(cx.tr("Tasks")),
+                            .size(px(40.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(12.0))
+                            .bg(rgb(0x00f2_994a))
+                            .child(
+                                svg()
+                                    .path(Icon::Tasks.path())
+                                    .size(px(22.0))
+                                    .text_color(rgb(0x00ff_ffff)),
+                            ),
                     )
                     .child(
-                        Button::new("task-new")
-                            .icon(Icon::Plus)
-                            .label(cx.tr("New task"))
-                            .variant(ButtonVariant::Primary)
-                            .selected(self.adding_open)
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT)
+                                    .text_size(px(24.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(cx.tr("Tasks")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.muted))
+                                    .child(cx.tr("Stay on top of what matters")),
+                            ),
+                    )
+                    .child(
+                        Button::new("task-bell")
+                            .icon(Icon::Bell)
+                            .variant(ButtonVariant::Secondary)
+                            .round()
+                            .tooltip(cx.tr("Reminders"))
                             .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.adding_open = !pane.adding_open;
-                                if pane.adding_open {
-                                    pane.selected = None;
-                                    pane.picking = None;
-                                }
+                                pane.tab = Tab::Upcoming;
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        div()
+                            .id("task-new")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .rounded_full()
+                            .bg(rgb(0x00f2_994a))
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x00ff_ffff))
+                            .cursor_pointer()
+                            .hover(|button| button.opacity(0.9))
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                if pane.adding_open {
+                                    pane.cancel_form(window, cx);
+                                } else {
+                                    pane.adding_open = true;
+                                    pane.picking = None;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(svg().path(Icon::Plus.path()).size(px(15.0)).flex_none())
+                            .child(cx.tr("New task")),
                     ),
             )
             .child(self.stat_cards(stats, theme, cx))
@@ -1747,7 +2120,8 @@ impl Render for TasksPane {
             .child(self.tabs(&counts, cx))
             .child(self.search_and_sort(theme, cx))
             .child(list)
-            .children(selected.map(|task| self.detail(&task, now, theme, cx)))
+            .children(self.feedback_toast(theme))
+            .into_any_element()
     }
 }
 
@@ -1854,27 +2228,18 @@ mod tests {
         let noon = day_start(today).expect("midnight") + 12 * 3_600;
         let mut done = task(1, "Done");
         done.status = Status::Done;
-        done.completed_at = Some(noon - 60);
-        let mut old_done = task(2, "Old done");
-        old_done.status = Status::Done;
-        old_done.completed_at = Some(noon - 30 * 86_400);
         let mut overdue = task(3, "Late");
         overdue.due_at = Some(noon - 3_600);
         let mut due_today = task(4, "Today");
         due_today.due_at = Some(noon + 3_600);
-        let mut muted = task(5, "Muted");
-        muted.due_at = Some(noon + 86_400);
-        muted.remind_off = true;
-        let counted = stats(&[done, old_done, overdue, due_today, muted], noon);
+        let counted = stats(&[done, overdue, due_today], noon);
         assert_eq!(
             counted,
             Stats {
-                completed_week: 1,
+                total: 3,
+                open: 2,
                 overdue: 1,
-                // The overdue one fell due earlier today too.
-                due_today: 2,
-                // Only the one due later today still rings ahead.
-                reminders: 1,
+                completed: 1,
             }
         );
     }

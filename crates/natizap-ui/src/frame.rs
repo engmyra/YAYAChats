@@ -200,11 +200,18 @@ pub fn title_strip(
             move |event, window, cx| {
                 if event.click_count != 2 {
                     armed.write(cx, true);
-                } else if cfg!(target_os = "macos") {
-                    // Zooms or minimizes, as the user set in System Settings.
-                    window.titlebar_double_click();
                 } else {
-                    window.zoom_window();
+                    // The drag area below hit-tests as the caption on
+                    // Windows, where letting this press through would
+                    // have the system toggle the size a second time,
+                    // undoing the zoom here.
+                    cx.stop_propagation();
+                    if cfg!(target_os = "macos") {
+                        // Zooms or minimizes, as the user set in System Settings.
+                        window.titlebar_double_click();
+                    } else {
+                        window.zoom_window();
+                    }
                 }
             }
         })
@@ -225,7 +232,23 @@ pub fn title_strip(
         .on_mouse_down(MouseButton::Right, |event, window, _| {
             window.show_window_menu(event.position);
         })
-        .child(div().flex_1().min_w_0().child(title))
+        .child(div().min_w_0().child(title))
+        // The strip's empty room, which is what a drag takes hold of.
+        // On Windows this hit-tests as the caption, which is what drags
+        // the window there: `start_window_move` above does nothing on
+        // Windows, and the drag area does nothing elsewhere. It is its
+        // own element, beside the title and the buttons rather than
+        // under them, so a press on either of those stays theirs: a
+        // caption press would start the system's move loop instead of
+        // reaching a button in the title, and would shadow the window
+        // buttons' own hit-testing.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
         // Windows hides its own title bar for natizap's strip (see
         // `titlebar_options`), so the strip carries the buttons there
         // too, as it does where the compositor leaves them to natizap.

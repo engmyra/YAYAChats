@@ -132,13 +132,13 @@ impl ChannelsPane {
                                 name.child(verified_seal(15.0, theme))
                             }),
                     )
-                    .child(
+                    .children(followers.map(|followers| {
                         div()
                             .truncate()
                             .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
-                            .child(followers),
-                    ),
+                            .child(followers)
+                    })),
             )
             .when(channel.muted, |row| {
                 row.child(
@@ -291,8 +291,10 @@ fn channel_act(
     }
 }
 
-/// "12,4 mil seguidores" style counts, as WhatsApp shortens them.
-pub(crate) fn followers(count: u64, cx: &gpui::App) -> String {
+/// "12,4 mil seguidores" style counts, as WhatsApp shortens them;
+/// `None` when the count is unknown, so no line shows at all.
+pub(crate) fn followers(count: Option<u64>, cx: &gpui::App) -> Option<String> {
+    let count = count.filter(|count| *count > 0)?;
     #[expect(
         clippy::cast_precision_loss,
         reason = "a follower count shown to one decimal place"
@@ -314,7 +316,7 @@ pub(crate) fn followers(count: u64, cx: &gpui::App) -> String {
         natizap_ui::Language::Portuguese => number.replace('.', ","),
         natizap_ui::Language::English => number.to_owned(),
     };
-    fill(template, &[("count", &number)])
+    Some(fill(template, &[("count", &number)]))
 }
 
 fn problem_line(problem: &FollowError, theme: Theme, cx: &gpui::App) -> impl IntoElement + use<> {

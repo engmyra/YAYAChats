@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, px, rgb, svg};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::Theme;
-use natizap_ui::{Button, ButtonVariant, Icon, fill};
+use natizap_ui::{Button, ButtonVariant, Icon, Tooltip, fill};
 
 use super::{Confirm, StorageSettings, heading, note};
 use crate::items::file_size;
@@ -88,15 +88,27 @@ fn check_box(check: Check, theme: Theme) -> Div {
 /// A tickable row: its checkbox and a label that truncates. The
 /// caller places it and says what a click does.
 fn check_row(id: SharedString, check: Check, label: String, theme: Theme) -> Stateful<Div> {
+    let label_id = SharedString::from(format!("{id}-label"));
     div()
         .id(id)
+        .w_full()
+        .min_w_0()
         .flex()
         .items_center()
         .gap_2()
         .cursor_pointer()
         .hover(move |row| row.bg(theme.hover))
         .child(check_box(check, theme))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .id(label_id)
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                // A long path truncates; hovering shows it whole.
+                .tooltip(Tooltip::text(label.clone()))
+                .child(label),
+        )
 }
 
 impl StorageSettings {
@@ -263,23 +275,34 @@ impl StorageSettings {
                     for (file_index, file) in group.files.iter().enumerate() {
                         let path = file.path.display().to_string();
                         if file_index == 0 {
-                            section =
-                                section.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .pl(px(48.0))
-                                        .pr_5()
-                                        .py_1()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(theme.muted))
-                                        .child(div().size(px(20.0)).flex_none())
-                                        .child(div().flex_1().min_w_0().truncate().child(fill(
-                                            cx.tr("Keep: {path}"),
-                                            &[("path", &path)],
-                                        ))),
-                                );
+                            section = section.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "storage-duplicate-keep-{group_index}"
+                                    )))
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .pl(px(48.0))
+                                    .pr_5()
+                                    .py_1()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.muted))
+                                    .child(div().size(px(20.0)).flex_none())
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "storage-duplicate-keep-label-{group_index}"
+                                            )))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .tooltip(Tooltip::text(path.clone()))
+                                            .child(fill(cx.tr("Keep: {path}"), &[("path", &path)])),
+                                    ),
+                            );
                         } else {
                             let ticked = self.duplicate_selected.contains(&file.path);
                             let toggle_path = file.path.clone();

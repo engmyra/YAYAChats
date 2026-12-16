@@ -28,9 +28,12 @@ impl MessageStore {
     }
 
     /// The same, over every chat but those filed under `excluded`
-    /// (the locked ones), newest first, at most `limit` messages: the
-    /// all-chats media browser's first read, capped so a long history
-    /// does not hold the window.
+    /// (the locked ones) and channels (`…@newsletter`, which have
+    /// their own screen and are not chats), newest first, at most
+    /// `limit` messages: the all-chats media browser's first read,
+    /// capped so a long history does not hold the window. Channels
+    /// are left out here, before the cap, so their posts cannot
+    /// crowd chat messages out of it.
     pub(crate) fn library_all(
         &self,
         excluded: &[ChatId],
@@ -44,7 +47,7 @@ impl MessageStore {
         self.connection
             .prepare(&format!(
                 "SELECT * FROM messages WHERE deleted = 0
-                 AND view_once IS NULL {kept_out}
+                 AND view_once IS NULL AND chat NOT LIKE '%@newsletter' {kept_out}
                  AND (kind IN ('Photo', 'Video', 'Document', 'Audio') OR text LIKE '%.%'
                       OR starred = 1)
                  ORDER BY sent_at DESC LIMIT ?"

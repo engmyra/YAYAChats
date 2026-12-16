@@ -35,10 +35,21 @@ when a rule changes.
 
 `remote-switches.json` at the repository top is the owner's signal
 to every YAYAChats copy: `recording` and `status_download`, true =
-allowed, false = disabled for all users. The app reads it from
-GitHub at startup and every half hour (`remote_switches` in
-`natizap-ui`), keeps the last answer in the data folder, and
-enforces it where recording starts and where a status is saved.
+allowed, false = disabled for all users (lowercase, as JSON
+writes them; the reader also forgives `False`/`TRUE`/`"off"`/`0`
+and kin, because a capital `False` once failed strict JSON and
+both features stayed allowed, silently). The app reads it from
+GitHub at startup and every five minutes (`remote_switches` in
+`natizap-ui`), keeps the last answer in the data folder, notes
+each answer and failure in `yayachats.log`, and enforces it where
+recording starts and where a status is saved. A switch off also
+hides its surfaces, not only blocks them: recording off hides the
+record button on every call view (a recording already going keeps
+its stop button and badge, never silent), the Call recording
+settings section and the media window's Recordings tab; status
+download off hides the viewer's Save, the saver stars, menus,
+gallery and settings page. The recorded auto-answer message is
+not call recording and stays.
 Never rename the file, its keys, or the branch in its URL without
 shipping that change first, or the signal stops reaching copies
 already out.
@@ -547,7 +558,7 @@ offers each chat's waiting plans to the conversation
 coming up with that person (`ProfilePanel::set_upcoming`). A plan is only
 ever suggested: nothing enters the calendar until the user adds it. The
 rail's Channels button shows the channels' `ChannelsPane` beside and
-their `ChannelFeed` in the chat's area, both reading the `ChannelBook`;
+their `ChannelFeed` in the chat's area, both reading the `ChannelBook` (a channel's follower count is read from the MEX answer itself, whose `subscribers_count` is a JSON number the library's parser drops to zero; an unknown count shows no line, never "0 followers");
 a right click on a channel's name in the list opens its menu, its
 automatic-download rule a ticked submenu flying out beside it as a
 chat's does, and a right click on a post offers react (its own
@@ -567,7 +578,7 @@ its Communities button shows the groups' `CommunitiesPane`, whose
 (`CommunityBook::set_member_of`) so the others offer to be joined. The
 groups' `NewGroup` action (Ctrl+Shift+N) makes the binary ask who to put
 in a new group with `ChatPicker::people`, then show the groups'
-`NewGroupForm`, whose `GroupCreated` opens the new group's chat.
+`NewGroupForm`, whose `GroupCreated` opens the new group's chat, seeding its subject into the chat list and the people put in it under its header (a new group has no history sync to name it, and its creation stub makes an unnamed row), fetching its picture afresh and its metadata again until it answers; a group whose subject is not known yet reads "Group", never "Unknown contact", and a group's header lists its participants counted first, then by name.
 
 The window lays itself out by its width: from 1280 pixels the chat
 list, the conversation and a profile sit side by side; narrower, the

@@ -200,6 +200,10 @@ pub(crate) enum ChatChange {
     /// Two JIDs address the same chat: WhatsApp moves 1:1 chats from phone
     /// numbers to LIDs and still uses both.
     SameChat(ChatId, ChatId),
+    /// A group's subject, learned outside a history sync (a group
+    /// just made here has no history yet, and its creation stub
+    /// carries no name), with when it was learned, in Unix seconds.
+    Subject(ChatId, String, i64),
     /// Name from the phone's address book.
     ContactName(ChatId, String),
     /// Name the person chose for themselves.
@@ -320,6 +324,12 @@ impl ChatBook {
                     chat.show(preview);
                 });
             }
+            ChatChange::Subject(id, subject, at) => self.update(&id, |chat| {
+                if !subject.trim().is_empty() {
+                    chat.subject = Some(subject);
+                }
+                chat.active_at = chat.active_at.max(at);
+            }),
             ChatChange::ContactName(id, name) => {
                 self.person(id).contact_name = Some(name);
             }
@@ -434,7 +444,15 @@ impl ChatBook {
                     .map(|name| format!("~ {name}"))
             })
             .or_else(|| addresses().find_map(ChatId::phone_number))
-            .unwrap_or_else(|| "Unknown contact".to_owned())
+            // A group is not a contact: until its subject is known
+            // it is a group, not an "Unknown contact".
+            .unwrap_or_else(|| {
+                if chat.id.is_group() {
+                    "Group".to_owned()
+                } else {
+                    "Unknown contact".to_owned()
+                }
+            })
     }
 
     /// Whether `chat` is known to be a business.

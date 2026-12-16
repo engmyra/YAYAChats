@@ -170,6 +170,19 @@ impl Shelved {
 }
 
 impl Library {
+    /// Drops everything from channels (`…@newsletter`): they have
+    /// their own screen, so the media browser — a chat's own and
+    /// the all-chats one alike — never shows channel posts among
+    /// chats' media, docs, links or starred messages. The
+    /// carousel strip reads its own library and is untouched.
+    pub(crate) fn drop_channels(&mut self) {
+        let from_chat = |chat: &ChatId| !chat.as_str().ends_with("@newsletter");
+        self.media.retain(|item| from_chat(&item.chat));
+        self.docs.retain(|item| from_chat(&item.chat));
+        self.links.retain(|link| from_chat(&link.chat));
+        self.starred.retain(|starred| from_chat(&starred.chat));
+    }
+
     /// The small copies the photos and videos lack, newest first.
     pub(crate) fn small_copies_wanted(&self) -> Vec<thumbs::Wanted> {
         self.media

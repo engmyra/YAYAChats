@@ -3,8 +3,13 @@
 //! Posts are not end-to-end encrypted and are fetched on request, not
 //! pushed like chat messages.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gpui::{App, Task};
-use whatsapp_rust::{NewsletterMessage, NewsletterMetadata, NewsletterVerification};
+use whatsapp_rust::prelude::Client;
+use whatsapp_rust::wacore::iq::mex_operations::{fetch_all_newsletters_metadata, fetch_newsletter};
+use whatsapp_rust::{NewsletterMessage, NewsletterMetadata, NewsletterVerification, mex_operation};
 
 use crate::actions::jid;
 use crate::{ActionError, ChatId, Content, Protocol};
@@ -18,8 +23,9 @@ pub struct Channel {
     pub name: String,
     /// What it says about itself.
     pub description: Option<String>,
-    /// How many people follow it.
-    pub followers: u64,
+    /// How many people follow it; `None` when WhatsApp did not say,
+    /// so no count is shown rather than a made-up zero.
+    pub followers: Option<u64>,
     /// WhatsApp verified who runs it.
     pub verified: bool,
     /// The code in its invite link, `whatsapp.com/channel/<code>`.
@@ -34,7 +40,7 @@ impl Channel {
             id: ChatId::new(&metadata.jid.to_string()),
             name: metadata.name,
             description: metadata.description.filter(|text| !text.trim().is_empty()),
-            followers: metadata.subscriber_count,
+            followers: (metadata.subscriber_count > 0).then_some(metadata.subscriber_count),
             verified: metadata.verification == NewsletterVerification::Verified,
             invite: metadata.invite_code,
             muted: metadata.muted.unwrap_or(false),
@@ -81,12 +87,23 @@ impl Protocol {
     /// The channels the account follows.
     pub fn channels(&self, cx: &App) -> Task<Result<Vec<Channel>, ActionError>> {
         self.connection.run(cx, |client| async move {
-            client
+            let mut channels: Vec<Channel> = client
                 .newsletter()
                 .list_subscribed()
                 .await
                 .map(|channels| channels.into_iter().map(Channel::of).collect())
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .map_err(|error| ActionError::Rejected(error.to_string()))?;
+            // The library reads `subscribers_count` as a string, but
+            // the server sends a JSON number, so its count is always
+            // zero; the same MEX answer read here carries the real
+            // one. A failure leaves the count unknown, never zero.
+            let counts = subscriber_counts(&client).await;
+            for channel in &mut channels {
+                if let Some(count) = counts.get(channel.id.as_str()) {
+                    channel.followers = (*count > 0).then_some(*count);
+                }
+            }
+            Ok(channels)
         })
     }
 
@@ -148,11 +165,15 @@ impl Protocol {
                 .get_metadata_by_invite(&invite)
                 .await
                 .map_err(|error| ActionError::Rejected(error.to_string()))?;
-            newsletter
+            let mut channel = newsletter
                 .join(&found.jid)
                 .await
                 .map(Channel::of)
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .map_err(|error| ActionError::Rejected(error.to_string()))?;
+            if let Some(count) = subscriber_count(&client, channel.id.as_str()).await {
+                channel.followers = (count > 0).then_some(count);
+            }
+            Ok(channel)
         })
     }
 
@@ -190,6 +211,65 @@ impl Protocol {
                 .map_err(|error| ActionError::Rejected(error.to_string()))
         })
     }
+}
+
+/// A MEX count as WhatsApp sends it: a JSON number, or a decimal
+/// string for wider fields.
+fn mex_count(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|count| u64::try_from(count).ok()))
+        .or_else(|| value.as_str().and_then(|count| count.trim().parse().ok()))
+}
+
+/// Every followed channel's follower count, by address, read from
+/// the MEX answer itself (see `channels`). Empty when it cannot be
+/// read: the counts stay unknown rather than showing zero.
+async fn subscriber_counts(client: &Arc<Client>) -> HashMap<String, u64> {
+    let mut variables = fetch_all_newsletters_metadata::Variables::default();
+    variables.fetch_status_metadata = Some(false);
+    variables.fetch_wamo_sub = Some(false);
+    let request = mex_operation!(fetch_all_newsletters_metadata).request(variables);
+    let data = match client.mex().execute(request).await {
+        Ok(response) => response.data,
+        Err(error) => {
+            tracing::debug!(%error, "channel follower counts unavailable");
+            return HashMap::new();
+        }
+    };
+    let Some(newsletters) = data
+        .as_ref()
+        .and_then(|data| data["xwa2_newsletter_subscribed"].as_array())
+    else {
+        return HashMap::new();
+    };
+    newsletters
+        .iter()
+        .filter_map(|newsletter| {
+            let id = newsletter["id"].as_str()?;
+            let count = mex_count(&newsletter["thread_metadata"]["subscribers_count"])?;
+            Some((id.to_owned(), count))
+        })
+        .collect()
+}
+
+/// One channel's follower count, read the same way.
+async fn subscriber_count(client: &Arc<Client>, channel: &str) -> Option<u64> {
+    let mut variables = fetch_newsletter::Variables::default();
+    let mut input = fetch_newsletter::Input::default();
+    input.key = Some(channel.to_owned());
+    input.r#type = Some("JID".to_owned());
+    input.view_role = Some("GUEST".to_owned());
+    variables.input = Some(input);
+    variables.fetch_viewer_metadata = Some(true);
+    variables.fetch_full_image = Some(true);
+    variables.fetch_creation_time = Some(true);
+    variables.fetch_pinned_messages = Some(false);
+    variables.fetch_status_metadata = Some(false);
+    variables.fetch_wamo_sub = Some(false);
+    let request = mex_operation!(fetch_newsletter).request(variables);
+    let response = client.mex().execute(request).await.ok()?;
+    mex_count(&response.data?["xwa2_newsletter"]["thread_metadata"]["subscribers_count"])
 }
 
 /// The invite code in a channel link (`https://whatsapp.com/channel/<code>`),

@@ -259,20 +259,29 @@ impl TaskBook {
         })
     }
 
-    /// Every chat that can be assigned a task, by name: the chats the
-    /// book has been told about, for the assign droplist.
+    /// My contacts that can be assigned a task, by name, for the
+    /// assign droplist: individual people only. Groups, channels and
+    /// broadcast lists are chats too and share the names map, but a
+    /// task is assigned to a person (a custom name typed by hand
+    /// still covers anyone not listed). The same person known under
+    /// both a phone address and a privacy (LID) address appears
+    /// once, under the phone address where there is one.
     #[must_use]
     pub fn contacts(&self) -> Vec<(ChatId, SharedString)> {
         let mut contacts: Vec<(ChatId, SharedString)> = self
             .names
             .iter()
+            .filter(|(chat, _)| is_person(chat))
             .map(|(chat, name)| (chat.clone(), name.clone()))
             .collect();
         contacts.sort_by(|a, b| {
             a.1.to_lowercase()
                 .cmp(&b.1.to_lowercase())
+                // Phone address before the same person's LID address.
+                .then_with(|| is_lid(&a.0).cmp(&is_lid(&b.0)))
                 .then_with(|| a.0.as_str().cmp(b.0.as_str()))
         });
+        contacts.dedup_by(|later, kept| later.1.to_lowercase() == kept.1.to_lowercase());
         contacts
     }
 
@@ -335,6 +344,7 @@ impl TaskBook {
                     reminded: false,
                 });
                 self.sort();
+                self.restart_clock(cx);
                 cx.notify();
                 Some(id)
             }
@@ -368,6 +378,7 @@ impl TaskBook {
             tracing::error!(%error, "could not keep the task change");
         }
         self.sort();
+        self.restart_clock(cx);
         cx.notify();
     }
 
@@ -377,6 +388,7 @@ impl TaskBook {
         if let Err(error) = self.store.remove(id) {
             tracing::error!(%error, "could not remove the task");
         }
+        self.restart_clock(cx);
         cx.notify();
     }
 
@@ -395,16 +407,32 @@ impl TaskBook {
         });
     }
 
-    /// Rings each task as it falls due, once, window or not.
+    /// Re-arms the reminder clock after a change, so a task added or
+    /// moved to a near due time rings at that time instead of waiting
+    /// out the sleep the old clock was already in. Dropping the old
+    /// clock cancels it.
+    fn restart_clock(&mut self, cx: &mut Context<Self>) {
+        self._clock = Self::clock_after(cx, Duration::ZERO);
+    }
+
+    /// Rings each task as it falls due, once, window or not. Sleeps
+    /// until the next reminder is due (never a fixed minute past it),
+    /// waking at least every 30 seconds so a machine that slept, or a
+    /// clock that moved, still rings an overdue task promptly. The
+    /// first wait on opening lets the notifier subscribe before an
+    /// overdue task rings, so that ring is not lost.
     fn clock(cx: &mut Context<Self>) -> GpuiTask<()> {
+        Self::clock_after(cx, Duration::from_secs(5))
+    }
+
+    fn clock_after(cx: &mut Context<Self>, first_wait: Duration) -> GpuiTask<()> {
         cx.spawn(async move |this, cx| {
-            // Soon after opening, so one that fell due while the app
-            // was closed rings; then once a minute is plenty.
-            let mut wait = Duration::from_secs(5);
+            let mut wait = first_wait;
             loop {
-                cx.background_executor().timer(wait).await;
-                wait = Duration::from_secs(60);
-                let rung = this.update(cx, |book, cx| {
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                let next = this.update(cx, |book, cx| {
                     let now = unix_now();
                     let mut due = Vec::new();
                     for task in &mut book.tasks {
@@ -420,19 +448,46 @@ impl TaskBook {
                         if let Err(error) = book.store.save(&task) {
                             tracing::error!(%error, "could not keep the task reminder");
                         }
+                        tracing::info!(task = task.id, "task reminder ringing");
                         cx.emit(TaskDue {
-                            chat: task.chat.clone(),
+                            chat: task.chat.clone().or_else(|| task.assignee_chat.clone()),
                             summary: task.title.clone(),
                         });
                     }
                     cx.notify();
+                    book.tasks
+                        .iter()
+                        .filter(|task| task.status != Status::Done && !task.reminded)
+                        .filter_map(|task| task.reminder_at())
+                        .filter(|at| *at > now)
+                        .min()
+                        .map(|at| at - now)
                 });
-                if rung.is_err() {
+                let Ok(next) = next else {
                     break;
-                }
+                };
+                wait = match next {
+                    // Exactly until it falls due, capped so sleep or a
+                    // moved clock cannot push the ring far past it.
+                    Some(secs) => {
+                        Duration::from_secs(u64::try_from(secs).unwrap_or(30).clamp(1, 30))
+                    }
+                    None => Duration::from_secs(30),
+                };
             }
         })
     }
+}
+
+/// Whether `chat` is an individual person: a phone address or a
+/// privacy (LID) address. Groups (`@g.us`), channels (`@newsletter`)
+/// and broadcast/status lists (`@broadcast`) are not people.
+fn is_person(chat: &ChatId) -> bool {
+    chat.as_str().ends_with("@s.whatsapp.net") || is_lid(chat)
+}
+
+fn is_lid(chat: &ChatId) -> bool {
+    chat.as_str().ends_with("@lid")
 }
 
 /// Now, in Unix seconds.

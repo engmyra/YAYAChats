@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Local;
 use gpui::{App, AppContext as _, Context};
-use natizap_protocol::{ChatId, GroupInfo};
+use natizap_protocol::{ChatId, GroupInfo, Member, Role};
 use natizap_ui::Tr as _;
 
 use super::{Input, MessageLog, OpenChat, Pinned};
@@ -192,33 +192,111 @@ impl MessageLog {
             .filter(move |thread| thread.open.id == *chat)
     }
 
-    pub(super) fn load_group(&mut self, chat: ChatId, cx: &mut Context<Self>) {
-        let loading = self.protocol.read(cx).group_info(&chat, cx);
-        cx.spawn(async move |this, cx| match loading.await {
-            Ok(group) => {
-                let _ = this.update(cx, |log, cx| {
-                    let members = Members {
-                        community_admins: if group.community_announcements {
-                            group.admins.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        phones: group.phones.iter().cloned().collect(),
-                        ..Members::default()
-                    };
-                    // The chat may have closed meanwhile.
-                    let mut shown = false;
-                    for thread in log.threads_of(&chat) {
-                        thread.group = Some(group.clone());
-                        shown = true;
-                    }
-                    if shown {
-                        log.send_input(Input::Members(chat, members));
-                        cx.notify();
-                    }
+    /// Shows a group just made here by its subject and the people
+    /// put in it, until its metadata lands: a new group has no
+    /// history to name it, and its header otherwise reads as an
+    /// unknown contact with no participants under it.
+    pub fn seed_new_group(
+        &mut self,
+        chat: &ChatId,
+        subject: &str,
+        members: &[ChatId],
+        cx: &mut Context<Self>,
+    ) {
+        let own = self.protocol.read(cx).me().map(|me| me.phone);
+        let mut seeded: Vec<Member> = members
+            .iter()
+            .map(|address| Member {
+                address: address.clone(),
+                phone: address.phone_number().map(|_| address.clone()),
+                role: Role::Member,
+            })
+            .collect();
+        if let Some(own) = own
+            && !seeded.iter().any(|member| member.address == own)
+        {
+            seeded.push(Member {
+                address: own.clone(),
+                phone: Some(own),
+                role: Role::Owner,
+            });
+        }
+        for thread in self.threads_of(chat) {
+            if !subject.trim().is_empty() {
+                thread.open.title = subject.to_owned().into();
+            }
+            if thread.group.is_none() {
+                thread.group = Some(GroupInfo {
+                    own_admin: true,
+                    subject: subject.to_owned(),
+                    members: seeded.clone(),
+                    ..GroupInfo::default()
                 });
             }
-            Err(error) => tracing::debug!(%error, "group details unavailable"),
+        }
+        // The real metadata replaces the seed, and is asked again
+        // if the first answer is not ready yet.
+        self.load_group(chat.clone(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn load_group(&mut self, chat: ChatId, cx: &mut Context<Self>) {
+        self.load_group_attempt(chat, 0, cx);
+    }
+
+    fn load_group_attempt(&mut self, chat: ChatId, attempt: u8, cx: &mut Context<Self>) {
+        let loading = self.protocol.read(cx).group_info(&chat, cx);
+        cx.spawn(async move |this, cx| {
+            // A group just made (here or on the phone) may not
+            // answer metadata at once; asking again a few times
+            // beats a header stuck without subject or participants
+            // until the chat is reopened.
+            let group = match loading.await {
+                Ok(group) if !group.members.is_empty() => Some(group),
+                Ok(_) | Err(_) if attempt < 3 => {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(2 << attempt))
+                        .await;
+                    let _ = this.update(cx, |log, cx| {
+                        if log.threads_of(&chat).next().is_some() {
+                            log.load_group_attempt(chat.clone(), attempt + 1, cx);
+                        }
+                    });
+                    return;
+                }
+                Ok(group) => Some(group),
+                Err(error) => {
+                    tracing::debug!(%error, "group details unavailable");
+                    None
+                }
+            };
+            let Some(group) = group else { return };
+            let _ = this.update(cx, |log, cx| {
+                let members = Members {
+                    community_admins: if group.community_announcements {
+                        group.admins.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    phones: group.phones.iter().cloned().collect(),
+                    ..Members::default()
+                };
+                // The chat may have closed meanwhile.
+                let mut shown = false;
+                for thread in log.threads_of(&chat) {
+                    // The subject WhatsApp reports names the header,
+                    // over whatever unnamed title it opened with.
+                    if !group.subject.trim().is_empty() {
+                        thread.open.title = group.subject.clone().into();
+                    }
+                    thread.group = Some(group.clone());
+                    shown = true;
+                }
+                if shown {
+                    log.send_input(Input::Members(chat, members));
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

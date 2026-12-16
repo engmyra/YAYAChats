@@ -14,14 +14,20 @@
 //! Downloads resume the same way, into a `.partial` file fetched with
 //! `Range` requests.
 //!
-//! The OAuth client IDs below are placeholders: a build that offers
-//! cloud backups registers its own apps (Google: a desktop client with
-//! the Drive API enabled; Microsoft: a public client with the
-//! `http://localhost` redirect) and either replaces them or sets
-//! `YAYACHATS_GOOGLE_CLIENT_ID` / `YAYACHATS_ONEDRIVE_CLIENT_ID` (or the
-//! matching `cloud.conf` lines). Google desktop clients are also issued
-//! a client secret, which its token endpoint asks for even though it is
-//! not secret for an installed app: `YAYACHATS_GOOGLE_CLIENT_SECRET`.
+//! Google sign-in always uses YAYAChats' own built-in desktop client
+//! ([`GOOGLE_CLIENT_ID_CURRENT`]): a stale `YAYACHATS_GOOGLE_CLIENT_ID`
+//! or `google_client_id` in `cloud.conf` — left over from the old
+//! AlexYoutube project — must not send the user to that project's
+//! sign-in page again, so neither overrides it, and a saved old ID is
+//! migrated to the current one when `cloud.conf` loads. Tokens issued
+//! under the old client cannot refresh under the new one, so they are
+//! dropped at the same time and Google asks to connect once more.
+//! OneDrive's client ID is still a placeholder: replace it or set
+//! `YAYACHATS_ONEDRIVE_CLIENT_ID` (or the matching `cloud.conf` line).
+//! Google desktop clients are also issued a client secret, which its
+//! token endpoint asks for even though it is not secret for an
+//! installed app: the built-in secret when one is entered, else
+//! `YAYACHATS_GOOGLE_CLIENT_SECRET` or `cloud.conf`.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -48,6 +54,16 @@ const GOOGLE_CLIENT_SECRET: &str = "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";
 /// Placeholder: replace with the Microsoft public client's ID, or set
 /// `YAYACHATS_ONEDRIVE_CLIENT_ID`.
 const ONEDRIVE_CLIENT_ID: &str = "REPLACE-WITH-MICROSOFT-PUBLIC-CLIENT-ID";
+/// YAYAChats' current Google desktop client ID (the YAYAChats
+/// project, Drive API enabled). This is the ID every Google
+/// sign-in and token refresh uses; nothing overrides it.
+const GOOGLE_CLIENT_ID_CURRENT: &str =
+    "1033571830400-hapdd9j3iusuo6k6kmmha8d92576sdg8.apps.googleusercontent.com";
+/// The old AlexYoutube project's client ID, kept only so a saved
+/// copy of it (and tokens issued under it) can be recognised and
+/// migrated away from. Never used to sign in.
+const GOOGLE_CLIENT_ID_OLD: &str =
+    "787484051916-pj2hpnerjg6i4042d81jnbcgi5uu9p9d.apps.googleusercontent.com";
 
 /// Where tokens and the backup password are kept, in the data folder.
 /// Never backed up (see `archive`'s left-out list).
@@ -128,12 +144,54 @@ pub(crate) struct CloudConf {
 impl CloudConf {
     pub(crate) fn load(data_dir: &Path) -> Self {
         let text = fs::read_to_string(data_dir.join(CONF)).unwrap_or_default();
-        Self {
+        let mut conf = Self {
             values: text
                 .lines()
                 .filter_map(|line| line.split_once('='))
                 .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
                 .collect(),
+        };
+        conf.migrate_google_client(data_dir);
+        conf
+    }
+
+    /// Moves a saved Google client ID off the old AlexYoutube
+    /// project onto [`GOOGLE_CLIENT_ID_CURRENT`], once: the saved
+    /// ID becomes the current one, and Google tokens not recorded
+    /// as issued under the current client are dropped, since a
+    /// refresh token only refreshes under the client it was issued
+    /// to — keeping them would fail every backup instead of asking
+    /// to connect once more. Signing in again records the current
+    /// ID beside the new tokens (see `store_tokens`), so this
+    /// never repeats. An old ID in the environment cannot be
+    /// rewritten, but it is ignored: see `client_id`.
+    fn migrate_google_client(&mut self, data_dir: &Path) {
+        let saved = self.get("google_client_id").map(str::to_owned);
+        let stale_tokens = self.connected(Provider::GoogleDrive)
+            && saved.as_deref() != Some(GOOGLE_CLIENT_ID_CURRENT);
+        if saved.as_deref() == Some(GOOGLE_CLIENT_ID_CURRENT) && !stale_tokens {
+            return;
+        }
+        if saved.is_none() && !stale_tokens {
+            return;
+        }
+        if saved.as_deref() == Some(GOOGLE_CLIENT_ID_OLD) {
+            tracing::info!("migrating the saved Google client ID off the old project");
+        }
+        if stale_tokens {
+            for suffix in ["access", "refresh", "expiry"] {
+                self.set(&format!("google_{suffix}"), None);
+            }
+            tracing::info!(
+                "dropped Google tokens issued under the old client; connect Google again"
+            );
+        }
+        self.set(
+            "google_client_id",
+            Some(GOOGLE_CLIENT_ID_CURRENT.to_owned()),
+        );
+        if let Err(error) = self.save(data_dir) {
+            tracing::error!(%error, "could not save the migrated Google client ID");
         }
     }
 
@@ -196,27 +254,21 @@ impl CloudConf {
         }
     }
 
-    /// The OAuth client ID for `provider`: environment first, then
-    /// `cloud.conf`, then the built-in constant. `None` while it is
-    /// still the placeholder.
+    /// The OAuth client ID for `provider`. Google's is always the
+    /// built-in [`GOOGLE_CLIENT_ID_CURRENT`]: an environment or
+    /// `cloud.conf` override left over from the old AlexYoutube
+    /// project must not resurrect its sign-in page. OneDrive's is
+    /// environment first, then `cloud.conf`, then the built-in
+    /// constant; `None` while it is still the placeholder.
     fn client_id(&self, provider: Provider) -> Option<String> {
-        let (env, conf, built_in) = match provider {
-            Provider::GoogleDrive => (
-                "YAYACHATS_GOOGLE_CLIENT_ID",
-                "google_client_id",
-                GOOGLE_CLIENT_ID,
-            ),
-            Provider::OneDrive => (
-                "YAYACHATS_ONEDRIVE_CLIENT_ID",
-                "onedrive_client_id",
-                ONEDRIVE_CLIENT_ID,
-            ),
-        };
-        let id = std::env::var(env)
+        if provider == Provider::GoogleDrive {
+            return Some(GOOGLE_CLIENT_ID_CURRENT.to_owned());
+        }
+        let id = std::env::var("YAYACHATS_ONEDRIVE_CLIENT_ID")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .or_else(|| self.get(conf).map(str::to_owned))
-            .unwrap_or_else(|| built_in.to_owned());
+            .or_else(|| self.get("onedrive_client_id").map(str::to_owned))
+            .unwrap_or_else(|| ONEDRIVE_CLIENT_ID.to_owned());
         (!id.starts_with("REPLACE-WITH")).then_some(id)
     }
 
@@ -224,11 +276,18 @@ impl CloudConf {
         if provider != Provider::GoogleDrive {
             return None;
         }
-        std::env::var("YAYACHATS_GOOGLE_CLIENT_SECRET")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+        // The secret entered with the current client wins over an
+        // environment or saved one, which may still be the old
+        // project's and would not pair with the current ID. With
+        // no built-in secret entered, those still supply it.
+        (!GOOGLE_CLIENT_SECRET.is_empty())
+            .then(|| GOOGLE_CLIENT_SECRET.to_owned())
+            .or_else(|| {
+                std::env::var("YAYACHATS_GOOGLE_CLIENT_SECRET")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
             .or_else(|| self.get("google_client_secret").map(str::to_owned))
-            .or_else(|| (!GOOGLE_CLIENT_SECRET.is_empty()).then(|| GOOGLE_CLIENT_SECRET.to_owned()))
     }
 
     /// Whether this build can sign in to `provider` at all.
@@ -249,6 +308,14 @@ impl CloudConf {
         }
         let expiry = crate::keeper::now() + tokens.expires_in.unwrap_or(3600);
         self.set(&format!("{key}_expiry"), Some(expiry.to_string()));
+        if provider == Provider::GoogleDrive {
+            // Record which client these tokens were issued under,
+            // so the old-client migration leaves them alone.
+            self.set(
+                "google_client_id",
+                Some(GOOGLE_CLIENT_ID_CURRENT.to_owned()),
+            );
+        }
         self.save(data_dir)
     }
 

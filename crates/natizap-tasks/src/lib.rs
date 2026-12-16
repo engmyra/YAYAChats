@@ -10,4 +10,4 @@ mod store;
 
 pub use book::{ChecklistItem, NewTask, Priority, Status, Task, TaskBook, TaskDue, unix_now};
 pub use i18n::PT_BR;
-pub use pane::{TaskChatRequested, TasksPane};
+pub use pane::{TaskChatRequested, TaskSelected, TasksPane};

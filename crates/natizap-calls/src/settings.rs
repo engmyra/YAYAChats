@@ -470,14 +470,21 @@ impl Render for CallSettings {
                 .text_color(rgb(theme.muted))
                 .child(cx.tr("Looking for devices…")),
         };
-        let recording = self.recording(theme, cx);
+        // While the owner's remote switch disables recording,
+        // its whole section goes: no rows, no folder, no note.
+        let recording = natizap_ui::recording_enabled().then(|| self.recording(theme, cx));
         let message = self.message(theme, cx);
         div()
             .flex()
             .flex_col()
             .child(ringtone)
-            .child(div().px_5().py_1().child(separator(theme)))
-            .child(recording)
+            .children(recording.map(|recording| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().px_5().py_1().child(separator(theme)))
+                    .child(recording)
+            }))
             .child(div().px_5().py_1().child(separator(theme)))
             .child(message)
             .child(div().px_5().py_1().child(separator(theme)))

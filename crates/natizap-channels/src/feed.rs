@@ -248,13 +248,13 @@ impl ChannelFeed {
                                     name.child(verified_seal(16.0, theme))
                                 }),
                         )
-                        .child(
+                        .children(followers(channel.followers, cx).map(|followers| {
                             div()
                                 .truncate()
                                 .text_size(px(12.5))
                                 .text_color(rgb(theme.muted))
-                                .child(followers(channel.followers, cx)),
-                        ),
+                                .child(followers)
+                        })),
                 )
                 .child(
                     Button::new("channel-mute")

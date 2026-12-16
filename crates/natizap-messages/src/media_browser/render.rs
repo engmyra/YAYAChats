@@ -14,7 +14,7 @@ use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
 use natizap_ui::motion::rise_in_after;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, dialog};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tooltip, dialog};
 
 use super::menu::{RIGHT, on_right_click};
 use super::select::{choose_click, select_box};
@@ -42,6 +42,13 @@ pub(super) const INSET: f32 = 20.0;
 impl Render for MediaBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        // The Recordings tab is hidden while the owner's remote
+        // switch disables recording; a browser left open on it
+        // falls back to Media rather than showing recordings.
+        if self.tab == Tab::Recordings && !natizap_ui::recording_enabled() {
+            self.tab = Tab::Media;
+            self.arrange(cx);
+        }
         if !std::mem::replace(&mut self.focused, true) {
             window.focus(&self.search.focus_handle(cx), cx);
         }
@@ -161,7 +168,9 @@ impl MediaBrowser {
             .children(
                 Tab::ALL
                     .into_iter()
-                    .filter(|tab| self.global || *tab != Tab::Recordings)
+                    .filter(|tab| {
+                        *tab != Tab::Recordings || (self.global && natizap_ui::recording_enabled())
+                    })
                     .map(|tab| {
                         let on = tab == self.tab;
                         let label: SharedString = match &library {
@@ -788,6 +797,11 @@ fn recording_row(
             "recording-{}",
             recording.path.display()
         )))
+        // The full width, and allowed to shrink, as `entry` rows
+        // are: a long recording name or path truncates instead of
+        // pushing Open / Show in folder off the window.
+        .w_full()
+        .min_w_0()
         .flex()
         .items_center()
         .gap_3()
@@ -810,18 +824,26 @@ fn recording_row(
         ))
         .child(
             div()
+                .id(SharedString::from(format!(
+                    "recording-name-{}",
+                    recording.path.display()
+                )))
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
+                // Hovering the truncated name shows its full path.
+                .tooltip(Tooltip::text(recording.path.display().to_string()))
                 .child(
                     div()
+                        .min_w_0()
                         .truncate()
                         .text_size(px(13.5))
                         .child(recording.name.clone()),
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .truncate()
                         .text_size(px(12.5))
                         .text_color(rgb(theme.muted))

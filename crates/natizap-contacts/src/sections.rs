@@ -101,7 +101,7 @@ impl ProfilePanel {
         // A person's star: the status saver's favourite, set here
         // as it is from their row in Status. Groups and your own
         // chat post no status to save, so they carry no star.
-        if !self.chat.is_group() && !self.own {
+        if !self.chat.is_group() && !self.own && natizap_ui::status_download_enabled() {
             sections = sections.child(row(Icon::Star, cx.tr("Status favourite"), theme).child(
                 Switch::new("status-favourite", self.favourite).on_toggle({
                     let panel = cx.weak_entity();

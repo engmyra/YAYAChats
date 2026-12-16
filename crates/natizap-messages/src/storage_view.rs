@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, FontWeight, SharedString, Window, div, px, rgb};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, Window, div, px, rgb};
 use natizap_protocol::ChatId;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, fill};
+use natizap_ui::{Button, ButtonVariant, Icon, Tooltip, fill};
 
 use crate::items::file_size;
 use crate::log::MessageLog;
@@ -338,34 +338,41 @@ impl StorageSettings {
             );
             let (open, shown, deleted) = (file.path.clone(), file.path.clone(), file.clone());
             section = section.child(
-                row(file.name(), detail, theme)
-                    .child(
-                        Button::new(SharedString::from(format!("storage-open-{index}")))
-                            .icon(Icon::PopOut)
-                            .variant(ButtonVariant::Ghost)
-                            .round()
-                            .tooltip(cx.tr("Open file"))
-                            .on_click(move |_, _, cx| cx.open_with_system(&open)),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("storage-show-{index}")))
-                            .icon(Icon::Archive)
-                            .variant(ButtonVariant::Ghost)
-                            .round()
-                            .tooltip(cx.tr("Show in folder"))
-                            .on_click(move |_, _, cx| cx.reveal_path(&shown)),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("storage-delete-{index}")))
-                            .icon(Icon::Trash)
-                            .variant(ButtonVariant::Ghost)
-                            .round()
-                            .tooltip(cx.tr("Delete"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::One(deleted.clone()));
-                                cx.notify();
-                            })),
-                    ),
+                // Hovering the name shows the whole path it truncates.
+                row_hover(
+                    SharedString::from(format!("storage-file-{index}")),
+                    file.name(),
+                    detail,
+                    file.path.display().to_string(),
+                    theme,
+                )
+                .child(
+                    Button::new(SharedString::from(format!("storage-open-{index}")))
+                        .icon(Icon::PopOut)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .tooltip(cx.tr("Open file"))
+                        .on_click(move |_, _, cx| cx.open_with_system(&open)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("storage-show-{index}")))
+                        .icon(Icon::Archive)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .tooltip(cx.tr("Show in folder"))
+                        .on_click(move |_, _, cx| cx.reveal_path(&shown)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("storage-delete-{index}")))
+                        .icon(Icon::Trash)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .tooltip(cx.tr("Delete"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm = Some(Confirm::One(deleted.clone()));
+                            cx.notify();
+                        })),
+                ),
             );
         }
         section
@@ -440,20 +447,71 @@ pub(super) fn note(text: impl Into<SharedString>, theme: Theme) -> Div {
 /// One list row: a name that truncates and its detail under it;
 /// buttons go after it.
 pub(super) fn row(title: String, detail: String, theme: Theme) -> Div {
-    div().flex().items_center().gap_2().px_5().py_2().child(
-        div()
-            .flex_1()
+    row_inner(None, title, detail, None, theme)
+}
+
+/// The same row, hovering its name showing `hover` whole: a long
+/// file name truncates with an ellipsis instead of pushing the
+/// row's Open / Show in folder / Delete icons off the page, and
+/// the full path is still there to read.
+fn row_hover(id: SharedString, title: String, detail: String, hover: String, theme: Theme) -> Div {
+    row_inner(Some(id), title, detail, Some(hover), theme)
+}
+
+fn row_inner(
+    id: Option<SharedString>,
+    title: String,
+    detail: String,
+    hover: Option<String>,
+    theme: Theme,
+) -> Div {
+    // The full width, and allowed to shrink: without both, a long
+    // unbroken name or path widens the row past the page and its
+    // buttons go off the edge with it.
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_5()
+        .py_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(name_line(id, title, hover))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(detail),
+                ),
+        )
+}
+
+/// A row's name line, truncating; with an id and hover text,
+/// hovering shows that text whole.
+fn name_line(id: Option<SharedString>, title: String, hover: Option<String>) -> AnyElement {
+    match (id, hover) {
+        (Some(id), Some(hover)) => div()
+            .id(id)
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .child(div().truncate().text_size(px(13.5)).child(title))
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .text_color(rgb(theme.muted))
-                    .child(detail),
-            ),
-    )
+            .truncate()
+            .text_size(px(13.5))
+            .tooltip(Tooltip::text(hover))
+            .child(title)
+            .into_any_element(),
+        _ => div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(13.5))
+            .child(title)
+            .into_any_element(),
+    }
 }

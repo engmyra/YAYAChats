@@ -51,7 +51,25 @@ impl Root {
         cx.subscribe(&form, |root, _, created: &GroupCreated, cx| {
             root.new_group = None;
             let created = created.clone();
-            root.chat_with(&created.group, created.name, cx);
+            // A group just made has no history sync to name it, and
+            // its creation stub may already have made an unnamed
+            // row: seed the subject into the list now, and fetch
+            // its picture afresh (a look before the picture was set,
+            // or before the group existed, is cached as missing).
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+            root.chats.read(cx).note_group_subject(
+                created.group.clone(),
+                created.name.to_string(),
+                now,
+            );
+            root.pictures
+                .update(cx, |pictures, cx| pictures.refresh(&created.group, cx));
+            root.chat_with(&created.group, created.name.clone(), cx);
+            root.messages.update(cx, |log, cx| {
+                log.seed_new_group(&created.group, &created.name, &created.members, cx);
+            });
         })
         .detach();
         cx.subscribe(&form, |root, _, _: &NewGroupDismissed, cx| {

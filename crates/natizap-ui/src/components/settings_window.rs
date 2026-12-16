@@ -47,6 +47,12 @@ impl SettingsPage {
         }
     }
 
+    /// The page's category name, in English as it was given.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     /// Lists the page's settings for the search box, as `(name, what it
     /// means)` pairs; a match jumps to this page naming the setting.
     #[must_use]

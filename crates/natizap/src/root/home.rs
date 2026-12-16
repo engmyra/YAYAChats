@@ -47,7 +47,7 @@ pub(super) fn home(place: Place, theme: Theme, cx: &App) -> Div {
         ),
         Place::Tasks => empty_state(
             Icon::Tasks,
-            cx.tr("Pick a task to open its chat"),
+            cx.tr("Select a task to see its checklist and details"),
             &[],
             theme,
         ),

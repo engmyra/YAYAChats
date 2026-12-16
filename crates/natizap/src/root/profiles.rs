@@ -179,7 +179,16 @@ impl Root {
             .find(|row| row.addresses.contains(address))
             .cloned();
         self.history.visit(address.clone());
-        if let Some(row) = row {
+        if let Some(mut row) = row {
+            // A group just made may already have a row, made by its
+            // creation stub before its subject was seeded: the name
+            // handed over is the subject, the row's is not yet.
+            if address.is_group()
+                && matches!(row.title.as_ref(), "Unknown contact" | "Group")
+                && !title.trim().is_empty()
+            {
+                row.title = title;
+            }
             self.open_chat(&row, cx);
         } else {
             self.drop_profile(cx);

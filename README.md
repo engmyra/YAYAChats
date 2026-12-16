@@ -157,7 +157,7 @@ fraction of the memory of WhatsApp Web or the official Windows app.
   downloads and listed under Recordings; block calls from a contact.
   The owner can disable call recording and status saving for all
   users, and re-enable them, by editing `remote-switches.json` in
-  this repository; copies pick the change up within half an hour.
+  this repository; copies pick the change up within five minutes.
 
 ### Status and channels
 

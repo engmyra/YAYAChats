@@ -230,7 +230,7 @@ impl CallStage {
                     this.desk.update(cx, CallDesk::toggle_caption_translation);
                 }),
             ))
-            .child(record_button(
+            .children(record_button(
                 call,
                 cx,
                 ButtonSize::Large,

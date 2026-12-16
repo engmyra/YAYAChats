@@ -47,6 +47,8 @@ impl DownloadSettings {
             fraction
         });
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
@@ -54,6 +56,8 @@ impl DownloadSettings {
             .py_2()
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -70,6 +74,7 @@ impl DownloadSettings {
                                 // the message's caption under it.
                                 div()
                                     .id(SharedString::from(format!("download-name-{}", job.id)))
+                                    .min_w_0()
                                     .truncate()
                                     .text_size(px(13.5))
                                     .tooltip(Tooltip::text(hover_text(job)))
@@ -77,9 +82,12 @@ impl DownloadSettings {
                             )
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("download-detail-{}", job.id)))
+                                    .min_w_0()
                                     .truncate()
                                     .text_size(px(12.5))
                                     .text_color(rgb(theme.muted))
+                                    .tooltip(Tooltip::text(detail.clone()))
                                     .child(detail),
                             ),
                     )

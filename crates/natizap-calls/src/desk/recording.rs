@@ -110,6 +110,12 @@ impl CallDesk {
             .is_some_and(|call| call.recording.is_some())
         {
             self.stop_recording(cx);
+        } else if !natizap_ui::recording_enabled() {
+            // The owner's remote switch is off: say so at once,
+            // rather than asking the consent note first and
+            // refusing after it. start_recording checks again,
+            // so no path around this press records either.
+            self.fail_recording("Recording is disabled by the administrator.".into(), cx);
         } else if self.choices.recording_note_seen {
             self.start_recording(cx);
         } else if self.call.is_some() {

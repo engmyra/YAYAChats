@@ -51,8 +51,8 @@ const PT_BR: Catalog = &[
     ("Tasks", "Tarefas"),
     ("Tasks · overdue", "Tarefas · atrasadas"),
     (
-        "Pick a task to open its chat",
-        "Escolha uma tarefa para abrir a conversa",
+        "Select a task to see its checklist and details",
+        "Selecione uma tarefa para ver a lista e os detalhes",
     ),
     ("Channels", "Canais"),
     ("Communities", "Comunidades"),

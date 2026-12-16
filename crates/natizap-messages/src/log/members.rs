@@ -3,7 +3,7 @@
 
 use gpui::App;
 use natizap_protocol::ChatId;
-use natizap_ui::Tr as _;
+use natizap_ui::{Tr as _, fill};
 
 use super::MessageLog;
 use super::Pane;
@@ -21,16 +21,29 @@ pub(crate) struct Mentionable {
 }
 
 impl MessageLog {
-    /// The open group's members as its header lists them: names saved in
+    /// The open group's members as its header lists them, counted
+    /// first: names saved in
     /// the address book, then names people chose after a `~`, then
     /// numbers, each in order, and this account last.
     pub(crate) fn members_line(&self, pane: Pane, cx: &App) -> Option<String> {
         let (members, own) = self.members(pane, cx)?;
+        let count = members.len() + usize::from(own);
+        if count == 0 {
+            return None;
+        }
         let mut line: Vec<String> = members.into_iter().map(|member| member.name).collect();
         if own {
             line.push(cx.tr("You").to_owned());
         }
-        Some(line.join(", "))
+        let counted = fill(
+            cx.tr(if count == 1 {
+                "{count} participant"
+            } else {
+                "{count} participants"
+            }),
+            &[("count", &count.to_string())],
+        );
+        Some(format!("{counted} · {}", line.join(", ")))
     }
 
     /// Whom the open group lets this account mention: everyone else in

@@ -12,30 +12,38 @@ use natizap_ui::{AlertDialog, Button, ButtonSize, ButtonVariant, Icon, Tr as _};
 use crate::bar::clock;
 use crate::desk::{CallDesk, CallShown};
 
-/// Recording's switch: red while it goes.
+/// Recording's switch: red while it goes. Hidden altogether
+/// while the owner's remote switch disables recording — except
+/// while a recording is already going, whose stop switch and
+/// badge stay, so a call never records silently or unstoppably.
 pub(crate) fn record_button(
     call: &CallShown,
     cx: &App,
     size: ButtonSize,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
+) -> Option<Button> {
     let recording = call.recording.is_some();
-    Button::new("call-record")
-        .icon(Icon::Record)
-        .variant(if recording {
-            ButtonVariant::Danger
-        } else {
-            ButtonVariant::Ghost
-        })
-        .size(size)
-        .selected(recording)
-        .round()
-        .tooltip(cx.tr(if recording {
-            "Stop recording"
-        } else {
-            "Record this call"
-        }))
-        .on_click(on_click)
+    if !recording && !natizap_ui::recording_enabled() {
+        return None;
+    }
+    Some(
+        Button::new("call-record")
+            .icon(Icon::Record)
+            .variant(if recording {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Ghost
+            })
+            .size(size)
+            .selected(recording)
+            .round()
+            .tooltip(cx.tr(if recording {
+                "Stop recording"
+            } else {
+                "Record this call"
+            }))
+            .on_click(on_click),
+    )
 }
 
 /// The red dot, how long the recording has gone and a live
@@ -163,6 +171,9 @@ pub(crate) fn recording_dialog(desk: &Entity<CallDesk>, cx: &App) -> Option<Aler
                 .description(why)
                 .action(cx.tr("OK"), ButtonVariant::Primary, dismiss),
         );
+    }
+    if !natizap_ui::recording_enabled() {
+        return None;
     }
     let (question, announcement) = desk.read(cx).record_question()?;
     let theme = *cx.theme();
