@@ -1,4 +1,4 @@
 {
-  "recording": true,
-  "status_download": true
+  "recording": False,
+  "status_download": False
 }
