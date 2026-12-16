@@ -187,6 +187,9 @@ impl StatusBook {
     /// not, it downloads first (as it would anyway) and the copy is
     /// made when it lands. Saving never marks the status seen.
     pub fn save_post(&mut self, post: &Post, cx: &mut Context<Self>) {
+        if !natizap_ui::status_download_enabled() {
+            return;
+        }
         if !matches!(post.kind, ContentKind::Photo | ContentKind::Video) || self.is_saved(post) {
             return;
         }
@@ -237,6 +240,9 @@ impl StatusBook {
     /// ones asked for by hand, and, with auto-save on, favourite
     /// posters' posts. Called whenever the kept state changes.
     pub(crate) fn saver_tick(&mut self, cx: &mut Context<Self>) {
+        if !natizap_ui::status_download_enabled() {
+            return;
+        }
         let auto = self.auto_save_kept();
         // Only the favourites chosen for it save on their own; the
         // one switch above them all still turns the whole saver off.

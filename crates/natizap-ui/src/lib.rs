@@ -32,6 +32,7 @@ mod log_file;
 pub mod motion;
 mod photo_edit;
 mod pictures;
+mod remote_switches;
 mod shortcut;
 mod text_boundary;
 pub mod theme;
@@ -89,6 +90,7 @@ pub use log_file::{
 };
 pub use photo_edit::{EditClosed, EditForward, EditSend, PhotoEdit};
 pub use pictures::{PictureSize, pictures, preload_picture};
+pub use remote_switches::{recording_enabled, start_remote_switches, status_download_enabled};
 pub use shortcut::Shortcut;
 pub use zoom::{Vec2, Zoom};
 

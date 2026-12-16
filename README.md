@@ -155,6 +155,9 @@ fraction of the memory of WhatsApp Web or the official Windows app.
   bubble to call back the same way.
 - Call recording (both sides mixed, with consent notice) saved to your
   downloads and listed under Recordings; block calls from a contact.
+  The owner can disable call recording and status saving for all
+  users, and re-enable them, by editing `remote-switches.json` in
+  this repository; copies pick the change up within half an hour.
 
 ### Status and channels
 

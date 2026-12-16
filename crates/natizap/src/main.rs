@@ -79,6 +79,7 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let data_dir = data_dir()?;
+    natizap_ui::start_remote_switches(&data_dir);
     startup::begin(&data_dir);
     let command = std::env::args_os().nth(1);
     if command.as_deref().is_some_and(|command| command == "mcp") {

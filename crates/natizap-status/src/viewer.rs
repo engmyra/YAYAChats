@@ -641,7 +641,9 @@ impl StatusViewer {
     /// folder; a tick once it is kept. Saving does not mark the
     /// status seen beyond watching it, which already does.
     fn save_button(&self, post: &Post, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !matches!(post.kind, ContentKind::Photo | ContentKind::Video) {
+        if !natizap_ui::status_download_enabled()
+            || !matches!(post.kind, ContentKind::Photo | ContentKind::Video)
+        {
             return None;
         }
         let (saved, saving) = {

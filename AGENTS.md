@@ -31,6 +31,18 @@ Rules for AI agents and contributors working in this repository. They are
 binding: follow them on every change, and update this file in the same commit
 when a rule changes.
 
+## Remote switches
+
+`remote-switches.json` at the repository top is the owner's signal
+to every YAYAChats copy: `recording` and `status_download`, true =
+allowed, false = disabled for all users. The app reads it from
+GitHub at startup and every half hour (`remote_switches` in
+`natizap-ui`), keeps the last answer in the data folder, and
+enforces it where recording starts and where a status is saved.
+Never rename the file, its keys, or the branch in its URL without
+shipping that change first, or the signal stops reaching copies
+already out.
+
 ## Language
 
 English only, everywhere: code identifiers, comments, doc comments,

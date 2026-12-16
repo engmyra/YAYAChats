@@ -5689,9 +5689,11 @@ dependencies = [
  "gpui_wgpu",
  "image",
  "resvg",
+ "serde_json",
  "smallvec",
  "tracing",
  "unicode-segmentation",
+ "ureq",
 ]
 
 [[package]]

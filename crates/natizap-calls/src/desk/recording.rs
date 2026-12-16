@@ -186,6 +186,10 @@ impl CallDesk {
     /// Starts recording now, telling the other end if that is on.
     /// Nothing happens without a call whose sound is open.
     pub(super) fn start_recording(&mut self, cx: &mut Context<Self>) {
+        if !natizap_ui::recording_enabled() {
+            self.fail_recording("Recording is disabled by the administrator.".into(), cx);
+            return;
+        }
         let Some(call) = self.call.as_ref() else {
             return;
         };
@@ -374,7 +378,7 @@ impl CallDesk {
     /// turned it on, starts now — with its indicator and, unless
     /// turned off, its announcement, as a hand-started one.
     pub(super) fn maybe_auto_record(&mut self, cx: &mut Context<Self>) {
-        if self.choices.auto_record {
+        if self.choices.auto_record && natizap_ui::recording_enabled() {
             self.guard_recording("auto-record", cx, |desk, cx| desk.start_recording(cx));
         }
     }
