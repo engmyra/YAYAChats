@@ -220,3 +220,20 @@ fn text_that_is_no_tree_is_refused() {
     let lone: Result<PaneTree, _> = "7|0".parse();
     assert_eq!(lone.map(|tree| tree.focused()), Ok(PaneId(0)));
 }
+
+#[test]
+fn four_panes_grid_on_an_ordinary_window() {
+    // Open beside in turn: right, below, then the tall left pane
+    // below, as the root tries the largest pane when the focused
+    // one is too small. Four chats, two by two, none too small.
+    let area = Rect::sized(1200.0, 800.0);
+    let mut tree = PaneTree::new();
+    let right = tree.split(PaneId(0), Edge::Right, area).expect("second");
+    let _ = tree.split(right, Edge::Bottom, area).expect("third");
+    let _ = tree.split(PaneId(0), Edge::Bottom, area).expect("fourth");
+    assert_eq!(tree.panes().len(), 4);
+    for tile in tree.tiles(area) {
+        assert!(tile.rect.width >= LEAST_PANE.0 - 0.5, "{tile:?}");
+        assert!(tile.rect.height >= LEAST_PANE.1 - 0.5, "{tile:?}");
+    }
+}

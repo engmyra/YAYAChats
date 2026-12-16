@@ -37,6 +37,9 @@ impl Pane {
 #[derive(Debug)]
 pub(super) struct Thread {
     pub(super) open: OpenChat,
+    /// The worker has read this chat's rows at least once: before
+    /// that an empty list is loading, not an empty chat.
+    pub(super) loaded: bool,
     pub(super) items: Arc<[Item]>,
     /// Every message pinned in the chat, newest pin first.
     pub(super) pinned: Vec<Pinned>,
@@ -73,6 +76,11 @@ impl MessageLog {
         let mut lines = crate::health::banners(&self.store_path);
         lines.extend(crate::health::recent_notes(&self.store_path));
         lines
+    }
+
+    /// Whether `pane`'s rows have been read yet.
+    pub(crate) fn loaded(&self, pane: Pane) -> bool {
+        self.thread(pane).is_some_and(|thread| thread.loaded)
     }
 
     pub fn open_chat(&self, pane: Pane) -> Option<&OpenChat> {
@@ -133,6 +141,7 @@ impl MessageLog {
             pane,
             Thread {
                 open: chat.clone(),
+                loaded: false,
                 items: Arc::from([]),
                 pinned: Vec::new(),
                 group: None,

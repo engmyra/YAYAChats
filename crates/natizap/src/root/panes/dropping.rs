@@ -10,7 +10,7 @@ use natizap_layout::{Landing, PaneId, Rect};
 use natizap_messages::DraggedPane;
 use natizap_ui::theme::Theme;
 
-use super::{RIM_RADIUS, pane};
+use super::RIM_RADIUS;
 use crate::root::Root;
 
 impl Root {
@@ -31,13 +31,17 @@ impl Root {
             }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedPane>, _, cx| {
-                    let moving = PaneId(event.drag(cx).pane.number());
+                    let Some(moving) = this.own_pane(event.drag(cx).pane) else {
+                        return;
+                    };
                     this.note_landing(event.bounds, event.event.position, Some(moving), cx);
                 }),
             )
             .on_drop(cx.listener(|this, dragged: &DraggedPane, _, cx| {
-                if let Some(landing) = this.panes.landing.take() {
-                    this.move_onto(PaneId(dragged.pane.number()), landing, cx);
+                if let Some(landing) = this.panes.landing.take()
+                    && let Some(moving) = this.own_pane(dragged.pane)
+                {
+                    this.move_onto(moving, landing, cx);
                 }
                 cx.notify();
             }))
@@ -86,8 +90,8 @@ impl Root {
         self.messages
             .read(cx)
             .open_chats()
-            .find(|(_, open)| open.id == row.id)
-            .map(|(pane, _)| PaneId(pane.number()))
+            .filter(|(_, open)| open.id == row.id)
+            .find_map(|(pane, _)| self.own_pane(pane))
     }
 
     /// Opens `row`'s chat where it was let go.
@@ -106,7 +110,7 @@ impl Root {
                     return;
                 };
                 let view = Self::pane_view(
-                    pane(split),
+                    self.pane(split),
                     &self.wiring(),
                     self.shared.spelling.clone(),
                     window,

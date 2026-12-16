@@ -191,31 +191,23 @@ pub(super) async fn sync(
         for input in control {
             worker.file(input, &lanes, &mut arrived, &mut shown);
         }
+        // A chat just opened (or touched by a live message) shows
+        // now, before history and bulk are filed: filing those first
+        // left the header over a blank area until the backlog pass
+        // ended, however long the chunks took.
+        shown.extend(worker.collect_shown(&mut arrived));
+        for output in shown.drain(..) {
+            if outputs.send(output).await.is_err() {
+                return;
+            }
+        }
         for input in history {
             worker.file(input, &lanes, &mut arrived, &mut shown);
         }
         for input in bulk {
             worker.file(input, &lanes, &mut arrived, &mut shown);
         }
-
-        for seat in worker.seats.values_mut() {
-            if worker.blocked {
-                if seat.opened || seat.refresh {
-                    shown.push(Output::Thread {
-                        chat: seat.chat.id.clone(),
-                        items: std::sync::Arc::from([]),
-                        fetch: Vec::new(),
-                        posters: Vec::new(),
-                        pinned: Vec::new(),
-                        older: Older::Stored,
-                    });
-                    seat.opened = false;
-                    seat.refresh = false;
-                }
-                continue;
-            }
-            shown.extend(show(&worker.store, seat, &mut arrived, &mut worker.asked));
-        }
+        shown.extend(worker.collect_shown(&mut arrived));
         for output in shown {
             if outputs.send(output).await.is_err() {
                 return;
@@ -236,6 +228,30 @@ fn drain(lane: &async_channel::Receiver<Input>, most: usize, into: &mut Vec<Inpu
 }
 
 impl Worker {
+    /// The rows of every seat opened or touched since last shown.
+    fn collect_shown(&mut self, arrived: &mut Vec<(ChatId, Unread)>) -> Vec<Output> {
+        let mut shown = Vec::new();
+        for seat in self.seats.values_mut() {
+            if self.blocked {
+                if seat.opened || seat.refresh {
+                    shown.push(Output::Thread {
+                        chat: seat.chat.id.clone(),
+                        items: std::sync::Arc::from([]),
+                        fetch: Vec::new(),
+                        posters: Vec::new(),
+                        pinned: Vec::new(),
+                        older: Older::Stored,
+                    });
+                    seat.opened = false;
+                    seat.refresh = false;
+                }
+                continue;
+            }
+            shown.extend(show(&self.store, seat, arrived, &mut self.asked));
+        }
+        shown
+    }
+
     /// Files one input. A history chunk is applied in slices, with
     /// the control lane emptied between slices, so live messages that
     /// arrive during a sync are filed at once, not after the chunk.

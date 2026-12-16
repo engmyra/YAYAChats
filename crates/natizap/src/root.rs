@@ -622,7 +622,15 @@ impl Root {
         // The profile beside the conversation was of the chat left behind.
         self.drop_profile(cx);
         self.arrangement.drawer = false;
+        // Opening a chat shows the chats place: from Tasks, Channels
+        // or another place the pane area is not drawn, so the chat
+        // would open invisibly behind that place.
+        self.place = Place::Chats;
         self.show_chat(open_chat(row), cx);
+        // The panes and their tab bars are drawn by this view, so it
+        // must redraw itself; the conversation and list notifying
+        // their own views does not redraw the tiles around them.
+        cx.notify();
     }
 
     /// Like the phone's back button: closes what is on top first (the

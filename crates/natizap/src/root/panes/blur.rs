@@ -5,7 +5,6 @@
 use gpui::Context;
 use natizap_protocol::ChatId;
 
-use super::pane;
 use crate::root::Root;
 
 impl Root {
@@ -25,7 +24,7 @@ impl Root {
             let own = self
                 .messages
                 .read(cx)
-                .open_chat(pane(*id))
+                .open_chat(self.pane(*id))
                 .is_some_and(|chat| self.chat_blurred(&chat.id, cx));
             let name = panic || mode.obscures_names() || own;
             let messages = panic || mode.obscures_messages() || own;

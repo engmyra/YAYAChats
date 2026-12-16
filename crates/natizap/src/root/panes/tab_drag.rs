@@ -6,7 +6,6 @@ use gpui::{App, Context, Div, DragMoveEvent, Entity, Pixels, Point, SharedString
 use natizap_layout::{Landing, PaneId, Tabs};
 use natizap_ui::DragChip;
 
-use super::pane;
 use crate::root::Root;
 
 /// A tab being dragged out of pane `from`'s row.
@@ -71,7 +70,7 @@ impl Root {
                     return;
                 };
                 let view = Self::pane_view(
-                    pane(split),
+                    self.pane(split),
                     &self.wiring(),
                     self.shared.spelling.clone(),
                     window,

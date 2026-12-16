@@ -15,9 +15,9 @@ use natizap_ui::{
     blur_disc, count_label, tab, tab_row,
 };
 
+use super::open_chat;
 use super::tab_drag::DraggedTab;
-use super::{open_chat, pane};
-use crate::root::Root;
+use crate::root::{Place, Root};
 
 /// A chat held in a tab: tabs tell chats apart by their address alone, so
 /// the same chat never takes two tabs.
@@ -46,8 +46,8 @@ impl Root {
             .and_then(Tabs::active)
             .map(|TabChat(chat)| self.fresh(chat, cx));
         self.messages.update(cx, |log, cx| match shown {
-            Some(chat) => log.open(pane(id), chat, cx),
-            None => log.close(pane(id), cx),
+            Some(chat) => log.open(self.pane(id), chat, cx),
+            None => log.close(self.pane(id), cx),
         });
     }
 
@@ -67,6 +67,27 @@ impl Root {
     pub(in crate::root) fn open_in_tab(&mut self, row: &ChatRow, cx: &mut Context<Self>) {
         self.drop_profile(cx);
         self.arrangement.drawer = false;
+        // The tab bar lives in the chats place; from another place
+        // the new tab would open behind it, unseen.
+        self.place = Place::Chats;
+        // A tab already holding this chat, under either of its
+        // addresses, in any pane: show that tab instead of opening
+        // a second copy in the focused pane.
+        let holding = self.panes.tabs.iter().find_map(|(id, tabs)| {
+            tabs.items()
+                .iter()
+                .position(|TabChat(chat)| {
+                    chat.id == row.id
+                        || row.addresses.contains(&chat.id)
+                        || chat.addresses.contains(&row.id)
+                })
+                .map(|index| (*id, index))
+        });
+        if let Some((id, index)) = holding {
+            self.pick_tab(id, index, cx);
+            cx.notify();
+            return;
+        }
         self.history.visit(row.id.clone());
         let focused = self.panes.tree.focused();
         self.tabs_mut(focused).open(TabChat(open_chat(row)));

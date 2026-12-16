@@ -836,6 +836,7 @@ impl MessageLog {
             } => {
                 let mut shown = false;
                 for thread in self.threads_of(&chat) {
+                    thread.loaded = true;
                     thread.items = Arc::clone(&items);
                     thread.pinned.clone_from(&pinned);
                     thread.older = older;

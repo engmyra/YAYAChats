@@ -5,7 +5,6 @@ use gpui::prelude::*;
 use gpui::{Context, Div, Window};
 use natizap_layout::Edge;
 
-use super::pane;
 use crate::keys::{
     CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, MaximizePane, NewSpace,
     NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, SplitDown, SplitRight,
@@ -57,7 +56,7 @@ impl Root {
             return;
         };
         let view = Self::pane_view(
-            pane(split),
+            self.pane(split),
             &self.wiring(),
             self.shared.spelling.clone(),
             window,

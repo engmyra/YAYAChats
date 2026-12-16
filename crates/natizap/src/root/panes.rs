@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::Focusable as _;
 use gpui::prelude::*;
@@ -17,8 +18,8 @@ use natizap_messages::{ConversationView, OpenChat, Pane, Tiling};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{HandleState, ResizeAxis, resize_handle};
 
-use super::Root;
 use super::home::home;
+use super::{Place, Root};
 use dropping::landing_shade;
 
 mod blur;
@@ -39,6 +40,11 @@ const RIM_RADIUS: f32 = 14.0;
 
 /// The panes, the conversation each shows, and where they were drawn.
 pub(super) struct Panes {
+    /// This window's pane numbers in the shared message log start
+    /// here: every window's tree numbers its panes from zero, but
+    /// the log is one for all windows, so a chat window opening
+    /// its pane 0 must not take over the main window's pane 0.
+    base: u32,
     tree: PaneTree,
     /// A conversation for every pane of the tree, and only those.
     views: BTreeMap<PaneId, Entity<ConversationView>>,
@@ -61,9 +67,10 @@ pub(super) struct Panes {
 
 impl Panes {
     /// One pane, showing `first`.
-    pub(super) fn new(first: Entity<ConversationView>) -> Self {
+    pub(super) fn new(first: Entity<ConversationView>, base: u32) -> Self {
         let tree = PaneTree::new();
         Self {
+            base,
             views: BTreeMap::from([(tree.focused(), first)]),
             tabs: BTreeMap::new(),
             area: Rc::default(),
@@ -87,9 +94,13 @@ impl Panes {
     }
 }
 
-/// The messages' pane a pane of the tree is.
-fn pane(id: PaneId) -> Pane {
-    Pane::numbered(id.0)
+/// Pane numbers handed to each window, in blocks: a window's tree
+/// numbers from zero and never reaches the next block.
+static NEXT_PANE_BASE: AtomicU32 = AtomicU32::new(0);
+
+/// The block of pane numbers a new window takes in the shared log.
+pub(super) fn claim_pane_base() -> u32 {
+    NEXT_PANE_BASE.fetch_add(1024, Ordering::Relaxed)
 }
 
 /// A gap between panes being dragged.
@@ -98,8 +109,21 @@ struct GutterDrag(GutterId);
 
 impl Root {
     /// The pane holding the keyboard, which the list and the keys open in.
+    /// The messages' pane a pane of this window's tree is.
+    pub(super) fn pane(&self, id: PaneId) -> Pane {
+        Pane::numbered(self.panes.base + id.0)
+    }
+
+    /// This window's tree pane a messages' pane is, when it is one
+    /// of this window's and not another window's.
+    pub(super) fn own_pane(&self, pane: Pane) -> Option<PaneId> {
+        let id = PaneId(pane.number().checked_sub(self.panes.base)?);
+        self.panes.tree.panes().contains(&id).then_some(id)
+    }
+
+    /// The pane holding the keyboard, which the list and the keys open in.
     pub(super) fn focused_pane(&self) -> Pane {
-        pane(self.panes.tree.focused())
+        self.pane(self.panes.tree.focused())
     }
 
     /// The conversation holding the keyboard.
@@ -129,7 +153,7 @@ impl Root {
         self.panes
             .views
             .iter()
-            .map(|(id, view)| (pane(*id), view.clone()))
+            .map(|(id, view)| (self.pane(*id), view.clone()))
             .collect()
     }
 
@@ -146,22 +170,48 @@ impl Root {
             .messages
             .read(cx)
             .open_chats()
-            .find(|(_, open)| open.id == row.id)
-            .map(|(pane, _)| PaneId(pane.number()));
+            .filter(|(_, open)| {
+                open.id == row.id
+                    || row.addresses.contains(&open.id)
+                    || open.addresses.contains(&row.id)
+            })
+            .find_map(|(pane, _)| self.own_pane(pane));
         if let Some(showing) = showing {
             self.focus_pane(showing, cx);
             return;
         }
         let focused = self.panes.tree.focused();
-        if self.messages.read(cx).open_chat(pane(focused)).is_some() {
+        if self
+            .messages
+            .read(cx)
+            .open_chat(self.pane(focused))
+            .is_some()
+        {
             let area = self.panes.rect();
+            // Split the focused pane first; when it is too small for
+            // two, split the largest other pane instead, so four
+            // chats reach a two-by-two grid on an ordinary window
+            // instead of the fourth replacing the focused chat.
+            let mut candidates = vec![focused];
+            let mut others: Vec<_> = self
+                .panes
+                .tree
+                .tiles(area)
+                .into_iter()
+                .filter(|tile| tile.pane != focused)
+                .collect();
+            others.sort_by(|a, b| {
+                (b.rect.width * b.rect.height).total_cmp(&(a.rect.width * a.rect.height))
+            });
+            candidates.extend(others.into_iter().map(|tile| tile.pane));
             let tree = &mut self.panes.tree;
-            if let Some(split) = tree
-                .split(focused, Edge::Right, area)
-                .or_else(|| tree.split(focused, Edge::Bottom, area))
-            {
+            let split = candidates.iter().find_map(|candidate| {
+                tree.split(*candidate, Edge::Right, area)
+                    .or_else(|| tree.split(*candidate, Edge::Bottom, area))
+            });
+            if let Some(split) = split {
                 let view = Self::pane_view(
-                    pane(split),
+                    self.pane(split),
                     &self.wiring(),
                     self.shared.spelling.clone(),
                     window,
@@ -172,12 +222,19 @@ impl Root {
             }
         }
         self.history.visit(row.id.clone());
+        self.place = Place::Chats;
         self.open_chat(row, cx);
+        // Splitting changed this view's own tree: without its own
+        // notify the new pane is not drawn until something else
+        // redraws the window, so Open beside looked dead.
+        cx.notify();
     }
 
     /// Closes the tab `pane` shows, and the pane with its last tab.
     pub(super) fn close_in(&mut self, closed: Pane, cx: &mut Context<Self>) {
-        let id = PaneId(closed.number());
+        let Some(id) = self.own_pane(closed) else {
+            return;
+        };
         let shown = self.panes.tabs.get(&id).map_or(0, Tabs::active_index);
         self.close_tab(id, shown, cx);
     }
@@ -197,7 +254,9 @@ impl Root {
 
     /// Maximizes `pane`, or gives the other panes their room back.
     pub(super) fn toggle_maximized(&mut self, pane: Pane, cx: &mut Context<Self>) {
-        let id = PaneId(pane.number());
+        let Some(id) = self.own_pane(pane) else {
+            return;
+        };
         self.panes.tree.toggle_maximized(id);
         self.panes.tree.focus(id);
         self.light_focused(cx);
@@ -214,7 +273,12 @@ impl Root {
             return;
         }
         self.panes.keyboard_at = Some(focused);
-        if self.messages.read(cx).open_chat(pane(focused)).is_some() {
+        if self
+            .messages
+            .read(cx)
+            .open_chat(self.pane(focused))
+            .is_some()
+        {
             let handle = self.focused_view().focus_handle(cx);
             window.focus(&handle, cx);
         } else {
@@ -343,8 +407,8 @@ impl Root {
         // No chat open shows the empty state, unless the pane holds
         // a window over it (the all-chats media browser the rail's
         // media and star buttons open): that must show either way.
-        let empty =
-            self.messages.read(cx).open_chat(pane(id)).is_none() && !view.read(cx).has_overlay();
+        let empty = self.messages.read(cx).open_chat(self.pane(id)).is_none()
+            && !view.read(cx).has_overlay();
         let shown = div().flex_1().min_h_0();
         let shown = if empty {
             shown.child(home(self.place, theme, cx))

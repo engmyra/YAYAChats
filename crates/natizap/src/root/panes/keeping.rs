@@ -11,7 +11,7 @@ use natizap_layout::{KeptSpace, KeptSpaces, Layout, PaneId, PaneTree, Tabs};
 use natizap_messages::{MessageSent, Pane};
 use natizap_spelling::Spelling;
 
-use super::{Panes, Spaces, TabChat, Wiring, open_chat, pane};
+use super::{Panes, Spaces, TabChat, Wiring, claim_pane_base, open_chat};
 use crate::root::Root;
 
 impl Root {
@@ -40,24 +40,26 @@ impl Root {
         // Off (the default), the app starts with no chat open: the
         // kept tabs stay in the file, untouched, for if it is turned on.
         // A fresh window (a chat's own) likewise leaves them alone.
+        let base = claim_pane_base();
         let kept = (!fresh && layout.read(cx).open_last_chat())
             .then(|| layout.read(cx).spaces().cloned())
             .flatten();
         let Some(kept) = kept else {
-            let first = Self::pane_view(Pane::FIRST, wiring, spelling.clone(), window, cx);
-            return (Panes::new(first), Spaces::default());
+            let first = Self::pane_view(Pane::numbered(base), wiring, spelling.clone(), window, cx);
+            return (Panes::new(first, base), Spaces::default());
         };
         let mut parked: Vec<Option<Panes>> = kept
             .spaces
             .into_iter()
-            .map(|space| Some(Self::kept_space(space, wiring, spelling, window, cx)))
+            .map(|space| Some(Self::kept_space(space, base, wiring, spelling, window, cx)))
             .collect();
         let shown = parked
             .get_mut(kept.shown)
             .and_then(Option::take)
             .unwrap_or_else(|| {
-                let first = Self::pane_view(Pane::FIRST, wiring, spelling.clone(), window, cx);
-                Panes::new(first)
+                let first =
+                    Self::pane_view(Pane::numbered(base), wiring, spelling.clone(), window, cx);
+                Panes::new(first, base)
             });
         if parked.len() < 2 {
             parked.clear();
@@ -72,6 +74,7 @@ impl Root {
     /// `space`'s panes, their tabs waiting for the chat list.
     fn kept_space(
         space: KeptSpace,
+        base: u32,
         wiring: &Wiring,
         spelling: &Entity<Spelling>,
         window: &mut Window,
@@ -82,11 +85,18 @@ impl Root {
             .panes()
             .into_iter()
             .map(|id| {
-                let view = Self::pane_view(pane(id), wiring, spelling.clone(), window, cx);
+                let view = Self::pane_view(
+                    Pane::numbered(base + id.0),
+                    wiring,
+                    spelling.clone(),
+                    window,
+                    cx,
+                );
                 (id, view)
             })
             .collect();
         Panes {
+            base,
             keyboard_at: Some(space.tree.focused()),
             tree: space.tree,
             views,

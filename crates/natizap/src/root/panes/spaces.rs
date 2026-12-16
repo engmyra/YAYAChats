@@ -11,7 +11,7 @@ use natizap_messages::{ConversationView, OpenChat, Pane};
 use natizap_ui::theme::Theme;
 use natizap_ui::{TabFace, Tr as _, count_label, fill, tab, tab_row};
 
-use super::{Panes, TabChat, pane};
+use super::{Panes, TabChat};
 use crate::root::Root;
 
 /// The spaces not shown, each in its place, with an empty slot where the
@@ -66,7 +66,7 @@ impl Root {
     /// Opens a new space holding one empty pane, and shows it.
     pub(in crate::root) fn new_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first = Self::pane_view(
-            Pane::FIRST,
+            Pane::numbered(self.panes.base),
             &self.wiring(),
             self.shared.spelling.clone(),
             window,
@@ -75,7 +75,9 @@ impl Root {
         if self.spaces.parked.is_empty() {
             self.spaces.parked.push(None);
         }
-        self.spaces.parked.push(Some(Panes::new(first)));
+        self.spaces
+            .parked
+            .push(Some(Panes::new(first, self.panes.base)));
         self.offer_plans(cx);
         self.show_space(self.spaces.parked.len() - 1, cx);
     }
@@ -91,7 +93,8 @@ impl Root {
             return;
         };
         for id in self.panes.tree.panes() {
-            self.messages.update(cx, |log, cx| log.close(pane(id), cx));
+            self.messages
+                .update(cx, |log, cx| log.close(self.pane(id), cx));
         }
         incoming.area = Rc::clone(&self.panes.area);
         let outgoing = std::mem::replace(&mut self.panes, incoming);
