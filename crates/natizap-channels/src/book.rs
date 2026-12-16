@@ -311,6 +311,17 @@ impl ChannelBook {
                     return;
                 }
             };
+            // An empty answer is a failed read, never proof the
+            // account left every channel: keeping it would make
+            // `follow` delete every channel and post kept, so
+            // the list the guard below saves for this session
+            // would still be gone at the next start. Leaving a
+            // channel goes through `unfollow`, not this listing.
+            if channels.is_empty() {
+                tracing::warn!("channel listing came back empty; keeping the known list");
+                return;
+            }
+            tracing::info!(count = channels.len(), "channels followed listed");
             let kept = channels.clone();
             cx.background_spawn(async move {
                 if let Some(mut store) = lock(store.as_ref())
@@ -321,14 +332,6 @@ impl ChannelBook {
             })
             .await;
             let _ = this.update(cx, |book, cx| {
-                // An empty answer never wipes a known list: a
-                // listing that comes back empty while channels
-                // are already shown is a failed read, not the
-                // account leaving every channel at once.
-                if channels.is_empty() && !book.channels.is_empty() {
-                    tracing::warn!("channel listing came back empty; keeping the known list");
-                    return;
-                }
                 let mut channels = channels;
                 // A count this refresh could not read stays the one
                 // already shown, not unknown.

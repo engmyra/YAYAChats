@@ -5277,6 +5277,7 @@ dependencies = [
  "natizap-tray",
  "natizap-ui",
  "natizap-update",
+ "rusqlite",
  "tikv-jemallocator",
  "tracing",
  "tracing-subscriber",

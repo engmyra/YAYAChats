@@ -342,6 +342,7 @@ fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
                 old.display()
             );
             merge_settings(&old, &new);
+            merge_channels(&old, &new);
         }
         return Ok(new);
     }
@@ -426,6 +427,86 @@ fn merge_settings(old: &Path, new: &Path) {
     }
 }
 
+/// Brings the channels stores (`channels.db`, the first account's
+/// in the data folder itself and each other account's in
+/// `accounts/<n>`) from `old` into `new` where the old store
+/// holds more channels than the new one. Its own marker, not the
+/// settings merge's: a start that merged settings before this
+/// existed, or where the old store was not the bigger file (an
+/// emptied store keeps its size, so file size says nothing),
+/// must not settle the channels for good. Row counts decide, and
+/// the marker is written only once every store is settled, so a
+/// failed copy is tried again at the next start.
+fn merge_channels(old: &Path, new: &Path) {
+    let marker = new.join(".channels-merged");
+    if marker.exists() {
+        return;
+    }
+    let mut settled = merge_channel_store(&old.join("channels.db"), &new.join("channels.db"));
+    if let Ok(entries) = std::fs::read_dir(old.join("accounts")) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                settled &= merge_channel_store(
+                    &entry.path().join("channels.db"),
+                    &new.join("accounts")
+                        .join(entry.file_name())
+                        .join("channels.db"),
+                );
+            }
+        }
+    }
+    if settled {
+        let _ = std::fs::write(&marker, b"merged from natizap\n");
+    }
+}
+
+/// One store of [`merge_channels`]; false when the old store
+/// holds more channels but could not be copied over, so the
+/// next start tries again instead of marking it done.
+fn merge_channel_store(from: &Path, to: &Path) -> bool {
+    let Some(kept) = channel_rows(from) else {
+        return true;
+    };
+    if kept == 0 || channel_rows(to).is_some_and(|rows| rows >= kept) {
+        return true;
+    }
+    if let Some(parent) = to.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    let mut done = true;
+    for suffix in ["", "-wal"] {
+        let from_part = from.with_file_name(format!("channels.db{suffix}"));
+        let to_part = to.with_file_name(format!("channels.db{suffix}"));
+        if from_part.is_file()
+            && let Err(error) = std::fs::copy(&from_part, &to_part)
+        {
+            tracing::warn!(%error, "could not merge {}", from_part.display());
+            done = false;
+        }
+    }
+    let _ = std::fs::remove_file(to.with_file_name("channels.db-shm"));
+    if done {
+        tracing::info!(channels = kept, "merged channels store {}", to.display());
+    }
+    done
+}
+
+/// How many channels the store at `path` holds; `None` when
+/// there is no readable store there.
+fn channel_rows(path: &Path) -> Option<i64> {
+    if !path.is_file() {
+        return None;
+    }
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    connection
+        .query_row("SELECT COUNT(*) FROM channels", [], |row| row.get(0))
+        .ok()
+}
+
 /// One folder of [`merge_settings`]; false when a copy failed, so
 /// the next start tries again instead of marking it done.
 fn merge_settings_dir(old: &Path, new: &Path) -> bool {
@@ -445,30 +526,9 @@ fn merge_settings_dir(old: &Path, new: &Path) -> bool {
             continue;
         }
         if entry.file_name() == "channels.db" {
-            // The channels store is a database, so the settings
-            // merge skipped it: when both folders hold data the
-            // new folder's empty store hid every followed
-            // channel. One time, with the settings merge, the
-            // old store wins when it holds more than the new.
-            let bigger = match (from.metadata(), to.metadata()) {
-                (Ok(from_meta), Ok(to_meta)) => from_meta.len() > to_meta.len(),
-                (Ok(_), Err(_)) => true,
-                _ => false,
-            };
-            if bigger {
-                for suffix in ["", "-wal"] {
-                    let from_part = from.with_file_name(format!("channels.db{suffix}"));
-                    let to_part = to.with_file_name(format!("channels.db{suffix}"));
-                    if from_part.is_file() {
-                        if let Err(error) = std::fs::copy(&from_part, &to_part) {
-                            tracing::warn!(%error, "could not merge {}", from_part.display());
-                            done = false;
-                        }
-                    }
-                }
-                let _ = std::fs::remove_file(to.with_file_name("channels.db-shm"));
-                tracing::info!("merged channels store {}", to.display());
-            }
+            // Kept by `merge_channels`, on its own marker: this
+            // merge's marker must not be what decides whether
+            // the channels store ever comes over.
             continue;
         }
         if from.extension().is_none_or(|ext| ext != "conf") {

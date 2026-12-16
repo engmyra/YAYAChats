@@ -42,6 +42,7 @@ natizap-themes.workspace = true
 natizap-stickers.workspace = true
 natizap-tray.workspace = true
 natizap-ui.workspace = true
+rusqlite.workspace = true
 natizap-update.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
