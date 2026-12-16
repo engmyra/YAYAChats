@@ -223,7 +223,7 @@ mod tests {
         // Re-keeping stamps updated_at and keeps the first created_at.
         let mut edited = draft("d1", "a@s.whatsapp.net", 9);
         edited.updated_at = 9;
-        store.keep_photo_draft(&edited)?;
+        store.keep_photo_draft(&edited, &["a@s.whatsapp.net"])?;
         let kept = store.all_photo_drafts()?;
         let d1 = kept.iter().find(|draft| draft.id == "d1").unwrap();
         assert_eq!((d1.created_at, d1.updated_at), (1, 9));
