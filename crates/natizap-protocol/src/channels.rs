@@ -100,11 +100,11 @@ impl Protocol {
             // a few at a time. A failure leaves that count unknown
             // (`None`, no line shown), never a made-up zero; a count
             // WhatsApp does send is kept as sent, zero included.
-            let counts: Vec<(String, Option<u64>)> = futures::stream::iter(
-                channels
-                    .iter()
-                    .map(|channel| channel.id.as_str().to_owned()),
-            )
+            let ids: Vec<String> = channels
+                .iter()
+                .map(|channel| channel.id.as_str().to_owned())
+                .collect();
+            let counts: Vec<(String, Option<u64>)> = futures::stream::iter(ids)
             .map(|id| {
                 let client = client.clone();
                 async move {
