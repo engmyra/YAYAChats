@@ -32,7 +32,11 @@ as `YAYAChats.before-migration`, never deleted; stored media paths
 naming the old folder are pointed at the new one once, before any
 store opens, under a `.data-folder-renamed` marker) — and config
 file names stay `natizap`'s. The old natizap icon files in `brand/`
-are upstream's and are referenced nowhere.
+are upstream's and are referenced nowhere. The name a new link
+shows on the phone under Linked devices is `YAYAChats`
+(`DEVICE_NAME` in `natizap-protocol`, sent in the device props at
+pairing; a link made before the rename keeps the old name until
+the account is relinked).
 
 Rules for AI agents and contributors working in this repository. They are
 binding: follow them on every change, and update this file in the same commit
@@ -1121,3 +1125,5 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
   and behavior changes in one commit; split them.
 - Breaking changes use `!` after the type/scope and a `BREAKING CHANGE:`
   footer.
+
+Football (ESPN live events, unofficial, no key) and prayer times (calculated locally, no API) are rail places in `natizap-extras`; `remote-switches.json` keys `football`/`prayer` false hide each whole and stop polling/reminders, like `recording`.

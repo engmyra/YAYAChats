@@ -112,7 +112,7 @@ impl MediaBrowser {
             // The downloaded file only; a link has none, a
             // status item not downloaded yet has none either,
             // and the message itself is never touched from here.
-            let removable = self
+            let on_disk = self
                 .library
                 .as_ref()
                 .and_then(|library| match pick {
@@ -122,8 +122,14 @@ impl MediaBrowser {
                     _ => None,
                 })
                 .is_some_and(|item| item.downloaded && item.media.file.is_some());
-            if removable {
-                menu = menu.danger(Icon::Trash, cx.tr("Remove file"), act(Action::Remove));
+            if on_disk {
+                menu = menu
+                    .action(
+                        Icon::Archive,
+                        cx.tr("Show in folder"),
+                        act(Action::ShowInFolder),
+                    )
+                    .danger(Icon::Trash, cx.tr("Remove file"), act(Action::Remove));
             }
         }
         let menu = menu.on_dismiss(move |_, cx| {
@@ -159,7 +165,7 @@ impl MediaBrowser {
                 }
                 Action::ShowInFolder => {
                     if let Some(recording) = library.recordings.get(index) {
-                        cx.reveal_path(&recording.path);
+                        super::reveal(&recording.path, cx);
                     }
                 }
                 Action::ToggleSelect => {
@@ -227,7 +233,11 @@ impl MediaBrowser {
                 }
             }
             Action::Remove => self.ask_remove(vec![pick], 0, cx),
-            Action::ShowInFolder => {}
+            Action::ShowInFolder => {
+                if let Some(file) = media.and_then(|item| item.media.file.as_ref()) {
+                    super::reveal(file, cx);
+                }
+            }
         }
     }
 }
@@ -240,7 +250,7 @@ enum Action {
     GoTo,
     ToggleSelect,
     Copy,
-    /// Show a recording in its folder.
+    /// Show the downloaded file in its folder.
     ShowInFolder,
     /// Remove the downloaded file from this computer, asking first.
     Remove,

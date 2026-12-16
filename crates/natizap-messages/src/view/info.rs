@@ -11,6 +11,7 @@ use natizap_ui::{Icon, dialog};
 use super::ConversationView;
 use crate::items::Bubble;
 use crate::log::Seen;
+use crate::message::Delivery;
 
 /// The message whose info shows, and what is known so far.
 #[derive(Debug, Clone)]
@@ -20,6 +21,10 @@ pub(super) struct MessageInfo {
     text: Option<String>,
     /// `None` while it is read from the store.
     seen: Option<Vec<Seen>>,
+    from_me: bool,
+    sent_at: i64,
+    delivery: Delivery,
+    sender: Option<SharedString>,
 }
 
 impl ConversationView {
@@ -30,6 +35,14 @@ impl ConversationView {
             id: id.clone(),
             text: bubble.source_text.clone(),
             seen: None,
+            from_me: bubble.from_me,
+            sent_at: bubble.sent_at,
+            delivery: bubble.delivery,
+            sender: bubble
+                .sender
+                .as_ref()
+                .or(bubble.author.as_ref())
+                .map(|author| author.name.clone()),
         });
         let reading = self.log.read(cx).message_info(self.pane, &id, cx);
         cx.spawn(async move |this, cx| {
@@ -83,8 +96,15 @@ impl ConversationView {
                     .line_clamp(3)
                     .child(text)
             }))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(status_line(info, cx)),
+            )
             .map(|panel| match &info.seen {
                 None => panel,
+                Some(seen) if seen.is_empty() && !info.from_me => panel,
                 Some(seen) if seen.is_empty() => panel.child(
                     div()
                         .text_size(px(13.0))
@@ -186,4 +206,26 @@ fn time(at: i64) -> String {
     } else {
         time.format("%d/%m %H:%M").to_string()
     }
+}
+
+/// When it was sent or received, and how far a sent one got, so the
+/// panel always says something true even before any receipt is kept:
+/// receipts are only kept for this account's messages, so a received
+/// message used to read "Nothing yet" as if it had no sender or time.
+fn status_line(info: &MessageInfo, cx: &App) -> String {
+    let at = time(info.sent_at);
+    if !info.from_me {
+        return match &info.sender {
+            Some(sender) => format!("{} {sender} · {at}", cx.tr("Received from")),
+            None => format!("{} · {at}", cx.tr("Received")),
+        };
+    }
+    let state = match info.delivery {
+        Delivery::Failed => cx.tr("Not sent"),
+        Delivery::Sending => cx.tr("Sending"),
+        Delivery::Sent => cx.tr("Sent"),
+        Delivery::Delivered => cx.tr("Delivered"),
+        Delivery::Read => cx.tr("Read"),
+    };
+    format!("{state} · {at}")
 }

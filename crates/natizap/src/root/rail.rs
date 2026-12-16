@@ -29,7 +29,7 @@ use super::{Place, Root};
 
 /// The places the rail leads to, in its order, with their buttons' ids
 /// and icons.
-const PLACES: [(Place, &str, Icon); 7] = [
+const PLACES: [(Place, &str, Icon); 9] = [
     (Place::Chats, "rail-chats", Icon::Chats),
     (Place::Status, "rail-status", Icon::Status),
     (Place::Calls, "rail-calls", Icon::Call),
@@ -37,6 +37,8 @@ const PLACES: [(Place, &str, Icon); 7] = [
     (Place::Channels, "rail-channels", Icon::Channel),
     (Place::Calendar, "rail-calendar", Icon::Calendar),
     (Place::Tasks, "rail-tasks", Icon::Tasks),
+    (Place::Football, "rail-football", Icon::Football),
+    (Place::Prayer, "rail-prayer", Icon::Prayer),
 ];
 
 impl Root {
@@ -59,6 +61,8 @@ impl Root {
                 "Tasks · overdue"
             }
             Place::Tasks => "Tasks",
+            Place::Football => "Football",
+            Place::Prayer => "Prayer times",
         }
     }
 
@@ -79,6 +83,8 @@ impl Root {
             Place::Channels => self.show_channels_place(window, cx),
             Place::Calendar => self.show_calendar_place(window, cx),
             Place::Tasks => self.show_tasks_place(window, cx),
+            Place::Football => self.show_extras_place(Place::Football, cx),
+            Place::Prayer => self.show_extras_place(Place::Prayer, cx),
         }
     }
 
@@ -103,6 +109,12 @@ impl Root {
         let archive_shown = self.chat_list.read(cx).archive_shown();
         let mut rail = Rail::new().top(mark(self.session.read(cx).state(), theme));
         for (place, id, icon) in PLACES {
+            // Remote switches hide football/prayer whole, like recording.
+            if (place == Place::Football && !natizap_ui::football_enabled())
+                || (place == Place::Prayer && !natizap_ui::prayer_enabled())
+            {
+                continue;
+            }
             let tooltip = self.place_tooltip(place, cx);
             rail = rail.top(
                 Button::new(id)

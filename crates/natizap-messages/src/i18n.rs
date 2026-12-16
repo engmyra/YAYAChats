@@ -475,6 +475,11 @@ pub const PT_BR: Catalog = &[
         "Nada ainda: quem receber e ler aparece aqui assim que isso acontecer.",
     ),
     ("Read", "Lida"),
+    ("Received from", "Recebida de"),
+    ("Received", "Recebida"),
+    ("Not sent", "Não enviada"),
+    ("Sending", "Enviando"),
+    ("Sent", "Enviada"),
     ("Delivered", "Entregue"),
     ("No one yet", "Ninguém ainda"),
     // The composer.

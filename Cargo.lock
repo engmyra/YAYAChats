@@ -5256,6 +5256,7 @@ dependencies = [
  "natizap-channels",
  "natizap-chats",
  "natizap-contacts",
+ "natizap-extras",
  "natizap-groups",
  "natizap-launcher",
  "natizap-layout",
@@ -5382,6 +5383,18 @@ dependencies = [
  "natizap-protocol",
  "natizap-ui",
  "tracing",
+]
+
+[[package]]
+name = "natizap-extras"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "gpui",
+ "natizap-ui",
+ "serde_json",
+ "tracing",
+ "ureq",
 ]
 
 [[package]]

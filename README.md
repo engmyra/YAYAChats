@@ -275,3 +275,5 @@ Murilinho145SG and its contributors, [GPUI](https://gpui.rs) by Zed
 Industries, and the whatsapp-rust protocol library. WhatsApp is a
 trademark of Meta Platforms, Inc.; this project is an unofficial client
 and is not affiliated with Meta.
+
+Football (ESPN live events, unofficial, no key) and prayer times (calculated locally, no API) are rail places in `natizap-extras`; `remote-switches.json` keys `football`/`prayer` false hide each whole and stop polling/reminders, like `recording`.

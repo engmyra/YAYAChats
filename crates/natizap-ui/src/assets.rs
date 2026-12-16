@@ -83,6 +83,10 @@ icons! {
     Calendar => "calendar.svg",
     /// Tasks to do.
     Tasks => "tasks.svg",
+    /// Football live events.
+    Football => "football.svg",
+    /// Prayer times.
+    Prayer => "prayer.svg",
     /// A channel, which broadcasts to its followers.
     Channel => "channel.svg",
     /// A community, which gathers groups.
@@ -175,6 +179,8 @@ icons! {
     Gif => "gif.svg",
     /// Shows things side by side, in a grid.
     Grid => "grid.svg",
+    /// A message's info: who got it and who read it.
+    Info => "info.svg",
     /// Maximize the window.
     Maximize => "maximize.svg",
     /// A voice message.

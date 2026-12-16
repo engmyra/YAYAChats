@@ -337,10 +337,11 @@ fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
     if holds_data(&new) {
         if holds_data(&old) {
             tracing::warn!(
-                "both {} and {} hold data; using YAYAChats and leaving natizap untouched",
+                "both {} and {} hold data; using YAYAChats, merging newer settings from natizap",
                 new.display(),
                 old.display()
             );
+            merge_settings(&old, &new);
         }
         return Ok(new);
     }
@@ -399,6 +400,48 @@ fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
         Err(error) => {
             tracing::warn!(%error, "could not rename {} to {}; keeping the old folder this start", old.display(), new.display());
             Ok(old)
+        }
+    }
+}
+
+/// Copies settings files (`*.conf`: app and account settings, CRM
+/// notes and tags) from `old` into `new` where the old copy is the
+/// newer one or the new folder has none. Both folders holding data
+/// happens when a stray start or a restore created YAYAChats before
+/// the rename could run; using it alone silently reset every setting
+/// and dropped the tags, which live only in those files. Databases,
+/// the login and media are never touched: the new folder's own stay.
+fn merge_settings(old: &Path, new: &Path) {
+    let Ok(entries) = std::fs::read_dir(old) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = new.join(entry.file_name());
+        if from.is_dir() {
+            if to.is_dir() || std::fs::create_dir_all(&to).is_ok() {
+                merge_settings(&from, &to);
+            }
+            continue;
+        }
+        if from.extension().is_none_or(|ext| ext != "conf") {
+            continue;
+        }
+        let newer = match (
+            from.metadata().and_then(|meta| meta.modified()),
+            to.metadata().and_then(|meta| meta.modified()),
+        ) {
+            (Ok(from_at), Ok(to_at)) => from_at > to_at,
+            (Ok(_), Err(_)) => true,
+            _ => false,
+        };
+        if newer {
+            match std::fs::copy(&from, &to) {
+                Ok(_) => tracing::info!("merged settings {}", to.display()),
+                Err(error) => {
+                    tracing::warn!(%error, "could not merge settings {}", from.display())
+                }
+            }
         }
     }
 }
@@ -492,6 +535,31 @@ mod data_dir_tests {
         let dir = resolve_data_dir(&base).expect("resolved");
         assert_eq!(dir, base.join("YAYAChats"));
         assert!(base.join("natizap/session.db").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn both_holding_data_merges_newer_settings_and_tags() {
+        let base = base("merge");
+        with_data(&base.join("natizap"));
+        with_data(&base.join("YAYAChats"));
+        std::fs::write(base.join("YAYAChats/tray.conf"), b"default").expect("a default");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(base.join("natizap/tray.conf"), b"chosen").expect("the setting");
+        std::fs::write(base.join("natizap/crm.conf"), b"tags").expect("the tags");
+        let dir = resolve_data_dir(&base).expect("resolved");
+        assert_eq!(
+            std::fs::read(dir.join("tray.conf")).expect("merged"),
+            b"chosen"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("crm.conf")).expect("merged"),
+            b"tags"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("session.db")).expect("login untouched"),
+            b"login"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

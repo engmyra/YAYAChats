@@ -164,6 +164,7 @@ natizap-ui = { path = "crates/natizap-ui" }
 natizap-session = { path = "crates/natizap-session" }
 natizap-status = { path = "crates/natizap-status" }
 natizap-tasks = { path = "crates/natizap-tasks" }
+natizap-extras = { path = "crates/natizap-extras" }
 natizap-layout = { path = "crates/natizap-layout" }
 natizap-lock = { path = "crates/natizap-lock" }
 natizap-translate = { path = "crates/natizap-translate" }

@@ -449,6 +449,10 @@ impl Root {
                 pane.child(calendar.clone())
             }
             Place::Tasks if let Some(tasks) = &self.places.tasks => pane.child(tasks.clone()),
+            Place::Football if let Some(football) = &self.places.football => {
+                pane.child(football.clone())
+            }
+            Place::Prayer if let Some(prayer) = &self.places.prayer => pane.child(prayer.clone()),
             Place::Channels if let Some((list, _)) = &self.places.channels => {
                 pane.child(list.clone())
             }

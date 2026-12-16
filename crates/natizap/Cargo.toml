@@ -37,6 +37,7 @@ natizap-session.workspace = true
 natizap-spelling.workspace = true
 natizap-status.workspace = true
 natizap-tasks.workspace = true
+natizap-extras.workspace = true
 natizap-themes.workspace = true
 natizap-stickers.workspace = true
 natizap-tray.workspace = true

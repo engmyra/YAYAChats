@@ -80,8 +80,10 @@ pub use typing::TypingLook;
 
 use worker::sync;
 
-/// How many of a chat's newest messages a conversation shows.
-const SHOWN_MESSAGES: usize = 400;
+/// How many of a chat's newest messages a conversation shows first:
+/// kept small so opening a chat paints at once; scrolling up pages
+/// in the same count again from the store.
+const SHOWN_MESSAGES: usize = 120;
 
 /// The chat to show, as the chat list knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]

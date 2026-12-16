@@ -28,8 +28,10 @@ use crate::outgoing::{self, Forward, Outgoing, SentMedia};
 use crate::profile::{self, Profile};
 use crate::stickers::{self, Sticker};
 
-/// Name shown on the phone under "Linked devices".
-const DEVICE_NAME: &str = "natizap";
+/// Name shown on the phone under "Linked devices". Sent in the
+/// device props at pairing, so a link made before the rename
+/// keeps showing the old name until the account is relinked.
+const DEVICE_NAME: &str = "YAYAChats";
 
 /// Why the protocol client could not start.
 #[derive(Debug, thiserror::Error)]

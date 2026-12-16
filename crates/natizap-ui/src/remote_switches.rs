@@ -1,5 +1,5 @@
 //! Remote switches the YAYAChats owner can flip for every user:
-//! call recording and saving statuses to the download folder.
+//! call recording, saving statuses, football and prayer times.
 //!
 //! The app reads `remote-switches.json` from the owner's GitHub
 //! repository at startup and every five minutes while it runs,
@@ -51,6 +51,8 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(15);
 
 static RECORDING: AtomicBool = AtomicBool::new(true);
 static STATUS_DOWNLOAD: AtomicBool = AtomicBool::new(true);
+static FOOTBALL: AtomicBool = AtomicBool::new(true);
+static PRAYER: AtomicBool = AtomicBool::new(true);
 
 /// Whether call recording is allowed right now.
 #[must_use]
@@ -66,6 +68,20 @@ pub fn status_download_enabled() -> bool {
     STATUS_DOWNLOAD.load(Ordering::Relaxed)
 }
 
+/// Whether the football place is allowed right now; false hides
+/// its rail button and stops its ESPN polling.
+#[must_use]
+pub fn football_enabled() -> bool {
+    FOOTBALL.load(Ordering::Relaxed)
+}
+
+/// Whether the prayer place is allowed right now; false hides
+/// its rail button and stops its reminders.
+#[must_use]
+pub fn prayer_enabled() -> bool {
+    PRAYER.load(Ordering::Relaxed)
+}
+
 /// Starts the switches: the kept answer applies at once, then a
 /// background thread asks GitHub now and every five minutes.
 /// Called once at startup with the data folder, after the log
@@ -75,9 +91,11 @@ pub fn start_remote_switches(data_dir: &Path) {
     let cache = data_dir.join(CACHE_FILE);
     match std::fs::read_to_string(&cache) {
         Ok(text) if apply(&text) => note(&format!(
-            "remote switches: kept answer recording={} status_download={}",
+            "remote switches: kept answer recording={} status_download={} football={} prayer={}",
             recording_enabled(),
-            status_download_enabled()
+            status_download_enabled(),
+            football_enabled(),
+            prayer_enabled()
         )),
         Ok(_) => note(
             "remote switches: the kept answer was not understood, both allowed until GitHub answers",
@@ -127,9 +145,11 @@ fn ask(cache: &Path, noted: &mut Option<String>) -> bool {
             note_once(
                 noted,
                 format!(
-                    "remote switches: GitHub answered recording={} status_download={}",
+                    "remote switches: GitHub answered recording={} status_download={} football={} prayer={}",
                     recording_enabled(),
-                    status_download_enabled()
+                    status_download_enabled(),
+                    football_enabled(),
+                    prayer_enabled()
                 ),
             );
             true
@@ -139,9 +159,11 @@ fn ask(cache: &Path, noted: &mut Option<String>) -> bool {
                 noted,
                 format!(
                     "remote switches: the file on GitHub was not understood, switches unchanged \
-                     (recording={} status_download={}): {}",
+                     (recording={} status_download={} football={} prayer={}): {}",
                     recording_enabled(),
                     status_download_enabled(),
+                    football_enabled(),
+                    prayer_enabled(),
                     text.trim().chars().take(200).collect::<String>()
                 ),
             );
@@ -152,9 +174,11 @@ fn ask(cache: &Path, noted: &mut Option<String>) -> bool {
                 noted,
                 format!(
                     "remote switches: could not ask GitHub ({error}), switches unchanged \
-                     (recording={} status_download={})",
+                     (recording={} status_download={} football={} prayer={})",
                     recording_enabled(),
-                    status_download_enabled()
+                    status_download_enabled(),
+                    football_enabled(),
+                    prayer_enabled()
                 ),
             );
             false
@@ -168,9 +192,11 @@ fn ask(cache: &Path, noted: &mut Option<String>) -> bool {
 /// full disk mid-write cannot leave a half answer behind.
 fn keep(cache: &Path) {
     let text = format!(
-        "{{\n  \"recording\": {},\n  \"status_download\": {}\n}}\n",
+        "{{\n  \"recording\": {},\n  \"status_download\": {},\n  \"football\": {},\n  \"prayer\": {}\n}}\n",
         recording_enabled(),
-        status_download_enabled()
+        status_download_enabled(),
+        football_enabled(),
+        prayer_enabled()
     );
     let beside = cache.with_file_name(format!("{CACHE_FILE}.tmp"));
     let kept = std::fs::write(&beside, &text)
@@ -206,7 +232,7 @@ fn note_once(noted: &mut Option<String>, message: String) {
 /// no named switch carrying a value that means nothing — such
 /// an answer is refused whole rather than half-obeyed and kept.
 fn apply(text: &str) -> bool {
-    let Some((recording, status_download)) = parse(text) else {
+    let Some((recording, status_download, football, prayer)) = parse(text) else {
         return false;
     };
     if let Some(on) = recording {
@@ -215,13 +241,19 @@ fn apply(text: &str) -> bool {
     if let Some(on) = status_download {
         STATUS_DOWNLOAD.store(on, Ordering::Relaxed);
     }
+    if let Some(on) = football {
+        FOOTBALL.store(on, Ordering::Relaxed);
+    }
+    if let Some(on) = prayer {
+        PRAYER.store(on, Ordering::Relaxed);
+    }
     true
 }
 
 /// The two switches an answer names, each `None` when the file
 /// does not name it; `None` overall when the text is not an
 /// answer at all.
-fn parse(text: &str) -> Option<(Option<bool>, Option<bool>)> {
+fn parse(text: &str) -> Option<(Option<bool>, Option<bool>, Option<bool>, Option<bool>)> {
     // A byte-order mark from a Windows editor is not JSON, and
     // neither is a capital `False`; both are forgiven here.
     let text = text.trim_start_matches('\u{feff}').trim();
@@ -231,10 +263,12 @@ fn parse(text: &str) -> Option<(Option<bool>, Option<bool>)> {
     let object = value.as_object()?;
     let recording = named(object, "recording")?;
     let status_download = named(object, "status_download")?;
-    if recording.is_none() && status_download.is_none() {
+    let football = named(object, "football")?;
+    let prayer = named(object, "prayer")?;
+    if recording.is_none() && status_download.is_none() && football.is_none() && prayer.is_none() {
         return None;
     }
-    Some((recording, status_download))
+    Some((recording, status_download, football, prayer))
 }
 
 /// One named switch: `Some(None)` when the file does not name
@@ -381,7 +415,11 @@ mod tests {
         assert!(apply("{recording: False, 'status_download': 'off'}"));
         assert!(!recording_enabled());
         assert!(!status_download_enabled());
-        assert!(apply(r#"{"recording": true, "status_download": true}"#));
+        assert!(apply(
+            r#"{"recording": true, "status_download": true, "football": false, "prayer": False}"#
+        ));
+        assert!(!football_enabled() && !prayer_enabled());
+        assert!(apply(r#"{"football": true, "prayer": true}"#));
 
         // A byte-order mark and a trailing comma.
         assert!(apply(

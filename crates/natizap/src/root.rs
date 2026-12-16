@@ -54,6 +54,7 @@ mod calendar;
 mod calls;
 mod channels;
 mod communities;
+mod extras;
 mod focus;
 mod groups;
 mod home;

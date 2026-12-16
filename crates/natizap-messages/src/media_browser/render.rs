@@ -1042,7 +1042,7 @@ fn recording_row(
             .size(ButtonSize::Small)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                cx.reveal_path(&path);
+                super::reveal(&path, cx);
             }),
         )
         .on_mouse_down(RIGHT, right_click)

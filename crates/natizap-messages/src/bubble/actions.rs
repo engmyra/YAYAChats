@@ -2,7 +2,7 @@
 //! under the pointer, the quick reactions, and the reactions it got.
 
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Div, Stateful, WeakEntity, Window, div, px, rgb};
+use gpui::{App, ClipboardItem, Div, SharedString, Stateful, WeakEntity, Window, div, px, rgb};
 use natizap_ui::theme::Theme;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tooltip, Tr as _};
 
@@ -10,42 +10,62 @@ use super::QUICK_REACTIONS;
 use crate::items::Bubble;
 use crate::view::ConversationView;
 
-/// React, copy, reply and forward buttons, shown while the pointer is
-/// over the bubble; copy only for a message with text or a caption,
-/// forward only for what the message menu would forward.
+/// React, info, copy, reply and forward buttons, shown while the
+/// pointer is over the bubble; copy only for a message with text or
+/// a caption, forward only for what the message menu would forward.
 pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>, cx: &App) -> Div {
     div()
         .flex()
+        .flex_none()
         // Opacity, not invisible: hidden paint registers no
         // hitboxes, so the first click after a keypress was lost.
         .opacity(0.0)
         .group_hover("bubble", |style| style.opacity(1.0))
         .child(
-            hover_button("react", Icon::Emoji, cx.tr("React")).on_click({
+            hover_button(format!("react-{}", bubble.id), Icon::Emoji, cx.tr("React")).on_click({
                 let (view, id) = (view.clone(), bubble.id.clone());
                 move |_, _, cx| {
                     let _ = view.update(cx, |view, cx| view.toggle_reactions(&id, cx));
                 }
             }),
         )
-        .when_some(bubble.copyable_text(), |actions, text| {
-            actions.child(hover_button("copy", Icon::Copy, cx.tr("Copy")).on_click({
-                let view = view.clone();
+        .child(
+            hover_button(
+                format!("info-{}", bubble.id),
+                Icon::Info,
+                cx.tr("Message info"),
+            )
+            .on_click({
+                let (view, bubble) = (view.clone(), bubble.clone());
                 move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    let _ = view.update(cx, ConversationView::show_copied);
+                    let _ = view.update(cx, |view, cx| view.show_info(&bubble, cx));
                 }
-            }))
+            }),
+        )
+        .when_some(bubble.copyable_text(), |actions, text| {
+            actions.child(
+                hover_button(format!("copy-{}", bubble.id), Icon::Copy, cx.tr("Copy")).on_click({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        let _ = view.update(cx, ConversationView::show_copied);
+                    }
+                }),
+            )
         })
         .child(
-            hover_button("reply", Icon::Reply, cx.tr("Reply")).on_click({
+            hover_button(format!("reply-{}", bubble.id), Icon::Reply, cx.tr("Reply")).on_click({
                 let (view, bubble) = (view.clone(), bubble.clone());
                 move |_, window, cx| reply_to(&view, &bubble, window, cx)
             }),
         )
         .when(bubble.forwardable(), |actions| {
             actions.child(
-                hover_button("forward", Icon::Forward, cx.tr("Forward")).on_click({
+                hover_button(
+                    format!("forward-{}", bubble.id),
+                    Icon::Forward,
+                    cx.tr("Forward"),
+                ).on_click({
                     let (view, bubble) = (view.clone(), bubble.clone());
                     move |_, _, cx| {
                         let _ = view.update(cx, |view, cx| view.forward(&bubble, cx));
@@ -55,8 +75,8 @@ pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>
         })
 }
 
-fn hover_button(id: &'static str, icon: Icon, name: &'static str) -> Button {
-    Button::new(id)
+fn hover_button(id: String, icon: Icon, name: &'static str) -> Button {
+    Button::new(SharedString::from(id))
         .icon(icon)
         .variant(ButtonVariant::Ghost)
         .size(ButtonSize::Small)

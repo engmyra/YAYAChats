@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, EventEmitter, Focusable as _, ListAlignment, ListState, Pixels, Point,
+    App, Context, Entity, EventEmitter, Focusable as _, ListAlignment, ListState, Pixels, Point,
     SharedString, Task, Window, px,
 };
 use natizap_ui::TextInput;
@@ -594,4 +594,30 @@ mod tests {
             ]
         );
     }
+}
+
+/// Shows `file` selected in its folder. GPUI's reveal silently does
+/// nothing for some Windows paths (long names, a folder renamed under
+/// it), so on Windows Explorer is asked directly, and the parent
+/// folder opened when even that fails; elsewhere GPUI's reveal, with
+/// the parent as fallback when the file itself is gone.
+pub(super) fn reveal(file: &std::path::Path, cx: &mut App) {
+    if !file.exists() {
+        if let Some(parent) = file.parent() {
+            cx.open_with_system(parent);
+        }
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let selected = format!("/select,{}", file.display());
+        if std::process::Command::new("explorer.exe")
+            .arg(selected)
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+    cx.reveal_path(file);
 }
