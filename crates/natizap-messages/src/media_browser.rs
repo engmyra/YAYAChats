@@ -601,7 +601,7 @@ mod tests {
 /// it), so on Windows Explorer is asked directly, and the parent
 /// folder opened when even that fails; elsewhere GPUI's reveal, with
 /// the parent as fallback when the file itself is gone.
-pub(super) fn reveal(file: &std::path::Path, cx: &mut App) {
+pub(crate) fn reveal(file: &std::path::Path, cx: &mut App) {
     if !file.exists() {
         if let Some(parent) = file.parent() {
             cx.open_with_system(parent);
@@ -610,9 +610,22 @@ pub(super) fn reveal(file: &std::path::Path, cx: &mut App) {
     }
     #[cfg(target_os = "windows")]
     {
-        let selected = format!("/select,{}", file.display());
+        // Explorer wants `/select,"C:\path with spaces\file"` as
+        // one raw argument. Handing it through the normal argument
+        // quoting wraps the whole `/select,...` in quotes, Explorer
+        // cannot parse that, and it opens Documents instead of the
+        // file's folder.
+        use std::os::windows::process::CommandExt as _;
+        let absolute = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|dir| dir.join(file))
+                .unwrap_or_else(|_| file.to_path_buf())
+        };
+        let selected = format!("/select,\"{}\"", absolute.display());
         if std::process::Command::new("explorer.exe")
-            .arg(selected)
+            .raw_arg(selected)
             .spawn()
             .is_ok()
         {

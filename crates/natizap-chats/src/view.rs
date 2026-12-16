@@ -585,12 +585,27 @@ impl ChatListView {
                                 .take(4)
                                 .map(|label| dot_color(label))
                                 .collect();
+                            // The chat's CRM tags, for the chips
+                            // under its pin.
+                            let tags = this
+                                .list
+                                .read(cx)
+                                .crm_entry(
+                                    &row.addresses
+                                        .iter()
+                                        .chain([&row.id])
+                                        .cloned()
+                                        .collect::<Vec<_>>(),
+                                )
+                                .map(|entry| entry.tags)
+                                .unwrap_or_default();
                             chat_row(
                                 row,
                                 face,
                                 checked,
                                 line,
                                 dots,
+                                tags,
                                 now,
                                 hide_name,
                                 hide_preview,

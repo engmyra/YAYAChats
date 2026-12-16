@@ -715,9 +715,11 @@ fn doc(
         .name
         .clone()
         .unwrap_or_else(|| cx.tr(if audio { "Audio" } else { "Document" }).into());
+    // The group or chat first, so a long detail cannot push
+    // its name past the row's edge where the line is cut.
     let below = [
-        media.detail_in(cx).map(|detail| detail.to_string()),
         (!item.chat_title.is_empty()).then(|| item.chat_title.to_string()),
+        media.detail_in(cx).map(|detail| detail.to_string()),
         Some(short_day(item.sent_at, cx)),
     ]
     .into_iter()
@@ -782,13 +784,14 @@ fn link(
             let message = link.message.replace('\n', " ");
             (message.trim() != link.shown.as_ref()).then(|| message.into())
         });
+    // The group or chat first, as on a document row.
     let place = if link.chat_title.is_empty() {
         format!("{} · {}", link.site, short_day(link.sent_at, cx))
     } else {
         format!(
             "{} · {} · {}",
-            link.site,
             link.chat_title,
+            link.site,
             short_day(link.sent_at, cx)
         )
     }

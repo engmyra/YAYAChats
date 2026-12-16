@@ -224,7 +224,7 @@ than one account each notification's title names its account. Themes, the speech
 reading and translation models, the dictionaries, updates, agents, the lock, the window's layout, Do Not Disturb and backups stay natizap's own, in the
 data folder.
 
-Explicit Log out (Settings, Accounts) deletes that account's data at the next start, stores and backups included; downloaded files stay unless the dialog's switch, off by default, is turned on. A phone unlink alone never deletes anything, and linking again in the same run calls the deletion off.
+Explicit Log out (Settings, Accounts, or your own profile — both ask, with the same delete-downloads switch) deletes that account's data at the next start, stores and backups included; downloaded files stay unless the dialog's switch, off by default, is turned on. A phone unlink alone never deletes anything, and linking again in the same run calls the deletion off.
 
 Local stores are migrated, never dropped and rebuilt: WhatsApp sends the
 history only once, right after linking, so lost data cannot be synced
@@ -694,7 +694,14 @@ The backups' `Backups` write two separate backups, each its own file
 (`natizap-full-<time>` and `natizap-settings-<time>`), schedule, last
 time, restore entry and keep-newest-two pruning per kind: a full
 backup of the whole data folder — every account, messages, media,
-recordings, models, icons, avatars, updates and settings, with only
+recordings, models, icons, avatars, updates and settings — and of
+the download folders (the chosen folder and the default
+`Downloads/YAYAChats`), where chat media lives under account, chat
+and date: they ride in the backup under `yayachats-downloads/` and a
+restore puts them back into the default `Downloads/YAYAChats` root
+in that shape, merging with what is there and pointing the restored
+databases' file paths at it, while app data itself stays in the data
+folder, with only
 the login keys (`session.db` in each account), this computer's cloud
 tokens/password, instance files, restore staging and half-written
 `.partial`/journal files left out (journals fold into the database

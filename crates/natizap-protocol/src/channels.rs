@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt as _;
 use gpui::{App, Task};
 use whatsapp_rust::prelude::Client;
 use whatsapp_rust::wacore::iq::mex_operations::fetch_newsletter;
@@ -84,46 +83,33 @@ impl ChannelPost {
 }
 
 impl Protocol {
-    /// The channels the account follows.
+    /// The channels the account follows. Their follower counts
+    /// are not in this list: the subscribed-list query carries no
+    /// `subscribers_count` at all, so each count is read on its
+    /// own with [`Protocol::channel_followers`], after the list
+    /// is already shown — one slow or refused count must not
+    /// hold up, or blank, every channel's.
     pub fn channels(&self, cx: &App) -> Task<Result<Vec<Channel>, ActionError>> {
         self.connection.run(cx, |client| async move {
-            let mut channels: Vec<Channel> = client
+            client
                 .newsletter()
                 .list_subscribed()
                 .await
                 .map(|channels| channels.into_iter().map(Channel::of).collect())
-                .map_err(|error| ActionError::Rejected(error.to_string()))?;
-            // The subscribed-list query carries no `subscribers_count`
-            // at all (its thread metadata has no such field), so the
-            // library's count is always zero here; only the
-            // one-channel query asks for it. Read that per channel,
-            // a few at a time. A failure leaves that count unknown
-            // (`None`, no line shown), never a made-up zero; a count
-            // WhatsApp does send is kept as sent, zero included.
-            let ids: Vec<String> = channels
-                .iter()
-                .map(|channel| channel.id.as_str().to_owned())
-                .collect();
-            let counts: Vec<(String, Option<u64>)> = futures::stream::iter(ids)
-            .map(|id| {
-                let client = client.clone();
-                async move {
-                    let count = subscriber_count(&client, &id).await;
-                    (id, count)
-                }
-            })
-            .buffer_unordered(8)
-            .collect()
-            .await;
-            for channel in &mut channels {
-                if let Some((_, Some(count))) =
-                    counts.iter().find(|(id, _)| id == channel.id.as_str())
-                {
-                    channel.followers = Some(*count);
-                }
-            }
-            Ok(channels)
+                .map_err(|error| ActionError::Rejected(error.to_string()))
         })
+    }
+
+    /// How many people follow `channel`, from the one-channel
+    /// query, the only one whose thread metadata carries
+    /// `subscribers_count`. `None` when WhatsApp does not answer
+    /// with one: no count shown, never a made-up zero.
+    pub fn channel_followers(&self, channel: &ChatId, cx: &App) -> Task<Option<u64>> {
+        let channel = channel.as_str().to_owned();
+        let reading = self.connection.run(cx, move |client| async move {
+            Ok(subscriber_count(&client, &channel).await)
+        });
+        cx.spawn(async move |_| reading.await.ok().flatten())
     }
 
     /// Up to `count` of `channel`'s posts, newest first, posted before the
@@ -263,11 +249,16 @@ async fn subscriber_count(client: &Arc<Client>, channel: &str) -> Option<u64> {
     let response = match client.mex().execute(request).await {
         Ok(response) => response,
         Err(error) => {
-            tracing::debug!(%error, %channel, "channel follower count unavailable");
+            tracing::warn!(%error, %channel, "channel follower count unavailable");
             return None;
         }
     };
-    mex_count(&response.data?["xwa2_newsletter"]["thread_metadata"]["subscribers_count"])
+    let count =
+        mex_count(&response.data?["xwa2_newsletter"]["thread_metadata"]["subscribers_count"]);
+    if count.is_none() {
+        tracing::warn!(%channel, "channel follower count missing from the answer");
+    }
+    count
 }
 
 /// The invite code in a channel link (`https://whatsapp.com/channel/<code>`),

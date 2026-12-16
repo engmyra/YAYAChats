@@ -4,18 +4,22 @@
 //! mute, pin and unread count marks sit compactly right of the date
 //! and time, drawn only when they apply, so no row reserves empty
 //! space for marks it does not carry and the name and preview keep
-//! the room.
+//! the room. The chat's CRM tags sit as small chips at the preview
+//! line's right end, under those marks, inside the row's fixed
+//! height.
 
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, FontWeight, SharedString, Stateful, div, px, relative, rgb, svg};
 use natizap_protocol::ContentKind;
 use natizap_ui::i18n::weekday_name;
+use natizap_ui::theme::LABEL_COLORS;
 use natizap_ui::theme::Theme;
-use natizap_ui::{BadgeTone, Icon, Tr as _, badge, blur_bar, count_label, verified_seal};
+use natizap_ui::{BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, verified_seal};
 
 use super::ROW_HEIGHT;
 use super::snooze::wake_label;
+use crate::crm::CrmTag;
 use crate::list::{ChatRow, Said};
 use natizap_ui::fill;
 
@@ -43,6 +47,7 @@ pub(super) fn chat_row(
     checked: Option<bool>,
     typing: Option<Line>,
     label_dots: Vec<u32>,
+    tags: Vec<CrmTag>,
     now: DateTime<Local>,
     hide_name: bool,
     hide_preview: bool,
@@ -94,59 +99,36 @@ pub(super) fn chat_row(
                 .flex_col()
                 .gap(px(3.0))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_size(px(15.0))
-                                .font_weight(if has_unread {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .child(if hide_name {
-                                    blur_bar(&row.title, 150.0, 12.0, theme).into_any_element()
-                                } else {
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(row.title.clone())
-                                        .into_any_element()
-                                })
-                                .when(row.verified && !hide_name, |title| {
-                                    title.child(verified_seal(15.0, theme))
-                                })
-                                .when(row.locked, |title| {
-                                    title.child(status_icon(Icon::Lock, theme))
-                                })
-                                .children(dots),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.0))
-                                .text_color(rgb(if has_unread && !row.muted {
-                                    theme.accent
-                                } else {
-                                    theme.muted
-                                }))
-                                .child(time),
-                        )
-                        // Mute, pin and count, in that order, compact
-                        // beside the date and only when they apply:
-                        // no fixed slots, so a row without them gives
-                        // the room to its name instead of holding a
-                        // wide empty area with the icons far away.
-                        .children(row.muted.then(|| status_icon(Icon::Muted, theme)))
-                        .children(row.pinned.then(|| status_icon(Icon::Pin, theme)))
-                        .children(badge),
+                    div().flex().items_center().gap_2().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(15.0))
+                            .font_weight(if has_unread {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .child(if hide_name {
+                                blur_bar(&row.title, 150.0, 12.0, theme).into_any_element()
+                            } else {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(row.title.clone())
+                                    .into_any_element()
+                            })
+                            .when(row.verified && !hide_name, |title| {
+                                title.child(verified_seal(15.0, theme))
+                            })
+                            .when(row.locked, |title| {
+                                title.child(status_icon(Icon::Lock, theme))
+                            })
+                            .children(dots),
+                    ),
                 )
                 .child(
                     div()
@@ -200,6 +182,107 @@ pub(super) fn chat_row(
                         })),
                 ),
         )
+        // The right column: date and marks on top, the chat's CRM
+        // tag chips directly under them (under the pin), right
+        // aligned. Fixed two-line height, so the row never grows
+        // and the chips never mix with the name, preview or icons.
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.0))
+                                .text_color(rgb(if has_unread && !row.muted {
+                                    theme.accent
+                                } else {
+                                    theme.muted
+                                }))
+                                .child(time),
+                        )
+                        .children(row.muted.then(|| status_icon(Icon::Muted, theme)))
+                        .children(row.pinned.then(|| status_icon(Icon::Pin, theme)))
+                        .children(badge),
+                )
+                .child(if tags.is_empty() || locked_shut || hide_preview {
+                    div().h(px(15.0)).into_any_element()
+                } else {
+                    tag_chips(&row.id, &tags, theme).into_any_element()
+                }),
+        )
+}
+
+/// A chat's CRM tags in its row: two chips at most, each its
+/// color's dot and its name cut short, then `+N` for the rest;
+/// resting on them names every tag. Small enough to sit in the
+/// preview line without growing the row.
+fn tag_chips(chat: &natizap_protocol::ChatId, tags: &[CrmTag], theme: Theme) -> Stateful<Div> {
+    const SHOWN: usize = 2;
+    let all = tags
+        .iter()
+        .map(|tag| tag.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let chip = |content: AnyElement| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .max_w(px(72.0))
+            .px_1p5()
+            .rounded_full()
+            .bg(rgb(theme.line))
+            .text_size(px(10.5))
+            .line_height(relative(1.4))
+            .text_color(rgb(theme.text))
+            .child(content)
+    };
+    div()
+        .id(SharedString::from(format!("row-tags-{}", chat.as_str())))
+        .tooltip(Tooltip::text(all))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .children(tags.iter().take(SHOWN).map(|tag| {
+            let color = LABEL_COLORS
+                .iter()
+                .find(|(key, _)| *key == tag.color)
+                .map_or(LABEL_COLORS[0].1, |(_, color)| *color);
+            chip(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .size(px(6.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                    .child(div().min_w_0().truncate().child(tag.name.clone()))
+                    .into_any_element(),
+            )
+        }))
+        .children((tags.len() > SHOWN).then(|| {
+            chip(
+                div()
+                    .child(format!("+{}", tags.len() - SHOWN))
+                    .into_any_element(),
+            )
+        }))
 }
 
 /// The chat's last message, or `line` in its place. A last message that

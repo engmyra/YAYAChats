@@ -78,7 +78,7 @@ impl BackupSettings {
         let Some(dir) = std::env::home_dir() else {
             return;
         };
-        let picking = cx.prompt_for_new_path(&dir, Some("natizap-backup-key.txt"));
+        let picking = cx.prompt_for_new_path(&dir, Some("yayachats-backup-key.txt"));
         cx.background_spawn(async move {
             match picking.await {
                 Ok(Ok(Some(path))) => {

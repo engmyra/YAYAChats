@@ -405,45 +405,116 @@ fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Copies settings files (`*.conf`: app and account settings, CRM
-/// notes and tags) from `old` into `new` where the old copy is the
-/// newer one or the new folder has none. Both folders holding data
-/// happens when a stray start or a restore created YAYAChats before
-/// the rename could run; using it alone silently reset every setting
-/// and dropped the tags, which live only in those files. Databases,
-/// the login and media are never touched: the new folder's own stay.
+/// notes and tags) from `old` into `new`, once. Both folders holding
+/// data happens when a stray start or a restore created YAYAChats
+/// before the rename could run; using it alone silently reset every
+/// setting and dropped the tags, which live only in those files.
+/// The old folder's copy wins: the new folder's files are defaults a
+/// stray start rewrote, and their newer timestamps made a
+/// newer-wins merge copy nothing at all. `crm.conf` is unioned line
+/// by line instead, so notes or tags added since the reset stay.
+/// A marker keeps the merge one-time, so settings changed after it
+/// are never reverted. Databases, the login and media are never
+/// touched: the new folder's own stay.
 fn merge_settings(old: &Path, new: &Path) {
-    let Ok(entries) = std::fs::read_dir(old) else {
+    let marker = new.join(".settings-merged");
+    if marker.exists() {
         return;
+    }
+    if merge_settings_dir(old, new) {
+        let _ = std::fs::write(&marker, b"merged from natizap\n");
+    }
+}
+
+/// One folder of [`merge_settings`]; false when a copy failed, so
+/// the next start tries again instead of marking it done.
+fn merge_settings_dir(old: &Path, new: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(old) else {
+        return false;
     };
+    let mut done = true;
     for entry in entries.flatten() {
         let from = entry.path();
         let to = new.join(entry.file_name());
         if from.is_dir() {
             if to.is_dir() || std::fs::create_dir_all(&to).is_ok() {
-                merge_settings(&from, &to);
+                done &= merge_settings_dir(&from, &to);
+            } else {
+                done = false;
+            }
+            continue;
+        }
+        if entry.file_name() == "channels.db" {
+            // The channels store is a database, so the settings
+            // merge skipped it: when both folders hold data the
+            // new folder's empty store hid every followed
+            // channel. One time, with the settings merge, the
+            // old store wins when it holds more than the new.
+            let bigger = match (from.metadata(), to.metadata()) {
+                (Ok(from_meta), Ok(to_meta)) => from_meta.len() > to_meta.len(),
+                (Ok(_), Err(_)) => true,
+                _ => false,
+            };
+            if bigger {
+                for suffix in ["", "-wal"] {
+                    let from_part = from.with_file_name(format!("channels.db{suffix}"));
+                    let to_part = to.with_file_name(format!("channels.db{suffix}"));
+                    if from_part.is_file() {
+                        if let Err(error) = std::fs::copy(&from_part, &to_part) {
+                            tracing::warn!(%error, "could not merge {}", from_part.display());
+                            done = false;
+                        }
+                    }
+                }
+                let _ = std::fs::remove_file(to.with_file_name("channels.db-shm"));
+                tracing::info!("merged channels store {}", to.display());
             }
             continue;
         }
         if from.extension().is_none_or(|ext| ext != "conf") {
             continue;
         }
-        let newer = match (
-            from.metadata().and_then(|meta| meta.modified()),
-            to.metadata().and_then(|meta| meta.modified()),
-        ) {
-            (Ok(from_at), Ok(to_at)) => from_at > to_at,
-            (Ok(_), Err(_)) => true,
-            _ => false,
+        let merged = if entry.file_name() == "crm.conf" && to.is_file() {
+            merge_crm(&from, &to)
+        } else {
+            std::fs::copy(&from, &to).map(|_| ())
         };
-        if newer {
-            match std::fs::copy(&from, &to) {
-                Ok(_) => tracing::info!("merged settings {}", to.display()),
-                Err(error) => {
-                    tracing::warn!(%error, "could not merge settings {}", from.display())
-                }
+        match merged {
+            Ok(()) => tracing::info!("merged settings {}", to.display()),
+            Err(error) => {
+                tracing::warn!(%error, "could not merge settings {}", from.display());
+                done = false;
             }
         }
     }
+    done
+}
+
+/// Unions two `crm.conf` files into `to`: every record either file
+/// holds, the new folder's copy of a record winning over the old.
+fn merge_crm(from: &Path, to: &Path) -> std::io::Result<()> {
+    let old = std::fs::read_to_string(from)?;
+    let new = std::fs::read_to_string(to).unwrap_or_default();
+    let key = |line: &str| {
+        let mut parts = line.split('\t');
+        match (parts.next(), parts.next()) {
+            (Some(kind @ ("crm" | "seen")), Some(chat)) => Some(format!("{kind}\t{chat}")),
+            _ => None,
+        }
+    };
+    let kept: std::collections::HashSet<String> = new.lines().filter_map(key).collect();
+    let mut text = String::from("v1\n");
+    for line in new.lines().filter(|line| key(line).is_some()) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    for line in old.lines() {
+        if key(line).is_some_and(|key| !kept.contains(&key)) {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    std::fs::write(to, text)
 }
 
 /// Whether `dir` holds an account's data, as against an empty folder
@@ -539,7 +610,7 @@ mod data_dir_tests {
     }
 
     #[test]
-    fn both_holding_data_merges_newer_settings_and_tags() {
+    fn both_holding_data_merges_settings_and_tags_once() {
         let base = base("merge");
         with_data(&base.join("natizap"));
         with_data(&base.join("YAYAChats"));
@@ -559,6 +630,13 @@ mod data_dir_tests {
         assert_eq!(
             std::fs::read(dir.join("session.db")).expect("login untouched"),
             b"login"
+        );
+        // Once only: a setting changed after the merge stays.
+        std::fs::write(dir.join("tray.conf"), b"changed later").expect("a change");
+        let dir = resolve_data_dir(&base).expect("resolved again");
+        assert_eq!(
+            std::fs::read(dir.join("tray.conf")).expect("kept"),
+            b"changed later"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

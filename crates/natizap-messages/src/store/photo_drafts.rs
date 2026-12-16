@@ -21,24 +21,37 @@ fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoDraft> {
 }
 
 impl MessageStore {
-    /// Keeps `draft` in the index, replacing any draft with its id,
-    /// and removes the chat's oldest drafts beyond
-    /// [`MAX_DRAFTS_PER_CHAT`], returning their ids so the caller can
-    /// delete their folders. `chats` is every address the chat is
-    /// known under (its phone and LID addresses alike), so drafts kept
-    /// under either count towards the one cap; `draft.chat` counts
-    /// even when it is missing from `chats`. Oldest is by
-    /// `updated_at`, which every save stamps afresh (the first
-    /// `created_at` is kept), so it is when a draft was last saved;
-    /// the draft just kept is never removed,
-    /// even when its stamp is the oldest.
+    /// Keeps `draft` in the index, replacing any draft with its id.
+    /// A new draft for a chat already holding
+    /// [`MAX_DRAFTS_PER_CHAT`] is not kept at all — `false`, and
+    /// nothing written — so the caller can warn that it will not
+    /// be saved as a draft; the drafts kept stay. `chats` is every
+    /// address the chat is known under (its phone and LID
+    /// addresses alike), so drafts kept under either count towards
+    /// the one cap; `draft.chat` counts even when it is missing
+    /// from `chats`.
     pub(crate) fn keep_photo_draft(
         &self,
         draft: &PhotoDraft,
         chats: &[&str],
-    ) -> rusqlite::Result<Vec<String>> {
+    ) -> rusqlite::Result<bool> {
         let tx = self.connection.unchecked_transaction()?;
         let kept = (|| {
+            let mut addresses: Vec<&str> = chats.to_vec();
+            if !addresses.contains(&draft.chat.as_str()) {
+                addresses.push(&draft.chat);
+            }
+            let marks = vec!["?"; addresses.len()].join(", ");
+            let mut statement = tx.prepare(&format!(
+                "SELECT id FROM photo_drafts WHERE chat IN ({marks})"
+            ))?;
+            let ids = statement
+                .query_map(params_from_iter(&addresses), |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(statement);
+            if !ids.iter().any(|id| id == &draft.id) && ids.len() >= MAX_DRAFTS_PER_CHAT {
+                return Ok::<bool, rusqlite::Error>(false);
+            }
             tx.prepare_cached(
                 "INSERT INTO photo_drafts
                      (id, chat, created_at, updated_at, as_document, view_once)
@@ -73,37 +86,11 @@ impl MessageStore {
                     file.caption,
                 ])?;
             }
-            // The cap, in the same transaction as the save: a chat
-            // keeps its newest drafts, and a fourth save takes the
-            // oldest away with it, files and index alike (the folder
-            // is the caller's, from the ids returned).
-            let mut addresses: Vec<&str> = chats.to_vec();
-            if !addresses.contains(&draft.chat.as_str()) {
-                addresses.push(&draft.chat);
-            }
-            let marks = vec!["?"; addresses.len()].join(", ");
-            let mut statement = tx.prepare(&format!(
-                "SELECT id FROM photo_drafts WHERE chat IN ({marks})
-                 ORDER BY updated_at, id"
-            ))?;
-            let ids = statement
-                .query_map(params_from_iter(addresses), |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(statement);
-            let excess = ids.len().saturating_sub(MAX_DRAFTS_PER_CHAT);
-            let mut evicted = Vec::new();
-            for id in ids.into_iter().filter(|id| id != &draft.id).take(excess) {
-                tx.prepare_cached("DELETE FROM photo_draft_files WHERE draft_id = ?1")?
-                    .execute(params![id])?;
-                tx.prepare_cached("DELETE FROM photo_drafts WHERE id = ?1")?
-                    .execute(params![id])?;
-                evicted.push(id);
-            }
-            Ok::<Vec<String>, rusqlite::Error>(evicted)
+            Ok::<bool, rusqlite::Error>(true)
         })();
-        let evicted = kept?;
+        let kept = kept?;
         tx.commit()?;
-        Ok(evicted)
+        Ok(kept)
     }
 
     /// Every photo draft kept for any of `chats` (a chat may be known
@@ -235,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fourth_draft_removes_the_oldest_of_that_chat_only() -> rusqlite::Result<()> {
+    fn a_fourth_draft_is_not_kept_and_the_three_stay() -> rusqlite::Result<()> {
         let store = MessageStore::in_memory()?;
         let chat = ["a@s.whatsapp.net", "a@lid"];
         // Three kept, one of them under the chat's other address.
@@ -244,44 +231,25 @@ mod tests {
             ("d2", "a@lid", 2),
             ("d3", "a@s.whatsapp.net", 3),
         ] {
-            assert!(
-                store
-                    .keep_photo_draft(&draft(id, address, at), &chat)?
-                    .is_empty()
-            );
+            assert!(store.keep_photo_draft(&draft(id, address, at), &chat)?);
         }
         store.keep_photo_draft(&draft("other", "b@g.us", 1), &["b@g.us"])?;
-        // The fourth save removes the oldest, across both addresses,
-        // and leaves another chat's draft alone.
-        let evicted = store.keep_photo_draft(&draft("d4", "a@s.whatsapp.net", 4), &chat)?;
-        assert_eq!(evicted, ["d1"]);
+        // The fourth is refused across both addresses, the three
+        // kept stay, and another chat's draft is untouched.
+        assert!(!store.keep_photo_draft(&draft("d4", "a@s.whatsapp.net", 4), &chat)?);
         let kept = store.photo_drafts(&chat)?;
         assert_eq!(
             kept.iter()
                 .map(|draft| draft.id.as_str())
                 .collect::<Vec<_>>(),
-            ["d2", "d3", "d4"]
+            ["d1", "d2", "d3"]
         );
         assert_eq!(store.photo_drafts(&["b@g.us"])?.len(), 1);
-        // Saving an old draft again stamps it newest, so the next
-        // fourth save removes the one now oldest, never the one just
-        // saved even when its stamp somehow stays the oldest.
-        assert!(
-            store
-                .keep_photo_draft(&draft("d2", "a@lid", 5), &chat)?
-                .is_empty()
-        );
-        let evicted = store.keep_photo_draft(&draft("d5", "a@s.whatsapp.net", 6), &chat)?;
-        assert_eq!(evicted, ["d3"]);
-        let evicted = store.keep_photo_draft(&draft("d6", "a@s.whatsapp.net", 0), &chat)?;
-        assert_eq!(evicted, ["d4"]);
-        let kept = store.photo_drafts(&chat)?;
-        assert_eq!(
-            kept.iter()
-                .map(|draft| draft.id.as_str())
-                .collect::<Vec<_>>(),
-            ["d6", "d2", "d5"]
-        );
+        // Re-keeping one already held still works at the cap.
+        assert!(store.keep_photo_draft(&draft("d2", "a@lid", 5), &chat)?);
+        // Deleting one makes room for a new draft again.
+        store.forget_photo_draft("d1")?;
+        assert!(store.keep_photo_draft(&draft("d4", "a@s.whatsapp.net", 6), &chat)?);
         Ok(())
     }
 }

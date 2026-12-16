@@ -16,8 +16,9 @@ use crate::preferences::{Destination, Encryption, Kind, Preferences, Schedule};
 
 /// How many backups of each kind stay in the folder; older ones make room.
 const KEPT: usize = 2;
-/// The extension backup files carry.
-pub(crate) const EXTENSION: &str = "natizap-backup";
+/// The extension backup files carry. Ones taken before the
+/// rename carry `natizap-backup` and still restore.
+pub(crate) const EXTENSION: &str = "yayachats-backup";
 /// How often the schedule is looked at. A folder on a drive that was away
 /// is tried again then, and an upload left unfinished is resumed.
 const CHECK_EVERY: Duration = Duration::from_mins(30);
@@ -503,6 +504,21 @@ impl Backups {
         cx.notify();
     }
 
+    /// Signs every cloud out at once: the last account logged out,
+    /// so no Google or OneDrive stays linked for whoever links
+    /// next, and restore cannot show the old account's backups
+    /// as still connected. The backup password stays; only the
+    /// sign-in tokens go.
+    pub fn disconnect_all(&mut self, cx: &mut Context<Self>) {
+        let mut conf = CloudConf::load(&self.data_dir);
+        for provider in [Provider::GoogleDrive, Provider::OneDrive] {
+            conf.disconnect(&self.data_dir, provider);
+        }
+        self.cloud_list.clear();
+        self.refresh_cloud();
+        cx.notify();
+    }
+
     /// Lists the backups `provider` holds, newest first.
     pub(crate) fn refresh_list(&mut self, provider: Provider, cx: &mut Context<Self>) {
         if self.activity.busy() {
@@ -622,15 +638,19 @@ fn prune(folder: &Path, kind: Kind) {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == EXTENSION)
-                && path.file_name().is_some_and(|name| {
-                    let name = name.to_string_lossy();
-                    name.starts_with("natizap-") && Kind::of_name(&name) == kind
-                })
+            path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                Kind::is_backup_name(&name) && Kind::of_name(&name) == kind
+            })
         })
         .collect();
-    backups.sort();
+    // By the time taken, across the rename, oldest first.
+    backups.sort_by(|a, b| {
+        let taken = |path: &PathBuf| {
+            Kind::taken(&path.file_name().unwrap_or_default().to_string_lossy()).to_owned()
+        };
+        taken(a).cmp(&taken(b))
+    });
     let old = backups.len().saturating_sub(KEPT);
     for path in &backups[..old] {
         if let Err(error) = fs::remove_file(path) {

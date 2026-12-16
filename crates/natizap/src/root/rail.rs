@@ -523,12 +523,12 @@ impl Root {
             accounts.update(cx, |book, cx| book.add(cx));
         })
         .detach();
-        cx.subscribe(&profile, |root, _, _: &OwnProfileLogOut, cx| {
+        cx.subscribe(&profile, |root, _, event: &OwnProfileLogOut, cx| {
             root.close_own_profile(cx);
             let accounts = root.shared.accounts.clone();
             let active = accounts.read(cx).active();
-            // No delete-downloads choice here: keep them, as Settings defaults.
-            accounts.update(cx, |book, cx| book.log_out(active, false, cx));
+            let delete_downloads = event.delete_downloads;
+            accounts.update(cx, |book, cx| book.log_out(active, delete_downloads, cx));
         })
         .detach();
         self.own_profile = Some(profile);

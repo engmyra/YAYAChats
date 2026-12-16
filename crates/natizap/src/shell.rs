@@ -505,6 +505,17 @@ impl Shell {
         if let Err(error) = mark_logged_out(&account.account.dir, &choice) {
             tracing::error!(%error, "could not mark the account logged out");
         }
+        // The last account out takes the cloud sign-ins with it:
+        // Google and OneDrive must not stay linked for the next
+        // account, and restore must not show the old one connected.
+        if self
+            .accounts
+            .iter()
+            .all(|running| self.logging_out.contains(&running.account.dir.id))
+        {
+            let backups = self.shared.backups.clone();
+            backups.update(cx, |backups, cx| backups.disconnect_all(cx));
+        }
         let unlinking = account.account.features.protocol.read(cx).log_out(cx);
         cx.background_spawn(async move {
             if let Err(error) = unlinking.await {

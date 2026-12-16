@@ -216,10 +216,15 @@ impl Library {
     /// copies already made in the media folder `media_dir`.
     ///
     /// Blocks on the database; run it off the UI thread.
-    pub(crate) fn read(path: &Path, media_dir: &Path, chats: &[ChatId]) -> Self {
+    pub(crate) fn read(
+        path: &Path,
+        media_dir: &Path,
+        chats: &[ChatId],
+        titles: &HashMap<ChatId, SharedString>,
+    ) -> Self {
         let messages = MessageStore::open_reading(path).and_then(|store| store.library(chats));
         match messages {
-            Ok(messages) => Self::of(&messages, media_dir, false, &HashMap::new()),
+            Ok(messages) => Self::of(&messages, media_dir, false, titles),
             Err(error) => {
                 tracing::warn!(%error, "could not read the chat's media, docs and links");
                 Self::default()
@@ -304,10 +309,23 @@ impl Library {
                     });
                 (sender.unwrap_or_else(|| message.chat.clone()), title)
             } else {
-                (
-                    message.chat.clone(),
-                    titles.get(&message.chat).cloned().unwrap_or_default(),
-                )
+                // Docs and links name their group or chat: the
+                // chat list's title when it knows the chat, else
+                // the number, else "Group" — never blank, and
+                // never the sender of one message in a group.
+                let title = titles
+                    .get(&message.chat)
+                    .cloned()
+                    .filter(|title| !title.trim().is_empty())
+                    .or_else(|| message.chat.phone_number().map(Into::into))
+                    .unwrap_or_else(|| {
+                        if message.chat.is_group() {
+                            "Group".into()
+                        } else {
+                            SharedString::default()
+                        }
+                    });
+                (message.chat.clone(), title)
             };
             if status && !matches!(message.kind, ContentKind::Photo | ContentKind::Video) {
                 continue;

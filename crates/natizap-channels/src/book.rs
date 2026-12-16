@@ -321,6 +321,14 @@ impl ChannelBook {
             })
             .await;
             let _ = this.update(cx, |book, cx| {
+                // An empty answer never wipes a known list: a
+                // listing that comes back empty while channels
+                // are already shown is a failed read, not the
+                // account leaving every channel at once.
+                if channels.is_empty() && !book.channels.is_empty() {
+                    tracing::warn!("channel listing came back empty; keeping the known list");
+                    return;
+                }
                 let mut channels = channels;
                 // A count this refresh could not read stays the one
                 // already shown, not unknown.
@@ -334,9 +342,54 @@ impl ChannelBook {
                     }
                 }
                 channels.sort_by_key(|channel| channel.name.to_lowercase());
+                let ids: Vec<ChatId> = channels.iter().map(|channel| channel.id.clone()).collect();
                 book.channels = channels;
                 cx.notify();
+                // The list query carries no follower counts:
+                // read each one now the list is shown, so the
+                // count under each name, and in the open
+                // channel's header, fills in as answers land.
+                book.fetch_followers(ids, cx);
             });
+        })
+        .detach();
+    }
+
+    /// Reads the follower count of each channel in `ids`, one
+    /// at a time, showing and keeping each as it lands. A count
+    /// WhatsApp does not answer leaves the one already shown.
+    fn fetch_followers(&mut self, ids: Vec<ChatId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let protocol = self.protocol.clone();
+        cx.spawn(async move |this, cx| {
+            for id in ids {
+                let reading = cx.update(|cx| protocol.read(cx).channel_followers(&id, cx));
+                let Some(count) = reading.await else {
+                    continue;
+                };
+                let store = this
+                    .update(cx, |book, cx| {
+                        if let Some(channel) =
+                            book.channels.iter_mut().find(|channel| channel.id == id)
+                        {
+                            channel.followers = Some(count);
+                            cx.notify();
+                        }
+                        book.store.clone()
+                    })
+                    .unwrap_or_default();
+                let id = id.clone();
+                cx.background_spawn(async move {
+                    if let Some(mut store) = lock(store.as_ref())
+                        && let Err(error) = store.set_followers(&id, count)
+                    {
+                        tracing::error!(%error, "could not keep a channel's follower count");
+                    }
+                })
+                .await;
+            }
         })
         .detach();
     }
@@ -347,6 +400,9 @@ impl ChannelBook {
         self.posts = lock(self.store.as_ref())
             .and_then(|store| store.posts(&channel).ok())
             .unwrap_or_default();
+        // Its header names the follower count: read it now,
+        // even when the list refresh has not run since linking.
+        self.fetch_followers(vec![channel.clone()], cx);
         self.open = Some(channel);
         self.downloads = Downloads::default();
         self.refresh_me(cx);

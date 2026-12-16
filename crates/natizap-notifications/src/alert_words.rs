@@ -73,7 +73,9 @@ impl AlertWords {
                 ALERT_WORD => {
                     words.add(value);
                 }
-                THROUGH_FOCUS => words.through_focus = value == "on",
+                // A stored `alerts_through_focus=on` from when
+                // the settings offered it is no longer honored:
+                // alert words respect Do Not Disturb.
                 _ => {}
             }
         }
@@ -82,7 +84,7 @@ impl AlertWords {
 
     /// Their lines in the notification settings file.
     pub(crate) fn format(&self) -> String {
-        let through = if self.through_focus { "on" } else { "off" };
+        let through = "off";
         std::iter::once(format!("{THROUGH_FOCUS}={through}\n"))
             .chain(
                 self.words
@@ -175,10 +177,12 @@ mod tests {
 
     #[test]
     fn reads_back_what_it_wrote_beside_other_settings() {
-        let mut written = words(&["joão", "boleto vencido"]);
-        written.set_through_focus(true);
+        let written = words(&["joão", "boleto vencido"]);
         let file = format!("messages=on\n{}popups=off\n", written.format());
         assert_eq!(AlertWords::parse(&file), written);
         assert_eq!(AlertWords::parse("messages=on\n"), AlertWords::default());
+        // A stored get-through from before the option was removed
+        // is not honored: alert words respect Do Not Disturb.
+        assert!(!AlertWords::parse("alerts_through_focus=on\n").through_focus());
     }
 }

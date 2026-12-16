@@ -5299,6 +5299,7 @@ dependencies = [
  "age",
  "base64 0.22.1",
  "chrono",
+ "dirs",
  "flate2",
  "getrandom 0.4.3",
  "gpui",

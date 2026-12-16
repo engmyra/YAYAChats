@@ -277,7 +277,7 @@ impl MessageLog {
                 }
             }
             Then::Open => Self::reveal(kind, message_id, file, cx),
-            Then::ShowInFolder => cx.reveal_path(&file),
+            Then::ShowInFolder => crate::media_browser::reveal(&file, cx),
             Then::OpenExternal => cx.open_with_system(&file),
             Then::SaveTo(dest) => {
                 cx.background_spawn(async move {

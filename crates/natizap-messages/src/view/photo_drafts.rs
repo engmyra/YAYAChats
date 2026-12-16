@@ -259,6 +259,7 @@ impl ConversationView {
                 this.saving_photo_draft = false;
                 match saved {
                     Ok(draft) if this.auto_draft_gen == generation => {
+                        this.draft_limit_warning = false;
                         // Kept: the list lifts the chat by the draft's
                         // stamp and previews it once the chat is left
                         // (in it, the preview itself is the draft).
@@ -302,6 +303,14 @@ impl ConversationView {
                     Err(error) => {
                         tracing::warn!(%error, "could not keep the staged draft");
                         this.auto_draft_saved = None;
+                        // The chat already holds three drafts:
+                        // say this one will not be saved, over
+                        // the composer, instead of losing it
+                        // silently. The files stay staged, so
+                        // sending now still works.
+                        if error == crate::photo_drafts::DRAFT_LIMIT_WARNING {
+                            this.draft_limit_warning = true;
+                        }
                     }
                 }
                 if !this.auto_draft_pending.is_empty() {

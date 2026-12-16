@@ -1,11 +1,12 @@
 //! The alert words section of the notification settings: the words and
-//! phrases that notify even in muted chats, a field to add one, and
-//! whether they get through Do Not Disturb.
+//! phrases that notify even in muted chats, and a field to add one.
+//! They respect Do Not Disturb; there is no switch letting them
+//! through it.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, FontWeight, SharedString, Stateful, div, px, rgb, svg};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Icon, Switch, TextInput, Tr as _};
+use natizap_ui::{Icon, TextInput, Tr as _};
 
 use super::NotificationSettings;
 use crate::AlertWords;
@@ -24,14 +25,13 @@ impl NotificationSettings {
         });
     }
 
-    /// The section: its heading, the words, the field and the switch.
+    /// The section: its heading, the words and the field.
     pub(super) fn alert_words(
         words: &AlertWords,
         field: &Entity<TextInput>,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = *cx.theme();
-        let this = cx.weak_entity();
         div()
             .flex()
             .flex_col()
@@ -70,23 +70,6 @@ impl NotificationSettings {
                     .border_1()
                     .border_color(rgb(theme.line))
                     .child(field.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .pt_1()
-                    .child(div().flex_1().child(cx.tr("Get through Do Not Disturb")))
-                    .child(
-                        Switch::new("alerts-through-focus", words.through_focus()).on_toggle(
-                            move |on, _, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.change_words(|words| words.set_through_focus(on), cx);
-                                });
-                            },
-                        ),
-                    ),
             )
     }
 

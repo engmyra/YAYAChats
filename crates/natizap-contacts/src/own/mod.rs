@@ -31,9 +31,12 @@ const COVER: f32 = 150.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnProfileClosed;
 
-/// The user confirmed logging this account out from their profile.
+/// The user confirmed logging this account out from their profile,
+/// choosing whether the downloaded files go too (kept unless asked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OwnProfileLogOut;
+pub struct OwnProfileLogOut {
+    pub delete_downloads: bool,
+}
 
 /// The user asked to add another account from their profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +82,9 @@ pub struct OwnProfile {
     picture_menu: Option<Point<Pixels>>,
     /// Logging out waits for a second click to confirm.
     confirming_log_out: bool,
+    /// Whether that logout deletes the downloaded files too;
+    /// keeping them is the default, reset for every logout asked.
+    delete_downloads: bool,
     focus: FocusHandle,
 }
 
@@ -123,6 +129,7 @@ impl OwnProfile {
             uploading: false,
             picture_menu: None,
             confirming_log_out: false,
+            delete_downloads: false,
             focus: cx.focus_handle(),
         };
         profile.fetch_picture(cx);

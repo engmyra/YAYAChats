@@ -702,8 +702,12 @@ impl MessageLog {
     /// Everything `addresses`' chat shared: media, docs and links. Read off
     /// the UI thread.
     pub(crate) fn library(&self, addresses: Vec<ChatId>, cx: &App) -> Task<Library> {
-        let (path, media_dir) = (self.store_path.clone(), self.media_dir.clone());
-        cx.background_spawn(async move { Library::read(&path, &media_dir, &addresses) })
+        let (path, media_dir, titles) = (
+            self.store_path.clone(),
+            self.media_dir.clone(),
+            self.titles.clone(),
+        );
+        cx.background_spawn(async move { Library::read(&path, &media_dir, &addresses, &titles) })
     }
 
     /// Every chat's downloaded media, docs and links, the locked

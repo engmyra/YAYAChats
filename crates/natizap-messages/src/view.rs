@@ -270,6 +270,10 @@ pub struct ConversationView {
     auto_draft_pending: Vec<(String, crate::send_preview::PreviewDrafted)>,
     /// The snapshot last kept, so unchanged staging is not kept again.
     auto_draft_saved: Option<crate::send_preview::PreviewDrafted>,
+    /// The staged draft was not saved because the chat already
+    /// holds three: the warning shows over the composer until
+    /// the chat is left or a draft saves again.
+    draft_limit_warning: bool,
     /// A photo being edited over the window, from the carousel or a
     /// message's menu.
     editing_photo: Option<Entity<PhotoEdit>>,
@@ -495,6 +499,7 @@ impl ConversationView {
             auto_draft_schedule: 0,
             auto_draft_pending: Vec::new(),
             auto_draft_saved: None,
+            draft_limit_warning: false,
             editing_photo: None,
             browsing: None,
             refocus: false,
@@ -550,6 +555,7 @@ impl ConversationView {
             self.sending = None;
             self.photo_draft_open = None;
             self.auto_draft_saved = None;
+            self.draft_limit_warning = false;
             self.photo_drafts = Vec::new();
             self.refresh_photo_drafts(cx);
             if self.browsing.take().is_some() {
@@ -978,6 +984,35 @@ impl Render for ConversationView {
                 }
             })
             .children(banner_rows)
+            .children(self.draft_limit_warning.then(|| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(theme.raised))
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .text_sm()
+                    .text_color(rgb(theme.text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(cx.tr(crate::photo_drafts::DRAFT_LIMIT_WARNING)),
+                    )
+                    .child(
+                        Button::new("draft-limit-warning-close")
+                            .label(cx.tr("Close"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.draft_limit_warning = false;
+                                cx.notify();
+                            })),
+                    )
+            }))
             .children(self.typing_note(cx))
             .child(match self.marking_bar(cx) {
                 Some(bar) => bar.into_any_element(),

@@ -164,6 +164,16 @@ impl Store {
         tx.commit()
     }
 
+    /// Keeps `channel`'s follower count, read on its own after
+    /// the list landed; the rest of its row is untouched.
+    pub(crate) fn set_followers(&mut self, channel: &ChatId, count: u64) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "UPDATE channels SET followers = ?2 WHERE id = ?1",
+            params![channel.as_str(), i64::try_from(count).unwrap_or(i64::MAX)],
+        )?;
+        Ok(())
+    }
+
     /// Each channel's automatic-download rule, where one was set.
     pub(crate) fn auto_rules(&self) -> rusqlite::Result<Vec<(ChatId, String)>> {
         self.connection

@@ -68,8 +68,8 @@ impl MessageLog {
     /// survive a restart whatever happens to the originals. With
     /// `replace`, that draft is updated in place under its own id, so
     /// keeping the draft on every change copies nothing twice. A chat
-    /// keeps at most three such drafts: saving a fourth removes the
-    /// oldest (folder and index alike), never the one just saved.
+    /// keeps at most three such drafts: a fourth is not saved, and
+    /// the answer is the warning to show, the three kept untouched.
     pub(crate) fn save_photo_draft(
         &self,
         chat: String,
@@ -126,18 +126,19 @@ impl MessageLog {
             let indexed = MessageStore::open(&path)
                 .and_then(|store| store.keep_photo_draft(&draft, &addresses))
                 .map_err(|error| error.to_string());
-            let evicted = match indexed {
-                Ok(evicted) => evicted,
+            match indexed {
+                Ok(true) => Ok(draft),
+                Ok(false) => {
+                    // The chat already holds three: this one is
+                    // not saved as a draft, and the user is told.
+                    photo_drafts::remove(&root, &draft.id);
+                    Err(photo_drafts::DRAFT_LIMIT_WARNING.to_owned())
+                }
                 Err(error) => {
                     photo_drafts::remove(&root, &draft.id);
-                    return Err(error);
+                    Err(error)
                 }
-            };
-            for id in &evicted {
-                tracing::info!(draft = %id, "oldest photo draft removed: a chat keeps three");
-                photo_drafts::remove(&root, id);
             }
-            Ok(draft)
         })
     }
 

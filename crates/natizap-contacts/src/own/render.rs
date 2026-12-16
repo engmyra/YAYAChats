@@ -8,7 +8,7 @@ use gpui::{
 };
 use natizap_protocol::Me;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
-use natizap_ui::{Button, ButtonVariant, Icon, Menu, Tr as _, avatar, separator};
+use natizap_ui::{Button, ButtonVariant, Icon, Menu, Switch, Tr as _, avatar, separator};
 
 use super::field::Field;
 use super::{
@@ -142,20 +142,59 @@ impl OwnProfile {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.confirming_log_out {
                             this.confirming_log_out = false;
-                            cx.emit(OwnProfileLogOut);
+                            let delete_downloads = this.delete_downloads;
+                            this.delete_downloads = false;
+                            cx.emit(OwnProfileLogOut { delete_downloads });
                         } else {
                             this.confirming_log_out = true;
+                            this.delete_downloads = false;
                         }
                         cx.notify();
                     })),
             )
             .when(confirming, |slot| {
+                let weak = cx.weak_entity();
                 slot.child(
                     div()
                         .text_size(px(12.5))
                         .text_color(rgb(theme.muted))
                         .child(cx.tr("Your phone stops listing this device; linking \
                              again is needed to come back.")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Delete account data at next start")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            Switch::new("own-profile-log-out-downloads", self.delete_downloads)
+                                .on_toggle(move |on, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.delete_downloads = on;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(cx.tr("Delete downloaded files too"))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.muted))
+                                        .child(cx.tr(
+                                            "Downloaded files are kept unless you turn this on.",
+                                        )),
+                                ),
+                        ),
                 )
             })
     }

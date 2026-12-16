@@ -87,14 +87,19 @@ impl AccountDir {
 /// marks the user's own Remove or Log out left behind.
 #[must_use]
 pub fn accounts(root: &Path) -> Vec<AccountDir> {
+    let mut logged_out = false;
     if root.join(LOGGED_OUT).exists() {
         delete_logged_out(root, true);
+        logged_out = true;
     }
     let mut found = vec![AccountDir {
         id: AccountId::FIRST,
         path: root.to_owned(),
     }];
     let Ok(entries) = fs::read_dir(root.join(ACCOUNTS)) else {
+        if logged_out && !root.join("session.db").exists() {
+            clear_cloud_sign_ins(root);
+        }
         return found;
     };
     let mut others: Vec<AccountDir> = entries
@@ -115,12 +120,51 @@ pub fn accounts(root: &Path) -> Vec<AccountDir> {
             }
             // A logged-out account whose downloaded files are kept
             // keeps its folder, holding them, as a fresh slot.
-            !dir.path.join(LOGGED_OUT).exists() || delete_logged_out(&dir.path, false)
+            if dir.path.join(LOGGED_OUT).exists() {
+                logged_out = true;
+                delete_logged_out(&dir.path, false)
+            } else {
+                true
+            }
         })
         .collect();
     others.sort_by_key(|dir| dir.id);
+    // A log out that left no linked account behind also clears
+    // the cloud sign-ins kept in the data folder, so Google and
+    // OneDrive do not stay linked and restore does not show the
+    // old account as connected. (The run that logged out already
+    // disconnected them; this catches a mark an older build or a
+    // crash left behind.) Local backup files stay: restoring one
+    // is the user's choice, reconnecting the cloud is asked again.
+    if logged_out
+        && !root.join("session.db").exists()
+        && others
+            .iter()
+            .all(|dir| !dir.path.join("session.db").exists())
+    {
+        clear_cloud_sign_ins(root);
+    }
     found.extend(others);
     found
+}
+
+/// Deletes the cloud sign-in files in the data folder `root`:
+/// the tokens, an unfinished upload's session and its staged
+/// copy. Backup files themselves stay.
+fn clear_cloud_sign_ins(root: &Path) {
+    for name in ["cloud.conf", "cloud-upload.conf", "cloud-staging"] {
+        let path = root.join(name);
+        let gone = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        if let Err(error) = gone
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, path = %path.display(), "could not clear a cloud sign-in");
+        }
+    }
 }
 
 /// Makes the folder of a new account after those in `existing`.

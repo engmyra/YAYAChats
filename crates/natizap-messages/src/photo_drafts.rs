@@ -7,11 +7,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How many staged-file drafts one chat keeps at most. Saving another
-/// removes the oldest ones (by when each was last saved) until three
-/// remain; the draft just saved is never the one removed. Unsent text
-/// is separate: one draft per chat, kept in the store's `drafts` table.
+/// How many staged-file drafts one chat keeps at most. A further
+/// one is not saved at all — the ones kept stay — and the user is
+/// warned, so nothing staged vanishes silently. Unsent text is
+/// separate: one draft per chat, kept in the store's `drafts` table.
 pub(crate) const MAX_DRAFTS_PER_CHAT: usize = 3;
+
+/// Said when a staged draft cannot be kept because the chat
+/// already holds [`MAX_DRAFTS_PER_CHAT`] of them. The save
+/// answers with this text and the conversation shows it.
+pub(crate) const DRAFT_LIMIT_WARNING: &str = "This chat already has 3 saved drafts, so this one will not be saved as a draft. Send or delete a saved draft first.";
 
 /// One file of a photo draft.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -272,6 +272,10 @@ pub const PT_BR: Catalog = &[
     ("Copy", "Copiar"),
     ("Copied", "Copiado"),
     ("Copy diagnostics", "Copiar diagnósticos"),
+    (
+        "This chat already has 3 saved drafts, so this one will not be saved as a draft. Send or delete a saved draft first.",
+        "Esta conversa já tem 3 rascunhos salvos, então este não será salvo como rascunho. Envie ou apague um rascunho salvo primeiro.",
+    ),
     // The composer's right-click menu.
     ("Cut", "Recortar"),
     ("Paste", "Colar"),

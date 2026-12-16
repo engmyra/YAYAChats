@@ -80,10 +80,20 @@ impl Kind {
         }
     }
 
-    /// How its files' names start, before the time they were taken.
-    /// Backups from before there were two kinds (`natizap-<time>`) are
-    /// full ones.
+    /// How its files' names start, before the time they were taken:
+    /// `yayachats-full-<time>.yayachats-backup`. Backups taken
+    /// before the rename (`natizap-full-…`, `natizap-settings-…`,
+    /// and older still `natizap-<time>`, a full one) keep listing,
+    /// restoring and pruning beside the new names.
     pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::Full => "yayachats-full-",
+            Self::Light => "yayachats-settings-",
+        }
+    }
+
+    /// How its files' names started before the rename.
+    fn old_prefix(self) -> &'static str {
         match self {
             Self::Full => "natizap-full-",
             Self::Light => "natizap-settings-",
@@ -91,11 +101,31 @@ impl Kind {
     }
 
     pub(crate) fn of_name(name: &str) -> Self {
-        if name.starts_with(Self::Light.prefix()) {
+        if name.starts_with(Self::Light.prefix()) || name.starts_with(Self::Light.old_prefix()) {
             Self::Light
         } else {
             Self::Full
         }
+    }
+
+    /// Whether `name` is a backup file's name, new or old.
+    pub(crate) fn is_backup_name(name: &str) -> bool {
+        (name.starts_with("yayachats-") && name.ends_with(".yayachats-backup"))
+            || (name.starts_with("natizap-") && name.ends_with(".natizap-backup"))
+    }
+
+    /// The time part of a backup's name, for ordering newest
+    /// first across the rename: names alone sort every
+    /// `yayachats-…` after every `natizap-…`, whatever their age.
+    pub(crate) fn taken(name: &str) -> &str {
+        for kind in Self::ALL {
+            for prefix in [kind.prefix(), kind.old_prefix()] {
+                if let Some(rest) = name.strip_prefix(prefix) {
+                    return rest;
+                }
+            }
+        }
+        name.strip_prefix("natizap-").unwrap_or(name)
     }
 
     pub(crate) fn other(self) -> Self {
@@ -324,6 +354,26 @@ mod tests {
         assert_eq!(
             Kind::of_name("natizap-2026-01-01-000000.natizap-backup"),
             Kind::Full
+        );
+        assert_eq!(
+            Kind::of_name("yayachats-settings-2026-01-01-000000.yayachats-backup"),
+            Kind::Light
+        );
+        assert_eq!(
+            Kind::of_name("yayachats-full-2026-01-01-000000.yayachats-backup"),
+            Kind::Full
+        );
+        assert!(Kind::is_backup_name(
+            "yayachats-full-2026-01-01-000000.yayachats-backup"
+        ));
+        assert!(Kind::is_backup_name(
+            "natizap-full-2026-01-01-000000.natizap-backup"
+        ));
+        assert!(!Kind::is_backup_name("notes.txt"));
+        // Ordering is by the time taken, across the rename.
+        assert!(
+            Kind::taken("yayachats-full-2026-01-02-000000.yayachats-backup")
+                > Kind::taken("natizap-full-2026-01-01-000000.natizap-backup")
         );
     }
 
