@@ -1,5 +1,8 @@
 //! What a right click offers on something in the window: opening it, going
 //! to the message it came in, saving or copying it, and copying a link.
+//! A recording has no message to go to: it opens, shows in its
+//! folder, can be chosen with others, or is removed from this
+//! computer (asking first, as every removal here does).
 
 use gpui::prelude::*;
 use gpui::{
@@ -26,6 +29,44 @@ impl MediaBrowser {
             }
         };
         let dismiss = cx.weak_entity();
+        if matches!(pick, Pick::Recording(_)) {
+            let menu = Menu::new()
+                .action(
+                    Icon::Maximize,
+                    cx.tr("Open"),
+                    act(Action::Use(MediaUse::Open)),
+                )
+                .action(
+                    Icon::Archive,
+                    cx.tr("Show in folder"),
+                    act(Action::ShowInFolder),
+                )
+                .action(
+                    Icon::Check,
+                    cx.tr(if self.selected.contains(&pick) {
+                        "Deselect"
+                    } else {
+                        "Select"
+                    }),
+                    act(Action::ToggleSelect),
+                )
+                .danger(Icon::Trash, cx.tr("Remove file"), act(Action::Remove))
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    });
+                });
+            return Some(
+                deferred(
+                    anchored()
+                        .position(position)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(menu),
+                )
+                .with_priority(3),
+            );
+        }
         let mut menu = Menu::new()
             .action(
                 Icon::Maximize,
@@ -88,10 +129,32 @@ impl MediaBrowser {
         let Some(library) = self.library.clone() else {
             return;
         };
+        if let Pick::Recording(index) = pick {
+            match action {
+                Action::Use(_) => {
+                    if let Some(recording) = library.recordings.get(index) {
+                        cx.open_with_system(&recording.path);
+                    }
+                }
+                Action::ShowInFolder => {
+                    if let Some(recording) = library.recordings.get(index) {
+                        cx.reveal_path(&recording.path);
+                    }
+                }
+                Action::ToggleSelect => {
+                    self.selecting = true;
+                    self.toggle_pick(pick, false, cx);
+                }
+                Action::Remove => self.ask_remove(vec![pick], 0, cx),
+                Action::GoTo | Action::Copy => {}
+            }
+            return;
+        }
         let (media, link) = match pick {
             Pick::Media(index) => (library.media.get(index), None),
             Pick::Doc(index) => (library.docs.get(index), None),
             Pick::Link(index) => (None, library.links.get(index)),
+            Pick::Recording(_) => (None, None),
         };
         match action {
             Action::Use(how) => {
@@ -135,6 +198,7 @@ impl MediaBrowser {
                 }
             }
             Action::Remove => self.ask_remove(vec![pick], 0, cx),
+            Action::ShowInFolder => {}
         }
     }
 }
@@ -147,13 +211,15 @@ enum Action {
     GoTo,
     ToggleSelect,
     Copy,
+    /// Show a recording in its folder.
+    ShowInFolder,
     /// Remove the downloaded file from this computer, asking first.
     Remove,
 }
 
 fn open_label(pick: Pick) -> &'static str {
     match pick {
-        Pick::Media(_) | Pick::Doc(_) => "Open",
+        Pick::Media(_) | Pick::Doc(_) | Pick::Recording(_) => "Open",
         Pick::Link(_) => "Open link",
     }
 }

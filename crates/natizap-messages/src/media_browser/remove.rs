@@ -1,8 +1,12 @@
-//! Removing a downloaded file from this computer, from the window:
-//! a right click's Remove file, or Remove selected while choosing.
-//! The message stays in its chat untouched and the file can be
-//! downloaded again from it; only the local copy (with a video's
-//! still and the tile's small copy) goes, and its tile with it.
+//! Removing a downloaded file or a call recording from this
+//! computer, from the window: a right click's Remove file, or
+//! Remove selected while choosing. Local only, either way: a
+//! downloaded file's message stays in its chat untouched and
+//! the file can be downloaded again from it; only the local
+//! copy (with a video's still and the tile's small copy) goes,
+//! and its tile with it. A recording exists only as this local
+//! file, so removing it deletes the recording itself and
+//! nothing can download it again — the question says so.
 //! Links have no local file, so they are never removed here.
 
 use std::collections::HashSet;
@@ -23,6 +27,9 @@ use crate::library::Shelved;
 pub(super) struct Removing {
     picks: Vec<Pick>,
     links: usize,
+    /// How many of `picks` are recordings, whose wording in
+    /// the question differs: they cannot be downloaded again.
+    recordings: usize,
 }
 
 impl MediaBrowser {
@@ -32,7 +39,7 @@ impl MediaBrowser {
         match pick {
             Pick::Media(index) => library.media.get(index),
             Pick::Doc(index) => library.docs.get(index),
-            Pick::Link(_) => None,
+            Pick::Link(_) | Pick::Recording(_) => None,
         }
     }
 
@@ -42,16 +49,32 @@ impl MediaBrowser {
     pub(super) fn ask_remove(&mut self, picks: Vec<Pick>, links: usize, cx: &mut Context<Self>) {
         let picks: Vec<Pick> = picks
             .into_iter()
-            .filter(|pick| {
-                self.shelved(*pick)
-                    .is_some_and(|item| item.downloaded && item.media.file.is_some())
+            .filter(|pick| match pick {
+                // A recording whose file is already gone from
+                // disk still asks: answering yes clears its row.
+                Pick::Recording(index) => self
+                    .library
+                    .as_ref()
+                    .and_then(|library| library.recordings.get(*index))
+                    .is_some_and(|recording| !recording.removed),
+                _ => self
+                    .shelved(*pick)
+                    .is_some_and(|item| item.downloaded && item.media.file.is_some()),
             })
             .collect();
         if picks.is_empty() {
             return;
         }
+        let recordings = picks
+            .iter()
+            .filter(|pick| matches!(pick, Pick::Recording(_)))
+            .count();
         self.menu = None;
-        self.removing = Some(Removing { picks, links });
+        self.removing = Some(Removing {
+            picks,
+            links,
+            recordings,
+        });
         cx.notify();
     }
 
@@ -71,19 +94,35 @@ impl MediaBrowser {
     pub(super) fn remove_dialog(&self, cx: &mut Context<Self>) -> Option<AlertDialog> {
         let removing = self.removing.as_ref()?;
         let count = removing.picks.len();
-        let title = match count {
-            1 => cx.tr("Remove this file?").to_owned(),
-            count => fill(
+        let only_recordings = removing.recordings == count;
+        let title = match (only_recordings, count) {
+            (true, 1) => cx.tr("Remove this recording?").to_owned(),
+            (true, count) => fill(
+                cx.tr("Remove {count} recordings?"),
+                &[("count", &count.to_string())],
+            ),
+            (false, 1) => cx.tr("Remove this file?").to_owned(),
+            (false, count) => fill(
                 cx.tr("Remove {count} files?"),
                 &[("count", &count.to_string())],
             ),
         };
         let mut description = cx
-            .tr(
+            .tr(if only_recordings {
+                "Removed from this computer only. This deletes the recording \
+                 file itself, and it cannot be downloaded again."
+            } else {
                 "Removed from this computer only. The message stays in the chat, \
-                 and the file can be downloaded again from it.",
-            )
+                 and the file can be downloaded again from it."
+            })
             .to_owned();
+        if !only_recordings && removing.recordings > 0 {
+            description.push(' ');
+            description.push_str(cx.tr(
+                "Chosen recordings are deleted from this computer and cannot \
+                 be downloaded again.",
+            ));
+        }
         if removing.links > 0 {
             description.push(' ');
             description.push_str(cx.tr("Chosen links have no file and stay as they are."));
@@ -128,6 +167,17 @@ impl MediaBrowser {
         }
         let mut jobs: Vec<(Pick, Option<PathBuf>, Vec<PathBuf>)> = Vec::new();
         for pick in removing.picks {
+            if let Pick::Recording(index) = pick {
+                if let Some(recording) = self
+                    .library
+                    .as_ref()
+                    .and_then(|library| library.recordings.get(index))
+                {
+                    let path = recording.path.clone();
+                    jobs.push((pick, Some(path.clone()), vec![path]));
+                }
+                continue;
+            }
             let Some(item) = self.shelved(pick) else {
                 continue;
             };
@@ -177,10 +227,15 @@ impl MediaBrowser {
                 if let Some(library) = &mut this.library {
                     let library = Arc::make_mut(library);
                     for pick in &gone {
+                        if let Pick::Recording(index) = pick
+                            && let Some(recording) = library.recordings.get_mut(*index)
+                        {
+                            recording.removed = true;
+                        }
                         let item = match pick {
                             Pick::Media(index) => library.media.get_mut(*index),
                             Pick::Doc(index) => library.docs.get_mut(*index),
-                            Pick::Link(_) => None,
+                            Pick::Link(_) | Pick::Recording(_) => None,
                         };
                         if let Some(item) = item {
                             item.downloaded = false;

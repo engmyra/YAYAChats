@@ -228,6 +228,13 @@ impl StatusBook {
             .rev()
             .filter(|post| post.poster == *chat)
             .find_map(|post| post.author.as_deref());
+        self.title_with_author(chat, author)
+    }
+
+    /// [`Self::title`] with the post author already found, so a
+    /// caller naming many people can find every author in one
+    /// pass over the posts instead of scanning them per person.
+    fn title_with_author(&self, chat: &ChatId, author: Option<&str>) -> SharedString {
         let (title, source) = resolve_title(
             self.titles
                 .get(chat)
@@ -412,17 +419,40 @@ impl StatusBook {
     /// posters and the favourites themselves, each once. Groups,
     /// channels and status itself are not people to favourite.
     pub(crate) fn known_people(&self) -> Vec<ChatId> {
+        // Which alias groups each address belongs to, built once:
+        // checking every candidate against every person chosen so
+        // far (and every alias group for each pair) made opening
+        // the chooser hang with many contacts.
+        let mut groups_of: HashMap<&ChatId, Vec<usize>> = HashMap::new();
+        for (group, addresses) in self.aliases.iter().enumerate() {
+            for chat in addresses {
+                groups_of.entry(chat).or_default().push(group);
+            }
+        }
         let mut people: Vec<ChatId> = Vec::new();
+        let mut seen: HashSet<ChatId> = HashSet::new();
+        // Alias groups already represented by a chosen person: a
+        // candidate in one of them is that same person, exactly
+        // as `same_person` against the chosen people would say.
+        let mut represented: HashSet<usize> = HashSet::new();
         // A person under two addresses is chosen once, by the
         // address they are already a favourite under, else the
         // one their posts arrive under, else any known address.
         let mut push = |chat: &ChatId| {
-            if chat.is_conversation()
-                && !chat.is_group()
-                && !people.iter().any(|known| self.same_person(known, chat))
-            {
-                people.push(chat.clone());
+            if !chat.is_conversation() || chat.is_group() || seen.contains(chat) {
+                return;
             }
+            if groups_of
+                .get(chat)
+                .is_some_and(|groups| groups.iter().any(|group| represented.contains(group)))
+            {
+                return;
+            }
+            seen.insert(chat.clone());
+            if let Some(groups) = groups_of.get(chat) {
+                represented.extend(groups.iter().copied());
+            }
+            people.push(chat.clone());
         };
         for (chat, _) in self.snapshot.favourites.iter() {
             push(chat);
@@ -437,6 +467,28 @@ impl StatusBook {
             push(chat);
         }
         people
+    }
+
+    /// [`Self::known_people`] with each person's title, finding
+    /// every post author in one pass over the posts: `title`
+    /// alone scans the posts again for each person, which made
+    /// opening the chooser hang with many contacts.
+    pub(crate) fn known_people_titled(&self) -> Vec<(ChatId, SharedString)> {
+        // The newest post that came with a name, per poster, as
+        // in `title`.
+        let mut authors: HashMap<&ChatId, &str> = HashMap::new();
+        for post in self.snapshot.posts.iter().rev() {
+            if let Some(author) = post.author.as_deref() {
+                authors.entry(&post.poster).or_insert(author);
+            }
+        }
+        self.known_people()
+            .into_iter()
+            .map(|chat| {
+                let title = self.title_with_author(&chat, authors.get(&chat).copied());
+                (chat, title)
+            })
+            .collect()
     }
 
     /// Shows a favourite change at once, before the store's
@@ -493,14 +545,43 @@ impl StatusBook {
         }
     }
 
+    /// Whether `post`'s file is downloading now.
+    pub(crate) fn is_downloading(&self, post: &Post) -> bool {
+        self.fetching.contains(&post.id)
+    }
+
+    /// Whether `post`'s file failed to download this run and is
+    /// waiting for a retry.
+    pub(crate) fn download_failed(&self, post: &Post) -> bool {
+        self.failed.contains(&post.id)
+    }
+
+    /// Forgets `post`'s downloaded file — it is missing or empty
+    /// on disk, so a player made from it could only fail — and
+    /// downloads it again, first in line. A post with nothing to
+    /// download from (your own, whose file moved) just loses the
+    /// stale path.
+    pub fn forget_file(&mut self, post: &Post, cx: &mut Context<Self>) {
+        self.failed.remove(&post.id);
+        self.wanted = Some(post.id.clone());
+        self.send(Change::FileLost {
+            poster: post.poster.clone(),
+            id: post.id.clone(),
+        });
+        // The snapshot still names the lost file until the store
+        // reads the change back; that snapshot's fetch picks the
+        // wanted post up, as its file is gone by then.
+        cx.notify();
+    }
+
     /// Downloads the next photo or video not downloaded yet, one at a time,
     /// the one on screen first.
     fn fetch_next(&mut self, cx: &mut Context<Self>) {
-        if !self.fetching.is_empty() {
-            return;
-        }
         let missing = |post: &&Post| {
-            post.file.is_none() && post.media.is_some() && !self.failed.contains(&post.id)
+            post.file.is_none()
+                && post.media.is_some()
+                && !self.failed.contains(&post.id)
+                && !self.fetching.contains(&post.id)
         };
         let wanted = self.wanted.as_ref().and_then(|wanted| {
             self.snapshot
@@ -509,8 +590,17 @@ impl StatusBook {
                 .filter(missing)
                 .find(|post| post.id == *wanted)
         });
+        // Background downloads go one at a time, but the post on
+        // screen does not wait behind them: one slow or hung
+        // download used to leave its blurred thumbnail up for
+        // good, with no player and a bar that never moved.
         let Some(post) = wanted
-            .or_else(|| self.snapshot.posts.iter().rev().find(missing))
+            .or_else(|| {
+                self.fetching
+                    .is_empty()
+                    .then(|| self.snapshot.posts.iter().rev().find(missing))
+                    .flatten()
+            })
             .cloned()
         else {
             return;
@@ -523,6 +613,10 @@ impl StatusBook {
         let file = self.media_dir.join(file_name(&post));
         cx.spawn(async move |this, cx| {
             let saved = match downloading.await {
+                // An empty answer is no file at all: keeping it
+                // would hand the player a path it can only fail
+                // on, instead of a download that can be retried.
+                Ok(bytes) if bytes.is_empty() => Err("the download was empty".to_owned()),
                 Ok(bytes) => {
                     let file = file.clone();
                     cx.background_spawn(async move { save(&file, &bytes) })

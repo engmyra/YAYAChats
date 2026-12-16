@@ -47,6 +47,7 @@ pub(super) fn row(
         starred.summary.read(|text| cx.tr(text)).into(),
         theme.text,
         below,
+        None,
         theme,
     )
     .on_click(move |_, _, cx| {

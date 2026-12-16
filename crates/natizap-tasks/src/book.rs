@@ -127,6 +127,19 @@ pub struct Task {
     /// The message it came from, if it came from one.
     pub message_id: Option<String>,
     pub checklist: Vec<ChecklistItem>,
+    /// Free notes on the task; empty when none were written.
+    pub notes: String,
+    /// When the reminder rings, when set apart from the due time;
+    /// `None` rings at the due time itself.
+    pub remind_at: Option<i64>,
+    /// The reminder is switched off, due time or not.
+    pub remind_off: bool,
+    /// When it was marked done; `None` while it stands open, and for
+    /// tasks finished before this was kept.
+    pub completed_at: Option<i64>,
+    /// The contact it is assigned to, when picked from the contacts;
+    /// a name typed by hand leaves this empty.
+    pub assignee_chat: Option<ChatId>,
     pub created_at: i64,
     /// The due reminder has rung; changing the due time arms it again.
     pub reminded: bool,
@@ -137,6 +150,17 @@ impl Task {
     #[must_use]
     pub fn overdue(&self, now: i64) -> bool {
         self.status != Status::Done && self.due_at.is_some_and(|due| due < now)
+    }
+
+    /// When its reminder rings: the reminder time when one was set
+    /// apart, else the due time.
+    #[must_use]
+    pub fn reminder_at(&self) -> Option<i64> {
+        if self.remind_off {
+            None
+        } else {
+            self.remind_at.or(self.due_at)
+        }
     }
 
     /// Checklist lines done, and how many there are.
@@ -159,6 +183,9 @@ pub struct NewTask {
     pub chat: Option<ChatId>,
     pub message_id: Option<String>,
     pub checklist: Vec<ChecklistItem>,
+    pub notes: String,
+    pub remind_at: Option<i64>,
+    pub assignee_chat: Option<ChatId>,
 }
 
 /// A task fell due: the binary hands it to the notifier, window or not.
@@ -232,6 +259,23 @@ impl TaskBook {
         })
     }
 
+    /// Every chat that can be assigned a task, by name: the chats the
+    /// book has been told about, for the assign droplist.
+    #[must_use]
+    pub fn contacts(&self) -> Vec<(ChatId, SharedString)> {
+        let mut contacts: Vec<(ChatId, SharedString)> = self
+            .names
+            .iter()
+            .map(|(chat, name)| (chat.clone(), name.clone()))
+            .collect();
+        contacts.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.as_str().cmp(b.0.as_str()))
+        });
+        contacts
+    }
+
     /// Every task, open first, then soonest due, then highest priority.
     #[must_use]
     pub fn tasks(&self) -> &[Task] {
@@ -282,6 +326,11 @@ impl TaskBook {
                     chat: task.chat,
                     message_id: task.message_id,
                     checklist: task.checklist,
+                    notes: task.notes,
+                    remind_at: task.remind_at,
+                    remind_off: false,
+                    completed_at: None,
+                    assignee_chat: task.assignee_chat,
                     created_at: now,
                     reminded: false,
                 });
@@ -303,9 +352,16 @@ impl TaskBook {
             return;
         };
         let due_was = task.due_at;
+        let remind_was = (task.remind_at, task.remind_off);
+        let status_was = task.status;
         change(task);
-        if task.due_at != due_was {
+        if task.due_at != due_was || (task.remind_at, task.remind_off) != remind_was {
             task.reminded = false;
+        }
+        if task.status == Status::Done && status_was != Status::Done {
+            task.completed_at = Some(unix_now());
+        } else if task.status != Status::Done {
+            task.completed_at = None;
         }
         let kept = task.clone();
         if let Err(error) = self.store.save(&kept) {
@@ -354,7 +410,7 @@ impl TaskBook {
                     for task in &mut book.tasks {
                         if task.status != Status::Done
                             && !task.reminded
-                            && task.due_at.is_some_and(|at| at <= now)
+                            && task.reminder_at().is_some_and(|at| at <= now)
                         {
                             task.reminded = true;
                             due.push(task.clone());

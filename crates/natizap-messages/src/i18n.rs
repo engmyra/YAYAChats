@@ -339,6 +339,35 @@ pub const PT_BR: Catalog = &[
     ("Show in folder", "Mostrar na pasta"),
     ("Recordings", "Gravações"),
     ("No recordings yet.", "Nenhuma gravação ainda."),
+    // Removing a downloaded file or a recording, local only.
+    ("Remove file", "Remover arquivo"),
+    ("Remove selected", "Remover selecionados"),
+    ("Remove this file?", "Remover este arquivo?"),
+    ("Remove {count} files?", "Remover {count} arquivos?"),
+    ("Remove this recording?", "Remover esta gravação?"),
+    ("Remove {count} recordings?", "Remover {count} gravações?"),
+    (
+        "Removed from this computer only. The message stays in the chat, \
+         and the file can be downloaded again from it.",
+        "Removido apenas deste computador. A mensagem continua na conversa \
+         e o arquivo pode ser baixado de novo a partir dela.",
+    ),
+    (
+        "Removed from this computer only. This deletes the recording \
+         file itself, and it cannot be downloaded again.",
+        "Removido apenas deste computador. Isso apaga o arquivo da \
+         gravação em si, e ele não pode ser baixado de novo.",
+    ),
+    (
+        "Chosen recordings are deleted from this computer and cannot \
+         be downloaded again.",
+        "As gravações selecionadas são apagadas deste computador e não \
+         podem ser baixadas de novo.",
+    ),
+    (
+        "Chosen links have no file and stay as they are.",
+        "Os links selecionados não têm arquivo e ficam como estão.",
+    ),
     ("Zoom in", "Ampliar"),
     ("Zoom out", "Reduzir"),
     ("Reset zoom", "Redefinir zoom"),
@@ -603,6 +632,8 @@ pub const PT_BR: Catalog = &[
         "Não foi possível baixar este arquivo.",
     ),
     ("Media, links and docs", "Mídia, links e docs"),
+    ("Downloaded", "Baixado"),
+    ("Not downloaded", "Não baixado"),
     ("Close", "Fechar"),
     ("Maximize", "Maximizar"),
     ("Restore", "Restaurar"),

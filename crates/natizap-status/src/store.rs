@@ -96,6 +96,8 @@ pub(crate) enum Change {
         id: String,
         file: PathBuf,
     },
+    /// Its downloaded file is gone or empty, so it downloads again.
+    FileLost { poster: ChatId, id: String },
     /// Someone saw one of this account's posts.
     Viewed(Viewer),
     /// A poster became a favourite of the saver, or stopped being one.
@@ -160,6 +162,12 @@ impl StatusStore {
                     tx.execute(
                         "UPDATE posts SET file = ?3 WHERE poster = ?1 AND id = ?2",
                         params![poster.as_str(), id, file.to_string_lossy()],
+                    )?;
+                }
+                Change::FileLost { poster, id } => {
+                    tx.execute(
+                        "UPDATE posts SET file = NULL WHERE poster = ?1 AND id = ?2",
+                        params![poster.as_str(), id],
                     )?;
                 }
                 Change::Viewed(viewer) => {

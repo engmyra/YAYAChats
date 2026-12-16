@@ -16,10 +16,14 @@ use super::render::INSET;
 use super::{Line, MediaBatchChosen, MediaBrowser, Pick, Tab};
 
 impl MediaBrowser {
-    /// Whether items can be chosen on this tab: media, docs and
-    /// links have batch actions; starred messages do not.
+    /// Whether items can be chosen on this tab: media, docs,
+    /// links and recordings have batch actions; starred
+    /// messages do not.
     pub(super) fn can_select(&self) -> bool {
-        matches!(self.tab, Tab::Media | Tab::Docs | Tab::Links)
+        matches!(
+            self.tab,
+            Tab::Media | Tab::Docs | Tab::Links | Tab::Recordings
+        )
     }
 
     /// The picks on screen, top to bottom, as the search leaves
@@ -33,7 +37,8 @@ impl MediaBrowser {
                 }
                 Line::Doc(index) => picks.push(Pick::Doc(*index)),
                 Line::Link(index) => picks.push(Pick::Link(*index)),
-                Line::Month(_) | Line::Starred(_) | Line::Recording(_) => {}
+                Line::Recording(index) => picks.push(Pick::Recording(*index)),
+                Line::Month(_) | Line::Starred(_) => {}
             }
         }
         picks
@@ -75,20 +80,24 @@ impl MediaBrowser {
         cx.notify();
     }
 
-    /// What is chosen, split into files and link addresses, each
-    /// in shelf order (newest first) and each address once.
-    fn chosen(&self) -> (Vec<crate::items::MediaView>, Vec<SharedString>) {
+    /// What is chosen, split into files, link addresses and how
+    /// many recordings, each in shelf order (newest first) and
+    /// each address once. Recordings are only counted: they
+    /// have no download or save-as batch, only Remove selected.
+    fn chosen(&self) -> (Vec<crate::items::MediaView>, Vec<SharedString>, usize) {
         let Some(library) = &self.library else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), 0);
         };
         let mut picks: Vec<Pick> = self.selected.iter().copied().collect();
         picks.sort_by_key(|pick| match *pick {
             Pick::Media(index) => (0, index),
             Pick::Doc(index) => (1, index),
             Pick::Link(index) => (2, index),
+            Pick::Recording(index) => (3, index),
         });
         let mut items = Vec::new();
         let mut links: Vec<SharedString> = Vec::new();
+        let mut recordings = 0;
         for pick in picks {
             match pick {
                 Pick::Media(index) => {
@@ -108,16 +117,25 @@ impl MediaBrowser {
                         links.push(link.target.clone());
                     }
                 }
+                Pick::Recording(index) => {
+                    if library
+                        .recordings
+                        .get(index)
+                        .is_some_and(|recording| !recording.removed)
+                    {
+                        recordings += 1;
+                    }
+                }
             }
         }
-        (items, links)
+        (items, links, recordings)
     }
 
     /// Hands the selection to the conversation: download the
     /// files, or save copies into a folder it asks for. The
     /// selection is spent either way.
     fn act_on_selected(&mut self, save_as: bool, cx: &mut Context<Self>) {
-        let (items, links) = self.chosen();
+        let (items, links, _) = self.chosen();
         if items.is_empty() && links.is_empty() {
             return;
         }
@@ -130,7 +148,7 @@ impl MediaBrowser {
     }
 
     fn copy_selected_links(&mut self, cx: &mut Context<Self>) {
-        let (_, links) = self.chosen();
+        let (_, links, _) = self.chosen();
         if !links.is_empty() {
             let text = links
                 .iter()
@@ -148,8 +166,8 @@ impl MediaBrowser {
             return None;
         }
         let theme = *cx.theme();
-        let (items, links) = self.chosen();
-        let count = items.len() + links.len();
+        let (items, links, recordings) = self.chosen();
+        let count = items.len() + links.len() + recordings;
         let summary: SharedString = if count == 0 {
             cx.tr("Select one or more").into()
         } else {
@@ -218,16 +236,15 @@ impl MediaBrowser {
                             })),
                     )
                 })
-                .child(
-                    chip(
-                        "save-selected",
-                        cx.tr("Save selected to…").into(),
-                        count > 0,
+                .when(!items.is_empty() || !links.is_empty(), |bar| {
+                    bar.child(
+                        chip("save-selected", cx.tr("Save selected to…").into(), true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.act_on_selected(true, cx);
+                            }),
+                        ),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.act_on_selected(true, cx);
-                    })),
-                )
+                })
                 .when(!links.is_empty(), |bar| {
                     bar.child(
                         chip("copy-selected-links", cx.tr("Copy links").into(), true).on_click(
@@ -237,7 +254,7 @@ impl MediaBrowser {
                         ),
                     )
                 })
-                .when(!items.is_empty(), |bar| {
+                .when(!items.is_empty() || recordings > 0, |bar| {
                     bar.child(
                         chip("remove-selected", cx.tr("Remove selected").into(), true).on_click(
                             cx.listener(|this, _, _, cx| {

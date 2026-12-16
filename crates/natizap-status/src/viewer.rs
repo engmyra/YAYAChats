@@ -30,6 +30,12 @@ const STILL: Duration = Duration::from_secs(5);
 const VIDEO: Duration = Duration::from_secs(15);
 /// A press shorter than this is a tap that steps; longer, a hold.
 const TAP: Duration = Duration::from_millis(220);
+/// How long a player ask may go unanswered before it is asked
+/// again. The first post's ask is emitted while the viewer is
+/// still being built, before the app has subscribed to it, so
+/// that ask is lost; without asking again its blurred thumbnail
+/// stood in for the video and its bar never moved.
+const ASK_AGAIN: Duration = Duration::from_millis(750);
 /// Quick reactions, sent as a reply, as on the phone.
 const QUICK: [&str; 6] = ["❤️", "😂", "😮", "😢", "🙏", "👏"];
 
@@ -87,8 +93,8 @@ pub struct StatusViewer {
     /// even though the player itself plays on.
     held_progress: Option<f32>,
     player: Option<(String, AnyView, Timing)>,
-    /// The post a player was asked for.
-    asked: Option<String>,
+    /// The post a player was asked for, and when.
+    asked: Option<(String, Instant)>,
     reply: Entity<TextInput>,
     recorder: Option<Recorder>,
     /// Who saw your post shows.
@@ -246,16 +252,71 @@ impl StatusViewer {
         let Some(post) = self.post(cx) else {
             return;
         };
-        if post.kind == ContentKind::Video
-            && let Some(file) = post.file
-            && self.asked.as_deref() != Some(post.id.as_str())
+        if post.kind != ContentKind::Video
+            || self.asked.as_ref().is_some_and(|(id, _)| *id == post.id)
         {
-            self.asked = Some(post.id.clone());
-            cx.emit(StatusPlayRequested {
-                id: post.id.into(),
-                file,
-            });
+            return;
         }
+        let Some(file) = post.file.clone() else {
+            return;
+        };
+        self.asked = Some((post.id.clone(), Instant::now()));
+        if !usable(&file) {
+            // The store names a file that is gone or empty: no
+            // player can play it, so download it again instead
+            // of leaving the thumbnail up. The download landing
+            // asks afresh through the render watchdog, the ask
+            // above being older than ASK_AGAIN by then.
+            self.book.update(cx, |book, cx| book.forget_file(&post, cx));
+            return;
+        }
+        cx.emit(StatusPlayRequested {
+            id: post.id.into(),
+            file,
+        });
+    }
+
+    /// Asks again for a player whose ask went unanswered: the
+    /// first post asks before the app has subscribed (see
+    /// ASK_AGAIN), and an answer for a post no longer on screen
+    /// is dropped. Called from render, deferred so the answer
+    /// never lands inside the draw that asked.
+    fn ask_again(&mut self, post: &Post, window: &mut Window, cx: &mut Context<Self>) {
+        // Only an ask that went unanswered is repeated: no ask
+        // at all means showing, a download landing, or a retry
+        // is about to ask through its own path, and asking here
+        // could resurrect the file a retry just threw away.
+        if post.kind != ContentKind::Video
+            || self
+                .player
+                .as_ref()
+                .is_some_and(|(id, _, _)| *id == post.id)
+            || !self
+                .asked
+                .as_ref()
+                .is_some_and(|(id, at)| *id == post.id && at.elapsed() >= ASK_AGAIN)
+            || post.file.as_ref().is_none_or(|file| !usable(file))
+        {
+            return;
+        }
+        self.asked = None;
+        cx.defer_in(window, |this, _, cx| this.ask_player(cx));
+    }
+
+    /// Downloads the video on screen again after a failed
+    /// download or a player that could not play its file: the
+    /// thumbnail gives way to the video once it lands.
+    pub(super) fn retry_video(&mut self, post: &Post, cx: &mut Context<Self>) {
+        self.player = None;
+        self.asked = None;
+        self.started = Instant::now();
+        self.held_progress = None;
+        if post.file.is_some() {
+            self.book.update(cx, |book, cx| book.forget_file(post, cx));
+        } else {
+            self.book.update(cx, |book, cx| book.want(post, cx));
+        }
+        cx.notify();
     }
 
     fn forward(&mut self, cx: &mut Context<Self>) {
@@ -421,6 +482,7 @@ impl Render for StatusViewer {
         let Some(post) = poster.posts.get(self.at_post).cloned() else {
             return div().into_any_element();
         };
+        self.ask_again(&post, window, cx);
         let progress = self.progress(&post);
         if progress >= 1.0 && self.held.is_none() && !self.video_paused(&post) && !self.advancing {
             // Moves on after this draw, not during it.
@@ -608,6 +670,12 @@ impl StatusViewer {
     }
 }
 
+/// Whether the file the store names can be handed to a player:
+/// there, and holding something.
+fn usable(file: &std::path::Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
 /// A video's share shown, from its player's own position and
 /// real length; `None` while the container has not said the
 /// length, or says none.
@@ -649,5 +717,19 @@ mod tests {
         // No length from the container yet: no share to show.
         assert_eq!(video_progress(at(15, None)), None);
         assert_eq!(video_progress(at(15, Some(0))), None);
+    }
+
+    #[test]
+    fn a_missing_or_empty_file_is_not_handed_to_a_player() {
+        let dir = std::env::temp_dir().join(format!("natizap-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.mp4");
+        std::fs::write(&empty, []).unwrap();
+        let full = dir.join("full.mp4");
+        std::fs::write(&full, [0]).unwrap();
+        assert!(!usable(&dir.join("gone.mp4")));
+        assert!(!usable(&empty));
+        assert!(usable(&full));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

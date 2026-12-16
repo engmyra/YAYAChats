@@ -386,7 +386,18 @@ fn render_line(
         ),
         Line::Recording(index) => library.recordings.get(*index).map_or_else(
             || div().into_any_element(),
-            |recording| recording_row(recording, theme, cx),
+            |recording| {
+                recording_row(
+                    recording,
+                    browser,
+                    Pick::Recording(*index),
+                    choosing
+                        .as_ref()
+                        .map(|set| set.contains(&Pick::Recording(*index))),
+                    theme,
+                    cx,
+                )
+            },
         ),
     }
 }
@@ -461,6 +472,11 @@ fn tile(
                     .children(media.detail.clone()),
             )
         })
+        .child(div().absolute().top_1().right_1().child(downloaded_badge(
+            item.downloaded,
+            theme,
+            cx,
+        )))
         .when_some(chosen, |tile, chosen| {
             tile.child(
                 div()
@@ -490,6 +506,7 @@ pub(super) fn entry(
     title: SharedString,
     title_color: u32,
     below: Vec<SharedString>,
+    trailing: Option<AnyElement>,
     theme: Theme,
 ) -> Stateful<Div> {
     div()
@@ -530,6 +547,56 @@ pub(super) fn entry(
                         .child(line)
                 })),
         )
+        .children(trailing)
+}
+
+/// Whether a tile's or row's file is on this computer, said on
+/// the tile or row itself. `downloaded` is only true for a real,
+/// non-empty file (see `library::is_downloaded`), so a missing
+/// path, a folder, or an empty placeholder reads "Not
+/// downloaded", never "Downloaded".
+fn downloaded_badge(downloaded: bool, theme: Theme, cx: &App) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .border_1()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .map(|pill| {
+            if downloaded {
+                pill.bg(rgb(theme.accent))
+                    .border_color(rgb(theme.accent))
+                    .text_color(rgb(theme.accent_ink))
+            } else {
+                pill.bg(rgb(theme.raised))
+                    .border_color(rgb(theme.line))
+                    .text_color(rgb(theme.muted))
+            }
+        })
+        .child(
+            svg()
+                .path(
+                    if downloaded {
+                        Icon::Check
+                    } else {
+                        Icon::Download
+                    }
+                    .path(),
+                )
+                .size(px(11.0))
+                .flex_none(),
+        )
+        .child(cx.tr(if downloaded {
+            "Downloaded"
+        } else {
+            "Not downloaded"
+        }))
+        .into_any_element()
 }
 
 /// A rounded square holding `icon`, `side` pixels wide.
@@ -602,6 +669,7 @@ fn doc(
         title,
         theme.text,
         vec![below.into()],
+        Some(downloaded_badge(item.downloaded, theme, cx)),
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
@@ -670,6 +738,8 @@ fn link(
             theme.link
         },
         below,
+        // A link has no file to be downloaded or not.
+        None,
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
@@ -682,8 +752,20 @@ fn link(
 }
 
 /// A call recording: its name, when and how big, opening in the
-/// system's player or showing in its folder.
-fn recording_row(recording: &RecordingFile, theme: Theme, cx: &App) -> AnyElement {
+/// system's player or showing in its folder. A right click
+/// offers the same plus Select and Remove file; while choosing,
+/// a click on the row chooses it (Shift for a range), as on
+/// every other row here.
+fn recording_row(
+    recording: &RecordingFile,
+    browser: &WeakEntity<MediaBrowser>,
+    pick: Pick,
+    chosen: Option<bool>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    let right_click = on_right_click(browser, pick);
+    let browser = browser.clone();
     let when = chrono::DateTime::from_timestamp(recording.sent_at, 0)
         .map(|at| {
             at.with_timezone(&chrono::Local)
@@ -702,19 +784,30 @@ fn recording_row(recording: &RecordingFile, theme: Theme, cx: &App) -> AnyElemen
     };
     let path = recording.path.clone();
     div()
+        .id(SharedString::from(format!(
+            "recording-{}",
+            recording.path.display()
+        )))
         .flex()
         .items_center()
         .gap_3()
+        .px_2()
         .py_2()
+        .rounded_lg()
         .border_b_1()
         .border_color(rgb(theme.line))
-        .child(
+        .when(chosen.is_some(), |row| row.cursor_pointer())
+        .hover(|row| row.bg(theme.hover))
+        .child(marked(
             svg()
                 .path(Icon::Record.path())
                 .size(px(18.0))
                 .flex_none()
-                .text_color(rgb(theme.muted)),
-        )
+                .text_color(rgb(theme.muted))
+                .into_any_element(),
+            chosen,
+            theme,
+        ))
         .child(
             div()
                 .flex_1()
@@ -745,7 +838,12 @@ fn recording_row(recording: &RecordingFile, theme: Theme, cx: &App) -> AnyElemen
             .size(ButtonSize::Small)
             .on_click({
                 let path = path.clone();
-                move |_, _, cx| cx.open_with_system(&path)
+                move |_, _, cx| {
+                    // The row click chooses while selecting;
+                    // the button is its own action.
+                    cx.stop_propagation();
+                    cx.open_with_system(&path);
+                }
             }),
         )
         .child(
@@ -756,7 +854,16 @@ fn recording_row(recording: &RecordingFile, theme: Theme, cx: &App) -> AnyElemen
             .label(cx.tr("Show in folder"))
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Small)
-            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.reveal_path(&path);
+            }),
         )
+        .on_mouse_down(RIGHT, right_click)
+        .on_click(move |event, _, cx| {
+            // Only choosing spends a row click; otherwise the
+            // Open and Show in folder buttons are the actions.
+            choose_click(&browser, pick, event.modifiers().shift, cx);
+        })
         .into_any_element()
 }

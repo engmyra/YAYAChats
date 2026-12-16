@@ -92,9 +92,21 @@ fn play(
     {
         let mut status = shared.status();
         status.has_video = video.is_some();
-        status.duration = u64::try_from(input.duration())
-            .ok()
-            .map(Duration::from_micros);
+        // Some containers (fragmented MP4 among them) name no
+        // length of their own; their streams still do, and
+        // without one the player's time and bar stand at zero
+        // for the whole video.
+        status.duration = longest_duration(
+            u64::try_from(input.duration())
+                .ok()
+                .map(Duration::from_micros)
+                .into_iter()
+                .chain(
+                    input
+                        .streams()
+                        .map(|stream| seconds(Some(stream.duration()), stream.time_base())),
+                ),
+        );
     }
     if audio.is_none() {
         shared.clock.restart_at(Duration::ZERO);
@@ -450,6 +462,12 @@ pub(crate) fn timed(
     decoder
 }
 
+/// The longest real length among a container's and its streams'
+/// claims; zero and unknown claims say nothing.
+fn longest_duration(claims: impl Iterator<Item = Duration>) -> Option<Duration> {
+    claims.filter(|claim| !claim.is_zero()).max()
+}
+
 /// Scales `width`×`height` down to at most `max_width` wide, keeping the
 /// aspect ratio and even sides (the scaler's chroma planes need them).
 pub(crate) fn fit(width: u32, height: u32, max_width: u32) -> (u32, u32) {
@@ -494,6 +512,16 @@ mod tests {
         assert_eq!(fit(848, 478, 1920), (848, 478));
         assert_eq!(fit(3840, 2160, 1920), (1920, 1080));
         assert_eq!(fit(2560, 1081, 1920), (1920, 810));
+    }
+
+    #[test]
+    fn a_stream_length_stands_in_for_a_silent_container() {
+        assert_eq!(
+            longest_duration([Duration::ZERO, Duration::from_secs(12)].into_iter()),
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(longest_duration([Duration::ZERO].into_iter()), None);
+        assert_eq!(longest_duration([].into_iter()), None);
     }
 
     #[test]

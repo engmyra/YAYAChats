@@ -1,7 +1,7 @@
-//! The Tasks place: add a task, see what is open, overdue and done,
-//! and open the chat a task came from.
+//! The Tasks place: what is due, overdue and done at a glance, the
+//! tasks in tabs, and one task's details floating over the list.
 
-use chrono::{Local, TimeZone as _};
+use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     Context, Div, ElementId, Entity, EventEmitter, FontWeight, SharedString, Stateful, Window, div,
@@ -10,7 +10,8 @@ use gpui::{
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{
-    Button, ButtonSize, ButtonVariant, DateTimePicker, Icon, Submitted, TextInput, Tr as _, fill,
+    Button, ButtonSize, ButtonVariant, DateTimePicker, Icon, Submitted, TextInput, Tr as _, avatar,
+    fill,
 };
 
 use crate::book::{ChecklistItem, NewTask, Priority, Status, Task, TaskBook, unix_now};
@@ -19,36 +20,209 @@ use crate::book::{ChecklistItem, NewTask, Priority, Status, Task, TaskBook, unix
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskChatRequested(pub ChatId);
 
+/// Which tasks the list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Filter {
+enum Tab {
     #[default]
-    Open,
-    Overdue,
-    High,
-    Done,
     All,
+    Today,
+    Upcoming,
+    Overdue,
+    Completed,
 }
 
-impl Filter {
+impl Tab {
     fn label(self) -> &'static str {
         match self {
-            Self::Open => "Open",
-            Self::Overdue => "Overdue",
-            Self::High => "High",
-            Self::Done => "Done",
             Self::All => "All",
+            Self::Today => "Today",
+            Self::Upcoming => "Upcoming",
+            Self::Overdue => "Overdue",
+            Self::Completed => "Completed",
         }
     }
 
     fn keeps(self, task: &Task, now: i64) -> bool {
+        let done = task.status == Status::Done;
         match self {
-            Self::Open => task.status != Status::Done,
-            Self::Overdue => task.overdue(now),
-            Self::High => task.priority == Priority::High && task.status != Status::Done,
-            Self::Done => task.status == Status::Done,
             Self::All => true,
+            Self::Today => {
+                !done
+                    && task
+                        .due_at
+                        .is_some_and(|at| local_date(at) == local_date(now))
+            }
+            Self::Upcoming => {
+                !done
+                    && task
+                        .due_at
+                        .is_some_and(|at| local_date(at) > local_date(now))
+            }
+            Self::Overdue => task.overdue(now),
+            Self::Completed => done,
         }
     }
+}
+
+/// How the list is arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SortBy {
+    #[default]
+    Due,
+    Priority,
+    Name,
+    Created,
+}
+
+impl SortBy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Due => "Due",
+            Self::Priority => "Priority",
+            Self::Name => "Name",
+            Self::Created => "Created",
+        }
+    }
+}
+
+fn sort_tasks(tasks: &mut [Task], sort: SortBy) {
+    fn due_first(a: &Task, b: &Task) -> std::cmp::Ordering {
+        match (a.due_at, b.due_at) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+    }
+    tasks.sort_by(|a, b| {
+        // Finished tasks sink under every arrangement.
+        let sunk = (a.status == Status::Done).cmp(&(b.status == Status::Done));
+        let main = match sort {
+            SortBy::Due => due_first(a, b).then_with(|| b.priority.cmp(&a.priority)),
+            SortBy::Priority => b.priority.cmp(&a.priority).then_with(|| due_first(a, b)),
+            SortBy::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            SortBy::Created => b
+                .created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id)),
+        };
+        sunk.then(main).then_with(|| b.id.cmp(&a.id))
+    });
+}
+
+/// The search words against a task: its title (the message it came
+/// from), who it is for, its notes, its chat's name and its message.
+fn search_matches(task: &Task, query: &str, chat_name: Option<&str>) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let mut haystacks = vec![
+        task.title.to_lowercase(),
+        task.assignee.to_lowercase(),
+        task.notes.to_lowercase(),
+    ];
+    if let Some(name) = chat_name {
+        haystacks.push(name.to_lowercase());
+    }
+    if let Some(message) = &task.message_id {
+        haystacks.push(message.to_lowercase());
+    }
+    query
+        .split_whitespace()
+        .all(|word| haystacks.iter().any(|hay| hay.contains(word)))
+}
+
+/// The counts on the cards at the top.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Stats {
+    completed_week: usize,
+    overdue: usize,
+    due_today: usize,
+    reminders: usize,
+}
+
+fn stats(tasks: &[Task], now: i64) -> Stats {
+    let today = local_date(now);
+    let week_start = today.and_then(|today| {
+        today
+            .checked_sub_signed(chrono::Duration::days(i64::from(
+                today.weekday().num_days_from_monday(),
+            )))
+            .and_then(day_start)
+    });
+    let mut stats = Stats::default();
+    for task in tasks {
+        let done = task.status == Status::Done;
+        if done
+            && week_start
+                .is_some_and(|start| task.completed_at.is_some_and(|at| at >= start && at <= now))
+        {
+            stats.completed_week += 1;
+        }
+        if task.overdue(now) {
+            stats.overdue += 1;
+        }
+        if !done && task.due_at.is_some_and(|at| local_date(at) == today) {
+            stats.due_today += 1;
+        }
+        if !done && task.reminder_at().is_some_and(|at| at > now) {
+            stats.reminders += 1;
+        }
+    }
+    stats
+}
+
+fn local_date(at: i64) -> Option<NaiveDate> {
+    Local
+        .timestamp_opt(at, 0)
+        .single()
+        .map(|at| at.date_naive())
+}
+
+fn day_start(date: NaiveDate) -> Option<i64> {
+    let midnight = date.and_hms_opt(0, 0, 0)?;
+    Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .map(|at| at.timestamp())
+}
+
+/// A task's colour by where it stands: red overdue, green done,
+/// orange doing, the accent while it simply stands open.
+fn status_color(task: &Task, now: i64, theme: Theme) -> u32 {
+    if task.overdue(now) {
+        theme.alert
+    } else {
+        match task.status {
+            Status::Done => theme.mint,
+            Status::Doing => 0x00f2_994a,
+            Status::Open => theme.accent,
+        }
+    }
+}
+
+fn priority_color(priority: Priority, theme: Theme) -> u32 {
+    match priority {
+        Priority::High => theme.alert,
+        Priority::Normal => theme.accent,
+        Priority::Low => theme.muted,
+    }
+}
+
+/// What the date-and-time picker is choosing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickTarget {
+    NewDue,
+    Due(i64),
+    Reminder(i64),
+}
+
+/// Whose droplist of contacts is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignTarget {
+    New,
+    Detail(i64),
 }
 
 /// The tasks, in place of the chat list.
@@ -56,12 +230,19 @@ pub struct TasksPane {
     book: Entity<TaskBook>,
     adding: Entity<TextInput>,
     assignee: Entity<TextInput>,
+    detail_assignee: Entity<TextInput>,
+    notes: Entity<TextInput>,
     checklist: Entity<TextInput>,
-    filter: Filter,
+    search: Entity<TextInput>,
+    tab: Tab,
+    sort: SortBy,
     selected: Option<i64>,
+    adding_open: bool,
+    assign_open: Option<AssignTarget>,
     new_priority: Priority,
     new_due: Option<i64>,
-    picking: Option<Entity<DateTimePicker>>,
+    new_assignee_chat: Option<ChatId>,
+    picking: Option<(PickTarget, Entity<DateTimePicker>)>,
 }
 
 impl std::fmt::Debug for TasksPane {
@@ -76,21 +257,35 @@ impl TasksPane {
     /// Shows `book` in `window`.
     pub fn new(book: Entity<TaskBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&book, |_, _, cx| cx.notify()).detach();
-        let adding = cx.new(|cx| TextInput::new("Add a task", cx));
+        let adding = cx.new(|cx| TextInput::new("New task title", cx));
         cx.subscribe_in(&adding, window, Self::submit).detach();
         let assignee = cx.new(|cx| TextInput::new("Assign to (name)", cx));
+        let detail_assignee = cx.new(|cx| TextInput::new("Assign to (name)", cx));
+        cx.subscribe_in(&detail_assignee, window, Self::submit_detail_assignee)
+            .detach();
+        let notes = cx.new(|cx| TextInput::new("Notes", cx).wrapping());
+        cx.subscribe_in(&notes, window, Self::submit_notes).detach();
         let checklist = cx.new(|cx| TextInput::new("Add a checklist line", cx));
         cx.subscribe_in(&checklist, window, Self::submit_checklist)
             .detach();
+        let search = cx.new(|cx| TextInput::new("Search contact, message or title", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
             book,
             adding,
             assignee,
+            detail_assignee,
+            notes,
             checklist,
-            filter: Filter::Open,
+            search,
+            tab: Tab::All,
+            sort: SortBy::Due,
             selected: None,
+            adding_open: false,
+            assign_open: None,
             new_priority: Priority::Normal,
             new_due: None,
+            new_assignee_chat: None,
             picking: None,
         }
     }
@@ -108,17 +303,21 @@ impl TasksPane {
             assignee,
             due_at: self.new_due,
             priority: self.new_priority,
+            assignee_chat: self.new_assignee_chat.clone(),
             ..NewTask::default()
         };
         let added = self.book.update(cx, |book, cx| book.add(task, cx));
-        if added.is_some() {
-            self.selected = added;
+        if let Some(id) = added {
             self.new_due = None;
+            self.new_assignee_chat = None;
             self.picking = None;
+            self.assign_open = None;
+            self.adding_open = false;
+            self.tab = Tab::All;
             self.adding.update(cx, |input, cx| input.clear(window, cx));
             self.assignee
                 .update(cx, |input, cx| input.clear(window, cx));
-            cx.notify();
+            self.select(id, window, cx);
         }
     }
 
@@ -147,14 +346,91 @@ impl TasksPane {
             .update(cx, |input, cx| input.clear(window, cx));
     }
 
+    fn submit_notes(
+        &mut self,
+        _: &Entity<TextInput>,
+        _: &Submitted,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_notes(cx);
+    }
+
+    fn save_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let notes = self.notes.read(cx).text().trim().to_owned();
+        self.book.update(cx, |book, cx| {
+            book.update(id, |task| task.notes = notes, cx);
+        });
+    }
+
+    fn submit_detail_assignee(
+        &mut self,
+        _: &Entity<TextInput>,
+        _: &Submitted,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.assign_custom(cx);
+    }
+
+    /// The name typed in the details panel, taken as a custom name:
+    /// no contact behind it.
+    fn assign_custom(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let name = self.detail_assignee.read(cx).text().trim().to_owned();
+        self.assign_open = None;
+        self.book.update(cx, |book, cx| {
+            book.update(
+                id,
+                |task| {
+                    task.assignee = name;
+                    task.assignee_chat = None;
+                },
+                cx,
+            );
+        });
+    }
+
+    /// Opens task `id` in the floating details panel, its notes and
+    /// assignee loaded into their fields.
+    fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.assign_open = None;
+        self.picking = None;
+        let loaded = self
+            .book
+            .read(cx)
+            .tasks()
+            .iter()
+            .find(|task| task.id == id)
+            .map(|task| (task.notes.clone(), task.assignee.clone()));
+        if let Some((notes, assignee)) = loaded {
+            self.notes
+                .update(cx, |input, cx| input.set_text(&notes, window, cx));
+            self.detail_assignee
+                .update(cx, |input, cx| input.set_text(&assignee, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn close_detail(&mut self, cx: &mut Context<Self>) {
+        // Notes typed but not saved are kept on the way out.
+        self.save_notes(cx);
+        self.selected = None;
+        self.assign_open = None;
+        self.picking = None;
+        cx.notify();
+    }
+
     fn field(&self, input: &Entity<TextInput>, theme: Theme) -> Div {
         div()
             .px_3()
-            .h(px(36.0))
+            .min_h(px(36.0))
             .flex()
             .items_center()
             .gap_2()
-            .rounded_full()
+            .rounded(px(12.0))
             .bg(rgb(theme.raised))
             .text_size(px(14.0))
             .child(div().flex_1().min_w_0().child(input.clone()))
@@ -182,6 +458,333 @@ impl TasksPane {
             }))
     }
 
+    fn picker_for(&self, at: Option<i64>, cx: &mut Context<Self>) -> Entity<DateTimePicker> {
+        match at.and_then(|at| Local.timestamp_opt(at, 0).single()) {
+            Some(at) => cx.new(|_| DateTimePicker::new(at.naive_local())),
+            None => cx.new(|_| DateTimePicker::soon()),
+        }
+    }
+
+    /// The picked time lands where the picker was opened for.
+    fn apply_pick(&mut self, cx: &mut Context<Self>) {
+        let Some((target, picker)) = &self.picking else {
+            return;
+        };
+        let Some(at) = picker.read(cx).timestamp() else {
+            return;
+        };
+        match *target {
+            PickTarget::NewDue => self.new_due = Some(at),
+            PickTarget::Due(id) => {
+                self.book.update(cx, |book, cx| {
+                    book.update(id, |task| task.due_at = Some(at), cx);
+                });
+            }
+            PickTarget::Reminder(id) => {
+                self.book.update(cx, |book, cx| {
+                    book.update(
+                        id,
+                        |task| {
+                            task.remind_at = Some(at);
+                            task.remind_off = false;
+                        },
+                        cx,
+                    );
+                });
+            }
+        }
+        self.picking = None;
+        cx.notify();
+    }
+
+    fn picker_area(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (_, picker) = self.picking.clone()?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(picker)
+                .child(
+                    Button::new("task-pick-apply")
+                        .label(cx.tr("Use this time"))
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|pane, _, _, cx| pane.apply_pick(cx))),
+                ),
+        )
+    }
+
+    fn stat_card(
+        &self,
+        id: &'static str,
+        icon: Icon,
+        count: usize,
+        label: &'static str,
+        color: u32,
+        tab: Tab,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .px_2()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(14.0))
+            .bg(rgb(theme.raised))
+            .border_1()
+            .border_color(rgb(if self.tab == tab { color } else { theme.line }))
+            .cursor_pointer()
+            .hover(|card| card.bg(theme.hover))
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.tab = tab;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        svg()
+                            .path(icon.path())
+                            .size(px(15.0))
+                            .flex_none()
+                            .text_color(rgb(color)),
+                    )
+                    .child(
+                        div()
+                            .font_family(DISPLAY_FONT)
+                            .text_size(px(19.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(color))
+                            .child(count.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(label)),
+            )
+    }
+
+    fn stat_cards(&self, stats: Stats, theme: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .px_3()
+            .flex()
+            .gap_2()
+            .child(self.stat_card(
+                "task-stat-completed",
+                Icon::Check,
+                stats.completed_week,
+                "Completed this week",
+                theme.mint,
+                Tab::Completed,
+                theme,
+                cx,
+            ))
+            .child(self.stat_card(
+                "task-stat-overdue",
+                Icon::Alert,
+                stats.overdue,
+                "Overdue",
+                theme.alert,
+                Tab::Overdue,
+                theme,
+                cx,
+            ))
+            .child(self.stat_card(
+                "task-stat-today",
+                Icon::Calendar,
+                stats.due_today,
+                "Due today",
+                theme.accent,
+                Tab::Today,
+                theme,
+                cx,
+            ))
+            .child(self.stat_card(
+                "task-stat-reminders",
+                Icon::Bell,
+                stats.reminders,
+                "Reminders",
+                0x00f2_994a,
+                Tab::Upcoming,
+                theme,
+                cx,
+            ))
+    }
+
+    fn tabs(&self, counts: &[(Tab, usize)], cx: &mut Context<Self>) -> Div {
+        let mut row = div().px_3().flex().gap_1().flex_wrap();
+        for (tab, count) in counts {
+            let tab = *tab;
+            row = row.child(self.chip(
+                format!("task-tab-{}", tab.label()),
+                format!("{} {count}", cx.tr(tab.label())),
+                self.tab == tab,
+                move |pane, _, cx| {
+                    pane.tab = tab;
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        row
+    }
+
+    fn search_and_sort(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let mut sorts = div().flex().items_center().gap_1().flex_wrap().child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Sort")),
+        );
+        for sort in [SortBy::Due, SortBy::Priority, SortBy::Name, SortBy::Created] {
+            sorts = sorts.child(self.chip(
+                format!("task-sort-{}", sort.label()),
+                cx.tr(sort.label()),
+                self.sort == sort,
+                move |pane, _, cx| {
+                    pane.sort = sort;
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        div()
+            .px_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .px_3()
+                    .h(px(36.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_full()
+                    .bg(rgb(theme.raised))
+                    .text_size(px(14.0))
+                    .child(
+                        svg()
+                            .path(Icon::Search.path())
+                            .size(px(16.0))
+                            .flex_none()
+                            .text_color(rgb(theme.muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+            )
+            .child(sorts)
+    }
+
+    /// The contacts droplist: every chat by name, narrowed by what is
+    /// typed in the assign field. Picking one assigns that contact;
+    /// typing a name and pressing Assign keeps it as a custom name.
+    fn contacts_menu(
+        &self,
+        target: AssignTarget,
+        query: &str,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let query = query.trim().to_lowercase();
+        let contacts: Vec<(ChatId, SharedString)> = self
+            .book
+            .read(cx)
+            .contacts()
+            .into_iter()
+            .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+            .take(40)
+            .collect();
+        let mut menu = div()
+            .id(match target {
+                AssignTarget::New => "task-contacts-new",
+                AssignTarget::Detail(_) => "task-contacts-detail",
+            })
+            .max_h(px(190.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel));
+        if contacts.is_empty() {
+            menu = menu.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("No contact matches. Type a name and press Assign.")),
+            );
+        }
+        for (chat, name) in contacts {
+            let picked_name = name.to_string();
+            let seed = chat.as_str().to_owned();
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "task-contact-{}-{}",
+                        match target {
+                            AssignTarget::New => "new".to_owned(),
+                            AssignTarget::Detail(id) => id.to_string(),
+                        },
+                        chat.as_str()
+                    )))
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.hover))
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        cx.stop_propagation();
+                        pane.assign_open = None;
+                        match target {
+                            AssignTarget::New => {
+                                pane.new_assignee_chat = Some(chat.clone());
+                                let name = picked_name.clone();
+                                pane.assignee.update(cx, |input, cx| {
+                                    input.set_text(&name, window, cx);
+                                });
+                                cx.notify();
+                            }
+                            AssignTarget::Detail(id) => {
+                                let name = picked_name.clone();
+                                let chat = chat.clone();
+                                pane.detail_assignee.update(cx, |input, cx| {
+                                    input.set_text(&name, window, cx);
+                                });
+                                pane.book.update(cx, |book, cx| {
+                                    book.update(
+                                        id,
+                                        |task| {
+                                            task.assignee = name;
+                                            task.assignee_chat = Some(chat);
+                                        },
+                                        cx,
+                                    );
+                                });
+                            }
+                        }
+                    }))
+                    .child(avatar(&seed, &name, None, px(26.0)))
+                    .child(div().flex_1().min_w_0().text_size(px(13.5)).child(name)),
+            );
+        }
+        menu
+    }
+
     fn add_area(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let mut priorities = div().flex().gap_1().flex_wrap();
         for priority in [Priority::Low, Priority::Normal, Priority::High] {
@@ -197,16 +800,50 @@ impl TasksPane {
             ));
         }
         let due_label = match self.new_due {
-            Some(at) => fill(cx.tr("Due {when}"), &[("when", &when_label(at))]),
+            Some(at) => fill(cx.tr("Due {when}"), &[("when", &when_label(at, cx))]),
             None => cx.tr("Set due time").to_owned(),
         };
+        let query = self.assignee.read(cx).text().to_owned();
         div()
-            .px_3()
+            .mx_3()
+            .p_3()
             .flex()
             .flex_col()
             .gap_2()
+            .rounded(px(16.0))
+            .bg(rgb(theme.raised))
             .child(self.field(&self.adding, theme))
-            .child(self.field(&self.assignee, theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.field(&self.assignee, theme)),
+                    )
+                    .child(
+                        Button::new("task-new-assign-open")
+                            .icon(Icon::Contact)
+                            .label(cx.tr("Contacts"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .selected(self.assign_open == Some(AssignTarget::New))
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.assign_open = if pane.assign_open == Some(AssignTarget::New) {
+                                    None
+                                } else {
+                                    Some(AssignTarget::New)
+                                };
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.assign_open == Some(AssignTarget::New), |col| {
+                col.child(self.contacts_menu(AssignTarget::New, &query, theme, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -220,13 +857,17 @@ impl TasksPane {
                             .label(due_label)
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Secondary)
-                            .selected(self.picking.is_some())
+                            .selected(matches!(self.picking, Some((PickTarget::NewDue, _))))
                             .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.picking = if pane.picking.is_some() {
-                                    None
-                                } else {
-                                    Some(cx.new(|_| DateTimePicker::soon()))
-                                };
+                                pane.picking =
+                                    if matches!(pane.picking, Some((PickTarget::NewDue, _))) {
+                                        None
+                                    } else {
+                                        Some((
+                                            PickTarget::NewDue,
+                                            pane.picker_for(pane.new_due, cx),
+                                        ))
+                                    };
                                 cx.notify();
                             })),
                     )
@@ -243,68 +884,17 @@ impl TasksPane {
                         )
                     }),
             )
-            .children(self.picking.clone().map(|picker| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .child(picker)
-                    .child(
-                        Button::new("task-due-apply")
-                            .label(cx.tr("Use this due time"))
-                            .variant(ButtonVariant::Primary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.apply_due(cx))),
-                    )
-            }))
+            .when(
+                matches!(self.picking, Some((PickTarget::NewDue, _))),
+                |col| col.children(self.picker_area(cx)),
+            )
             .child(
                 div()
-                    .px_2()
+                    .px_1()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("Enter adds the task. The reminder rings at the due time.")),
             )
-    }
-
-    /// The picked time becomes the selected task's due time, or the
-    /// next new task's when none is selected.
-    fn apply_due(&mut self, cx: &mut Context<Self>) {
-        let Some(picker) = &self.picking else { return };
-        let Some(at) = picker.read(cx).timestamp() else {
-            return;
-        };
-        if let Some(id) = self.selected {
-            self.book.update(cx, |book, cx| {
-                book.update(id, |task| task.due_at = Some(at), cx);
-            });
-        } else {
-            self.new_due = Some(at);
-        }
-        self.picking = None;
-        cx.notify();
-    }
-
-    fn filters(&self, cx: &mut Context<Self>) -> Div {
-        let mut row = div().px_3().flex().gap_1().flex_wrap();
-        for filter in [
-            Filter::Open,
-            Filter::Overdue,
-            Filter::High,
-            Filter::Done,
-            Filter::All,
-        ] {
-            row = row.child(self.chip(
-                format!("task-filter-{}", filter.label()),
-                cx.tr(filter.label()),
-                self.filter == filter,
-                move |pane, _, cx| {
-                    pane.filter = filter;
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-        row
     }
 
     fn row(&self, task: &Task, now: i64, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -312,22 +902,36 @@ impl TasksPane {
         let id = task.id;
         let done = task.status == Status::Done;
         let selected = self.selected == Some(id);
+        let color = status_color(task, now, theme);
         let book = self.book.read(cx);
+        let chat_name = task.chat.as_ref().map(|chat| book.name(chat));
+        // The face on the row: who it is for, else its chat, else itself.
+        let (seed, face) = if !task.assignee.is_empty() {
+            (
+                task.assignee_chat
+                    .as_ref()
+                    .or(task.chat.as_ref())
+                    .map_or_else(|| task.assignee.clone(), |chat| chat.as_str().to_owned()),
+                task.assignee.clone(),
+            )
+        } else if let (Some(chat), Some(name)) = (&task.chat, &chat_name) {
+            (chat.as_str().to_owned(), name.to_string())
+        } else {
+            (task.title.clone(), task.title.clone())
+        };
         let mut meta = Vec::new();
         if !task.assignee.is_empty() {
             meta.push(fill(cx.tr("For {name}"), &[("name", &task.assignee)]));
         }
-        if let Some(at) = task.due_at {
-            meta.push(fill(cx.tr("Due {when}"), &[("when", &when_label(at))]));
-        }
-        if let Some(chat) = &task.chat {
-            meta.push(book.name(chat).to_string());
+        if let Some(name) = &chat_name {
+            meta.push(name.to_string());
         }
         let (checked, total) = task.checklist_done();
         if total > 0 {
             meta.push(format!("{checked}/{total}"));
         }
-        let chat = task.chat.clone();
+        let chat = task.chat.clone().or_else(|| task.assignee_chat.clone());
+        let reminder = task.reminder_at();
         div()
             .id(SharedString::from(format!("task-{id}")))
             .mx_2()
@@ -336,17 +940,19 @@ impl TasksPane {
             .flex()
             .items_start()
             .gap_2()
-            .rounded_lg()
+            .rounded(px(14.0))
+            .border_l_4()
+            .border_color(rgb(color))
             .when(selected, |row| row.bg(rgb(theme.raised)))
             .hover(|row| row.bg(theme.hover))
             .cursor_pointer()
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.selected = Some(id);
-                cx.notify();
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                pane.select(id, window, cx);
             }))
             .child(check_box(
                 SharedString::from(format!("task-{id}-check")),
                 done,
+                color,
                 theme,
                 cx,
                 move |pane, cx| {
@@ -365,6 +971,7 @@ impl TasksPane {
                     });
                 },
             ))
+            .child(avatar(&seed, &face, None, px(36.0)))
             .child(
                 div()
                     .flex_1()
@@ -382,51 +989,91 @@ impl TasksPane {
                         col.child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(rgb(if task.overdue(now) {
-                                    theme.alert
-                                } else {
-                                    theme.muted
-                                }))
+                                .text_color(rgb(theme.muted))
                                 .child(meta.join(" · ")),
                         )
                     })
                     .child(
                         div()
                             .flex()
-                            .gap_1()
+                            .items_center()
+                            .gap_2()
                             .flex_wrap()
-                            .child(self.chip(
-                                format!("task-{id}-status"),
-                                cx.tr(task.status.label()),
-                                task.status == Status::Doing,
-                                move |pane, _, cx| {
-                                    pane.book.update(cx, |book, cx| {
-                                        book.update(
-                                            id,
-                                            |task| task.status = task.status.next(),
-                                            cx,
-                                        );
-                                    });
-                                },
-                                cx,
-                            ))
                             .child(
-                                Button::new(SharedString::from(format!("task-{id}-priority")))
-                                    .label(cx.tr(task.priority.label()))
-                                    .size(ButtonSize::Small)
-                                    .variant(ButtonVariant::Ghost)
-                                    .tooltip(cx.tr("Priority"))
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        cx.stop_propagation();
-                                        pane.book.update(cx, |book, cx| {
-                                            book.update(
-                                                id,
-                                                |task| task.priority = task.priority.next(),
-                                                cx,
-                                            );
-                                        });
+                                div()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(rgb(color))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.accent_ink))
+                                    .child(cx.tr(if task.overdue(now) {
+                                        "Overdue"
+                                    } else {
+                                        task.status.label()
                                     })),
                             )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .size(px(8.0))
+                                            .rounded_full()
+                                            .bg(rgb(priority_color(task.priority, theme))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(priority_color(task.priority, theme)))
+                                            .child(cx.tr(task.priority.label())),
+                                    ),
+                            )
+                            .when_some(task.due_at, |row, at| {
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(if task.overdue(now) {
+                                            theme.alert
+                                        } else {
+                                            theme.muted
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path(Icon::Calendar.path())
+                                                .size(px(13.0))
+                                                .flex_none(),
+                                        )
+                                        .child(when_label(at, cx)),
+                                )
+                            })
+                            .when_some(reminder, |row, at| {
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(if task.remind_at.is_some() {
+                                            0x00f2_994a
+                                        } else {
+                                            theme.muted
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path(Icon::Bell.path())
+                                                .size(px(13.0))
+                                                .flex_none(),
+                                        )
+                                        .child(when_label(at, cx)),
+                                )
+                            })
                             .when_some(chat, |row, chat| {
                                 row.child(
                                     Button::new(SharedString::from(format!("task-{id}-chat")))
@@ -442,40 +1089,123 @@ impl TasksPane {
                             }),
                     ),
             )
-            .child(
-                Button::new(SharedString::from(format!("task-{id}-remove")))
-                    .icon(Icon::Trash)
-                    .variant(ButtonVariant::Ghost)
-                    .round()
-                    .tooltip(cx.tr("Remove"))
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        cx.stop_propagation();
-                        if pane.selected == Some(id) {
-                            pane.selected = None;
-                        }
-                        pane.book.update(cx, |book, cx| book.remove(id, cx));
-                    })),
-            )
     }
 
-    fn detail(&self, task: &Task, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn section(&self, label: &'static str, theme: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .pt_2()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(theme.muted))
+            .child(cx.tr(label))
+    }
+
+    /// One task's details, floating over the right of the list:
+    /// checklist, due date and time, notes, who it is for (a contact
+    /// from the droplist, or a name typed by hand), its reminder, the
+    /// chat and message it came from, and finishing or removing it.
+    fn detail(&self, task: &Task, now: i64, theme: Theme, cx: &mut Context<Self>) -> Div {
         let id = task.id;
+        let done = task.status == Status::Done;
+        let color = status_color(task, now, theme);
+        let book = self.book.read(cx);
+        let chat_name = task.chat.as_ref().map(|chat| book.name(chat));
+        let query = self.detail_assignee.read(cx).text().to_owned();
+        let due = task.due_at;
         let mut col = div()
-            .mx_3()
-            .p_3()
+            .id("task-detail-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
             .flex()
             .flex_col()
             .gap_2()
-            .rounded_xl()
-            .bg(rgb(theme.raised))
+            // Title, where it stands, and the way out.
             .child(
                 div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(cx.tr("Checklist")),
-            );
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT)
+                                    .text_size(px(18.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(task.title.clone()),
+                            )
+                            .child(div().text_size(px(12.0)).text_color(rgb(color)).child(fill(
+                                cx.tr("{status} · created {when}"),
+                                &[
+                                    (
+                                        "status",
+                                        cx.tr(if task.overdue(now) {
+                                            "Overdue"
+                                        } else {
+                                            task.status.label()
+                                        }),
+                                    ),
+                                    ("when", &when_label(task.created_at, cx)),
+                                ],
+                            ))),
+                    )
+                    .child(
+                        Button::new("task-detail-close")
+                            .icon(Icon::Close)
+                            .variant(ButtonVariant::Ghost)
+                            .round()
+                            .tooltip(cx.tr("Close"))
+                            .on_click(cx.listener(|pane, _, _, cx| pane.close_detail(cx))),
+                    ),
+            )
+            // Status and priority, each a press to move it on.
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        format!("task-{id}-detail-status"),
+                        cx.tr(task.status.label()),
+                        task.status == Status::Doing,
+                        move |pane, _, cx| {
+                            pane.book.update(cx, |book, cx| {
+                                book.update(id, |task| task.status = task.status.next(), cx);
+                            });
+                        },
+                        cx,
+                    ))
+                    .child(
+                        Button::new(SharedString::from(format!("task-{id}-detail-priority")))
+                            .label(fill(
+                                cx.tr("Priority: {level}"),
+                                &[("level", cx.tr(task.priority.label()))],
+                            ))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                cx.stop_propagation();
+                                pane.book.update(cx, |book, cx| {
+                                    book.update(
+                                        id,
+                                        |task| task.priority = task.priority.next(),
+                                        cx,
+                                    );
+                                });
+                            })),
+                    ),
+            )
+            // Checklist.
+            .child(self.section("Checklist", theme, cx));
         for (index, item) in task.checklist.iter().enumerate() {
-            let done = item.done;
+            let item_done = item.done;
             col = col.child(
                 div()
                     .flex()
@@ -483,7 +1213,8 @@ impl TasksPane {
                     .gap_2()
                     .child(check_box(
                         SharedString::from(format!("task-{id}-line-{index}-check")),
-                        done,
+                        item_done,
+                        theme.mint,
                         theme,
                         cx,
                         move |pane, cx| {
@@ -505,7 +1236,7 @@ impl TasksPane {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(13.5))
-                            .when(done, |text| text.text_color(rgb(theme.muted)))
+                            .when(item_done, |text| text.text_color(rgb(theme.muted)))
                             .child(item.text.clone()),
                     )
                     .child(
@@ -530,54 +1261,337 @@ impl TasksPane {
                     ),
             );
         }
-        col.child(self.field(&self.checklist, theme)).child(
+        col = col
+            .child(self.field(&self.checklist, theme))
+            // Due date and time.
+            .child(self.section("Due date and time", theme, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("task-detail-due")
+                            .icon(Icon::Calendar)
+                            .label(match due {
+                                Some(at) => when_label(at, cx),
+                                None => cx.tr("Set due time").to_owned(),
+                            })
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .selected(matches!(
+                                self.picking,
+                                Some((PickTarget::Due(picked), _)) if picked == id
+                            ))
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.picking = if matches!(
+                                    pane.picking,
+                                    Some((PickTarget::Due(picked), _)) if picked == id
+                                ) {
+                                    None
+                                } else {
+                                    Some((PickTarget::Due(id), pane.picker_for(due, cx)))
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .when(due.is_some(), |row| {
+                        row.child(
+                            Button::new("task-detail-due-clear")
+                                .label(cx.tr("No due time"))
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.book.update(cx, |book, cx| {
+                                        book.update(id, |task| task.due_at = None, cx);
+                                    });
+                                })),
+                        )
+                    }),
+            )
+            .when(
+                matches!(self.picking, Some((PickTarget::Due(picked), _)) if picked == id),
+                |col| col.children(self.picker_area(cx)),
+            )
+            // Reminder.
+            .child(self.section("Reminder", theme, cx))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(if task.remind_off {
+                        cx.tr("Reminder is off.").to_owned()
+                    } else {
+                        match task.reminder_at() {
+                            Some(at) => {
+                                fill(cx.tr("Rings {when}"), &[("when", &when_label(at, cx))])
+                            }
+                            None => cx
+                                .tr("No reminder until a due time or a reminder time is set.")
+                                .to_owned(),
+                        }
+                    }),
+            )
+            .child(self.reminder_chips(task, cx))
+            .when(
+                matches!(self.picking, Some((PickTarget::Reminder(picked), _)) if picked == id),
+                |col| col.children(self.picker_area(cx)),
+            )
+            // Who it is for.
+            .child(self.section("Assign to", theme, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.field(&self.detail_assignee, theme)),
+                    )
+                    .child(
+                        Button::new("task-detail-assign-open")
+                            .icon(Icon::Contact)
+                            .label(cx.tr("Contacts"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .selected(self.assign_open == Some(AssignTarget::Detail(id)))
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.assign_open =
+                                    if pane.assign_open == Some(AssignTarget::Detail(id)) {
+                                        None
+                                    } else {
+                                        Some(AssignTarget::Detail(id))
+                                    };
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("task-detail-assign")
+                            .label(cx.tr("Assign"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.assign_custom(cx))),
+                    ),
+            )
+            .when(self.assign_open == Some(AssignTarget::Detail(id)), |col| {
+                col.child(self.contacts_menu(AssignTarget::Detail(id), &query, theme, cx))
+            })
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Pick a contact, or type any name and press Assign.")),
+            )
+            // Notes.
+            .child(self.section("Notes", theme, cx))
+            .child(self.field(&self.notes, theme))
+            .child(
+                div().flex().child(
+                    Button::new("task-detail-notes-save")
+                        .label(cx.tr("Save notes"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|pane, _, _, cx| pane.save_notes(cx))),
+                ),
+            );
+        // The chat and message it came from.
+        if let (Some(chat), Some(name)) = (task.chat.clone(), chat_name) {
+            col = col.child(self.section("Linked chat", theme, cx)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(avatar(chat.as_str(), &name, None, px(30.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(13.5)).child(name))
+                            .when_some(task.message_id.clone(), |col, _| {
+                                col.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(theme.muted))
+                                        .child(cx.tr("From a message in this chat")),
+                                )
+                            }),
+                    )
+                    .child(
+                        Button::new("task-detail-chat")
+                            .icon(Icon::Chats)
+                            .label(cx.tr("Open chat"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskChatRequested(chat.clone()));
+                            })),
+                    ),
+            );
+        }
+        col = col.child(
             div()
+                .pt_3()
                 .flex()
                 .gap_2()
                 .flex_wrap()
                 .child(
-                    Button::new("task-assign")
-                        .label(cx.tr("Assign from name above"))
-                        .size(ButtonSize::Small)
-                        .variant(ButtonVariant::Secondary)
+                    Button::new("task-detail-complete")
+                        .icon(Icon::Check)
+                        .label(cx.tr(if done { "Reopen" } else { "Mark complete" }))
+                        .variant(ButtonVariant::Primary)
                         .on_click(cx.listener(move |pane, _, _, cx| {
-                            let name = pane.assignee.read(cx).text().trim().to_owned();
                             pane.book.update(cx, |book, cx| {
-                                book.update(id, |task| task.assignee = name, cx);
+                                book.update(
+                                    id,
+                                    |task| {
+                                        task.status = if task.status == Status::Done {
+                                            Status::Open
+                                        } else {
+                                            Status::Done
+                                        };
+                                    },
+                                    cx,
+                                );
                             });
                         })),
                 )
                 .child(
-                    Button::new("task-due-selected")
-                        .icon(Icon::Calendar)
-                        .label(cx.tr("Set due time"))
-                        .size(ButtonSize::Small)
+                    Button::new("task-detail-delete")
+                        .icon(Icon::Trash)
+                        .label(cx.tr("Delete"))
                         .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.picking = Some(cx.new(|_| DateTimePicker::soon()));
-                            cx.notify();
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.selected = None;
+                            pane.assign_open = None;
+                            pane.picking = None;
+                            pane.book.update(cx, |book, cx| book.remove(id, cx));
                         })),
-                )
-                .when(task.due_at.is_some(), |row| {
-                    row.child(
-                        Button::new("task-due-clear")
-                            .label(cx.tr("No due time"))
-                            .size(ButtonSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.book.update(cx, |book, cx| {
-                                    book.update(id, |task| task.due_at = None, cx);
-                                });
-                            })),
-                    )
-                }),
-        )
+                ),
+        );
+        // Floating over the right of the list, the list still showing
+        // at its left edge.
+        div()
+            .absolute()
+            .top_2()
+            .bottom_2()
+            .right_2()
+            .left(px(44.0))
+            .flex()
+            .flex_col()
+            .rounded(px(20.0))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .shadow_lg()
+            .occlude()
+            .child(col)
+    }
+
+    fn reminder_chips(&self, task: &Task, cx: &mut Context<Self>) -> Div {
+        let id = task.id;
+        let due = task.due_at;
+        let mut row = div().flex().gap_1().flex_wrap();
+        row = row.child(self.chip(
+            format!("task-{id}-remind-off"),
+            cx.tr("Off"),
+            task.remind_off,
+            move |pane, _, cx| {
+                pane.book.update(cx, |book, cx| {
+                    book.update(id, |task| task.remind_off = true, cx);
+                });
+            },
+            cx,
+        ));
+        if let Some(due) = due {
+            row = row
+                .child(self.chip(
+                    format!("task-{id}-remind-due"),
+                    cx.tr("At due time"),
+                    !task.remind_off && task.remind_at.is_none(),
+                    move |pane, _, cx| {
+                        pane.book.update(cx, |book, cx| {
+                            book.update(
+                                id,
+                                |task| {
+                                    task.remind_at = None;
+                                    task.remind_off = false;
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                    cx,
+                ))
+                .child(self.chip(
+                    format!("task-{id}-remind-hour"),
+                    cx.tr("1 hour before"),
+                    !task.remind_off && task.remind_at == Some(due - 3_600),
+                    move |pane, _, cx| {
+                        pane.book.update(cx, |book, cx| {
+                            book.update(
+                                id,
+                                |task| {
+                                    task.remind_at = Some(due - 3_600);
+                                    task.remind_off = false;
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                    cx,
+                ))
+                .child(self.chip(
+                    format!("task-{id}-remind-day"),
+                    cx.tr("1 day before"),
+                    !task.remind_off && task.remind_at == Some(due - 86_400),
+                    move |pane, _, cx| {
+                        pane.book.update(cx, |book, cx| {
+                            book.update(
+                                id,
+                                |task| {
+                                    task.remind_at = Some(due - 86_400);
+                                    task.remind_off = false;
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                    cx,
+                ));
+        }
+        let remind_at = task.remind_at;
+        row.child(self.chip(
+            format!("task-{id}-remind-custom"),
+            cx.tr("Custom time"),
+            matches!(
+                self.picking,
+                Some((PickTarget::Reminder(picked), _)) if picked == id
+            ),
+            move |pane, _, cx| {
+                pane.picking = if matches!(
+                    pane.picking,
+                    Some((PickTarget::Reminder(picked), _)) if picked == id
+                ) {
+                    None
+                } else {
+                    Some((PickTarget::Reminder(id), pane.picker_for(remind_at, cx)))
+                };
+                cx.notify();
+            },
+            cx,
+        ))
     }
 }
 
 fn check_box(
     id: SharedString,
     done: bool,
+    color: u32,
     theme: Theme,
     cx: &mut Context<TasksPane>,
     on_click: impl Fn(&mut TasksPane, &mut Context<TasksPane>) + 'static,
@@ -593,48 +1607,67 @@ fn check_box(
         .border_1()
         .cursor_pointer()
         .when(done, |box_| {
-            box_.bg(rgb(theme.accent))
-                .border_color(rgb(theme.accent))
-                .child(
-                    svg()
-                        .path(Icon::Check.path())
-                        .size(px(14.0))
-                        .text_color(rgb(theme.accent_ink)),
-                )
+            box_.bg(rgb(color)).border_color(rgb(color)).child(
+                svg()
+                    .path(Icon::Check.path())
+                    .size(px(14.0))
+                    .text_color(rgb(theme.accent_ink)),
+            )
         })
-        .when(!done, |box_| {
-            box_.bg(theme.scrim).border_color(rgb(theme.line))
-        })
+        .when(!done, |box_| box_.bg(theme.scrim).border_color(rgb(color)))
         .on_click(cx.listener(move |pane, _, _, cx| {
             cx.stop_propagation();
             on_click(pane, cx);
         }))
 }
 
-/// A due time in one line, local.
-fn when_label(at: i64) -> String {
-    Local
-        .timestamp_opt(at, 0)
-        .single()
-        .map_or_else(String::new, |at| at.format("%d/%m %H:%M").to_string())
+/// A time in one line, local: today and tomorrow by name.
+fn when_label(at: i64, cx: &Context<TasksPane>) -> String {
+    let Some(moment) = Local.timestamp_opt(at, 0).single() else {
+        return String::new();
+    };
+    let today = Local::now().date_naive();
+    let day = moment.date_naive();
+    let time = moment.format("%H:%M");
+    if day == today {
+        format!("{} {time}", cx.tr("Today"))
+    } else if day == today + chrono::Duration::days(1) {
+        format!("{} {time}", cx.tr("Tomorrow"))
+    } else if day.year() == today.year() {
+        moment.format("%d/%m %H:%M").to_string()
+    } else {
+        moment.format("%d/%m/%Y %H:%M").to_string()
+    }
 }
 
 impl Render for TasksPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let now = unix_now();
-        let (tasks, open, overdue) = {
+        let query = self.search.read(cx).text().to_owned();
+        let (mut tasks, counts, stats) = {
             let book = self.book.read(cx);
-            (
-                book.tasks()
-                    .iter()
-                    .filter(|task| self.filter.keeps(task, now))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                book.open_count(),
-                book.overdue_count(now),
-            )
+            let all = book.tasks();
+            let counts = [
+                Tab::All,
+                Tab::Today,
+                Tab::Upcoming,
+                Tab::Overdue,
+                Tab::Completed,
+            ]
+            .map(|tab| (tab, all.iter().filter(|task| tab.keeps(task, now)).count()));
+            let tasks = all
+                .iter()
+                .filter(|task| self.tab.keeps(task, now))
+                .filter(|task| {
+                    let name = task.chat.as_ref().map(|chat| book.name(chat));
+                    search_matches(task, &query, name.as_deref())
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            (tasks, counts, stats(all, now))
         };
+        sort_tasks(&mut tasks, self.sort);
         let selected = self.selected.and_then(|id| {
             self.book
                 .read(cx)
@@ -664,17 +1697,15 @@ impl Render for TasksPane {
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("No tasks here."))
                     .child(
-                        cx.tr("Add one above, or right-click a message and choose Add to Tasks."),
+                        cx.tr("Press New task, or right-click a message and choose Add to Tasks."),
                     ),
             );
         }
         for task in &tasks {
             list = list.child(self.row(task, now, cx));
         }
-        if let Some(task) = &selected {
-            list = list.child(self.detail(task, theme, cx));
-        }
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -682,38 +1713,169 @@ impl Render for TasksPane {
             .text_color(rgb(theme.text))
             .child(
                 div()
-                    .px_5()
+                    .px_4()
                     .pt_4()
                     .flex()
-                    .items_end()
+                    .items_center()
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
                             .font_family(DISPLAY_FONT)
                             .text_size(px(24.0))
                             .font_weight(FontWeight::BOLD)
                             .child(cx.tr("Tasks")),
                     )
                     .child(
-                        div()
-                            .pb_1()
-                            .text_size(px(12.5))
-                            .text_color(rgb(if overdue > 0 {
-                                theme.alert
-                            } else {
-                                theme.muted
-                            }))
-                            .child(fill(
-                                cx.tr("{open} open · {overdue} overdue"),
-                                &[
-                                    ("open", &open.to_string()),
-                                    ("overdue", &overdue.to_string()),
-                                ],
-                            )),
+                        Button::new("task-new")
+                            .icon(Icon::Plus)
+                            .label(cx.tr("New task"))
+                            .variant(ButtonVariant::Primary)
+                            .selected(self.adding_open)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.adding_open = !pane.adding_open;
+                                if pane.adding_open {
+                                    pane.selected = None;
+                                    pane.picking = None;
+                                }
+                                cx.notify();
+                            })),
                     ),
             )
-            .child(self.add_area(theme, cx))
-            .child(self.filters(cx))
+            .child(self.stat_cards(stats, theme, cx))
+            .when(self.adding_open, |col| col.child(self.add_area(theme, cx)))
+            .child(self.tabs(&counts, cx))
+            .child(self.search_and_sort(theme, cx))
             .child(list)
+            .children(selected.map(|task| self.detail(&task, now, theme, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: i64, title: &str) -> Task {
+        Task {
+            id,
+            title: title.into(),
+            assignee: String::new(),
+            due_at: None,
+            priority: Priority::Normal,
+            status: Status::Open,
+            chat: None,
+            message_id: None,
+            checklist: Vec::new(),
+            notes: String::new(),
+            remind_at: None,
+            remind_off: false,
+            completed_at: None,
+            assignee_chat: None,
+            created_at: id,
+            reminded: false,
+        }
+    }
+
+    #[test]
+    fn tabs_split_today_upcoming_overdue_and_completed() {
+        // Midday today, local, so a few hours either way stays today.
+        let today = Local::now().date_naive();
+        let noon = day_start(today).expect("midnight") + 12 * 3_600;
+        let mut due_today = task(1, "Today");
+        due_today.due_at = Some(noon + 3_600);
+        let mut upcoming = task(2, "Later");
+        upcoming.due_at = Some(noon + 2 * 86_400);
+        let mut overdue = task(3, "Late");
+        overdue.due_at = Some(noon - 3_600);
+        let mut done = task(4, "Finished");
+        done.status = Status::Done;
+        done.due_at = Some(noon + 3_600);
+        let no_due = task(5, "Someday");
+        let all = [&due_today, &upcoming, &overdue, &done, &no_due];
+        let kept = |tab: Tab| {
+            all.iter()
+                .filter(|task| tab.keeps(task, noon))
+                .map(|task| task.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(Tab::All), vec![1, 2, 3, 4, 5]);
+        // Due earlier today is both today's and overdue.
+        assert_eq!(kept(Tab::Today), vec![1, 3]);
+        assert_eq!(kept(Tab::Upcoming), vec![2]);
+        assert_eq!(kept(Tab::Overdue), vec![3]);
+        assert_eq!(kept(Tab::Completed), vec![4]);
+    }
+
+    #[test]
+    fn sorting_arranges_each_way_and_sinks_done() {
+        let mut low_soon = task(1, "Beta");
+        low_soon.priority = Priority::Low;
+        low_soon.due_at = Some(100);
+        low_soon.created_at = 10;
+        let mut high_later = task(2, "alpha");
+        high_later.priority = Priority::High;
+        high_later.due_at = Some(200);
+        high_later.created_at = 30;
+        let mut done_first = task(3, "Aardvark");
+        done_first.status = Status::Done;
+        done_first.priority = Priority::High;
+        done_first.due_at = Some(50);
+        done_first.created_at = 40;
+        let base = vec![high_later, done_first, low_soon];
+        let ids = |sort: SortBy| {
+            let mut tasks = base.clone();
+            sort_tasks(&mut tasks, sort);
+            tasks.iter().map(|task| task.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(SortBy::Due), vec![1, 2, 3]);
+        assert_eq!(ids(SortBy::Priority), vec![2, 1, 3]);
+        assert_eq!(ids(SortBy::Name), vec![2, 1, 3]);
+        assert_eq!(ids(SortBy::Created), vec![2, 1, 3]);
+    }
+
+    #[test]
+    fn search_matches_contact_message_and_title() {
+        let mut kept = task(1, "Send the quote for the tower");
+        kept.assignee = "Henry Mubita".into();
+        kept.notes = "Prices checked".into();
+        kept.message_id = Some("ABC123".into());
+        assert!(search_matches(&kept, "henry", None));
+        assert!(search_matches(&kept, "quote tower", None));
+        assert!(search_matches(&kept, "abc123", None));
+        assert!(search_matches(&kept, "prices", None));
+        assert!(search_matches(&kept, "lusaka", Some("Lusaka Team")));
+        assert!(!search_matches(&kept, "invoice", Some("Lusaka Team")));
+        assert!(search_matches(&kept, "  ", None));
+    }
+
+    #[test]
+    fn stats_count_the_cards() {
+        let today = Local::now().date_naive();
+        let noon = day_start(today).expect("midnight") + 12 * 3_600;
+        let mut done = task(1, "Done");
+        done.status = Status::Done;
+        done.completed_at = Some(noon - 60);
+        let mut old_done = task(2, "Old done");
+        old_done.status = Status::Done;
+        old_done.completed_at = Some(noon - 30 * 86_400);
+        let mut overdue = task(3, "Late");
+        overdue.due_at = Some(noon - 3_600);
+        let mut due_today = task(4, "Today");
+        due_today.due_at = Some(noon + 3_600);
+        let mut muted = task(5, "Muted");
+        muted.due_at = Some(noon + 86_400);
+        muted.remind_off = true;
+        let counted = stats(&[done, old_done, overdue, due_today, muted], noon);
+        assert_eq!(
+            counted,
+            Stats {
+                completed_week: 1,
+                overdue: 1,
+                // The overdue one fell due earlier today too.
+                due_today: 2,
+                // Only the one due later today still rings ahead.
+                reminders: 1,
+            }
+        );
     }
 }

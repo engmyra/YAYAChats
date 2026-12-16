@@ -120,6 +120,7 @@ pub(crate) enum Pick {
     Media(usize),
     Doc(usize),
     Link(usize),
+    Recording(usize),
 }
 
 /// A line of the list: a month's heading, a row of the media grid, a
@@ -349,7 +350,7 @@ impl MediaBrowser {
             ),
             Tab::Recordings => lay_out(
                 &library.recordings,
-                |recording| matches(&recording.words),
+                |recording| !recording.removed && matches(&recording.words),
                 |items| items.iter().map(|&index| Line::Recording(index)).collect(),
             ),
             Tab::Starred => lay_out(
@@ -379,7 +380,7 @@ impl Library {
             Tab::Docs => self.docs.iter().filter(|item| item.downloaded).count(),
             Tab::Links => self.links.len(),
             Tab::Starred => self.starred.len(),
-            Tab::Recordings => self.recordings.len(),
+            Tab::Recordings => self.recordings.iter().filter(|r| !r.removed).count(),
         }
     }
 }

@@ -41,6 +41,10 @@ pub(crate) struct RecordingFile {
     /// When it was made, in Unix seconds.
     pub(crate) sent_at: i64,
     pub(crate) bytes: u64,
+    /// Whether the user removed it from this computer in the
+    /// browser: its row goes, the other recordings keep their
+    /// places (and any selection of them stays valid).
+    pub(crate) removed: bool,
 }
 
 /// A message this account starred.
@@ -405,6 +409,13 @@ mod tests {
             "no-such-downloaded-file-xyz"
         ))));
         assert!(is_downloaded(Some(std::path::Path::new("Cargo.toml"))));
+        // A folder and an empty placeholder do not count.
+        assert!(!is_downloaded(Some(std::path::Path::new("."))));
+        let empty =
+            std::env::temp_dir().join(format!("natizap-empty-download-{}", std::process::id()));
+        std::fs::write(&empty, b"").expect("write empty placeholder");
+        assert!(!is_downloaded(Some(&empty)));
+        let _ = std::fs::remove_file(&empty);
     }
 
     #[test]
@@ -477,6 +488,7 @@ fn recordings_in(folder: &Path) -> Vec<RecordingFile> {
                 path,
                 sent_at,
                 bytes: meta.len(),
+                removed: false,
             });
         }
     }

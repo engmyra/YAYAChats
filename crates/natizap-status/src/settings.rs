@@ -10,15 +10,22 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Switch, TextInput, Tr 
 
 use crate::book::StatusBook;
 
+/// Most chooser rows built at once: building a row (and its
+/// button) for every known contact made opening the droplist
+/// hang; the rest are a search away, and a footer says so.
+const MAX_CHOOSING_ROWS: usize = 100;
+
 /// The Status settings page.
 pub struct StatusSettings {
     book: Entity<StatusBook>,
     /// The droplist of contacts to choose favourites from is open.
     choosing: bool,
     /// Who can be chosen, named, as they were when the droplist
-    /// opened; reading every name again on each keystroke of the
-    /// search would walk the day's posts for each of them.
-    candidates: Vec<(ChatId, SharedString)>,
+    /// opened, each with its lowercased search key made once;
+    /// reading every name again on each keystroke of the search
+    /// would walk the day's posts for each of them, and
+    /// lowercasing every name again would redo that work too.
+    candidates: Vec<(ChatId, SharedString, String)>,
     search: Entity<TextInput>,
 }
 
@@ -47,17 +54,17 @@ impl StatusSettings {
     fn toggle_choosing(&mut self, cx: &mut Context<Self>) {
         self.choosing = !self.choosing;
         if self.choosing {
-            let book = self.book.clone();
-            let mut candidates: Vec<(ChatId, SharedString)> = book
+            let mut candidates: Vec<(ChatId, SharedString, String)> = self
+                .book
                 .read(cx)
-                .known_people()
+                .known_people_titled()
                 .into_iter()
-                .map(|chat| {
-                    let title = book.read(cx).title(&chat);
-                    (chat, title)
+                .map(|(chat, title)| {
+                    let key = title.to_lowercase();
+                    (chat, title, key)
                 })
                 .collect();
-            candidates.sort_by_key(|(_, title)| title.to_lowercase());
+            candidates.sort_by(|(_, _, a), (_, _, b)| a.cmp(b));
             self.candidates = candidates;
         }
         cx.notify();
@@ -207,12 +214,19 @@ impl StatusSettings {
     fn choosing_list(&self, chosen: &[ChatId], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = *cx.theme();
         let query = self.search.read(cx).text().trim().to_lowercase();
-        let shown: Vec<(ChatId, SharedString)> = self
-            .candidates
-            .iter()
-            .filter(|(_, title)| query.is_empty() || title.to_lowercase().contains(&query))
-            .cloned()
-            .collect();
+        // Count every match for the footer, but only keep the
+        // first rows to build; the search key was lowercased
+        // once when the droplist opened.
+        let mut matching = 0usize;
+        let mut shown: Vec<&(ChatId, SharedString, String)> = Vec::new();
+        for candidate in &self.candidates {
+            if query.is_empty() || candidate.2.contains(&query) {
+                matching += 1;
+                if shown.len() < MAX_CHOOSING_ROWS {
+                    shown.push(candidate);
+                }
+            }
+        }
         let mut list = div()
             .flex()
             .flex_col()
@@ -239,7 +253,9 @@ impl StatusSettings {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for (chat, title) in shown {
+        for (chat, title, _) in shown.iter().copied() {
+            let chat = chat.clone();
+            let title = title.clone();
             let favourite = chosen.contains(&chat);
             rows = rows.child(
                 div()
@@ -270,6 +286,23 @@ impl StatusSettings {
                     ),
             );
         }
-        list.child(rows)
+        list = list.child(rows);
+        if matching > MAX_CHOOSING_ROWS {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(fill(
+                        cx.tr("Showing {shown} of {total} — search to narrow the list"),
+                        &[
+                            ("shown", &MAX_CHOOSING_ROWS.to_string()),
+                            ("total", &matching.to_string()),
+                        ],
+                    )),
+            );
+        }
+        list
     }
 }

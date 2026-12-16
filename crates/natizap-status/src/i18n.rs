@@ -65,6 +65,13 @@ pub const PT_BR: Catalog = &[
         "Nada salvo ainda. Abra um status e aperte Salvar, ou clique com o botão direito numa pessoa na lista de status.",
     ),
     ("Show in folder", "Mostrar na pasta"),
+    ("Downloading…", "Baixando…"),
+    ("Loading…", "Carregando…"),
+    (
+        "Could not download this video.",
+        "Não foi possível baixar este vídeo.",
+    ),
+    ("Retry", "Tentar de novo"),
     ("Delete saved copy", "Apagar a cópia salva"),
     (
         "Save favourite contacts' statuses automatically",
@@ -83,6 +90,10 @@ pub const PT_BR: Catalog = &[
     ("Choose contacts", "Escolher contatos"),
     ("Search contacts", "Pesquisar contatos"),
     ("No contacts match", "Nenhum contato corresponde"),
+    (
+        "Showing {shown} of {total} — search to narrow the list",
+        "Mostrando {shown} de {total} — pesquise para restringir a lista",
+    ),
     ("Auto-download", "Download automático"),
     (
         "Auto-download chooses which favourites save on their own.",

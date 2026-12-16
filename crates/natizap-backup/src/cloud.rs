@@ -44,7 +44,7 @@ const GOOGLE_CLIENT_ID: &str =
     "787484051916-pj2hpnerjg6i4042d81jnbcgi5uu9p9d.apps.googleusercontent.com";
 /// Placeholder: the secret issued with that client (not confidential for
 /// an installed app), or set `YAYACHATS_GOOGLE_CLIENT_SECRET`.
-const GOOGLE_CLIENT_SECRET: &str = "";
+const GOOGLE_CLIENT_SECRET: &str = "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";
 /// Placeholder: replace with the Microsoft public client's ID, or set
 /// `YAYACHATS_ONEDRIVE_CLIENT_ID`.
 const ONEDRIVE_CLIENT_ID: &str = "REPLACE-WITH-MICROSOFT-PUBLIC-CLIENT-ID";

@@ -243,7 +243,14 @@ impl PlayerView {
                 div()
                     .text_size(px(13.0))
                     .text_color(rgb(theme.muted))
-                    .child(clock_label(total)),
+                    // A container that names no length still
+                    // counts up on the left; 0:00 on the right
+                    // read as a video that never moves.
+                    .child(if total.is_zero() {
+                        "--:--".to_owned()
+                    } else {
+                        clock_label(total)
+                    }),
             )
     }
 }
