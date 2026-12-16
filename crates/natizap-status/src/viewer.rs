@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn a_videos_bar_follows_its_real_length() {
-        let at = |position, duration| TimingSnapshot {
+        let at = |position: u64, duration: Option<u64>| TimingSnapshot {
             position: Duration::from_secs(position),
             duration: duration.map(Duration::from_secs),
             ..TimingSnapshot::default()
