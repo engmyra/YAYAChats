@@ -1285,12 +1285,45 @@ fn send_chunks(
 fn finish_upload(data_dir: &Path, state: &UploadState) -> Result<(), BackupError> {
     UploadState::clear(data_dir);
     let _ = fs::remove_file(&state.file);
+    // The upload is up: the staging folder has done its work. Clear
+    // it (and any older leftovers in it) so a full backup does not
+    // sit on disk twice; only what a resume still needs stays.
+    clean_staging(data_dir);
     // The backup is up; failing to prune the old ones must not report
     // the upload itself as failed.
     if let Err(error) = prune(data_dir, state.provider, Kind::of_name(&state.name)) {
         tracing::warn!(%error, "could not prune old cloud backups");
     }
     Ok(())
+}
+
+/// Empties the staging folder of everything no resume needs: the
+/// staged file of an upload still unfinished and a partial download
+/// stay, so both can continue; packed backups whose upload already
+/// succeeded (or never started), downloaded backups already restored
+/// and older leftovers go. The folder itself goes when it ends
+/// empty. Called when an upload succeeds and when YAYAChats starts,
+/// so staging never grows past the one file a resume is waiting on.
+pub(crate) fn clean_staging(data_dir: &Path) {
+    let staging = data_dir.join(STAGING);
+    let keep = UploadState::load(data_dir).map(|state| state.file);
+    let Ok(entries) = fs::read_dir(&staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let resumable = keep.as_deref() == Some(path.as_path())
+            || path.extension().is_some_and(|kind| kind == "partial");
+        if !resumable {
+            let _ = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+        }
+    }
+    // Only succeeds when nothing resumable is left inside.
+    let _ = fs::remove_dir(&staging);
 }
 
 /// Downloads `backup` from `provider` into the staging folder,
@@ -1445,6 +1478,40 @@ mod tests {
             5_242_880
         );
         assert_eq!(next_expected("{}"), 0);
+    }
+
+    #[test]
+    fn staging_keeps_only_what_a_resume_needs() {
+        let dir = std::env::temp_dir().join(format!("yayachats-staging-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let staging = dir.join(STAGING);
+        fs::create_dir_all(&staging).expect("staging");
+        for name in [
+            "done.yayachats-backup",
+            "waiting.yayachats-backup",
+            "half.partial",
+        ] {
+            fs::write(staging.join(name), b"x").expect("a staged file");
+        }
+        UploadState {
+            provider: Provider::GoogleDrive,
+            session: "https://example.invalid/session".into(),
+            file: staging.join("waiting.yayachats-backup"),
+            name: "waiting.yayachats-backup".into(),
+            size: 1,
+            offset: 0,
+        }
+        .save(&dir);
+        clean_staging(&dir);
+        assert!(!staging.join("done.yayachats-backup").exists());
+        assert!(staging.join("waiting.yayachats-backup").is_file());
+        assert!(staging.join("half.partial").is_file());
+        // With nothing left to resume, the folder itself goes.
+        UploadState::clear(&dir);
+        let _ = fs::remove_file(staging.join("half.partial"));
+        clean_staging(&dir);
+        assert!(!staging.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

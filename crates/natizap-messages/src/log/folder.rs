@@ -785,11 +785,14 @@ fn is_own_media_folder(folder: &Path, media_dir: &Path) -> bool {
         .collect();
     parts
         .windows(2)
-        .any(|pair| pair[0] == "natizap" && pair[1] == "media")
+        .any(|pair| (pair[0] == "natizap" || pair[0] == "yayachats") && pair[1] == "media")
         || parts
             .windows(3)
             .any(|three| three[0] == "accounts" && three[2] == "media")
         || parts.last().is_some_and(|last| last == "natizap")
+        || (parts.len() >= 2
+            && parts[parts.len() - 2] == "roaming"
+            && parts[parts.len() - 1] == "yayachats")
         || (parts.len() >= 3
             && parts[parts.len() - 3] == "natizap"
             && parts[parts.len() - 2] == "accounts")

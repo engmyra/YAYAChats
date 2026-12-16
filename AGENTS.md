@@ -23,8 +23,15 @@ the patched `gpui_windows` the visible windows' class is
 the `natizap` identity keeps the old icon until the user unpins and
 re-pins once. Internal crate names, the Cargo binary name, the Linux
 and macOS executable name, the Linux Wayland `app_id`, the data
-directory (`natizap`) and config files stay `natizap` so existing
-logins and settings survive. The old natizap icon files in `brand/`
+directory is `YAYAChats` since fix60 — the first start renames an
+existing `natizap` data folder whole (one rename on the same disk,
+login and history untouched; an older copy still running from it, or
+a rename that fails, keeps that start on the old folder and retries
+the next, and a data-less `YAYAChats` folder in the way is set aside
+as `YAYAChats.before-migration`, never deleted; stored media paths
+naming the old folder are pointed at the new one once, before any
+store opens, under a `.data-folder-renamed` marker) — and config
+file names stay `natizap`'s. The old natizap icon files in `brand/`
 are upstream's and are referenced nowhere.
 
 Rules for AI agents and contributors working in this repository. They are

@@ -108,6 +108,25 @@ fn main() -> anyhow::Result<()> {
         Ok(false) => {}
         Err(error) => tracing::error!(%error, "could not finish restoring a backup"),
     }
+    // Stored file paths still name the old `natizap` folder after the
+    // rename to `YAYAChats`; point them at the new one once, before any
+    // store opens. The marker keeps later starts from redoing it, and a
+    // failure leaves no marker, so the next start tries again.
+    if data_dir.file_name().is_some_and(|name| name == "YAYAChats") {
+        let marker = data_dir.join(".data-folder-renamed");
+        if !marker.exists() {
+            if let Some(old) = data_dir.parent().map(|base| base.join("natizap")) {
+                match natizap_backup::point_stored_paths(&data_dir, &old) {
+                    Ok(()) => {
+                        let _ = std::fs::write(&marker, "natizap -> YAYAChats\n");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not point stored paths at YAYAChats")
+                    }
+                }
+            }
+        }
+    }
     let asked = instance.listen();
     // Read now: a rebuild replaces the file, and the path the running
     // process reports for it afterwards no longer opens.
@@ -295,12 +314,184 @@ fn shared(data_dir: &Path, executable: &Path, cx: &mut App) -> Shared {
     }
 }
 
-/// Where natizap keeps its local data: the platform's per-user data
-/// directory (e.g. `~/.local/share/natizap` on Linux).
+/// Where YAYAChats keeps its local data: the platform's per-user data
+/// directory (e.g. `%APPDATA%\\YAYAChats` on Windows,
+/// `~/.local/share/YAYAChats` on Linux). It was `natizap` until
+/// fix60; an existing `natizap` folder is renamed whole on the first
+/// start, so the login, messages and settings carry over untouched.
+/// The rename is one step on the same disk: it either happened or it
+/// did not, never half. When it cannot happen — an older copy still
+/// running from the old folder, a file held open, no permission —
+/// this start keeps using the old folder and the next start tries
+/// again, so nothing is ever lost to the rename.
 fn data_dir() -> anyhow::Result<PathBuf> {
-    let dir = dirs::data_dir()
-        .context("no per-user data directory on this platform")?
-        .join("natizap");
-    std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-    Ok(dir)
+    let base = dirs::data_dir().context("no per-user data directory on this platform")?;
+    resolve_data_dir(&base)
+}
+
+/// [`data_dir`] with the per-user folder named, so the rename can be
+/// tested on folders of its own.
+fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
+    let new = base.join("YAYAChats");
+    let old = base.join("natizap");
+    if holds_data(&new) {
+        if holds_data(&old) {
+            tracing::warn!(
+                "both {} and {} hold data; using YAYAChats and leaving natizap untouched",
+                new.display(),
+                old.display()
+            );
+        }
+        return Ok(new);
+    }
+    if !holds_data(&old) {
+        // A fresh install, or an old folder with nothing in it worth
+        // keeping: start in YAYAChats.
+        std::fs::create_dir_all(&new)
+            .with_context(|| format!("could not create {}", new.display()))?;
+        return Ok(new);
+    }
+    // The old folder holds the login and history; move it whole.
+    // An older copy running from it holds its lock: leave the folder
+    // to it, so this launch finds it running and asks it to show.
+    if running_from(&old) {
+        tracing::info!(
+            "an older copy runs from {}; leaving the rename to a later start",
+            old.display()
+        );
+        return Ok(old);
+    }
+    if new.exists() {
+        // Something created YAYAChats without data in it (an empty
+        // folder, a log from a stray start). Set it aside whole —
+        // nothing is deleted — so the real data can take the name.
+        let aside = base.join("YAYAChats.before-migration");
+        let aside = if aside.exists() {
+            base.join(format!(
+                "YAYAChats.before-migration-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|since| since.as_secs())
+                    .unwrap_or_default()
+            ))
+        } else {
+            aside
+        };
+        if let Err(error) = std::fs::rename(&new, &aside) {
+            tracing::warn!(%error, "could not set {} aside; keeping {}", new.display(), old.display());
+            return Ok(old);
+        }
+        tracing::info!(
+            "set the empty {} aside as {}",
+            new.display(),
+            aside.display()
+        );
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => {
+            tracing::info!(
+                "renamed the data folder {} to {}",
+                old.display(),
+                new.display()
+            );
+            Ok(new)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not rename {} to {}; keeping the old folder this start", old.display(), new.display());
+            Ok(old)
+        }
+    }
+}
+
+/// Whether `dir` holds an account's data, as against an empty folder
+/// or the leavings of a start that never linked.
+fn holds_data(dir: &Path) -> bool {
+    ["session.db", "messages.db", "chats.db"]
+        .iter()
+        .any(|name| dir.join(name).is_file())
+        || std::fs::read_dir(dir.join("accounts")).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Whether another copy holds `dir`'s instance lock.
+fn running_from(dir: &Path) -> bool {
+    use std::fs::TryLockError;
+    let Ok(lock) = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("natizap.lock"))
+    else {
+        return false;
+    };
+    matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+#[cfg(test)]
+mod data_dir_tests {
+    use super::*;
+
+    fn base(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yayachats-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder to test in");
+        dir
+    }
+
+    fn with_data(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("the data folder");
+        std::fs::write(dir.join("session.db"), b"login").expect("the login");
+        std::fs::write(dir.join("messages.db"), b"history").expect("the history");
+    }
+
+    #[test]
+    fn a_fresh_install_starts_in_yayachats() {
+        let base = base("fresh");
+        let dir = resolve_data_dir(&base).expect("resolved");
+        assert_eq!(dir, base.join("YAYAChats"));
+        assert!(dir.is_dir());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_old_folder_is_renamed_whole() {
+        let base = base("rename");
+        with_data(&base.join("natizap"));
+        let dir = resolve_data_dir(&base).expect("resolved");
+        assert_eq!(dir, base.join("YAYAChats"));
+        assert_eq!(
+            std::fs::read(dir.join("session.db")).expect("the login carried over"),
+            b"login"
+        );
+        assert!(!base.join("natizap").exists());
+        // The next start stays there.
+        assert_eq!(resolve_data_dir(&base).expect("resolved again"), dir);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_empty_yayachats_is_set_aside_not_deleted() {
+        let base = base("aside");
+        with_data(&base.join("natizap"));
+        std::fs::create_dir_all(base.join("YAYAChats")).expect("the empty folder");
+        std::fs::write(base.join("YAYAChats/yayachats.log"), b"stray").expect("a stray log");
+        let dir = resolve_data_dir(&base).expect("resolved");
+        assert_eq!(dir, base.join("YAYAChats"));
+        assert!(dir.join("session.db").is_file());
+        assert!(
+            base.join("YAYAChats.before-migration/yayachats.log")
+                .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn both_holding_data_keeps_yayachats_and_leaves_natizap() {
+        let base = base("both");
+        with_data(&base.join("natizap"));
+        with_data(&base.join("YAYAChats"));
+        let dir = resolve_data_dir(&base).expect("resolved");
+        assert_eq!(dir, base.join("YAYAChats"));
+        assert!(base.join("natizap/session.db").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

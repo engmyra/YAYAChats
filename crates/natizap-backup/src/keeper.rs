@@ -135,6 +135,10 @@ pub struct Backups {
 impl Backups {
     /// Backs up `data_dir` as `backup.conf` there says, from now on.
     pub fn new(data_dir: &Path, cx: &mut Context<Self>) -> Self {
+        // Staging leftovers from before (an upload that succeeded, a
+        // restore already done) go now; only a file a resume still
+        // needs stays.
+        cloud::clean_staging(data_dir);
         let conf = data_dir.join("backup.conf");
         // A first run has no file yet: every choice keeps its default.
         let preferences = Preferences::parse(&fs::read_to_string(&conf).unwrap_or_default());
@@ -461,6 +465,7 @@ impl Backups {
             });
             if unpacked.is_ok() {
                 let _ = fs::remove_file(&file);
+                cloud::clean_staging(&data_dir);
             }
             unpacked?;
             Ok(Done::Restored)

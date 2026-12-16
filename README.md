@@ -225,9 +225,13 @@ there when you do.
 4. Scan the QR code with WhatsApp on your phone
    (Settings → Linked devices → Link a device).
 
-Your data lives in `%APPDATA%\natizap` (kept from upstream so existing
-logins and history carry over). Do not delete or move that folder by
-hand; use the backup/restore and data-folder move features instead.
+Your data lives in `%APPDATA%\YAYAChats`. Older versions kept it in
+`%APPDATA%\natizap`; the first start of this version renames that
+folder whole, so your login and history carry over — quit the old app
+from the tray before the first run, and if the rename cannot happen
+that start, the app keeps using the old folder and tries again next
+start. Do not delete or move the folder by hand; use the
+backup/restore features instead.
 
 ## Building from source
 

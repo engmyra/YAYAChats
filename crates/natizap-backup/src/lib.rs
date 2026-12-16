@@ -43,6 +43,34 @@ pub fn finish_restore(data_dir: &Path) -> Result<bool, BackupError> {
     archive::finish(data_dir)
 }
 
+/// Points every stored file path in the databases under `data_dir`
+/// that starts with the folder `from` at `data_dir` instead: the
+/// data folder itself was renamed (`natizap` to `YAYAChats`), and
+/// the media paths the stores recorded name the old one. Call it
+/// before any store opens. Rewriting paths already pointing at
+/// `data_dir` changes nothing, so running it again is harmless.
+///
+/// # Errors
+///
+/// When a database cannot be opened or changed.
+pub fn point_stored_paths(data_dir: &Path, from: &Path) -> Result<(), BackupError> {
+    fn walk(dir: &Path, from: &Path, to: &Path) -> Result<(), BackupError> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, from, to)?;
+            } else if path.extension().is_some_and(|kind| kind == "db") {
+                paths::moved(&path, from, to)?;
+            }
+        }
+        Ok(())
+    }
+    walk(data_dir, from, data_dir)
+}
+
 /// What can go wrong backing up or restoring.
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
