@@ -107,8 +107,11 @@ pub struct ChatRow {
 }
 
 impl ChatRow {
-    /// Whether the chat answers a search for `query`: its name holds it,
-    /// ignoring case, or, for a number, its phone number holds the digits.
+    /// Whether the chat answers a search for `query`: every word of it is
+    /// in the name, ignoring case and in any order, or, for a number, its
+    /// phone number holds the digits. One word behaves as it always did;
+    /// two or more used to be matched as one run of text, so "ZTE Li" and
+    /// "Li Zhengmao" found neither a name saved as "Li Zhengmao ZTE".
     #[must_use]
     pub fn matches(&self, query: &str) -> bool {
         let query = query.trim().to_lowercase();
@@ -126,7 +129,11 @@ impl ChatRow {
                         .next()
                         .is_some_and(|user| user.contains(&digits))
             });
-        query.is_empty() || self.title.to_lowercase().contains(&query) || by_number
+        if query.is_empty() || by_number {
+            return true;
+        }
+        let title = self.title.to_lowercase();
+        query.split_whitespace().all(|word| title.contains(word))
     }
 
     fn new(
