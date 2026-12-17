@@ -4,11 +4,13 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Timelike};
 use gpui::prelude::*;
-use gpui::{Context, Entity, FontWeight, Window, div, px, rgb};
+use gpui::{Context, Entity, FontWeight, PathPromptOptions, Window, div, px, rgb};
 use natizap_notifications::Notifier;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT};
 use natizap_ui::{Button, ButtonVariant, TextInput, football_enabled, prayer_enabled};
@@ -70,6 +72,8 @@ pub struct ExtrasPane {
     football_note: String,
     /// Whether the list follows the clubs below instead of one league.
     mine: bool,
+    /// Whether the club picker droplist is open; closed after a pick.
+    picker_open: bool,
     /// The clubs followed, at most `CLUBS_MAX`, in the order they were
     /// picked.
     clubs: Vec<Club>,
@@ -102,6 +106,12 @@ pub struct ExtrasPane {
     method: usize,
     hanafi: bool,
     reminder_min: i64,
+    /// Whether the azan rings at the reminder: the banner stays either way.
+    azan_ring: bool,
+    /// The user's own azan sound file; `None` is the built-in melody.
+    azan_file: Option<PathBuf>,
+    /// The azan playing now, so it can be stopped from the pane.
+    azan_playing: Option<AzanPlaying>,
     reminded: Option<String>,
     banner: Option<String>,
 }
@@ -160,6 +170,7 @@ impl ExtrasPane {
             matches: Vec::new(),
             football_note: "Loading…".into(),
             mine: get("mine").as_deref() == Some("1"),
+            picker_open: false,
             clubs,
             teams: Vec::new(),
             search,
@@ -183,6 +194,11 @@ impl ExtrasPane {
                 .min(3),
             hanafi: get("hanafi").as_deref() == Some("1"),
             reminder_min: get("reminder").and_then(|v| v.parse().ok()).unwrap_or(10),
+            azan_ring: get("azan").as_deref() != Some("0"),
+            azan_file: get("azan_file")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            azan_playing: None,
             reminded: None,
             banner: None,
         };
@@ -219,12 +235,16 @@ impl ExtrasPane {
 
     fn save(&self) {
         let mut text = format!(
-            "city={}\nmethod={}\nhanafi={}\nreminder={}\nmine={}\n",
+            "city={}\nmethod={}\nhanafi={}\nreminder={}\nmine={}\nazan={}\nazan_file={}\n",
             self.city,
             self.method,
             i32::from(self.hanafi),
             self.reminder_min,
-            i32::from(self.mine)
+            i32::from(self.mine),
+            i32::from(self.azan_ring),
+            self.azan_file
+                .as_ref()
+                .map_or(String::new(), |file| file.display().to_string())
         );
         for slot in 0..CLUBS_MAX {
             let club = self.clubs.get(slot);
@@ -567,6 +587,88 @@ impl ExtrasPane {
         .detach();
     }
 
+    /// Rings the azan: the user's sound file when one is chosen (a file
+    /// that cannot be read falls back to the built-in melody), on a thread
+    /// of its own so decoding never stalls the window. Stoppable from the
+    /// pane while it plays.
+    fn ring_azan(&mut self) {
+        self.stop_azan();
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let file = self.azan_file.clone();
+        let (thread_stop, thread_done) = (Arc::clone(&stop), Arc::clone(&done));
+        let playing = std::thread::Builder::new()
+            .name("natizap-azan".into())
+            .spawn(move || {
+                let samples = file
+                    .as_ref()
+                    .and_then(|file| {
+                        natizap_playback::sound_samples(file, AZAN_RATE)
+                            .ok()
+                            .filter(|samples| !samples.is_empty())
+                    })
+                    .map(|samples| {
+                        samples
+                            .into_iter()
+                            .take(AZAN_RATE as usize * 600)
+                            .collect::<Vec<f32>>()
+                    })
+                    .unwrap_or_else(azan_melody);
+                match natizap_playback::Clip::play(&samples, AZAN_RATE) {
+                    Ok(clip) => {
+                        let until = Instant::now() + clip.length();
+                        while Instant::now() < until && !thread_stop.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                    Err(error) => {
+                        natizap_ui::log_note(&format!("azan could not play: {error}"));
+                    }
+                }
+                thread_done.store(true, Ordering::Relaxed);
+            });
+        match playing {
+            Ok(_) => self.azan_playing = Some(AzanPlaying { stop, done }),
+            Err(error) => {
+                natizap_ui::log_note(&format!("azan could not start: {error}"));
+            }
+        }
+    }
+
+    fn stop_azan(&mut self) {
+        if let Some(playing) = self.azan_playing.take() {
+            playing.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the azan is still sounding (for the Stop button).
+    fn azan_sounding(&self) -> bool {
+        self.azan_playing
+            .as_ref()
+            .is_some_and(|playing| !playing.done.load(Ordering::Relaxed))
+    }
+
+    fn choose_azan_file(&mut self, cx: &mut Context<Self>) {
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose azan sound".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let file = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let _ = this.update(cx, |pane, cx| {
+                pane.azan_file = Some(file);
+                pane.save();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn check_reminder(&mut self, cx: &mut Context<Self>) {
         if !prayer_enabled() || self.reminder_min < 0 {
             return;
@@ -595,6 +697,9 @@ impl ExtrasPane {
                     self.reminder_min
                 ));
                 natizap_ui::log_note(&format!("prayer reminder: {}", NAMES[i]));
+                if self.azan_ring {
+                    self.ring_azan();
+                }
                 cx.notify();
             }
         }
@@ -627,6 +732,7 @@ impl ExtrasPane {
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.pick(club.clone());
+                        pane.picker_open = false;
                         pane.filter();
                         cx.notify();
                     })),
@@ -748,9 +854,28 @@ impl Render for ExtrasPane {
                         cx.notify();
                     })),
             );
+            if self.mine && self.clubs.len() < CLUBS_MAX {
+                following = following.child(
+                    Button::new("add-club")
+                        .label(if self.picker_open {
+                            "Add club \u{25b4}"
+                        } else {
+                            "Add club \u{25be}"
+                        })
+                        .variant(if self.picker_open {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.picker_open = !pane.picker_open;
+                            cx.notify();
+                        })),
+                );
+            }
             list = list.child(following);
             if self.mine {
-                if self.clubs.len() < CLUBS_MAX {
+                if self.picker_open && self.clubs.len() < CLUBS_MAX {
                     list = list.child(self.picker(cx));
                 }
             } else {
@@ -797,6 +922,11 @@ impl Render for ExtrasPane {
             for index in shown {
                 let m = &self.matches[index];
                 let following_match = self.followed.iter().any(|kept| kept.id == m.id);
+                let ended = !m.live
+                    && (m.status.starts_with("FT")
+                        || m.status.contains("Full Time")
+                        || m.status.contains("AET")
+                        || m.status.contains("Pen"));
                 let entry = Followed {
                     id: m.id.clone(),
                     league: LEAGUES
@@ -808,7 +938,15 @@ impl Render for ExtrasPane {
                 };
                 let mut card = div()
                     .p_3()
-                    .rounded_lg()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(if m.live {
+                        theme.alert
+                    } else if ended {
+                        theme.line
+                    } else {
+                        theme.accent
+                    }))
                     .bg(rgb(theme.raised))
                     .flex()
                     .flex_col()
@@ -824,22 +962,62 @@ impl Render for ExtrasPane {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(if m.live { theme.accent } else { theme.muted }))
-                            .child(if m.live {
-                                format!("● LIVE {}", m.status)
-                            } else if m.kickoff.is_empty() {
-                                m.status.clone()
-                            } else if m.status.is_empty() || m.status == "Scheduled" {
-                                m.kickoff.clone()
-                            } else {
-                                format!("{} · {}", m.status, m.kickoff)
-                            }),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_full()
+                                    .bg(rgb(if m.live {
+                                        theme.alert
+                                    } else if ended {
+                                        theme.muted
+                                    } else {
+                                        theme.accent
+                                    }))
+                                    .text_color(rgb(theme.accent_ink))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(if m.live {
+                                        format!("\u{25cf} LIVE {}", m.status)
+                                    } else if ended {
+                                        "FT".to_owned()
+                                    } else {
+                                        "UPCOMING".to_owned()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.muted))
+                                    .child(if m.live {
+                                        m.league.clone()
+                                    } else if m.kickoff.is_empty() {
+                                        format!("{} \u{b7} {}", m.league, m.status)
+                                    } else {
+                                        format!("{} \u{b7} {}", m.league, m.kickoff)
+                                    }),
+                            ),
                     );
                 for event in &m.events {
-                    card = card.child(div().text_size(px(12.5)).child(event.clone()));
+                    card = card.child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(if event.contains("Goal") {
+                                theme.mint
+                            } else if event.contains("Yellow") {
+                                0xd9a400
+                            } else if event.contains("Red") {
+                                theme.alert
+                            } else {
+                                theme.text
+                            }))
+                            .child(event.clone()),
+                    );
                 }
-                if !m.id.is_empty() {
+                if !m.id.is_empty() && !ended {
                     card = card.child(
                         Button::new(format!("follow-match{index}"))
                             .label(if following_match {
@@ -967,7 +1145,73 @@ impl Render for ExtrasPane {
                             pane.save();
                             cx.notify();
                         })),
+                )
+                .child(
+                    Button::new("azan-ring")
+                        .label(if self.azan_ring {
+                            "Azan: ring"
+                        } else {
+                            "Azan: silent"
+                        })
+                        .variant(if self.azan_ring {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.azan_ring = !pane.azan_ring;
+                            if !pane.azan_ring {
+                                pane.stop_azan();
+                            }
+                            pane.save();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("azan-sound")
+                        .label(match &self.azan_file {
+                            Some(file) => format!(
+                                "Azan sound: {}",
+                                file.file_name()
+                                    .map_or_else(
+                                        || file.display().to_string(),
+                                        |name| name.to_string_lossy().into_owned()
+                                    )
+                            ),
+                            None => "Azan sound: built-in".to_owned(),
+                        })
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|pane, _, _, cx| pane.choose_azan_file(cx))),
                 );
+            if self.azan_file.is_some() {
+                list = list.child(
+                    Button::new("azan-builtin")
+                        .label("Use built-in azan sound")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.azan_file = None;
+                            pane.save();
+                            cx.notify();
+                        })),
+                );
+            }
+            list = list.child(
+                Button::new("azan-test")
+                    .label(if self.azan_sounding() {
+                        "Stop azan"
+                    } else {
+                        "Test azan"
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        if pane.azan_sounding() {
+                            pane.stop_azan();
+                        } else {
+                            pane.ring_azan();
+                        }
+                        cx.notify();
+                    })),
+            );
         }
         div()
             .size_full()
@@ -1098,4 +1342,48 @@ mod tests {
         let matches = [a_match(("359", "Arsenal"), ("363", "Chelsea"), true, 100)];
         assert!(followed(&matches, &[]).is_empty());
     }
+}
+
+/// Sample rate the azan is decoded and played at.
+const AZAN_RATE: u32 = 48_000;
+
+/// The azan sounding now: `stop` silences it, `done` says it finished.
+struct AzanPlaying {
+    stop: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+}
+
+/// The built-in azan sound: a short call-like melody (hijaz colour) drawn
+/// from plain tones, so it needs no file and no download. A user who wants
+/// a recorded azan picks their own file instead.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a few seconds of samples, far inside f32/f64 exact range"
+)]
+fn azan_melody() -> Vec<f32> {
+    // (frequency Hz, seconds): a rising call phrase, held and falling.
+    const NOTES: [(f32, f32); 9] = [
+        (293.66, 0.7),
+        (311.13, 0.7),
+        (370.0, 1.1),
+        (311.13, 0.7),
+        (293.66, 1.4),
+        (370.0, 0.7),
+        (440.0, 1.1),
+        (370.0, 0.7),
+        (293.66, 1.8),
+    ];
+    let mut samples = Vec::new();
+    for (freq, seconds) in NOTES {
+        let count = (AZAN_RATE as f32 * seconds) as usize;
+        for i in 0..count {
+            let t = i as f32 / AZAN_RATE as f32;
+            let fade = (t / 0.08).min(1.0) * ((seconds - t) / 0.15).clamp(0.0, 1.0);
+            let tone = (std::f32::consts::TAU * freq * t).sin()
+                + 0.35 * (std::f32::consts::TAU * freq * 2.0 * t).sin();
+            samples.push(tone * 0.32 * fade);
+        }
+        samples.resize(samples.len() + AZAN_RATE as usize / 8, 0.0);
+    }
+    samples
 }

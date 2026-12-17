@@ -5394,6 +5394,7 @@ dependencies = [
  "chrono",
  "gpui",
  "natizap-notifications",
+ "natizap-playback",
  "natizap-ui",
  "serde_json",
  "tracing",

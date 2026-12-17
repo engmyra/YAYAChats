@@ -383,8 +383,8 @@ impl Notifier {
             return;
         }
         let popup = gpui::SystemNotification {
-            tag: "".into(),
-            title: cx.tr("Goal").into(),
+            tag: "football-goal".into(),
+            title: "\u{26bd} Goal \u{b7} Football".into(),
             body: if self.directory.private {
                 cx.tr("A goal in a match you follow").into()
             } else {

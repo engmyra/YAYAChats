@@ -11,6 +11,7 @@ repository.workspace = true
 chrono.workspace = true
 gpui.workspace = true
 natizap-notifications.workspace = true
+natizap-playback.workspace = true
 natizap-ui.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
