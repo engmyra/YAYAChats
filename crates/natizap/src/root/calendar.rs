@@ -29,8 +29,11 @@ impl Root {
             naming.update(cx, |calendar, cx| calendar.set_names(titles, cx));
             // The chats the startup repair moved off a LID address: an
             // event that named one names its phone number now. Empty on
-            // every later run, so this is a no-op then.
-            calendar.read(cx).move_chats(repaired);
+            // every later run, so this is a no-op then. The entity comes
+            // from `naming`, the clone this observer owns: a borrow of
+            // the caller's `calendar` would have to outlive this
+            // function, which the observer does not.
+            naming.read(cx).move_chats(repaired);
         })
         .detach();
         cx.observe(calendar, |root, _, cx| {
