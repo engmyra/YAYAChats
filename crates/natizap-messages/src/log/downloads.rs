@@ -1062,6 +1062,14 @@ impl Refusal {
                 if said_lower.contains("refused")
                     || said_lower.contains("media host")
                     || said_lower.contains("media not found")
+                    // A reference the CDN rejected is gone, not slow: the
+                    // client's own wording for it ("the CDN rejected the
+                    // media reference", a 410) used to fall through to
+                    // `Other`, so the one recovery that can still fetch the
+                    // file — asking the sender's phone to upload it again —
+                    // was never tried.
+                    || said_lower.contains("rejected the media reference")
+                    || (said_lower.contains("media") && said_lower.contains("410"))
                 {
                     Self::Refused
                 } else {
