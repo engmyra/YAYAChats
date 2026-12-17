@@ -414,7 +414,7 @@ impl Root {
         let shown = if empty {
             shown.child(home(self.place, theme, cx))
         } else {
-            shown.child(view)
+            shown.child(view.clone())
         };
         div()
             .absolute()
