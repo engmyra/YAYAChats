@@ -316,6 +316,10 @@ pub struct ChatList {
     /// when a send goes through whole.
     pub(crate) label_sync_error: Option<String>,
     /// Contact notes and follow-ups, kept on this computer only.
+    /// The chats the startup repair moved off a LID address, waiting
+    /// for the books outside this one that are keyed by address. Taken
+    /// once by [`Self::take_repaired`]; empty after that.
+    repaired: RefCell<Vec<(ChatId, ChatId)>>,
     pub(crate) crm: RefCell<CrmBook>,
     /// Where they are kept, beside the cache.
     pub(crate) crm_path: PathBuf,
@@ -413,6 +417,7 @@ impl ChatList {
                     if !repaired.is_empty() {
                         list.move_crm(&repaired);
                         list.move_labels(&repaired);
+                        *list.repaired.borrow_mut() = repaired;
                     }
                     list.resolve_lids(cx);
                     list.name_businesses(cx);
@@ -466,6 +471,7 @@ impl ChatList {
             labels,
             labels_path,
             label_sync_error: None,
+            repaired: RefCell::new(Vec::new()),
             crm,
             crm_path,
             typing: Typing::default(),
@@ -593,6 +599,16 @@ impl ChatList {
             .flat_map(|row| row.addresses.iter().chain([&row.id]).cloned())
             .chain(chats.iter().cloned())
             .collect()
+    }
+
+    /// The chats the startup repair moved off a LID address, taken once
+    /// by the books outside this one that are keyed by address. A caller
+    /// that runs before the first snapshot gets an empty list and the
+    /// moves are simply lost for that run: the addresses stay as they
+    /// were, which is the state they are in today, so nothing is
+    /// corrupted by it and the next start repairs them again.
+    pub fn take_repaired(&self) -> Vec<(ChatId, ChatId)> {
+        std::mem::take(&mut *self.repaired.borrow_mut())
     }
 
     /// Moves the notes, tags and follow-ups of the chats the startup

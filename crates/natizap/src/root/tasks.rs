@@ -20,7 +20,7 @@ impl Root {
     ) {
         let naming = tasks.clone();
         cx.observe(chats, move |_, chats, cx| {
-            let (titles, contacts) = {
+            let (titles, contacts, repaired) = {
                 let chats = chats.read(cx);
                 // The assign droplist lists saved contacts only:
                 // a person entry whose address-book (saved) name is
@@ -38,11 +38,27 @@ impl Root {
                             .then(|| (chat.clone(), SharedString::from(saved.clone())))
                     })
                     .collect();
-                (chats.titles(), contacts)
+                (chats.titles(), contacts, chats.take_repaired())
             };
             naming.update(cx, |book, cx| {
                 book.set_names(titles, cx);
                 book.set_contacts(contacts, cx);
+                // The chats the startup repair moved off a LID address:
+                // a task that named one of them names the phone number
+                // now. Empty on every later run, so this is a no-op then.
+                let moved = book.move_chats(&repaired, cx);
+                if moved > 0 {
+                    for (from, to) in &repaired {
+                        natizap_ui::log_note(&format!(
+                            "task chat moved: {} -> {}",
+                            from.as_str(),
+                            to.as_str()
+                        ));
+                    }
+                    natizap_ui::log_note(&format!(
+                        "tasks: {moved} tasks now name their chat's phone number"
+                    ));
+                }
             });
         })
         .detach();

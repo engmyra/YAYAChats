@@ -249,6 +249,41 @@ impl TaskBook {
         self.notice.clone()
     }
 
+    /// Points the tasks that name a chat at the address that chat now
+    /// lives at, after the startup repair moved it off a LID address.
+    /// A task is its own row, so nothing is overwritten: a chat that
+    /// ends up with two tasks has both, each naming the phone number,
+    /// and neither is dropped or merged. Returns the tasks changed.
+    pub fn move_chats(&mut self, moves: &[(ChatId, ChatId)], cx: &mut Context<Self>) -> usize {
+        if moves.is_empty() {
+            return 0;
+        }
+        let mut moved = 0;
+        for task in &mut self.tasks {
+            let mut changed = false;
+            for (from, to) in moves {
+                if task.chat.as_ref() == Some(from) {
+                    task.chat = Some(to.clone());
+                    changed = true;
+                }
+                if task.assignee_chat.as_ref() == Some(from) {
+                    task.assignee_chat = Some(to.clone());
+                    changed = true;
+                }
+            }
+            if changed {
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            if let Err(error) = self.store.save(&self.tasks) {
+                tracing::error!(%error, "could not keep the tasks moved off their LID address");
+            }
+            cx.notify();
+        }
+        moved
+    }
+
     /// Learns what chats are called, to show a task's chat by name.
     pub fn set_names(&mut self, names: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
         self.names = names;
