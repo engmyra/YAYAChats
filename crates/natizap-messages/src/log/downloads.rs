@@ -83,7 +83,9 @@ impl MessageLog {
         // and a press is exactly what retries it.
         let under_way = self.fetching.contains_key(&fetch.message_id)
             && !self.failed.fetches.contains(&fetch.message_id);
-        if self.saved_file(&fetch).is_some() || under_way {
+        // A gone file has nothing left to fetch: a press does nothing at
+        // all rather than a download that fails the same way again.
+        if self.saved_file(&fetch).is_some() || under_way || self.is_gone(&fetch.message_id) {
             return;
         }
         natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
@@ -96,6 +98,22 @@ impl MessageLog {
     /// says so instead of loading forever.
     pub(crate) fn download_failed(&self, message_id: &str) -> bool {
         self.failed.fetches.contains(message_id)
+    }
+
+    /// Whether message `message_id`'s attachment is gone: WhatsApp's
+    /// hosts refused it even after its sender's phone was asked to
+    /// upload it again. Nothing is left to fetch, so a press does
+    /// nothing and a reconnect leaves it alone.
+    fn is_gone(&self, message_id: &str) -> bool {
+        self.failed.gone.contains(message_id)
+    }
+
+    /// The attachments that are gone, by message id, for the bubbles to
+    /// draw: each says its media is gone instead of offering a press
+    /// that fetches nothing. The open chat's attachments put this in the
+    /// bubble snapshot, which the bubbles ask (`Attachments::is_gone`).
+    pub(crate) fn gone(&self) -> HashSet<String> {
+        self.failed.gone.clone()
     }
 
     /// Plays a sticker's sound in its bubble, downloading the sticker
@@ -341,6 +359,12 @@ impl MessageLog {
         // download folder follows the name now known, keeping the
         // earlier folders as places to look.
         self.refresh_own_account(cx);
+        // A gone file is never fetched again: its media is gone from
+        // WhatsApp's servers, so a refresh, a reconnect or a press
+        // starts nothing for it. Only a new message brings it back.
+        if self.is_gone(&fetch.message_id) {
+            return;
+        }
         // One the user asked for is tried again even if it failed before,
         // as a tap on it does on the phone.
         if then != Then::Keep && self.failed.fetches.remove(&fetch.message_id) {
@@ -617,15 +641,28 @@ impl MessageLog {
                         tracing::warn!(%refusal, "could not download an attachment");
                         // The view shows this refusal instead of
                         // loading forever; the log says which file
-                        // and why, once per failed attempt.
-                        natizap_ui::log_note(&format!(
-                            "media {}: {message_id}: {refusal}",
-                            if refusal == Refusal::Refused {
-                                "refused"
-                            } else {
-                                "download failed"
-                            }
-                        ));
+                        // and why, once per failed attempt. A recovery
+                        // refused as well means the media is gone: the
+                        // sender's phone was asked to upload it again
+                        // and the hosts still will not serve it, so it
+                        // rests gone rather than failed, and no press
+                        // or reconnect asks again. The client's own
+                        // wording in `{refusal}` is what tells a phone
+                        // that answered with nothing from a refusal
+                        // outright, so it stays in the one line.
+                        if recovering && refusal == Refusal::Refused {
+                            log.failed.gone.insert(message_id.clone());
+                            natizap_ui::log_note(&format!("media gone: {message_id}: {refusal}"));
+                        } else {
+                            natizap_ui::log_note(&format!(
+                                "media {}: {message_id}: {refusal}",
+                                if refusal == Refusal::Refused {
+                                    "refused"
+                                } else {
+                                    "download failed"
+                                }
+                            ));
+                        }
                         if let Some(waiting) = log.fetching.get_mut(&message_id) {
                             waiting.clear();
                         }
@@ -736,6 +773,7 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) {
         self.failed.recover_next.remove(message_id);
+        self.failed.gone.remove(message_id);
         let waiting = self.fetching.remove(message_id).unwrap_or_default();
         self.forget_job(message_id);
         self.send_input(Input::from(MessageChange::MediaSaved {
@@ -897,8 +935,13 @@ impl MessageLog {
     /// Tries again what failed: the connection is back. Reading the open
     /// chat anew fetches what it shows.
     pub(super) fn retry_failed(&mut self, cx: &mut Context<Self>) {
-        let failed = std::mem::take(&mut self.failed);
+        let mut failed = std::mem::take(&mut self.failed);
+        // A gone file is not tried again: nothing is left to fetch for
+        // it. The set stays, so its bubble goes on saying so.
+        let gone = std::mem::take(&mut failed.gone);
+        failed.fetches.retain(|id| !gone.contains(id));
         if failed.fetches.is_empty() && failed.posters.is_empty() {
+            self.failed.gone = gone;
             return;
         }
         tracing::info!(
@@ -908,6 +951,7 @@ impl MessageLog {
         );
         self.fetching.retain(|id, _| !failed.fetches.contains(id));
         self.posters.retain(|id| !failed.posters.contains(id));
+        self.failed.gone = gone;
         self.forget_failed_jobs();
         self.send_input(Input::Refresh);
         cx.notify();
@@ -1021,6 +1065,12 @@ impl Download {
 pub(super) struct Failed {
     pub(super) fetches: HashSet<String>,
     posters: HashSet<String>,
+    /// Downloads whose media is gone: the sender's phone was asked to
+    /// upload the file again and WhatsApp's hosts still refused it, so
+    /// nothing is left to fetch. They rest in `fetches` too, so the
+    /// Downloads page lists them; no press and no reconnect asks again.
+    /// [`MessageLog::gone`] hands them to the bubbles, which say so.
+    gone: HashSet<String>,
     /// Asked-for downloads WhatsApp's media hosts refused although
     /// the link did not read as expired: the next try asks the
     /// sender's phone to upload the file again, as an expired link

@@ -30,11 +30,22 @@ pub(crate) fn render_media(
     media: &MediaView,
     view: &WeakEntity<ConversationView>,
     downloading: Option<Download>,
+    gone: bool,
     corners: Corners<Pixels>,
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let shown = attachment(media, view, corners, theme, cx);
+    let shown = attachment(media, view, corners, theme, cx, !gone);
+    // A gone file offers no press at all: its media is gone from
+    // WhatsApp's servers, so the badge says so instead of a download
+    // that would fail the same way again.
+    if gone {
+        return div()
+            .relative()
+            .child(shown)
+            .child(gone_badge(theme, cx))
+            .into_any_element();
+    }
     let picture = matches!(
         media.fetch.kind,
         ContentKind::Photo | ContentKind::Video | ContentKind::Sticker
@@ -69,23 +80,28 @@ fn attachment(
     corners: Corners<Pixels>,
     theme: Theme,
     cx: &App,
+    press: bool,
 ) -> AnyElement {
     match media.fetch.kind {
         ContentKind::Photo => picture(media, corners, theme)
             .id("media")
-            .map(pressable)
-            .on_click({
-                let (media, view) = (media.clone(), view.clone());
-                move |_, _, cx| {
-                    let _ = view.update(cx, |view, cx| view.open_thumbnail(&media, cx));
-                }
+            .when(press, pressable)
+            .when(press, |photo| {
+                photo.on_click({
+                    let (media, view) = (media.clone(), view.clone());
+                    move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| view.open_thumbnail(&media, cx));
+                    }
+                })
             })
             .into_any_element(),
-        ContentKind::Sticker => sticker(media, view, theme),
+        ContentKind::Sticker => sticker(media, view, theme, press),
+        // A round video note keeps its press: its own player draws it and
+        // reads the file itself.
         ContentKind::Video if media.fetch.media.round => video_note(media, view, theme, cx),
-        ContentKind::Video if media.fetch.media.gif => gif(media, view, corners, theme, cx),
-        ContentKind::Video => video(media, view, corners, theme),
-        _ => document::card(media, view, theme, cx),
+        ContentKind::Video if media.fetch.media.gif => gif(media, view, corners, theme, cx, press),
+        ContentKind::Video => video(media, view, corners, theme, press),
+        _ => document::card(media, view, theme, cx, press),
     }
 }
 
@@ -96,6 +112,7 @@ fn video(
     view: &WeakEntity<ConversationView>,
     corners: Corners<Pixels>,
     theme: Theme,
+    press: bool,
 ) -> AnyElement {
     picture(media, corners, theme)
         .relative()
@@ -122,8 +139,8 @@ fn video(
                 .child(duration)
         }))
         .id("media")
-        .map(pressable)
-        .on_click(open_thumbnail(media, view))
+        .when(press, pressable)
+        .when(press, |still| still.on_click(open_thumbnail(media, view)))
         .into_any_element()
 }
 
@@ -135,6 +152,7 @@ fn gif(
     corners: Corners<Pixels>,
     theme: Theme,
     cx: &App,
+    press: bool,
 ) -> AnyElement {
     let playing = media
         .file
@@ -172,8 +190,8 @@ fn gif(
         })
         .when(!waiting, |frame| frame.child(gif_badge(theme)))
         .id("media")
-        .map(pressable)
-        .on_click(open_thumbnail(media, view))
+        .when(press, pressable)
+        .when(press, |frame| frame.on_click(open_thumbnail(media, view)))
         .into_any_element()
 }
 
@@ -408,15 +426,47 @@ fn pressable(media: Stateful<Div>) -> Stateful<Div> {
 
 /// A sticker: a click shows it large, downloading it first if it is not
 /// here yet, as on the phone.
-fn sticker(media: &MediaView, view: &WeakEntity<ConversationView>, theme: Theme) -> AnyElement {
+fn sticker(
+    media: &MediaView,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    press: bool,
+) -> AnyElement {
     let (media, view) = (media.clone(), view.clone());
     picture(&media, Corners::all(px(PICTURE_CORNER)), theme)
         .id("media")
-        .map(pressable)
-        .on_click(move |_, _, cx| {
-            let _ = view.update(cx, |view, cx| view.open_thumbnail(&media, cx));
+        .when(press, pressable)
+        .when(press, move |shown| {
+            shown.on_click(move |_, _, cx| {
+                let _ = view.update(cx, |view, cx| view.open_thumbnail(&media, cx));
+            })
         })
         .into_any_element()
+}
+
+/// What a gone attachment shows over itself: its media is gone from
+/// WhatsApp's servers and nothing will fetch it again, so it says so
+/// rather than offering a download that cannot work.
+fn gone_badge(theme: Theme, cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .px_3()
+                .py_1p5()
+                .rounded_full()
+                .bg(theme.scrim)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.text))
+                .child(cx.tr("Media no longer available")),
+        )
 }
 
 /// Whether `media`'s file is downloaded.

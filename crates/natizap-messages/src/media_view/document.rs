@@ -31,6 +31,7 @@ pub(super) fn card(
     view: &WeakEntity<ConversationView>,
     theme: Theme,
     cx: &App,
+    press: bool,
 ) -> AnyElement {
     let kind = media.fetch.kind;
     let name = media
@@ -91,14 +92,14 @@ pub(super) fn card(
         .rounded(px(DOCUMENT_CORNER))
         .overflow_hidden()
         .bg(rgb(theme.deep))
-        .map(pressable)
+        .when(press, pressable)
         .on_mouse_down(gpui::MouseButton::Left, |event, _, cx| {
             // A control's own double click is not the row's reply.
             if event.click_count >= 2 {
                 cx.stop_propagation();
             }
         })
-        .on_click(open(media, view))
+        .when(press, |card| card.on_click(open(media, view)))
         .children(first_page(media, theme))
         .child(row)
         .into_any_element()

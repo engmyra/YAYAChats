@@ -27,6 +27,7 @@ pub(super) fn sticker_bubble(
     meta: Div,
     view: &WeakEntity<ConversationView>,
     downloading: Option<Download>,
+    gone: bool,
     sound: Option<&VoiceState>,
     theme: Theme,
     cx: &App,
@@ -51,6 +52,7 @@ pub(super) fn sticker_bubble(
                     media,
                     view,
                     downloading,
+                    gone,
                     Corners::all(px(PICTURE_CORNER)),
                     theme,
                     cx,
@@ -150,6 +152,7 @@ pub(super) fn picture_bubble(
     view: &WeakEntity<ConversationView>,
     focus: &TextFocus,
     downloading: Option<Download>,
+    gone: bool,
     cx: &App,
 ) -> Div {
     let theme = *cx.theme();
@@ -160,7 +163,9 @@ pub(super) fn picture_bubble(
     // disk (in the download folder or natizap's own) without
     // fetching it again. While it downloads the ring over the
     // picture shows the progress and stops it instead.
-    let button = (downloading.is_none() && !media.fetch.view_once).then(|| {
+    // A gone file has nothing to offer: no download button and no save
+    // one, only the badge over it saying its media is gone.
+    let button = (downloading.is_none() && !gone && !media.fetch.view_once).then(|| {
         let (view, media) = (view.clone(), media.clone());
         let here = on_disk(&media);
         download_disc(theme, if here { Icon::Archive } else { Icon::Download })
@@ -192,6 +197,7 @@ pub(super) fn picture_bubble(
             media,
             view,
             downloading,
+            gone,
             fill.corners(Edges::all(true)),
             theme,
             cx,
@@ -242,6 +248,7 @@ pub(super) fn album_bubble(
                 &cut,
                 view,
                 shown.download(media),
+                shown.is_gone(media),
                 corners,
                 theme,
                 cx,

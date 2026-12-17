@@ -141,6 +141,10 @@ pub const PT_BR: Catalog = &[
     ("More reactions", "Mais reações"),
     ("1 page", "1 página"),
     ("{count} pages", "{count} páginas"),
+    (
+        "Media no longer available",
+        "Mídia não está mais disponível",
+    ),
     ("Answered", "Atendida"),
     ("Outgoing", "Efetuada"),
     ("Answered on another device", "Atendida em outro aparelho"),

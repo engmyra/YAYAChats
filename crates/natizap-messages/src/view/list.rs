@@ -65,6 +65,7 @@ impl ConversationView {
         Attachments {
             voice: self.voices.ui(),
             downloads: log.downloads(),
+            gone: log.gone(),
             faces,
             theme,
             transcripts: Arc::clone(log.transcripts()),

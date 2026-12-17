@@ -48,6 +48,9 @@ use voice::voice_shape;
 pub(crate) struct Attachments {
     pub(crate) voice: VoiceUi,
     pub(crate) downloads: HashMap<String, Download>,
+    /// The attachments whose media is gone, by message id: their
+    /// bubbles say so instead of offering a press that fetches nothing.
+    pub(crate) gone: HashSet<String>,
     /// The pictures of people who voted on polls.
     pub(crate) faces: Faces,
     /// The theme drawn in.
@@ -70,6 +73,13 @@ impl Attachments {
     /// How far along `media`'s download is, while it downloads.
     fn download(&self, media: &MediaView) -> Option<Download> {
         self.downloads.get(&media.fetch.message_id).copied()
+    }
+
+    /// Whether `media`'s attachment is gone: WhatsApp's hosts refused it
+    /// even after its sender's phone was asked to upload it again, so
+    /// its bubble says so and offers no press.
+    fn is_gone(&self, media: &MediaView) -> bool {
+        self.gone.contains(&media.fetch.message_id)
     }
 }
 
@@ -503,6 +513,7 @@ fn shape(
             meta,
             view,
             shown.download(sticker),
+            shown.is_gone(sticker),
             shown
                 .voice
                 .playing
@@ -520,7 +531,16 @@ fn shape(
         return album_bubble(bubble, media, meta, view, focus, shown, cx);
     }
     if let Some(media) = picture {
-        return picture_bubble(bubble, media, meta, view, focus, shown.download(media), cx);
+        return picture_bubble(
+            bubble,
+            media,
+            meta,
+            view,
+            focus,
+            shown.download(media),
+            shown.is_gone(media),
+            cx,
+        );
     }
 
     let body = body(bubble, view, shown, focus, cx);
@@ -528,7 +548,15 @@ fn shape(
     padded(bubble, view, theme, cx)
         .children(bubble.media.as_ref().map(|media| {
             let corners = Corners::all(px(PICTURE_CORNER));
-            render_media(media, view, shown.download(media), corners, theme, cx)
+            render_media(
+                media,
+                view,
+                shown.download(media),
+                shown.is_gone(media),
+                corners,
+                theme,
+                cx,
+            )
         }))
         .children(
             bubble
