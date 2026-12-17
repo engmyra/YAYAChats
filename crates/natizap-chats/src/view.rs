@@ -299,6 +299,14 @@ impl ChatListView {
         }
     }
 
+    /// Opens `row` as picking it in the list does: a locked chat
+    /// still shut asks for the password first, any other is
+    /// emitted as selected. For callers outside the list (a
+    /// contact, a profile) that found the row themselves.
+    pub fn pick(&mut self, row: ChatRow, cx: &mut Context<Self>) {
+        self.select(row, cx);
+    }
+
     fn select(&mut self, row: ChatRow, cx: &mut Context<Self>) {
         // A locked chat not opened this session asks for the
         // password instead of opening, however it was picked: a

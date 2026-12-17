@@ -136,7 +136,12 @@ impl Chat {
             self.show(preview);
         }
         self.active_at = self.active_at.max(other.active_at);
-        self.unread = self.unread.max(other.unread);
+        // The two addresses collected their arrivals apart, each
+        // counted once under one of them, so the merged chat
+        // holds both counts; the larger alone left split chats
+        // showing fewer unread than they hold, or none worth
+        // the name beside a preview that is plainly new.
+        self.unread = self.unread.saturating_add(other.unread);
         self.marked_unread |= other.marked_unread;
         self.pinned_at = self.pinned_at.max(other.pinned_at);
         self.mute = self.mute.or(other.mute);
@@ -279,7 +284,15 @@ impl ChatBook {
                 .into_iter()
                 .map(|chat| (chat.id.clone(), chat))
                 .collect(),
-            aliases: aliases.into_iter().collect(),
+            // A broadcast or channel is nobody's other address:
+            // a status poster's alternate was once linked to
+            // `status@broadcast`, which then swallowed that
+            // person's chat whole. Drop such aliases on the way
+            // in, healing a cache that already holds one.
+            aliases: aliases
+                .into_iter()
+                .filter(|(alias, chat)| alias.is_conversation() && chat.is_conversation())
+                .collect(),
             people: people.into_iter().collect(),
             open: None,
             dirty: Dirty::default(),
@@ -303,12 +316,31 @@ impl ChatBook {
             }
             ChatChange::History(id, history) => self.update(&id, |chat| {
                 chat.subject = chat.subject.take().or(history.name);
+                // A snapshot older than the latest message already
+                // known says nothing about what is unread now:
+                // raising the count from it resurrects a badge
+                // the user already read away. A snapshot whose
+                // latest message is newer than everything known
+                // is the phone's own count and stands as sent,
+                // clearing included. Anything in between only
+                // ever raises, as before.
+                let snapshot_at = history.preview.as_ref().map(|preview| preview.sent_at);
+                let known_at = chat.preview.as_ref().map(|preview| preview.sent_at);
+                match (snapshot_at, known_at) {
+                    (Some(snapshot), Some(known)) if snapshot < known => {}
+                    (Some(snapshot), Some(known)) if snapshot > known => {
+                        chat.unread = history.unread;
+                        chat.marked_unread = history.marked_unread;
+                    }
+                    _ => {
+                        chat.unread = chat.unread.max(history.unread);
+                        chat.marked_unread |= history.marked_unread;
+                    }
+                }
                 if let Some(preview) = history.preview {
                     chat.show(preview);
                 }
                 chat.active_at = chat.active_at.max(history.active_at);
-                chat.unread = chat.unread.max(history.unread);
-                chat.marked_unread |= history.marked_unread;
                 chat.pinned_at = chat.pinned_at.or(history.pinned_at);
                 chat.mute = chat.mute.or(history.mute);
                 chat.archived |= history.archived;
@@ -317,13 +349,25 @@ impl ChatBook {
             ChatChange::Message(id, preview) => {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
                 self.update(&id, |chat| {
-                    if preview.from_me || on_screen {
+                    // Only a message at least as new as the
+                    // latest known one can read the chat: an
+                    // older one delivered late (an own reply
+                    // from the phone queued behind newer
+                    // arrivals, say) must not wipe the count
+                    // of messages that came after it and are
+                    // still unread — that left chats with new
+                    // messages and no sign on their row.
+                    let latest = chat
+                        .preview
+                        .as_ref()
+                        .is_none_or(|current| preview.sent_at >= current.sent_at);
+                    if latest && (preview.from_me || on_screen) {
                         // Replying from any device, or reading as it arrives,
                         // reads the chat, as on mobile.
                         chat.unread = 0;
                         chat.marked_unread = false;
-                    } else {
-                        chat.unread += 1;
+                    } else if !preview.from_me && !on_screen {
+                        chat.unread = chat.unread.saturating_add(1);
                     }
                     chat.show(preview);
                 });
@@ -370,11 +414,22 @@ impl ChatBook {
                 chat.marked_unread = !read;
             }),
             ChatChange::ReadMessages(id, ids) => self.update(&id, |chat| {
-                let latest_read = chat
-                    .preview
-                    .as_ref()
-                    .and_then(|preview| preview.id.as_ref())
-                    .is_some_and(|latest| ids.iter().any(|id| id == latest));
+                let latest_read = match chat.preview.as_ref() {
+                    // The latest message is our own and carries
+                    // no id to match (a history preview can):
+                    // nothing after it is unread by arrival, so
+                    // a receipt for what came before it reads
+                    // the chat. An incoming latest message with
+                    // no id proves nothing either way and keeps
+                    // its badge rather than risk clearing a
+                    // newer unread on a replayed receipt.
+                    Some(preview) if preview.id.is_none() => preview.from_me && !ids.is_empty(),
+                    Some(preview) => preview
+                        .id
+                        .as_ref()
+                        .is_some_and(|latest| ids.iter().any(|id| id == latest)),
+                    None => false,
+                };
                 if latest_read {
                     chat.unread = 0;
                     chat.marked_unread = false;
@@ -601,6 +656,12 @@ impl ChatBook {
     /// Records that `a` and `b` are the same chat, keeping whichever already
     /// exists and merging the two when both do.
     fn link(&mut self, a: &ChatId, b: &ChatId) {
+        // Never a broadcast or a channel: linking a person to
+        // `status@broadcast` makes their address resolve there,
+        // where no chat can be created for it.
+        if !a.is_conversation() || !b.is_conversation() {
+            return;
+        }
         let a = self.resolve(a).clone();
         let b = self.resolve(b).clone();
         if a == b {
@@ -624,7 +685,15 @@ impl ChatBook {
             self.dirty.aliases.push((alias.clone(), keep.clone()));
         }
         self.aliases.insert(alias.clone(), keep.clone());
-        self.dirty.aliases.push((alias, keep));
+        self.dirty.aliases.push((alias.clone(), keep.clone()));
+        // The chat on screen follows the merge: left naming
+        // the alias, it matched nothing that arrives under
+        // the kept address, and the open chat counted its
+        // arrivals unread (or, once left, kept a stale name
+        // the next open had to undo).
+        if self.open.as_ref() == Some(&alias) {
+            self.open = Some(keep);
+        }
     }
 }
 
@@ -854,7 +923,9 @@ mod tests {
         let merged = book
             .get(&phone)
             .map(|c| (c.preview.clone().map(|p| p.text), c.unread));
-        assert_eq!(merged, Some((Some("by lid".into()), 1)));
+        // One arrival under each address: the merged chat
+        // holds both, not the larger count alone.
+        assert_eq!(merged, Some((Some("by lid".into()), 2)));
         assert_eq!(
             book.get(&lid).map(|c| &c.id),
             book.get(&phone).map(|c| &c.id)
@@ -996,6 +1067,111 @@ mod tests {
         book.apply(ChatChange::Deleted(id("a@s.whatsapp.net")));
         assert!(book.take_dirty().chats.contains(&id("a@lid")));
         assert_eq!(book.listed(0).len(), 0);
+    }
+
+    #[test]
+    fn the_open_chat_follows_a_merge() {
+        let mut book = ChatBook::default();
+        let phone = id("5511999@s.whatsapp.net");
+        let lid = id("123456@lid");
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("by phone", 1, false),
+        ));
+        book.apply(ChatChange::Message(
+            lid.clone(),
+            message("by lid", 2, false),
+        ));
+        book.set_open(Some(&phone));
+        book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
+        // Arrivals under either address are read as they come:
+        // left naming the merged-away phone address, the open
+        // chat would have counted this arrival unread.
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("later", 3, false),
+        ));
+        assert_eq!(book.get(&lid).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn a_late_own_message_keeps_newer_unread() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("new", 20, false)));
+        // Sent before the unread message, delivered after it.
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("old reply", 10, true),
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // A reply newer than everything known still reads it.
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("reply", 30, true),
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn stale_history_neither_resurrects_nor_clears_unread() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("live", 50, false),
+        ));
+        book.apply(ChatChange::Read(chat.clone(), true));
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("history", 10, false)),
+                unread: 3,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+
+        // A snapshot newer than everything known is the
+        // phone's own count, clearing included.
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("again", 60, false),
+        ));
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("read on the phone", 70, true)),
+                unread: 0,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn a_receipt_reads_a_chat_whose_latest_is_our_own_without_an_id() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 1, false)));
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("reply", 2, true)),
+                unread: 1,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        book.apply(ChatChange::ReadMessages(chat.clone(), vec!["M1".into()]));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+
+        // An incoming latest message without an id keeps its
+        // badge: the receipt may name an older message.
+        let other = id("b@s.whatsapp.net");
+        book.apply(ChatChange::Message(other.clone(), message("hi", 1, false)));
+        book.apply(ChatChange::ReadMessages(other.clone(), vec!["M0".into()]));
+        assert_eq!(book.get(&other).map(|c| c.unread), Some(1));
     }
 
     #[test]

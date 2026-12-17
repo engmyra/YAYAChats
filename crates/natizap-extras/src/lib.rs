@@ -6,4 +6,4 @@ mod football;
 mod pane;
 mod prayer;
 
-pub use pane::{ExtrasMode, ExtrasPane};
+pub use pane::{AzanCall, ExtrasMode, ExtrasPane};

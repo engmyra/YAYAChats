@@ -25,6 +25,12 @@ pub(crate) struct Match {
     pub(crate) kickoff_ts: i64,
     pub(crate) live: bool,
     pub(crate) events: Vec<String>,
+    /// Crest image URLs (PNG); empty when the provider sent none.
+    pub(crate) home_logo: String,
+    pub(crate) away_logo: String,
+    pub(crate) league_logo: String,
+    /// Where the league is played, under its name ("England", "Europe").
+    pub(crate) country: String,
 }
 
 pub(crate) const LEAGUES: [(&str, &str); 7] = [
@@ -47,13 +53,54 @@ pub(crate) fn source(league: &str) -> &'static str {
     }
 }
 
-pub(crate) fn fetch(league: &str) -> Result<Vec<Match>, String> {
+/// Where a league is played, for the line under its name.
+pub(crate) fn country(league: &str) -> &'static str {
+    match league {
+        "eng.1" => "England",
+        "esp.1" => "Spain",
+        "ita.1" => "Italy",
+        "ger.1" => "Germany",
+        "fra.1" => "France",
+        "uefa.champions" => "Europe",
+        _ if league.starts_with("fotmob:") => "Egypt",
+        _ => "",
+    }
+}
+
+/// One league's matches. With a date, only that day's (the date
+/// picker's day, local); without, the provider's current scoreboard.
+pub(crate) fn fetch(league: &str, date: Option<chrono::NaiveDate>) -> Result<Vec<Match>, String> {
     if let Some(id) = league.strip_prefix("fotmob:") {
         let url = format!("https://www.fotmob.com/api/data/leagues?id={id}");
-        return parse_fotmob(&get_text(&url)?);
+        return parse_fotmob(&get_text(&url)?, id, date);
     }
-    let url = format!("https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard");
-    parse(&get_text(&url)?)
+    let mut url =
+        format!("https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard");
+    if let Some(date) = date {
+        url.push_str(&format!("?dates={}", date.format("%Y%m%d")));
+    }
+    parse(&get_text(&url)?, league)
+}
+
+/// A crest's PNG bytes. The pane caches them; a failure just leaves
+/// the row without a crest.
+pub(crate) fn fetch_logo(url: &str) -> Option<Vec<u8>> {
+    ureq::get(url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) YAYAChats",
+        )
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .build()
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_to_vec()
+        .ok()
+        .filter(|bytes| bytes.starts_with(b"\x89PNG"))
 }
 
 fn get_text(url: &str) -> Result<String, String> {
@@ -78,7 +125,11 @@ fn get_text(url: &str) -> Result<String, String> {
 /// FotMob's league page carries the whole season under
 /// `fixtures.allMatches`; only live, the last three days and
 /// the next fourteen are shown, like a scoreboard.
-fn parse_fotmob(text: &str) -> Result<Vec<Match>, String> {
+fn parse_fotmob(
+    text: &str,
+    league_id: &str,
+    date: Option<chrono::NaiveDate>,
+) -> Result<Vec<Match>, String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let league = value["details"]["name"]
         .as_str()
@@ -100,7 +151,15 @@ fn parse_fotmob(text: &str) -> Result<Vec<Match>, String> {
             Some(ms) => kickoff_at(ms / 1000),
             None => kickoff(status["utcTime"].as_str().unwrap_or("")),
         };
-        if !live && !(now - 3 * 86_400..=now + 14 * 86_400).contains(&kickoff_ts) {
+        let on_day = date.is_some_and(|day| {
+            chrono::DateTime::from_timestamp(kickoff_ts, 0)
+                .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == day)
+        });
+        if date.is_some() {
+            if !on_day {
+                continue;
+            }
+        } else if !live && !(now - 3 * 86_400..=now + 14 * 86_400).contains(&kickoff_ts) {
             continue;
         }
         let side = |key: &str| {
@@ -114,6 +173,12 @@ fn parse_fotmob(text: &str) -> Result<Vec<Match>, String> {
                 team["id"]
                     .as_i64()
                     .map(|id| format!("fotmob:{id}"))
+                    .unwrap_or_default(),
+                team["id"]
+                    .as_i64()
+                    .map(|id| {
+                        format!("https://images.fotmob.com/image_resources/logo/teamlogo/{id}.png")
+                    })
                     .unwrap_or_default(),
             )
         };
@@ -143,6 +208,12 @@ fn parse_fotmob(text: &str) -> Result<Vec<Match>, String> {
             kickoff_ts,
             live,
             events: Vec::new(),
+            home_logo: home.3,
+            away_logo: away.3,
+            league_logo: format!(
+                "https://images.fotmob.com/image_resources/logo/leaguelogo/{league_id}.png"
+            ),
+            country: "Egypt".into(),
         });
     }
     matches.sort_by_key(|m| (!m.live, m.kickoff_ts));
@@ -150,11 +221,15 @@ fn parse_fotmob(text: &str) -> Result<Vec<Match>, String> {
     Ok(matches)
 }
 
-pub(crate) fn parse(text: &str) -> Result<Vec<Match>, String> {
+pub(crate) fn parse(text: &str, league_code: &str) -> Result<Vec<Match>, String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let league = value["leagues"][0]["name"]
         .as_str()
         .unwrap_or("Football")
+        .to_owned();
+    let league_logo = value["leagues"][0]["logos"][0]["href"]
+        .as_str()
+        .unwrap_or("")
         .to_owned();
     let mut matches = Vec::new();
     for event in value["events"].as_array().into_iter().flatten() {
@@ -169,6 +244,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Match>, String> {
                 c["score"].as_str().unwrap_or("-").to_owned(),
                 c["homeAway"].as_str() == Some("home"),
                 c["team"]["id"].as_str().unwrap_or("").to_owned(),
+                c["team"]["logo"].as_str().unwrap_or("").to_owned(),
             )
         };
         let (a, b) = (side(0), side(1));
@@ -203,6 +279,10 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Match>, String> {
             kickoff_ts,
             live,
             events,
+            home_logo: home.4,
+            away_logo: away.4,
+            league_logo: league_logo.clone(),
+            country: country(league_code).into(),
         });
     }
     matches.sort_by_key(|m| (!m.live, m.kickoff_ts));
@@ -241,7 +321,7 @@ mod tests {
     #[test]
     fn parses_a_live_match() {
         let json = r#"{"leagues":[{"name":"Premier League"}],"events":[{"date":"2026-12-17T15:00:00Z","status":{"type":{"state":"in","shortDetail":"67'"}},"competitions":[{"competitors":[{"homeAway":"home","score":"2","team":{"id":"359","shortDisplayName":"Arsenal"}},{"homeAway":"away","score":"1","team":{"id":"363","shortDisplayName":"Chelsea"}}],"details":[{"clock":{"displayValue":"12'"},"type":{"text":"Goal"},"athletesInvolved":[{"shortName":"Saka"}]}]}]}]}"#;
-        let matches = super::parse(json).unwrap();
+        let matches = super::parse(json, "eng.1").unwrap();
         assert_eq!(matches[0].home, "Arsenal");
         assert_eq!(matches[0].score, "2 - 1");
         assert!(matches[0].live);
@@ -254,7 +334,7 @@ mod tests {
     #[test]
     fn scheduled_match_keeps_its_kickoff() {
         let json = r#"{"leagues":[{"name":"Premier League"}],"events":[{"date":"2026-12-20T15:30Z","status":{"type":{"state":"pre","shortDetail":"Scheduled"}},"competitions":[{"competitors":[{"homeAway":"home","score":"0","team":{"shortDisplayName":"Brentford"}},{"homeAway":"away","score":"0","team":{"shortDisplayName":"Newcastle"}}]}]}]}"#;
-        let matches = super::parse(json).unwrap();
+        let matches = super::parse(json, "eng.1").unwrap();
         assert!(!matches[0].kickoff.is_empty());
         assert!(matches[0].kickoff.contains("20 Dec"));
     }
@@ -265,7 +345,7 @@ mod tests {
         let json = format!(
             r#"{{"details":{{"name":"Premier League"}},"fixtures":{{"allMatches":[{{"timeTS":{soon_ms},"home":{{"name":"Al Ahly"}},"away":{{"name":"Zamalek"}},"status":{{"started":false,"finished":false}}}}]}}}}"#
         );
-        let matches = super::parse_fotmob(&json).unwrap();
+        let matches = super::parse_fotmob(&json, "519", None).unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].home, "Al Ahly");
         assert_eq!(matches[0].away, "Zamalek");

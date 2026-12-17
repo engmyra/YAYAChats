@@ -147,35 +147,67 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
         changes.push(ChatChange::Disappearing(chat.clone(), seconds));
     }
 
-    if !source.is_group {
+    // A one-to-one chat only: a status update also arrives
+    // not-a-group, with the poster's alternate address, and
+    // linking that to `status@broadcast` filed the person's
+    // phone number as an alias of the broadcast, so their chat
+    // could never be created and the saved contact stayed out
+    // of the left panel. The sender branch below links the
+    // poster to their alternate, as a group's does.
+    if !source.is_group && chat.is_conversation() {
         let alternate = if source.is_from_me {
             &source.recipient_alt
         } else {
             &source.sender_alt
-        };
-        if let Some(alternate) = alternate {
-            changes.push(ChatChange::SameChat(
-                chat.clone(),
-                ChatId::new(&alternate.to_string()),
-            ));
+        }
+        .as_ref()
+        .map(|alternate| ChatId::new(&alternate.to_string()))
+        .filter(|alternate| *alternate != chat);
+        // The alternate (`sender_pn`/`recipient_pn` on the wire)
+        // is the pairing itself: link it at once, so a chat
+        // under the LID and a saved name (or a second chat)
+        // under the phone number become one row on arrival,
+        // without waiting for a pairing lookup to disclose it.
+        if let Some(alternate) = &alternate {
+            changes.push(ChatChange::SameChat(chat.clone(), alternate.clone()));
         }
         // A business's messages carry the name WhatsApp verified for it, and
         // a "high" level when WhatsApp vouches for it with a seal.
+        // Filed under both addresses, as the chosen name is: the
+        // alias merge shows it either way, but the name itself
+        // must not depend on the link surviving.
         let business = inbound
             .info
             .verified_name
             .as_ref()
             .and_then(|verified| verified.name.clone())
-            .filter(|_| !source.is_from_me && !source.is_group);
+            .filter(|_| !source.is_from_me);
         if let Some(name) = business {
             let vouched = inbound.info.verified_level.as_deref() == Some("high");
-            changes.push(ChatChange::BusinessName(chat.clone(), name, Some(vouched)));
+            changes.push(ChatChange::BusinessName(
+                chat.clone(),
+                name.clone(),
+                Some(vouched),
+            ));
+            if let Some(alternate) = &alternate {
+                changes.push(ChatChange::BusinessName(
+                    alternate.clone(),
+                    name,
+                    Some(vouched),
+                ));
+            }
         }
         if !source.is_from_me && !inbound.info.push_name.is_empty() {
             changes.push(ChatChange::PushName(
                 chat.clone(),
                 inbound.info.push_name.to_string(),
             ));
+            if let Some(alternate) = &alternate {
+                changes.push(ChatChange::PushName(
+                    alternate.clone(),
+                    inbound.info.push_name.to_string(),
+                ));
+            }
         }
     }
     // In a group, and in a status update, the chat is not the
@@ -186,15 +218,20 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
     // every message they sent carried their name.
     if !source.is_from_me && (source.is_group || chat.as_str() == "status@broadcast") {
         let sender = ChatId::new(&source.sender.to_string());
-        if let Some(alternate) = &source.sender_alt {
-            changes.push(ChatChange::SameChat(
-                sender.clone(),
-                ChatId::new(&alternate.to_string()),
-            ));
+        let alternate = source
+            .sender_alt
+            .as_ref()
+            .map(|alternate| ChatId::new(&alternate.to_string()))
+            .filter(|alternate| *alternate != sender);
+        if let Some(alternate) = &alternate {
+            changes.push(ChatChange::SameChat(sender.clone(), alternate.clone()));
         }
         let push_name = inbound.info.push_name.trim();
         if !push_name.is_empty() {
             changes.push(ChatChange::PushName(sender, push_name.to_owned()));
+            if let Some(alternate) = alternate {
+                changes.push(ChatChange::PushName(alternate, push_name.to_owned()));
+            }
         }
     }
 

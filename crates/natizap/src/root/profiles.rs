@@ -170,28 +170,83 @@ impl Root {
         title: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let row = self
-            .chats
-            .read(cx)
-            .rows()
-            .iter()
-            .chain(self.chats.read(cx).archived().iter())
-            .find(|row| row.addresses.contains(address))
-            .cloned();
-        self.history.visit(address.clone());
+        // Every shelf, not only the list and the archive: a saved
+        // person whose chat sits snoozed or locked was missed
+        // here and opened as a stranger with no row, no tab and
+        // nothing lit in the left panel.
+        let (row, saved_title) = {
+            let chats = self.chats.read(cx);
+            let row = chats
+                .rows()
+                .iter()
+                .chain(chats.archived().iter())
+                .chain(chats.snoozed().iter())
+                .chain(chats.locked().iter())
+                .find(|row| row.id == *address || row.addresses.contains(address))
+                .cloned();
+            // The saved name, wherever it arrived: titles carry it
+            // even for a person with no chat row yet.
+            let saved_title = chats.titles().get(address).cloned();
+            (row, saved_title)
+        };
+        // A raw address handed over as the title (a LID, a bare
+        // number, unknown) never beats the saved name.
+        let raw = |name: &str| {
+            name.trim().is_empty()
+                || name == "Unknown contact"
+                || name == address.as_str()
+                || address.phone_number().as_deref() == Some(name)
+        };
+        let title = match saved_title {
+            Some(saved) if raw(&title) && !raw(&saved) => saved,
+            _ => title,
+        };
         if let Some(mut row) = row {
+            if row.locked {
+                if self.chat_only.as_ref().is_some_and(|only| *only != row.id) {
+                    return;
+                }
+                // Through the list's own pick, so a locked chat
+                // still shut asks for the password instead of
+                // opening here; unlocked, it is selected and
+                // opens as any picked row does, tab and all.
+                self.drop_profile(cx);
+                self.chat_list.update(cx, |list, cx| list.pick(row, cx));
+                cx.notify();
+                return;
+            }
+            self.history.visit(address.clone());
             // A group just made may already have a row, made by its
             // creation stub before its subject was seeded: the name
-            // handed over is the subject, the row's is not yet.
-            if address.is_group()
-                && matches!(row.title.as_ref(), "Unknown contact" | "Group")
+            // handed over is the subject, the row's is not yet. A
+            // person row still raw under its LID likewise takes
+            // the saved name the caller or titles handed over.
+            if (address.is_group() && matches!(row.title.as_ref(), "Unknown contact" | "Group")
+                || raw(&row.title))
                 && !title.trim().is_empty()
+                && !raw(&title)
             {
                 row.title = title;
             }
             self.open_chat(&row, cx);
         } else {
+            // No row yet (a saved contact whose pairing has not
+            // met their chat, or none exists): still through
+            // `show_chat`, as a row's chat goes, so a tab appears
+            // in the pane, the book marks it open, and the list
+            // lights it once its row lands. Opening the messages
+            // directly left no tab at all.
+            if self
+                .chat_only
+                .as_ref()
+                .is_some_and(|only| *only != *address)
+            {
+                return;
+            }
+            self.history.visit(address.clone());
             self.drop_profile(cx);
+            self.arrangement.drawer = false;
+            self.place = super::Place::Chats;
             let chat = OpenChat {
                 id: address.clone(),
                 verified: false,
@@ -204,10 +259,7 @@ impl Root {
                 last_id: None,
                 last_from_me: false,
             };
-            let pane = self.focused_pane();
-            self.messages
-                .update(cx, |messages, cx| messages.open(pane, chat, cx));
-            self.chat_list.update(cx, |list, cx| list.show(None, cx));
+            self.show_chat(chat, cx);
         }
         cx.notify();
     }

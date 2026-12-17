@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task};
 use natizap_protocol::Protocol;
@@ -19,6 +19,33 @@ use crate::sync::{CHAT_EVENTS, changes};
 /// Time left between background business lookups, so they stay under
 /// the contacts service's rate limit.
 const BUSINESS_LOOKUP_GAP: Duration = Duration::from_secs(5);
+
+/// How many times one address is asked for its LID/phone pairing in
+/// a run when WhatsApp answers without disclosing it. Asking once
+/// and never again left saved people raw and split for the whole
+/// session whenever the first answer came back empty (the pairing
+/// is often disclosed only after the connection settles); asking
+/// without a cap would spin against the contacts rate limit.
+const LID_ASK_CAP: u8 = 5;
+
+/// How long an undisclosed address waits before its next pairing
+/// ask, by asks already made: a minute, then backing off.
+fn lid_retry_gap(asks: u8) -> Duration {
+    match asks {
+        0 | 1 => Duration::from_secs(60),
+        2 => Duration::from_secs(5 * 60),
+        3 => Duration::from_secs(15 * 60),
+        _ => Duration::from_secs(60 * 60),
+    }
+}
+
+/// One address's pairing asks this run: how many, and when the
+/// next may go out.
+#[derive(Debug, Clone, Copy)]
+struct LidAsk {
+    asks: u8,
+    retry_at: Instant,
+}
 
 /// One line of the chat list, ready to render.
 #[derive(Debug, Clone)]
@@ -257,10 +284,16 @@ pub struct ChatList {
     asked: HashSet<ChatId>,
     /// Whether a question is in flight.
     asking: bool,
-    /// Addresses already asked for their LID/phone pairing.
-    lid_asked: HashSet<ChatId>,
+    /// Addresses already asked for their LID/phone pairing, with
+    /// their retry pacing: an address WhatsApp answered for
+    /// without disclosing its pair is asked again later, up to
+    /// [`LID_ASK_CAP`] times a run, never in a spin.
+    lid_asked: HashMap<ChatId, LidAsk>,
     /// Whether a pairing question is in flight.
     lid_asking: bool,
+    /// The chat on screen, even one with no row in the list
+    /// (opened by address): its pairing is asked too.
+    opened: RefCell<Option<ChatId>>,
     snapshot: Snapshot,
     /// The colored labels put on chats, synced with the phone's lists.
     pub(crate) labels: crate::labels::Labels,
@@ -280,7 +313,7 @@ pub struct ChatList {
     /// Everyone this account blocked, by every address they go by.
     pub(crate) blocked: HashSet<ChatId>,
     inputs: async_channel::Sender<Input>,
-    _tasks: [Task<()>; 9],
+    _tasks: [Task<()>; 10],
 }
 
 impl ChatList {
@@ -308,6 +341,31 @@ impl ChatList {
             }
         })
         .detach();
+        // Pairings already on disk: a live group message carries
+        // the sender's phone beside their LID, kept as
+        // `messages.sender_phone` in the message store beside
+        // this cache. Nothing read those pairs back, so a person
+        // known by name under their number stayed a raw LID in
+        // their 1:1 chat until WhatsApp disclosed the pairing
+        // again. Read them once, read-only, and link each pair;
+        // the sync worker queues them behind the loaded book and
+        // drops them while another account's cache is blocked.
+        {
+            let messages_path = cache_path.with_file_name("messages.db");
+            let pairs_tx = inputs_tx.clone();
+            cx.background_spawn(async move {
+                for (lid, phone) in stored_lid_pairs(&messages_path) {
+                    if pairs_tx
+                        .send(Input::Change(ChatChange::SameChat(lid, phone)))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let labels_path = cache_path.with_file_name("labels.conf");
         let crm_path = cache_path.with_file_name("crm.conf");
         let crm = RefCell::new(CrmBook::load(&crm_path));
@@ -361,6 +419,21 @@ impl ChatList {
                 }
             }
         });
+        // Pairing asks also run on a clock, not only when a snapshot
+        // lands: an undisclosed address becomes due again while the
+        // list sits unchanged, and a reconnect may disclose what
+        // the first answer did not. `resolve_lids` itself paces
+        // and caps, so a quiet minute asks nothing.
+        let lid_clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                if this.update(cx, |list, cx| list.resolve_lids(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let typing = Self::follow_typing(protocol, cx);
         let blocks = Self::follow_connections(protocol, cx);
         let hearing = Self::follow_crm(protocol, cx);
@@ -369,8 +442,9 @@ impl ChatList {
             protocol: protocol.clone(),
             asked: HashSet::new(),
             asking: false,
-            lid_asked: HashSet::new(),
+            lid_asked: HashMap::new(),
             lid_asking: false,
+            opened: RefCell::new(None),
             snapshot: Snapshot::default(),
             labels,
             labels_path,
@@ -390,6 +464,7 @@ impl ChatList {
                 hearing,
                 follow_ups,
                 phone_labels,
+                lid_clock,
             ],
         }
     }
@@ -427,12 +502,19 @@ impl ChatList {
             })
             .collect();
         // Saved people without a row yet: a header or notification
-        // naming them must not fall back to the raw LID.
+        // naming them must not fall back to the raw LID. A row
+        // still raw under the same address the saved name arrived
+        // under likewise takes the saved name, not the digits.
         for (address, name) in self.names().iter() {
             if let Some(saved) = &name.saved {
-                titles
-                    .entry(address.clone())
-                    .or_insert_with(|| saved.clone().into());
+                let raw = titles.get(address).is_none_or(|title| {
+                    title.as_ref() == "Unknown contact"
+                        || title.as_ref() == address.as_str()
+                        || address.phone_number().as_deref() == Some(title.as_ref())
+                });
+                if raw {
+                    titles.insert(address.clone(), saved.clone().into());
+                }
             }
         }
         titles
@@ -532,6 +614,7 @@ impl ChatList {
     /// Marks `id` as the chat on screen, reading it; messages arriving there
     /// while it stays open are read too.
     pub fn open(&self, id: Option<ChatId>) {
+        self.opened.borrow_mut().clone_from(&id);
         if let Some(id) = &id {
             self.send(Input::Change(ChatChange::Read(id.clone(), true)));
         }
@@ -628,6 +711,26 @@ impl ChatList {
         snapshot
     }
 
+    /// Whether `address` may be asked for its pairing now: never
+    /// asked, or undisclosed before, its backoff over, and under
+    /// the run's cap.
+    fn lid_due(&self, address: &ChatId) -> bool {
+        self.lid_asked
+            .get(address)
+            .is_none_or(|ask| ask.asks < LID_ASK_CAP && Instant::now() >= ask.retry_at)
+    }
+
+    /// The connection came up: undisclosed addresses may be asked
+    /// again now rather than after their backoff, the pairing
+    /// often being disclosed only once the connection settles.
+    /// The cap still holds, so a flapping connection cannot spin.
+    pub(crate) fn lid_retry_now(&mut self, cx: &mut Context<Self>) {
+        for ask in self.lid_asked.values_mut() {
+            ask.retry_at = Instant::now();
+        }
+        self.resolve_lids(cx);
+    }
+
     /// Learns the LID/phone pairing behind chats and saved
     /// contacts known under one address only. Fix32 read the
     /// pairing off contact/history sync, but those events do not
@@ -653,6 +756,20 @@ impl ChatList {
             .flat_map(|row| row.addresses.iter().chain([&row.id]))
             .collect();
         let mut batch: Vec<ChatId> = Vec::new();
+        // The open chat first: opened by address it may have no
+        // row at all, so the row pass below never asks for it and
+        // its header stays a raw LID. Asked while it is known
+        // under one address only; once linked, its row carries
+        // both and this stops.
+        if let Some(opened) = self.opened.borrow().clone() {
+            let linked = rows.iter().any(|row| {
+                row.addresses.len() > 1
+                    && row.addresses.iter().chain([&row.id]).any(|a| a == &opened)
+            });
+            if !opened.is_group() && !linked && self.lid_due(&opened) {
+                batch.push(opened);
+            }
+        }
         // Chats first: a person chat with a single address and no
         // saved name showing (raw LID, bare number, unknown).
         for row in &rows {
@@ -668,7 +785,7 @@ impl ChatList {
                     .addresses
                     .iter()
                     .all(|address| address.phone_number().is_none());
-            if unnamed && !self.lid_asked.contains(&row.id) {
+            if unnamed && self.lid_due(&row.id) {
                 batch.push(row.id.clone());
             }
         }
@@ -677,7 +794,7 @@ impl ChatList {
         for (address, name) in self.snapshot.names.iter() {
             if name.saved.is_some()
                 && !known.contains(address)
-                && !self.lid_asked.contains(address)
+                && self.lid_due(address)
                 && !batch.contains(address)
             {
                 batch.push(address.clone());
@@ -687,8 +804,17 @@ impl ChatList {
         if batch.is_empty() {
             return;
         }
+        // Count the ask now, due again only after its backoff, so
+        // a snapshot landing mid-flight cannot ask twice; the
+        // answer below clears disclosed addresses and re-paces
+        // the undisclosed ones.
         for address in &batch {
-            self.lid_asked.insert(address.clone());
+            let ask = self.lid_asked.entry(address.clone()).or_insert(LidAsk {
+                asks: 0,
+                retry_at: Instant::now(),
+            });
+            ask.asks = ask.asks.saturating_add(1);
+            ask.retry_at = Instant::now() + lid_retry_gap(ask.asks);
         }
         let asking = self.protocol.read(cx).lid_pairs(&batch, cx);
         self.lid_asking = true;
@@ -699,16 +825,49 @@ impl ChatList {
                 list.lid_asking = false;
                 match answer {
                     Ok(pairs) => {
+                        // Disclosed addresses are done: their name
+                        // and chat meet through SameChat. The rest
+                        // were answered without a pair, which fix86
+                        // took as final for the session; they stay
+                        // paced in `lid_asked` and are asked again
+                        // when due, up to the cap.
+                        let undisclosed = batch
+                            .iter()
+                            .filter(|address| {
+                                !pairs
+                                    .iter()
+                                    .any(|(lid, phone)| *address == lid || *address == phone)
+                            })
+                            .count();
+                        for address in &batch {
+                            if pairs
+                                .iter()
+                                .any(|(lid, phone)| address == lid || address == phone)
+                            {
+                                list.lid_asked.remove(address);
+                            }
+                        }
+                        if undisclosed > 0 {
+                            natizap_ui::log_note(&format!(
+                                "lid pairing: {} disclosed, {undisclosed} undisclosed, retrying later (cap {LID_ASK_CAP} asks a run)",
+                                pairs.len()
+                            ));
+                        }
                         for (lid, phone) in pairs {
                             list.send(Input::Change(ChatChange::SameChat(lid, phone)));
                         }
                     }
                     Err(error) => {
-                        // Offline or refused: forget the ask and
-                        // try again shortly, not never.
+                        // Offline or refused: the ask never reached
+                        // WhatsApp, so it does not count against
+                        // the cap; try again shortly, not never.
                         tracing::debug!(%error, "LID pairing lookups paused");
                         for address in &batch {
-                            list.lid_asked.remove(address);
+                            if let Some(ask) = list.lid_asked.get_mut(address) {
+                                ask.asks = ask.asks.saturating_sub(1);
+                                ask.retry_at =
+                                    Instant::now() + Duration::from_secs(30);
+                            }
                         }
                     }
                 }
@@ -814,6 +973,37 @@ struct OwnerState {
 
 /// Folds protocol events and requests into the book and the cache, off the
 /// UI thread, and sends a fresh snapshot after each burst.
+/// LID/phone pairs the message store already holds: live group
+/// messages keep the sender's phone beside their LID
+/// (`sender_phone`, group senders only; history rows carry
+/// none). Read-only and best-effort: no store, no table or a
+/// locked file simply yields no pairs, and the pairing asks
+/// above remain the fallback.
+fn stored_lid_pairs(messages_path: &Path) -> Vec<(ChatId, ChatId)> {
+    let Ok(connection) = rusqlite::Connection::open_with_flags(
+        messages_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    let Ok(mut statement) = connection.prepare(
+        "SELECT DISTINCT sender, sender_phone FROM messages
+         WHERE sender LIKE '%@lid'
+           AND sender_phone LIKE '%@s.whatsapp.net'",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .map(|(lid, phone)| (ChatId::new(&lid), ChatId::new(&phone)))
+        .collect()
+}
+
 async fn sync(
     cache_path: PathBuf,
     account: Account,

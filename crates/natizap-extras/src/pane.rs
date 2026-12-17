@@ -2,20 +2,23 @@
 //! its remote switch is false, like recording: the rail button
 //! goes, polling/reminders stop, and opening it does nothing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Timelike};
+use chrono::{Datelike, Local, NaiveDate, Timelike};
 use gpui::prelude::*;
-use gpui::{Context, Entity, FontWeight, PathPromptOptions, Window, div, px, rgb};
+use gpui::{
+    Context, Entity, FontWeight, Image, ImageFormat, ObjectFit, PathPromptOptions, Window, div,
+    img, px, rgb,
+};
 use natizap_notifications::Notifier;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT};
 use natizap_ui::{Button, ButtonVariant, TextInput, football_enabled, prayer_enabled};
 
-use crate::football::{LEAGUES, Match, fetch, source};
+use crate::football::{LEAGUES, Match, fetch, fetch_logo, source};
 use crate::prayer::{CITIES, Method, NAMES, hhmm, times};
 
 /// How many clubs "My clubs" follows.
@@ -96,6 +99,22 @@ pub struct ExtrasPane {
     team_scores: Vec<(String, String)>,
     /// Whether the list shows only the matches being played now.
     live_only: bool,
+    /// Every league grouped under its own heading (the popular view),
+    /// instead of one league's tab.
+    all_leagues: bool,
+    /// The day on show, as days from today (the date picker).
+    day_offset: i64,
+    /// Whether the calendar is open under the date bar.
+    calendar_open: bool,
+    /// The calendar's month, as months from the shown day's month.
+    cal_offset: i64,
+    /// Matches in kickoff order across leagues, not grouped.
+    by_time: bool,
+    /// Crest pictures already read, by URL; `None` is a failed read,
+    /// remembered so it is not asked again every minute.
+    logos: HashMap<String, Option<Arc<Image>>>,
+    /// Crests being read now.
+    logo_pending: HashSet<String>,
     /// Whether a goal rings: the notification itself stays either way.
     goal_sound: bool,
     /// When followed matches were last read for a goal.
@@ -114,6 +133,25 @@ pub struct ExtrasPane {
     azan_playing: Option<AzanPlaying>,
     reminded: Option<String>,
     banner: Option<String>,
+    /// The azan ringing now, shown by the window as a card like an
+    /// incoming call, over whatever place is open.
+    azan_call: Option<AzanCall>,
+}
+
+/// The azan ringing now, as the window's incoming-call-like card
+/// shows it: which prayer, when, and the details under it.
+#[derive(Debug, Clone)]
+pub struct AzanCall {
+    /// The prayer name, e.g. "Maghrib".
+    pub name: String,
+    /// Its time, "HH:MM".
+    pub time: String,
+    /// City, calculation method and how far away it is.
+    pub details: String,
+    /// Whether the user silenced this azan from the card or the pane.
+    pub silenced: bool,
+    /// When the card goes by itself, silencing what still sounds.
+    until: Instant,
 }
 
 impl ExtrasPane {
@@ -181,6 +219,13 @@ impl ExtrasPane {
             teams_followed,
             team_scores: Vec::new(),
             live_only: get("live").as_deref() == Some("1"),
+            all_leagues: true,
+            day_offset: 0,
+            calendar_open: false,
+            cal_offset: 0,
+            by_time: false,
+            logos: HashMap::new(),
+            logo_pending: HashSet::new(),
             goal_sound: get("sound").as_deref() != Some("0"),
             goal_checked: None,
             notifier,
@@ -201,6 +246,7 @@ impl ExtrasPane {
             azan_playing: None,
             reminded: None,
             banner: None,
+            azan_call: None,
         };
         if mode == ExtrasMode::Football {
             pane.tick(cx);
@@ -282,7 +328,7 @@ impl ExtrasPane {
     /// every league on its slower beat, and nothing at all while the sweep
     /// is still fresh.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.mine {
+        if self.mine || self.all_leagues {
             let beat = if self.matches.iter().any(|m| m.live) {
                 SWEEP_EVERY
             } else {
@@ -328,7 +374,7 @@ impl ExtrasPane {
         cx.spawn(async move |this, cx| {
             let mut asks = Vec::new();
             for league in leagues {
-                asks.push(cx.background_spawn(async move { fetch(league) }));
+                asks.push(cx.background_spawn(async move { fetch(league, None) }));
             }
             let mut found = Vec::new();
             for ask in asks {
@@ -494,10 +540,11 @@ impl ExtrasPane {
         }
         self.swept = Some(Instant::now());
         self.football_note = "Loading…".into();
+        let day = self.shown_day();
         cx.spawn(async move |this, cx| {
             let mut asks = Vec::new();
             for (league, _) in LEAGUES {
-                asks.push(cx.background_spawn(async move { fetch(league) }));
+                asks.push(cx.background_spawn(async move { fetch(league, Some(day)) }));
             }
             let mut found = Vec::new();
             let mut failed = 0_usize;
@@ -529,11 +576,98 @@ impl ExtrasPane {
         self.swept_matches = found;
         self.sweep_failures = failed;
         self.filter();
+        self.load_logos(cx);
+    }
+
+    /// The day the date picker shows.
+    fn shown_day(&self) -> NaiveDate {
+        Local::now().date_naive() + chrono::Duration::days(self.day_offset)
+    }
+
+    /// Reads the crests the shown matches need, once each, off the
+    /// window thread. A crest that fails stays a plain circle.
+    fn load_logos(&mut self, cx: &mut Context<Self>) {
+        let mut wanted: Vec<String> = Vec::new();
+        for m in &self.matches {
+            for url in [&m.home_logo, &m.away_logo, &m.league_logo] {
+                if !url.is_empty()
+                    && !self.logos.contains_key(url)
+                    && !self.logo_pending.contains(url)
+                    && !wanted.contains(url)
+                {
+                    wanted.push(url.clone());
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        for url in &wanted {
+            self.logo_pending.insert(url.clone());
+        }
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    wanted
+                        .into_iter()
+                        .map(|url| {
+                            let picture = fetch_logo(&url)
+                                .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                            (url, picture)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                for (url, picture) in read {
+                    pane.logo_pending.remove(&url);
+                    pane.logos.insert(url, picture);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// One crest at `size`, or a plain themed circle while it loads
+    /// or when the provider sent none.
+    fn crest(&self, url: &str, size: f32, theme: natizap_ui::theme::Theme) -> gpui::Div {
+        let circle = div()
+            .size(px(size))
+            .flex_none()
+            .rounded_full()
+            .bg(rgb(theme.raised))
+            .border_1()
+            .border_color(rgb(theme.line));
+        match self.logos.get(url).and_then(|picture| picture.as_ref()) {
+            Some(picture) => circle.child(
+                img(picture.clone())
+                    .size_full()
+                    .rounded_full()
+                    .object_fit(ObjectFit::Contain),
+            ),
+            None => circle,
+        }
     }
 
     /// Shows the followed clubs' matches from the last sweep, and says how
     /// the sweep went. Picking a club, or dropping one, only re-runs this.
     fn filter(&mut self) {
+        if !self.mine {
+            self.matches = self.swept_matches.clone();
+            self.football_note = if self.matches.is_empty() {
+                "No matches on this day.".to_owned()
+            } else if self.sweep_failures == 0 {
+                format!("{} leagues · ESPN + FotMob, unofficial", LEAGUES.len())
+            } else {
+                format!(
+                    "{} leagues · {} did not answer",
+                    LEAGUES.len(),
+                    self.sweep_failures
+                )
+            };
+            return;
+        }
         self.matches = followed(&self.swept_matches, &self.clubs);
         self.football_note = if self.clubs.is_empty() {
             format!("Pick up to {} clubs below.", CLUBS_MAX)
@@ -557,13 +691,16 @@ impl ExtrasPane {
             cx.notify();
             return;
         }
-        if self.mine {
+        if self.mine || self.all_leagues {
             self.sweep(cx);
             return;
         }
         let league = LEAGUES[self.league].0;
+        let day = self.shown_day();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { fetch(league) }).await;
+            let result = cx
+                .background_spawn(async move { fetch(league, Some(day)) })
+                .await;
             let _ = this.update(cx, |pane, cx| {
                 match result {
                     Ok(matches) => {
@@ -578,6 +715,7 @@ impl ExtrasPane {
                         };
                         pane.spot_goals(&matches, cx);
                         pane.matches = matches;
+                        pane.load_logos(cx);
                     }
                     Err(error) => pane.football_note = format!("Could not load: {error}"),
                 }
@@ -648,6 +786,79 @@ impl ExtrasPane {
             .is_some_and(|playing| !playing.done.load(Ordering::Relaxed))
     }
 
+    /// The azan card the window shows over any place, while one rings.
+    pub fn azan_call(&self) -> Option<AzanCall> {
+        self.azan_call.clone()
+    }
+
+    /// Silences the azan from its card: the card stays, saying so,
+    /// until it is dismissed or its time runs out.
+    pub fn silence_azan(&mut self) {
+        self.stop_azan();
+        if let Some(call) = &mut self.azan_call {
+            call.silenced = true;
+        }
+    }
+
+    /// Dismisses the azan card, silencing what still sounds.
+    pub fn dismiss_azan(&mut self) {
+        self.stop_azan();
+        self.azan_call = None;
+    }
+
+    /// Takes the azan card down without silencing it, for opening
+    /// the Prayer place, whose banner and Stop azan carry it there.
+    pub fn dismiss_azan_keep_sound(&mut self) {
+        self.azan_call = None;
+    }
+
+    /// The details line under the prayer on its card.
+    fn azan_details(&self, away: &str) -> String {
+        format!(
+            "{} \u{b7} {} \u{b7} Asr: {} \u{b7} {away}",
+            CITIES[self.city].name,
+            Method::ALL[self.method].label(),
+            if self.hanafi { "Hanafi" } else { "Shafi'i" }
+        )
+    }
+
+    /// Shows the azan card for the prayer `name` at `at` minutes,
+    /// `away` saying how far it is; the card goes by itself after
+    /// `for_secs`, silencing what still sounds.
+    fn show_azan_call(&mut self, name: &str, at: f64, away: &str, for_secs: u64) {
+        self.azan_call = Some(AzanCall {
+            name: name.to_owned(),
+            time: hhmm(at),
+            details: self.azan_details(away),
+            silenced: !self.azan_ring,
+            until: Instant::now() + Duration::from_secs(for_secs),
+        });
+    }
+
+    /// The Test azan button rings the card too, for the next prayer,
+    /// so the card can be seen without waiting for a reminder.
+    fn show_test_azan_call(&mut self) {
+        let now = Local::now();
+        let minutes = f64::from(now.hour() * 60 + now.minute());
+        let today = times(
+            now.date_naive(),
+            CITIES[self.city],
+            Method::ALL[self.method],
+            self.hanafi,
+        );
+        let next = today
+            .iter()
+            .enumerate()
+            .find(|(i, at)| *i != 1 && **at > minutes);
+        match next {
+            Some((i, at)) => self.show_azan_call(NAMES[i], *at, "test azan", 600),
+            None => self.show_azan_call("Azan", minutes, "test azan", 600),
+        }
+        if let Some(call) = &mut self.azan_call {
+            call.silenced = false;
+        }
+    }
+
     fn choose_azan_file(&mut self, cx: &mut Context<Self>) {
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -670,7 +881,25 @@ impl ExtrasPane {
     }
 
     fn check_reminder(&mut self, cx: &mut Context<Self>) {
-        if !prayer_enabled() || self.reminder_min < 0 {
+        // The remote switch off hides prayer whole: a card already
+        // showing goes, and its azan is silenced with it.
+        if !prayer_enabled() {
+            if self.azan_call.is_some() || self.azan_sounding() {
+                self.dismiss_azan();
+                cx.notify();
+            }
+            return;
+        }
+        // The card goes by itself once its time runs out.
+        if self
+            .azan_call
+            .as_ref()
+            .is_some_and(|call| Instant::now() >= call.until)
+        {
+            self.dismiss_azan();
+            cx.notify();
+        }
+        if self.reminder_min < 0 {
             return;
         }
         let now = Local::now();
@@ -697,6 +926,15 @@ impl ExtrasPane {
                     self.reminder_min
                 ));
                 natizap_ui::log_note(&format!("prayer reminder: {}", NAMES[i]));
+                // The card shows over any place, like an incoming
+                // call, ringing or silent alike; it stays until the
+                // prayer and five minutes past it.
+                let away = match self.reminder_min {
+                    0 => "now".to_owned(),
+                    n => format!("in {n} min"),
+                };
+                let for_secs = u64::try_from(self.reminder_min).unwrap_or(0) * 60 + 300;
+                self.show_azan_call(NAMES[i], *at, &away, for_secs);
                 if self.azan_ring {
                     self.ring_azan();
                 }
@@ -709,6 +947,263 @@ impl ExtrasPane {
 impl ExtrasPane {
     /// The club picker: a search field over every club the leagues showed,
     /// each name a button that follows it.
+    /// One match as a scoreboard row: home name and crest, the time
+    /// or score in the middle (the minute in red while it is played),
+    /// then the away crest and name. Events and the follow button sit
+    /// under the row, quiet.
+    fn match_row(
+        &self,
+        index: usize,
+        m: &Match,
+        theme: natizap_ui::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let ended = !m.live
+            && (m.status.starts_with("FT")
+                || m.status.contains("Full Time")
+                || m.status.contains("AET")
+                || m.status.contains("Pen"));
+        let following_match = self.followed.iter().any(|kept| kept.id == m.id);
+        let entry = Followed {
+            id: m.id.clone(),
+            league: LEAGUES
+                .iter()
+                .find(|(_, label)| *label == m.league)
+                .map_or(LEAGUES[self.league].0, |(id, _)| *id)
+                .to_owned(),
+            score: m.score.clone(),
+        };
+        let centre_top = if m.live {
+            m.status.clone()
+        } else if ended {
+            "FT".to_owned()
+        } else {
+            String::new()
+        };
+        let centre = if m.live || ended {
+            m.score.clone()
+        } else if m.kickoff_ts != i64::MAX {
+            chrono::DateTime::from_timestamp(m.kickoff_ts, 0)
+                .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
+                .unwrap_or_else(|| m.status.clone())
+        } else {
+            m.status.clone()
+        };
+        let mut row = div().px_3().py_2().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .justify_end()
+                        .child(self.team_button(index, "home", &m.home, &m.home_id, cx)),
+                )
+                .child(self.crest(&m.home_logo, 34.0, theme))
+                .child(
+                    div()
+                        .w(px(76.0))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(if m.live { theme.alert } else { theme.muted }))
+                                .child(centre_top),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::BOLD)
+                                .child(centre),
+                        ),
+                )
+                .child(self.crest(&m.away_logo, 34.0, theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .child(self.team_button(index, "away", &m.away, &m.away_id, cx)),
+                ),
+        );
+        for event in &m.events {
+            row = row.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(if event.contains("Goal") {
+                        theme.mint
+                    } else if event.contains("Yellow") {
+                        0xd9a400
+                    } else if event.contains("Red") {
+                        theme.alert
+                    } else {
+                        theme.muted
+                    }))
+                    .child(event.clone()),
+            );
+        }
+        if !m.id.is_empty() && !ended {
+            row = row.child(
+                div().flex().justify_end().child(
+                    Button::new(format!("follow-match{index}"))
+                        .label(if following_match {
+                            "Following goals ×"
+                        } else {
+                            "Follow goals"
+                        })
+                        .variant(if following_match {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.toggle_match(entry.clone());
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        row
+    }
+
+    /// The calendar under the date bar: a month grid in theme colors,
+    /// the shown day filled with the accent, today ringed.
+    fn calendar(&self, theme: natizap_ui::theme::Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let today = Local::now().date_naive();
+        let shown = self.shown_day();
+        let first = NaiveDate::from_ymd_opt(shown.year(), shown.month(), 1)
+            .unwrap_or(today)
+            .checked_add_months(chrono::Months::new(self.cal_offset.unsigned_abs() as u32));
+        let first = match (first, self.cal_offset < 0) {
+            (Some(day), false) => day,
+            _ => NaiveDate::from_ymd_opt(shown.year(), shown.month(), 1)
+                .unwrap_or(today)
+                .checked_sub_months(chrono::Months::new(self.cal_offset.unsigned_abs() as u32))
+                .unwrap_or(today),
+        };
+        let next_month = first
+            .checked_add_months(chrono::Months::new(1))
+            .unwrap_or(first);
+        let days = (next_month - first).num_days();
+        let lead = i64::from(first.weekday().num_days_from_sunday());
+        let mut grid = div().flex().flex_col().gap_1().child(div().flex().children(
+            ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(|day| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.muted))
+                    .child(day)
+            }),
+        ));
+        let mut cell = -lead;
+        while cell < days {
+            let mut week = div().flex();
+            for _ in 0..7 {
+                let date = first + chrono::Duration::days(cell);
+                if cell < 0 || cell >= days {
+                    week = week.child(div().flex_1());
+                } else {
+                    let offset = (date - today).num_days();
+                    let picked = date == shown;
+                    week = week.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                Button::new(format!("cal-day{offset}"))
+                                    .label(format!("{}", date.day()))
+                                    .variant(if picked {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .tooltip(if date == today {
+                                        "Today"
+                                    } else {
+                                        "Show this day"
+                                    })
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.day_offset = offset;
+                                        pane.cal_offset = 0;
+                                        pane.calendar_open = false;
+                                        pane.swept = None;
+                                        pane.refresh(cx);
+                                    })),
+                            )
+                            .when(date == today && !picked, |d| {
+                                d.border_1().border_color(rgb(theme.accent)).rounded_full()
+                            }),
+                    );
+                }
+                cell += 1;
+            }
+            grid = grid.child(week);
+        }
+        div()
+            .p_3()
+            .rounded_xl()
+            .bg(rgb(theme.panel))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new("cal-prev")
+                            .label("‹")
+                            .variant(ButtonVariant::Ghost)
+                            .tooltip("Previous month")
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.cal_offset -= 1;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child(first.format("%B %Y").to_string()),
+                    )
+                    .child(
+                        Button::new("cal-next")
+                            .label("›")
+                            .variant(ButtonVariant::Ghost)
+                            .tooltip("Next month")
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.cal_offset += 1;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(grid)
+            .child(
+                div().flex().justify_center().child(
+                    Button::new("cal-today")
+                        .label("Today")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.day_offset = 0;
+                            pane.cal_offset = 0;
+                            pane.calendar_open = false;
+                            pane.swept = None;
+                            pane.refresh(cx);
+                        })),
+                ),
+            )
+    }
+
     fn picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let query = self.search.read(cx).text().trim().to_lowercase();
@@ -783,8 +1278,132 @@ impl Render for ExtrasPane {
                     .child(format!("{title} is disabled by the administrator.")),
             );
         } else if self.mode == ExtrasMode::Football {
-            // The clubs row sits above the leagues: it is the one control
-            // that changes what the whole list below means.
+            // The date bar: previous day, the day itself (tap for the
+            // calendar), next day — then Live and By time under it,
+            // like the scoreboard this follows, in theme colors.
+            let shown_day = self.shown_day();
+            let day_label = if self.day_offset == 0 {
+                "Today's Matches".to_owned()
+            } else if self.day_offset == 1 {
+                "Tomorrow's Matches".to_owned()
+            } else if self.day_offset == -1 {
+                "Yesterday's Matches".to_owned()
+            } else {
+                shown_day.format("%a %d %b %Y").to_string()
+            };
+            list = list
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_1()
+                        .child(
+                            Button::new("day-prev")
+                                .label("‹")
+                                .variant(ButtonVariant::Ghost)
+                                .tooltip("Previous day")
+                                .on_click(cx.listener(|pane, _, _, cx| {
+                                    pane.day_offset -= 1;
+                                    pane.cal_offset = 0;
+                                    pane.swept = None;
+                                    pane.refresh(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("day-pick")
+                                .label(format!(
+                                    "{day_label} {}",
+                                    if self.calendar_open { "▴" } else { "▾" }
+                                ))
+                                .variant(if self.calendar_open {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .tooltip("Pick a day")
+                                .on_click(cx.listener(|pane, _, _, cx| {
+                                    pane.calendar_open = !pane.calendar_open;
+                                    pane.cal_offset = 0;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("day-next")
+                                .label("›")
+                                .variant(ButtonVariant::Ghost)
+                                .tooltip("Next day")
+                                .on_click(cx.listener(|pane, _, _, cx| {
+                                    pane.day_offset += 1;
+                                    pane.cal_offset = 0;
+                                    pane.swept = None;
+                                    pane.refresh(cx);
+                                })),
+                        ),
+                )
+                .when(self.calendar_open, |d| d.child(self.calendar(theme, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .rounded_full()
+                                .bg(rgb(if self.live_only {
+                                    theme.alert
+                                } else {
+                                    theme.raised
+                                }))
+                                .text_color(rgb(if self.live_only {
+                                    theme.accent_ink
+                                } else {
+                                    theme.muted
+                                }))
+                                .font_weight(FontWeight::BOLD)
+                                .child(
+                                    Button::new("live-only")
+                                        .label("Live")
+                                        .variant(ButtonVariant::Ghost)
+                                        .tooltip("Only matches being played now")
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.live_only = !pane.live_only;
+                                            pane.save();
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .rounded_full()
+                                .bg(rgb(if self.by_time {
+                                    theme.accent
+                                } else {
+                                    theme.raised
+                                }))
+                                .text_color(rgb(if self.by_time {
+                                    theme.accent_ink
+                                } else {
+                                    theme.muted
+                                }))
+                                .child(
+                                    Button::new("by-time")
+                                        .label("◷ By time")
+                                        .variant(ButtonVariant::Ghost)
+                                        .tooltip("Kickoff order across leagues")
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.by_time = !pane.by_time;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+            // The clubs row: the one control that changes what the
+            // list below means, with the league filter beside it.
             let mut following = div().flex().flex_wrap().gap_1();
             following = following.child(
                 Button::new("my-clubs")
@@ -819,24 +1438,6 @@ impl Render for ExtrasPane {
                 );
             }
             following = following.child(
-                Button::new("live-only")
-                    .label(if self.live_only {
-                        "Live only: on"
-                    } else {
-                        "Live only"
-                    })
-                    .variant(if self.live_only {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .on_click(cx.listener(|pane, _, _, cx| {
-                        pane.live_only = !pane.live_only;
-                        pane.save();
-                        cx.notify();
-                    })),
-            );
-            following = following.child(
                 Button::new("goal-sound")
                     .label(if self.goal_sound {
                         "Goal sound: on"
@@ -858,9 +1459,9 @@ impl Render for ExtrasPane {
                 following = following.child(
                     Button::new("add-club")
                         .label(if self.picker_open {
-                            "Add club \u{25b4}"
+                            "Add club ▴"
                         } else {
-                            "Add club \u{25be}"
+                            "Add club ▾"
                         })
                         .variant(if self.picker_open {
                             ButtonVariant::Primary
@@ -880,16 +1481,31 @@ impl Render for ExtrasPane {
                 }
             } else {
                 let mut leagues = div().flex().flex_wrap().gap_1();
+                leagues = leagues.child(
+                    Button::new("league-all")
+                        .label("All leagues")
+                        .variant(if self.all_leagues {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.all_leagues = true;
+                            pane.swept = None;
+                            pane.refresh(cx);
+                        })),
+                );
                 for (i, (_, label)) in LEAGUES.iter().enumerate() {
                     leagues = leagues.child(
                         Button::new(("league", i))
                             .label(*label)
-                            .variant(if i == self.league {
+                            .variant(if !self.all_leagues && i == self.league {
                                 ButtonVariant::Primary
                             } else {
                                 ButtonVariant::Ghost
                             })
                             .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.all_leagues = false;
                                 pane.league = i;
                                 pane.football_note = "Loading…".into();
                                 pane.refresh(cx);
@@ -898,145 +1514,148 @@ impl Render for ExtrasPane {
                 }
                 list = list.child(leagues);
             }
-            list = list.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.muted))
-                    .child(self.football_note.clone()),
-            );
-            let shown: Vec<usize> = self
+            list = list
+                .child(
+                    div()
+                        .pt_2()
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(15.0))
+                        .child(if self.live_only {
+                            "Live Football Scores"
+                        } else if self.mine {
+                            "My Clubs"
+                        } else {
+                            "Popular Football Leagues"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child(self.football_note.clone()),
+                );
+            let mut shown: Vec<usize> = self
                 .matches
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| !self.live_only || m.live)
                 .map(|(index, _)| index)
                 .collect();
-            if self.live_only && shown.is_empty() {
+            if shown.is_empty() {
                 list = list.child(
                     div()
                         .text_size(px(12.0))
                         .text_color(rgb(theme.muted))
-                        .child("Nothing is being played now."),
+                        .child(if self.live_only {
+                            "Nothing is being played now."
+                        } else {
+                            "No matches on this day."
+                        }),
                 );
             }
-            for index in shown {
-                let m = &self.matches[index];
-                let following_match = self.followed.iter().any(|kept| kept.id == m.id);
-                let ended = !m.live
-                    && (m.status.starts_with("FT")
-                        || m.status.contains("Full Time")
-                        || m.status.contains("AET")
-                        || m.status.contains("Pen"));
-                let entry = Followed {
-                    id: m.id.clone(),
-                    league: LEAGUES
-                        .iter()
-                        .find(|(_, label)| *label == m.league)
-                        .map_or(LEAGUES[self.league].0, |(id, _)| *id)
-                        .to_owned(),
-                    score: m.score.clone(),
-                };
-                let mut card = div()
-                    .p_3()
+            if self.by_time {
+                shown.sort_by_key(|&index| {
+                    let m = &self.matches[index];
+                    (m.kickoff_ts, index)
+                });
+                let mut section = div()
                     .rounded_xl()
+                    .bg(rgb(theme.panel))
                     .border_1()
-                    .border_color(rgb(if m.live {
-                        theme.alert
-                    } else if ended {
-                        theme.line
-                    } else {
-                        theme.accent
-                    }))
-                    .bg(rgb(theme.raised))
+                    .border_color(rgb(theme.line))
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(self.team_button(index, "home", &m.home, &m.home_id, cx))
-                            .child(div().font_weight(FontWeight::BOLD).child(m.score.clone()))
-                            .child(self.team_button(index, "away", &m.away, &m.away_id, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(rgb(if m.live {
-                                        theme.alert
-                                    } else if ended {
-                                        theme.muted
-                                    } else {
-                                        theme.accent
-                                    }))
-                                    .text_color(rgb(theme.accent_ink))
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(if m.live {
-                                        format!("\u{25cf} LIVE {}", m.status)
-                                    } else if ended {
-                                        "FT".to_owned()
-                                    } else {
-                                        "UPCOMING".to_owned()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(theme.muted))
-                                    .child(if m.live {
-                                        m.league.clone()
-                                    } else if m.kickoff.is_empty() {
-                                        format!("{} \u{b7} {}", m.league, m.status)
-                                    } else {
-                                        format!("{} \u{b7} {}", m.league, m.kickoff)
-                                    }),
-                            ),
-                    );
-                for event in &m.events {
-                    card = card.child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(rgb(if event.contains("Goal") {
-                                theme.mint
-                            } else if event.contains("Yellow") {
-                                0xd9a400
-                            } else if event.contains("Red") {
-                                theme.alert
-                            } else {
-                                theme.text
-                            }))
-                            .child(event.clone()),
-                    );
+                    .flex_col();
+                for (row, index) in shown.iter().enumerate() {
+                    let m = &self.matches[*index];
+                    if row > 0 {
+                        section = section.child(div().h(px(1.0)).bg(rgb(theme.line)));
+                    }
+                    section = section
+                        .child(
+                            div()
+                                .px_3()
+                                .pt_2()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme.muted))
+                                .child(format!("{} · {}", m.league, m.country)),
+                        )
+                        .child(self.match_row(*index, m, theme, cx));
                 }
-                if !m.id.is_empty() && !ended {
-                    card = card.child(
-                        Button::new(format!("follow-match{index}"))
-                            .label(if following_match {
-                                "Following goals ×"
-                            } else {
-                                "Follow goals"
-                            })
-                            .variant(if following_match {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.toggle_match(entry.clone());
-                                cx.notify();
-                            })),
-                    );
+                if !shown.is_empty() {
+                    list = list.child(section);
                 }
-                list = list.child(card);
+            } else {
+                // Grouped by league, in the leagues' own order, each
+                // under its crest, name and country.
+                let mut order: Vec<String> = LEAGUES
+                    .iter()
+                    .map(|(_, label)| (*label).to_owned())
+                    .collect();
+                for &index in &shown {
+                    let league = &self.matches[index].league;
+                    if !order.contains(league) {
+                        order.push(league.clone());
+                    }
+                }
+                for league in order {
+                    let rows: Vec<usize> = shown
+                        .iter()
+                        .copied()
+                        .filter(|&index| self.matches[index].league == league)
+                        .collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let first = &self.matches[rows[0]];
+                    let mut section = div()
+                        .rounded_xl()
+                        .bg(rgb(theme.panel))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .bg(rgb(theme.raised))
+                                .rounded_xl()
+                                .child(
+                                    div()
+                                        .text_color(rgb(theme.accent))
+                                        .text_size(px(16.0))
+                                        .child("☆"),
+                                )
+                                .child(self.crest(&first.league_logo, 28.0, theme))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(league.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(theme.muted))
+                                                .child(first.country.clone()),
+                                        ),
+                                ),
+                        );
+                    for (row, index) in rows.iter().enumerate() {
+                        if row > 0 {
+                            section = section.child(div().h(px(1.0)).bg(rgb(theme.line)));
+                        }
+                        section =
+                            section.child(self.match_row(*index, &self.matches[*index], theme, cx));
+                    }
+                    list = list.child(section);
+                }
             }
         } else {
             if let Some(banner) = &self.banner {
@@ -1161,7 +1780,7 @@ impl Render for ExtrasPane {
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.azan_ring = !pane.azan_ring;
                             if !pane.azan_ring {
-                                pane.stop_azan();
+                                pane.silence_azan();
                             }
                             pane.save();
                             cx.notify();
@@ -1205,9 +1824,10 @@ impl Render for ExtrasPane {
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(|pane, _, _, cx| {
                         if pane.azan_sounding() {
-                            pane.stop_azan();
+                            pane.silence_azan();
                         } else {
                             pane.ring_azan();
+                            pane.show_test_azan_call();
                         }
                         cx.notify();
                     })),
@@ -1219,15 +1839,18 @@ impl Render for ExtrasPane {
             .flex_col()
             .gap_2()
             .text_color(rgb(theme.text))
-            .child(
-                div()
-                    .px_5()
-                    .pt_4()
-                    .font_family(DISPLAY_FONT)
-                    .text_size(px(24.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child(title),
-            )
+            .when(self.mode == ExtrasMode::Prayer, |d| {
+                d.child(
+                    div()
+                        .px_5()
+                        .pt_4()
+                        .font_family(DISPLAY_FONT)
+                        .text_size(px(24.0))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+            })
+            .when(self.mode == ExtrasMode::Football, |d| d.pt_3())
             .child(list)
     }
 }

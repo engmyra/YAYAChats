@@ -136,16 +136,21 @@ impl Root {
         let mut rail = Rail::new().top(mark(self.session.read(cx).state(), theme));
         // Unread chats sign on the rail itself, so another place
         // (Football, Channels, Tasks) never hides that messages
-        // wait; archived unread signs on Archived, muted chats
-        // keep their grey row badge only.
+        // wait; archived unread signs on Archived. Muted and
+        // snoozed chats sign too: their row badge is grey, but
+        // a chat holding unread messages must never look read
+        // from the rail. Locked chats stay out, as everywhere.
         let (unread_chats, unread_archived) = {
             let chats = self.chats.read(cx);
             let count = |rows: &[natizap_chats::ChatRow]| {
                 rows.iter()
-                    .filter(|row| !row.muted && (row.unread > 0 || row.marked_unread))
+                    .filter(|row| row.unread > 0 || row.marked_unread)
                     .count()
             };
-            (count(chats.rows()), count(chats.archived()))
+            (
+                count(chats.rows()) + count(chats.snoozed()),
+                count(chats.archived()),
+            )
         };
         for (place, id, icon) in PLACES {
             // Remote switches hide football/prayer whole, like recording.

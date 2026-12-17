@@ -1139,4 +1139,4 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 - Breaking changes use `!` after the type/scope and a `BREAKING CHANGE:`
   footer.
 
-Football (ESPN live events, unofficial, no key) and prayer times (calculated locally, no API) are rail places in `natizap-extras`; `remote-switches.json` keys `football`/`prayer` false hide each whole and stop polling/reminders, like `recording`.
+Football (ESPN live events, unofficial, no key) and prayer times (calculated locally, no API) are rail places in `natizap-extras`; `remote-switches.json` keys `football`/`prayer` false hide each whole and stop polling/reminders, like `recording`. A prayer reminder also rings the azan (the user's sound file, else a built-in generated melody) and shows it as an incoming-call-like card over any place — prayer name and time, city/method details, Silence, Open Prayer and Dismiss — until dismissed or five minutes past the prayer; `prayer` false takes the card down and silences it.

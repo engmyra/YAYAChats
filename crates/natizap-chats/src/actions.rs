@@ -102,6 +102,10 @@ impl ChatList {
                 let updated = this.update(cx, |list, cx| {
                     list.link_own(cx);
                     list.refresh_blocklist(cx);
+                    // A pairing WhatsApp would not disclose before
+                    // may disclose now the connection is up, even
+                    // if no snapshot lands to ask again.
+                    list.lid_retry_now(cx);
                 });
                 if updated.is_err() {
                     break;
