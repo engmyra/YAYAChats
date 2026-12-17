@@ -2,7 +2,7 @@
 //! own avatar, which opens your profile in place of the chat list.
 
 use gpui::prelude::*;
-use gpui::{Context, Window, div, px};
+use gpui::{Context, Window, div, px, rgb};
 use natizap_accounts::AccountSettings;
 use natizap_backup::BackupSettings;
 use natizap_calls::CallSettings;
@@ -61,6 +61,15 @@ impl Root {
                 "Tasks · overdue"
             }
             Place::Tasks => "Tasks",
+            Place::Football
+                if self
+                    .places
+                    .football
+                    .as_ref()
+                    .is_some_and(|pane| pane.read(cx).live_count() > 0) =>
+            {
+                "Football · live now"
+            }
             Place::Football => "Football",
             Place::Prayer => "Prayer times",
         }
@@ -104,6 +113,11 @@ impl Root {
     /// The rail, Chats lit unless your profile shows.
     pub(super) fn rail(&mut self, cx: &mut Context<Self>) -> Rail {
         let theme = *cx.theme();
+        let live = self
+            .places
+            .football
+            .as_ref()
+            .map_or(0, |pane| pane.read(cx).live_count());
         let me = self.protocol.read(cx).me();
         let on_profile = self.own_shown;
         let archive_shown = self.chat_list.read(cx).archive_shown();
@@ -116,21 +130,32 @@ impl Root {
                 continue;
             }
             let tooltip = self.place_tooltip(place, cx);
-            rail = rail.top(
-                Button::new(id)
-                    .icon(icon)
-                    .variant(ButtonVariant::Ghost)
-                    .round()
-                    .selected(
-                        self.place == place
-                            && !on_profile
-                            && !(place == Place::Chats && archive_shown),
-                    )
-                    .tooltip(tooltip)
-                    .on_click(cx.listener(move |root, _, window, cx| {
-                        root.show_place(place, window, cx);
-                    })),
-            );
+            let button = Button::new(id)
+                .icon(icon)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .selected(
+                    self.place == place && !on_profile && !(place == Place::Chats && archive_shown),
+                )
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |root, _, window, cx| {
+                    root.show_place(place, window, cx);
+                }));
+            if place == Place::Football && live > 0 {
+                rail = rail.top(
+                    div().relative().child(button).child(
+                        div()
+                            .absolute()
+                            .top(px(4.0))
+                            .right(px(4.0))
+                            .size(px(8.0))
+                            .rounded_full()
+                            .bg(rgb(theme.accent)),
+                    ),
+                );
+            } else {
+                rail = rail.top(button);
+            }
             // Archived sits directly under Chats, the list it filters.
             if place == Place::Chats {
                 rail = rail.top(

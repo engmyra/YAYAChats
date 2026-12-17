@@ -22,7 +22,12 @@ impl Root {
             _ => &mut self.places.prayer,
         };
         if slot.is_none() {
-            *slot = Some(cx.new(|cx| ExtrasPane::new(mode, cx)));
+            let notifier = self.notifier.clone();
+            let pane = cx.new(|cx| ExtrasPane::new(mode, notifier, cx));
+            // The rail's live dot is read from the pane, so the rail has
+            // to be drawn again when the pane has news.
+            cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+            *slot = Some(pane);
         }
         self.own_shown = false;
         self.place = place;

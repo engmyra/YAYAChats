@@ -375,6 +375,30 @@ impl Notifier {
         }
     }
 
+    /// Announces a football goal: silent while focus mode is on or the
+    /// system's notifications are turned off, and a private app shows no
+    /// score, as it shows no message.
+    pub fn goal(&mut self, summary: &str, sound: bool, cx: &mut Context<Self>) {
+        if self.quiet.focused || !self.preferences.popups {
+            return;
+        }
+        let popup = gpui::SystemNotification {
+            tag: "".into(),
+            title: cx.tr("Goal").into(),
+            body: if self.directory.private {
+                cx.tr("A goal in a match you follow").into()
+            } else {
+                summary.to_owned().into()
+            },
+            actions: Vec::new(),
+        };
+        cx.show_system_notification(responses::tagged(self.number, popup));
+        let alert = self.preferences.messages;
+        if alert.sound && sound {
+            self.play(alert.tone);
+        }
+    }
+
     fn hear(&mut self, arrivals: &[Arrival], cx: &mut Context<Self>) {
         // A locked chat's alert words do not make it speak up, and
         // neither do any while YAYAChats itself is locked: the lock
