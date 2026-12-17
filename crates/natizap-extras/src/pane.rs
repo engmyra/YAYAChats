@@ -1922,6 +1922,10 @@ mod tests {
             kickoff: String::new(),
             kickoff_ts: at,
             events: Vec::new(),
+            home_logo: String::new(),
+            away_logo: String::new(),
+            league_logo: String::new(),
+            country: String::new(),
         }
     }
 
