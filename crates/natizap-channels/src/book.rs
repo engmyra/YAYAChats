@@ -63,6 +63,9 @@ pub struct ChannelBook {
     /// A subscribed-list refresh is running; a second ask waits
     /// for the next one instead of stacking hung queries.
     refreshing: bool,
+    /// Automatic retries left after a failed or empty listing;
+    /// a fresh ask (opening Channels, reconnecting) refills it.
+    refresh_retries: u8,
     /// Every earlier post of the open channel is here.
     reached_start: bool,
     _tasks: Vec<Task<()>>,
@@ -75,6 +78,48 @@ impl std::fmt::Debug for ChannelBook {
             .field("open", &self.open)
             .finish_non_exhaustive()
     }
+}
+
+/// After a failed, empty or timed-out listing: clears the
+/// running flag and, while retries remain and the list is
+/// still empty, asks again in fifteen seconds. Opening
+/// Channels while still connecting used to spend the one ask
+/// on an Offline error and never ask again until a reconnect
+/// event that might not come.
+fn retry_later(this: &gpui::WeakEntity<ChannelBook>, cx: &mut gpui::AsyncApp) {
+    let retry = this
+        .update(cx, |book, _| {
+            book.refreshing = false;
+            if book.channels.is_empty() && book.refresh_retries > 0 {
+                book.refresh_retries -= 1;
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if !retry {
+        return;
+    }
+    note("channels refresh will retry in 15s".to_owned());
+    let this = this.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(15))
+            .await;
+        let _ = this.update(cx, |book, cx| book.refresh_again(cx));
+    })
+    .detach();
+}
+
+/// Notes one channels line in `yayachats.log` as well as the
+/// tracing log: tracing goes to stderr, which a Windows release
+/// has no console for, so a tracing-only line never reaches the
+/// log a report carries -- every channels diagnostic before this
+/// was invisible there, however often Channels was opened.
+fn note(message: String) {
+    tracing::info!("{message}");
+    natizap_ui::log_note(&message);
 }
 
 impl ChannelBook {
@@ -119,11 +164,11 @@ impl ChannelBook {
                     let channels = lock(store.as_ref())
                         .and_then(|store| store.channels().ok())
                         .unwrap_or_default();
-                    tracing::info!(
-                        count = channels.len(),
-                        path = %path.display(),
-                        "channels store loaded"
-                    );
+                    note(format!(
+                        "channels store loaded: {} kept in {}",
+                        channels.len(),
+                        path.display()
+                    ));
                     let auto_rules: HashMap<ChatId, AutoRule> = lock(store.as_ref())
                         .and_then(|store| store.auto_rules().ok())
                         .unwrap_or_default()
@@ -145,7 +190,6 @@ impl ChannelBook {
                 let refreshed_first = !book.channels.is_empty();
                 if !refreshed_first {
                     book.channels = channels;
-                book.refreshing = false;
                 } else {
                     // A count the refresh could not read stays the
                     // one already kept, not unknown.
@@ -260,6 +304,7 @@ impl ChannelBook {
             posts: Vec::new(),
             fetching: false,
             refreshing: false,
+            refresh_retries: 0,
             reached_start: false,
             _tasks: vec![follow, loading],
         }
@@ -311,12 +356,21 @@ impl ChannelBook {
 
     /// Asks WhatsApp again which channels the account follows.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // A fresh ask earns its retries again.
+        self.refresh_retries = 3;
+        self.refresh_again(cx);
+    }
+
+    fn refresh_again(&mut self, cx: &mut Context<Self>) {
         if self.refreshing {
-            tracing::info!("channels refresh already running; not asking again");
+            note("channels refresh already running; not asking again".to_owned());
             return;
         }
         self.refreshing = true;
-        tracing::info!(dir = %self.dir.display(), "channels refresh asking WhatsApp");
+        note(format!(
+            "channels refresh asking WhatsApp (folder {})",
+            self.dir.display()
+        ));
         let listing = self.protocol.read(cx).channels(cx);
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
@@ -334,21 +388,22 @@ impl ChannelBook {
                 match recv.try_recv() {
                     Ok(Ok(channels)) => break channels,
                     Ok(Err(error)) => {
-                        tracing::warn!(%error, "could not list the channels followed");
-                        let _ = this.update(cx, |book, _| book.refreshing = false);
+                        note(format!("could not list the channels followed: {error}"));
+                        retry_later(&this, cx);
                         return;
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        tracing::warn!("channel listing stopped before WhatsApp answered");
-                        let _ = this.update(cx, |book, _| book.refreshing = false);
+                        note("channel listing stopped before WhatsApp answered".to_owned());
+                        retry_later(&this, cx);
                         return;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
                         if waited >= std::time::Duration::from_secs(30) {
-                            tracing::warn!(
+                            note(
                                 "channel listing timed out after 30s; keeping the known list"
+                                    .to_owned(),
                             );
-                            let _ = this.update(cx, |book, _| book.refreshing = false);
+                            retry_later(&this, cx);
                             return;
                         }
                         cx.background_executor()
@@ -365,11 +420,11 @@ impl ChannelBook {
             // would still be gone at the next start. Leaving a
             // channel goes through `unfollow`, not this listing.
             if channels.is_empty() {
-                tracing::warn!("channel listing came back empty; keeping the known list");
-                let _ = this.update(cx, |book, _| book.refreshing = false);
+                note("channel listing came back empty; keeping the known list".to_owned());
+                retry_later(&this, cx);
                 return;
             }
-            tracing::info!(count = channels.len(), "channels followed listed");
+            note(format!("channels followed listed: {}", channels.len()));
             let kept = channels.clone();
             cx.background_spawn(async move {
                 if let Some(mut store) = lock(store.as_ref())
@@ -392,6 +447,8 @@ impl ChannelBook {
                             .and_then(|known| known.followers);
                     }
                 }
+                book.refreshing = false;
+                book.refresh_retries = 0;
                 channels.sort_by_key(|channel| channel.name.to_lowercase());
                 let ids: Vec<ChatId> = channels.iter().map(|channel| channel.id.clone()).collect();
                 book.channels = channels;
