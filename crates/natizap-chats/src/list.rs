@@ -1052,6 +1052,31 @@ async fn sync(
             );
         }
     }
+    // A chat an earlier run merged under a LID address comes back that
+    // way at every start: the row is here, but nothing titles it and
+    // nothing matches it by name or number, while the messages and the
+    // saved name sit under the phone number. Move it once, before the
+    // first list is built, so the first render already shows it fixed.
+    if !owner.fell_back && !owner.blocked {
+        let repaired = book.heal_lid_rows();
+        for (from, to) in &repaired {
+            natizap_ui::log_note(&format!(
+                "chat merged under a LID moved to its phone number: {} -> {}",
+                from.as_str(),
+                to.as_str()
+            ));
+        }
+        if !repaired.is_empty() {
+            natizap_ui::log_note(&format!(
+                "chats merged under a LID: {} moved to their phone number",
+                repaired.len()
+            ));
+            let dirty = book.take_dirty();
+            if let Err(error) = store.save(&book, &dirty) {
+                tracing::error!(%error, "could not keep the chats moved off their LID address");
+            }
+        }
+    }
     let mut names = Arc::new(book.names());
     if snapshots
         .send(snapshot_for(&book, &names, &owner))

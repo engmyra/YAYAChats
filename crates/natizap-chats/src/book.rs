@@ -131,6 +131,9 @@ impl Chat {
     }
 
     fn absorb(&mut self, other: Chat) {
+        // Whether the absorbed row ever held a message, read before its
+        // preview is taken below.
+        let held_a_message = other.preview.is_some() || other.active_at != 0;
         self.subject = self.subject.take().or(other.subject);
         if let Some(preview) = other.preview {
             self.show(preview);
@@ -145,12 +148,19 @@ impl Chat {
         self.marked_unread |= other.marked_unread;
         self.pinned_at = self.pinned_at.max(other.pinned_at);
         self.mute = self.mute.or(other.mute);
-        self.archived &= other.archived;
         self.favorite |= other.favorite;
-        self.locked |= other.locked;
         self.auto_download = self.auto_download.or(other.auto_download);
-        self.snoozed_until = self.snoozed_until.max(other.snoozed_until);
         self.blurred |= other.blurred;
+        // The three that can take the chat out of the list travel only
+        // from a row that held a message. A row that existed because a
+        // name arrived for the address was never a conversation, and
+        // its archive, lock or snooze would hide the one that is:
+        // `listed` leaves out all three.
+        if held_a_message {
+            self.archived &= other.archived;
+            self.locked |= other.locked;
+            self.snoozed_until = self.snoozed_until.max(other.snoozed_until);
+        }
     }
 }
 
@@ -297,6 +307,81 @@ impl ChatBook {
             open: None,
             dirty: Dirty::default(),
         }
+    }
+
+    /// Moves chats an earlier run merged under a LID address onto the
+    /// phone number the same person is known by, once per start, and
+    /// returns each move as `(from, to)` for the log. It is the same
+    /// chat either way; what changes is which address names it, so the
+    /// list can title it, search can match its digits, and the messages
+    /// filed under the phone number belong to it again. A second run
+    /// finds nothing to move.
+    pub(crate) fn heal_lid_rows(&mut self) -> Vec<(ChatId, ChatId)> {
+        // Where an address leads once the alias map is followed: an
+        // older merge that ran the other way can leave a chain.
+        fn final_chat(aliases: &HashMap<ChatId, ChatId>, from: &ChatId) -> ChatId {
+            let mut at = from.clone();
+            for _ in 0..4 {
+                match aliases.get(&at).filter(|next| **next != at) {
+                    Some(next) => at = next.clone(),
+                    None => break,
+                }
+            }
+            at
+        }
+        let mut repairs: Vec<(ChatId, ChatId)> = self
+            .aliases
+            .iter()
+            .filter(|(alias, _)| alias.phone_number().is_some())
+            .map(|(alias, keep)| (alias.clone(), final_chat(&self.aliases, keep)))
+            .filter(|(_, old)| old.phone_number().is_none())
+            .collect();
+        // A fixed order, so two starts repair the same way.
+        repairs.sort();
+        let mut moved: Vec<(ChatId, ChatId)> = Vec::new();
+        for (phone, old) in repairs {
+            let Some(mut chat) = self.chats.remove(&old) else {
+                // Moved already by an earlier entry of this pass.
+                continue;
+            };
+            chat.id = phone.clone();
+            match self.chats.remove(&phone) {
+                // A row is here under the phone number already: fold the
+                // LID row into it rather than overwrite it, so a preview,
+                // a count or a flag only one of them held is not lost.
+                Some(mut existing) => {
+                    existing.absorb(chat);
+                    self.chats.insert(phone.clone(), existing);
+                }
+                None => {
+                    self.chats.insert(phone.clone(), chat);
+                }
+            }
+            // Every address that led to the LID leads to the phone number
+            // now, the entry that named the LID as the chat included: the
+            // store has no delete, only an upsert, so that one becomes the
+            // phone number's own entry.
+            let leading: Vec<ChatId> = self
+                .aliases
+                .keys()
+                .filter(|alias| final_chat(&self.aliases, alias) == old)
+                .cloned()
+                .collect();
+            for alias in leading {
+                self.aliases.insert(alias.clone(), phone.clone());
+                self.dirty.aliases.push((alias, phone.clone()));
+            }
+            // Arrivals under the old address still have to find the chat.
+            self.aliases.insert(old.clone(), phone.clone());
+            self.dirty.aliases.push((old.clone(), phone.clone()));
+            self.dirty.chats.insert(old.clone());
+            self.dirty.chats.insert(phone.clone());
+            if self.open.as_ref() == Some(&old) {
+                self.open = Some(phone.clone());
+            }
+            moved.push((old, phone));
+        }
+        moved
     }
 
     /// Looks up a chat by any of its JIDs.
@@ -667,10 +752,17 @@ impl ChatBook {
         if a == b {
             return;
         }
-        let (keep, alias) = if self.chats.contains_key(&b) && !self.chats.contains_key(&a) {
-            (b, a)
-        } else {
-            (a, b)
+        // The row that survives is the one a phone number can name: the
+        // list titles it, search matches it by its digits, and the
+        // messages and the saved name are filed under it. A LID that
+        // survived instead left a row titled "Unknown contact" that
+        // neither the name nor the number found, while message search
+        // still named it from the people map.
+        let (keep, alias) = match (a.phone_number().is_some(), b.phone_number().is_some()) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            _ if self.chats.contains_key(&b) && !self.chats.contains_key(&a) => (b, a),
+            _ => (a, b),
         };
         if let Some(merged) = self.chats.remove(&alias) {
             self.chats
