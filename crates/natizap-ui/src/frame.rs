@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Decorations, Hitbox, HitboxBehavior, Hsla, MouseButton,
@@ -178,6 +180,19 @@ pub fn title_strip(
     title: impl IntoElement,
     theme: Theme,
 ) -> AnyElement {
+    title_strip_closing(window, cx, title, theme, None)
+}
+
+/// A [`title_strip`] whose close button asks `on_close` instead of
+/// closing the window itself: the main window, which hides to the
+/// tray while that choice is on and closes when it is off.
+pub fn title_strip_closing(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl IntoElement,
+    theme: Theme,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+) -> AnyElement {
     let decorations = window.window_decorations();
     let maximized = window.is_maximized();
     // A press only arms the move; the drag that follows starts it. Starting
@@ -265,7 +280,7 @@ pub fn title_strip(
                             Icon::Minimize,
                             WindowControlArea::Min,
                             theme.raised,
-                            |window| {
+                            |window, _| {
                                 window.minimize_window();
                             },
                             theme,
@@ -280,7 +295,7 @@ pub fn title_strip(
                             },
                             WindowControlArea::Max,
                             theme.raised,
-                            |window| window.zoom_window(),
+                            |window, _| window.zoom_window(),
                             theme,
                         ))
                         .child(window_button(
@@ -289,7 +304,10 @@ pub fn title_strip(
                             Icon::Close,
                             WindowControlArea::Close,
                             theme.alert,
-                            Window::remove_window,
+                            move |window, cx| match &on_close {
+                                Some(on_close) => on_close(window, cx),
+                                None => window.remove_window(),
+                            },
                             theme,
                         )),
                 )
@@ -304,7 +322,7 @@ fn window_button(
     icon: Icon,
     area: WindowControlArea,
     hover: u32,
-    action: impl Fn(&mut Window) + 'static,
+    action: impl Fn(&mut Window, &mut App) + 'static,
     theme: Theme,
 ) -> impl IntoElement {
     div()
@@ -321,7 +339,7 @@ fn window_button(
         .hover(move |style| style.bg(rgb(hover)).text_color(rgb(theme.text)))
         // Keep the title bar from starting a window move under the button.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, _| action(window))
+        .on_click(move |_, window, cx| action(window, cx))
         .tooltip(Tooltip::text(name))
         .child(
             svg()

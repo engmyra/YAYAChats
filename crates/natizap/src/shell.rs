@@ -10,8 +10,9 @@ mod ring_call;
 use std::collections::HashSet;
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription, WindowHandle, WindowId};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Window, WindowHandle, WindowId};
 use natizap_accounts::{
     AccountAsked, AccountId, LogOutChoice, add_account, clear_logged_out, forget_account,
     mark_logged_out,
@@ -54,6 +55,11 @@ pub(crate) struct Shell {
     /// Whether the main window is being presented: not minimized, and
     /// open. On Windows the platform reports a minimized window hidden.
     main_visible: bool,
+    /// The main window is hidden to the tray, not closed: it keeps
+    /// its place and state, and showing it is instant. Distinct from
+    /// minimized, which stays on the taskbar and does not pop back
+    /// for a ringing call.
+    main_hidden: bool,
     /// Hears the main window come and go, while it is open.
     main_visibility_watch: Option<Subscription>,
     /// The call's small floating window, while the main window is away
@@ -140,6 +146,7 @@ impl Shell {
             tray_generation: 0,
             reply: None,
             main_visible: false,
+            main_hidden: false,
             main_visibility_watch: None,
             mini: None,
             mini_dismissed: false,
@@ -189,7 +196,7 @@ impl Shell {
             // one closed to the tray opens.
             cx.subscribe(&features.desk, move |shell, _, _: &CallRang, cx| {
                 shell.switch_to(id, cx);
-                if shell.window.is_none() {
+                if shell.window.is_none() || shell.main_hidden {
                     shell.show(None, cx);
                 }
             }),
@@ -351,10 +358,14 @@ impl Shell {
         // cancelling it: it goes, icon and folder alike.
         self.drop_cancelled(cx);
         if let Some(window) = self.window {
+            let on_close = self.close_handler(cx);
             let _ = window.update(cx, |_, window, cx| {
                 window
                     .replace_root(cx, |window, cx| Root::new(features, None, window, cx))
-                    .update(cx, Root::skip_opening);
+                    .update(cx, |root, cx| {
+                        root.set_on_close(on_close);
+                        root.skip_opening(cx);
+                    });
             });
         }
     }
@@ -536,6 +547,10 @@ impl Shell {
     /// Shows the main window, opening it if it is closed, then the chat
     /// `with`, if given.
     pub(crate) fn show(&mut self, with: Option<&ChatId>, cx: &mut Context<Self>) {
+        if self.main_hidden {
+            self.main_hidden = false;
+            natizap_ui::log_note("window: shown from tray");
+        }
         let shown = self.window.and_then(|window| {
             window
                 .update(cx, |_, window, _| window.activate_window())
@@ -571,7 +586,18 @@ impl Shell {
         // Minimizing and restoring both arrive as visibility: hidden
         // while minimized, visible again once restored.
         let shell = cx.weak_entity();
-        let watched = window.update(cx, |_, window, _| {
+        let closing = cx.weak_entity();
+        let on_close = self.close_handler(cx);
+        let watched = window.update(cx, |root, window, cx| {
+            root.set_on_close(on_close);
+            // Alt+F4, the taskbar's Close and the system menu ask the
+            // window, not the close button: the same answer, hide to
+            // the tray while that choice is on, close when it is off.
+            window.on_window_should_close(cx, move |window, cx| {
+                !closing
+                    .update(cx, |shell, cx| shell.hide_to_tray(window, cx))
+                    .unwrap_or(false)
+            });
             let visible = window.visibility().is_visible();
             let watch = window.observe_window_visibility(move |visibility, _, cx| {
                 let _ = shell.update(cx, |shell, cx| {
@@ -605,7 +631,11 @@ impl Shell {
     fn reconcile_tray(&mut self, cx: &mut Context<Self>) {
         if !self.shared.keep_running.read(cx).keep() {
             // Off: the icon goes now, and a start still on its way
-            // is discarded when it lands.
+            // is discarded when it lands. Hidden to a tray that is
+            // going, natizap quits rather than running unseen.
+            if self.main_hidden {
+                cx.quit();
+            }
             self.tray_generation += 1;
             self.tray_heard.clear();
             if let Some(tray) = self.tray.take() {
@@ -633,7 +663,7 @@ impl Shell {
                         // Closed already, waiting on a tray that never
                         // came: nothing shows natizap, so it quits
                         // rather than running unseen.
-                        if wanted && shell.window.is_none() {
+                        if wanted && (shell.window.is_none() || shell.main_hidden) {
                             cx.quit();
                         }
                         if !wanted && shell.shared.keep_running.read(cx).keep() {
@@ -683,6 +713,59 @@ impl Shell {
         .detach();
     }
 
+    /// What the main window's close button asks: hide to the tray
+    /// while that choice is on, close for real when it is off.
+    fn close_handler(&self, cx: &mut Context<Self>) -> Rc<dyn Fn(&mut Window, &mut App)> {
+        let shell = cx.weak_entity();
+        Rc::new(move |window, cx| {
+            let hidden = shell
+                .update(cx, |shell, cx| shell.hide_to_tray(window, cx))
+                .unwrap_or(false);
+            if !hidden {
+                window.remove_window();
+            }
+        })
+    }
+
+    /// Hides the main window to the tray instead of destroying it,
+    /// so closing is instant and reopening keeps its place and
+    /// state; whether it hid. It does not hide where the platform
+    /// cannot (only Windows can), with the tray choice off, or with
+    /// no tray icon to come back from: then the window closes as
+    /// before, and closing quits or leaves natizap in the tray by
+    /// the same rules as ever. Hidden counts as away, exactly as
+    /// closed to the tray did: the lock's timer runs, notifications
+    /// speak again, and arrivals in the open chat stay unread until
+    /// the window is back.
+    fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !cfg!(target_os = "windows")
+            || !self.shared.keep_running.read(cx).keep()
+            || (self.tray.is_none() && !self.tray_starting)
+        {
+            return false;
+        }
+        self.main_hidden = true;
+        self.main_visible = false;
+        window.hide_window();
+        natizap_ui::log_note("window: hidden to tray");
+        self.shared
+            .lock
+            .update(cx, |lock, cx| lock.set_window_active(false, cx));
+        if let Some(features) = self.features(self.active) {
+            features.notifier.update(cx, |notifier, _| {
+                notifier.set_focused(false);
+                notifier.set_open(HashSet::new());
+            });
+            features.chats.read(cx).open(None);
+            features
+                .messages
+                .update(cx, |messages, cx| messages.set_reading(false, cx));
+        }
+        // Hidden to the tray during a call: the call floats.
+        self.reconcile_mini(cx);
+        true
+    }
+
     /// The window went: with it, whatever the user was looking at, so
     /// every message notifies again.
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
@@ -726,6 +809,7 @@ impl Shell {
         }
         self.window = None;
         self.main_visible = false;
+        self.main_hidden = false;
         self.main_visibility_watch = None;
         // Off, closing quits; on, it leaves natizap in the tray —
         // unless no tray came, when closing quits too, so natizap

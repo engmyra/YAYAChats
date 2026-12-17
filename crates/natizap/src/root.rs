@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, FocusHandle, MouseButton, NavigationDirection, Window, WindowHandle, div, rgb,
+    App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Window, WindowHandle, div,
+    rgb,
 };
 use natizap_backup::BackupSettings;
 use natizap_calendar::Calendar;
@@ -30,7 +32,7 @@ use natizap_tasks::TaskBook;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
 use natizap_ui::{
-    CommandPalette, SettingsWindow, bare_window_frame, title_strip, window_buttons_room,
+    CommandPalette, SettingsWindow, bare_window_frame, title_strip_closing, window_buttons_room,
 };
 
 use crate::accounts::Shared;
@@ -182,6 +184,10 @@ pub(crate) struct Root {
     /// window (Open in new window): no rail, no chat list, no other
     /// places, and no other chat opens in it.
     chat_only: Option<ChatId>,
+    /// What the close button asks, in the main window: the shell
+    /// hides it to the tray while that choice is on. A chat's own
+    /// window has none, and its close button closes it.
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl Root {
@@ -388,7 +394,14 @@ impl Root {
             opening: chat_only.is_none().then(|| Opening::start(cx)),
             locking,
             chat_only,
+            on_close: None,
         }
+    }
+
+    /// Gives the main window's close button to the shell, which
+    /// decides between hiding to the tray and closing.
+    pub(crate) fn set_on_close(&mut self, on_close: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.on_close = Some(on_close);
     }
 
     /// Opens `row`'s chat in a window of its own: just that
@@ -730,7 +743,7 @@ impl Render for Root {
                         .child(self.focus_badge.clone())
                 }),
         );
-        let strip = title_strip(window, cx, title, theme);
+        let strip = title_strip_closing(window, cx, title, theme, self.on_close.clone());
         let opening = self.opening_layer(cx);
         // The splash leaves the window's buttons over it, so a window that
         // cannot connect can still be moved and closed.

@@ -7118,6 +7118,13 @@ impl Window {
         self.platform_window.minimize();
     }
 
+    /// Hide the current window without closing it, where the platform
+    /// can: it leaves the taskbar and comes back as it was when
+    /// activated again. Where it cannot, this does nothing.
+    pub fn hide_window(&self) {
+        self.platform_window.hide();
+    }
+
     /// Toggle full screen status on the current window at the platform level.
     pub fn toggle_fullscreen(&self) {
         self.platform_window.toggle_fullscreen();

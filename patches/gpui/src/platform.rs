@@ -1338,6 +1338,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
+    /// Hides the window without closing it, so it can be shown again
+    /// as it was. Platforms with no such state do nothing, and callers
+    /// that need the window gone must close it instead.
+    fn hide(&self) {}
     fn zoom(&self);
     fn toggle_fullscreen(&self);
     fn is_fullscreen(&self) -> bool;
