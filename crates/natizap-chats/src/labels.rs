@@ -173,6 +173,48 @@ impl Labels {
     }
 
     /// Writes every label, assignment and tombstone to `path`.
+    /// Moves the labels put on the chats in `moves` onto the address each
+    /// moved to, so a label put on a chat while it was known by its LID
+    /// address stays on the chat at its phone number. Where both
+    /// addresses carry the same label the later change wins, so a
+    /// tombstone that came after an "on" is not undone by the merge.
+    /// An association still waiting for its label moves with the chat.
+    /// Returns the chats something was moved for; a second run finds
+    /// nothing left to do.
+    pub(crate) fn move_chats(&mut self, moves: &[(ChatId, ChatId)]) -> Vec<(ChatId, ChatId)> {
+        let mut moved: Vec<(ChatId, ChatId)> = Vec::new();
+        for (from, to) in moves {
+            if from == to {
+                continue;
+            }
+            let mut touched = false;
+            if let Some(assigns) = self.assigned.remove(from) {
+                let target = self.assigned.entry(to.clone()).or_default();
+                for (label, assign) in assigns {
+                    match target.get(&label) {
+                        Some(kept) if kept.updated_ms >= assign.updated_ms => {}
+                        _ => {
+                            target.insert(label, assign);
+                        }
+                    }
+                }
+                touched = true;
+            }
+            for orphan in self
+                .orphans
+                .iter_mut()
+                .filter(|orphan| orphan.chat == *from)
+            {
+                orphan.chat = to.clone();
+                touched = true;
+            }
+            if touched {
+                moved.push((from.clone(), to.clone()));
+            }
+        }
+        moved
+    }
+
     pub(crate) fn save(&self, path: &Path) {
         let mut text = format!("sync\t{}\n", if self.sync { "on" } else { "off" });
         for label in &self.all {

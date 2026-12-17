@@ -412,6 +412,7 @@ impl ChatList {
                     list.snapshot = list.mark_own(snapshot, cx);
                     if !repaired.is_empty() {
                         list.move_crm(&repaired);
+                        list.move_labels(&repaired);
                     }
                     list.resolve_lids(cx);
                     list.name_businesses(cx);
@@ -615,6 +616,28 @@ impl ChatList {
             moved.len()
         ));
         self.crm.borrow().save(&self.crm_path);
+    }
+
+    /// Moves the labels of the chats the startup repair moved off a LID
+    /// address onto their phone number, in the same moment the rows
+    /// moved. Idempotent: a second snapshot finds nothing.
+    fn move_labels(&mut self, moves: &[(ChatId, ChatId)]) {
+        let moved = self.labels.move_chats(moves);
+        if moved.is_empty() {
+            return;
+        }
+        for (from, to) in &moved {
+            natizap_ui::log_note(&format!(
+                "chat labels moved: {} -> {}",
+                from.as_str(),
+                to.as_str()
+            ));
+        }
+        natizap_ui::log_note(&format!(
+            "labels: {} chats' labels moved off their LID address",
+            moved.len()
+        ));
+        self.labels.save(&self.labels_path);
     }
 
     /// Locks `row`'s chat on this computer, or unlocks it. Only here: the
