@@ -325,7 +325,7 @@ impl ChannelBook {
             // silent: give it thirty seconds, say so, and let the
             // next ask (reconnect, or opening Channels) try again.
             let (send, recv) = std::sync::mpsc::channel();
-            cx.spawn(async move |_, _| {
+            cx.spawn(async move |_| {
                 let _ = send.send(listing.await);
             })
             .detach();
