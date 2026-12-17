@@ -5571,6 +5571,7 @@ version = "1.0.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
+ "flate2",
  "futures",
  "gpui",
  "gpui_tokio",
