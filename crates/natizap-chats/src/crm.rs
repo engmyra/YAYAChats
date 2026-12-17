@@ -230,6 +230,45 @@ impl CrmBook {
 
     /// Keeps `entry` under `chat`, armed at `now` when its no-reply
     /// timer is new or changed; an empty entry is forgotten.
+    /// Moves everything kept for the chats in `moves` onto the address
+    /// each moved to, so a note or a tag written while a chat was known
+    /// by its LID address follows the chat to its phone number. Nothing
+    /// is overwritten where the phone number already has data: the notes
+    /// are joined with the phone number's first, the tags are united with
+    /// the phone number's first, company, role and site keep the phone
+    /// number's own words and take the moved ones only where they are
+    /// empty, a follow-up keeps whichever falls due first, the no-reply
+    /// timer keeps the shorter wait, and the last outgoing message keeps
+    /// the later one. Returns the chats something was moved for; running
+    /// it again after a move finds nothing left to do.
+    pub(crate) fn move_chats(&mut self, moves: &[(ChatId, ChatId)]) -> Vec<(ChatId, ChatId)> {
+        let mut moved: Vec<(ChatId, ChatId)> = Vec::new();
+        for (from, to) in moves {
+            if from == to {
+                continue;
+            }
+            let mut touched = false;
+            if let Some(record) = self.records.remove(from) {
+                let target = self.records.entry(to.clone()).or_default();
+                merge_entry(&mut target.entry, record.entry);
+                target.armed_at = target.armed_at.or(record.armed_at);
+                target.snooze_until = target.snooze_until.or(record.snooze_until);
+                target.notified_for = target.notified_for.or(record.notified_for);
+                touched = true;
+            }
+            if let Some(seen) = self.seen.remove(from) {
+                let target = self.seen.entry(to.clone()).or_default();
+                target.0 = later(target.0, seen.0);
+                target.1 = later(target.1, seen.1);
+                touched = true;
+            }
+            if touched {
+                moved.push((from.clone(), to.clone()));
+            }
+        }
+        moved
+    }
+
     pub(crate) fn save_entry(&mut self, chat: &ChatId, mut entry: CrmEntry, now: i64) {
         entry.last_outgoing_at = self
             .seen
@@ -473,6 +512,57 @@ pub(crate) fn csv_field(text: &str) -> String {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
         text.to_owned()
+    }
+}
+
+/// Folds the notes, tags and details of a chat that moved into the ones
+/// the address it moved to already held, keeping both.
+fn merge_entry(to: &mut CrmEntry, from: CrmEntry) {
+    let notes = from.notes.trim();
+    if !notes.is_empty() && !to.notes.contains(notes) {
+        to.notes = if to.notes.trim().is_empty() {
+            from.notes
+        } else {
+            format!("{}\n\n{notes}", to.notes.trim_end())
+        };
+    }
+    for tag in from.tags {
+        if !to
+            .tags
+            .iter()
+            .any(|kept| kept.name == tag.name && kept.color == tag.color)
+        {
+            to.tags.push(tag);
+        }
+    }
+    if to.company.trim().is_empty() {
+        to.company = from.company;
+    }
+    if to.role.trim().is_empty() {
+        to.role = from.role;
+    }
+    if to.site.trim().is_empty() {
+        to.site = from.site;
+    }
+    to.follow_up_at = match (to.follow_up_at, from.follow_up_at) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    to.no_reply_days = match (to.no_reply_days, from.no_reply_days) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    to.last_outgoing_at = match (to.last_outgoing_at, from.last_outgoing_at) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+}
+
+/// The later of two moments kept as options.
+fn later(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
     }
 }
 

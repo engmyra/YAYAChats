@@ -268,6 +268,10 @@ struct Snapshot {
     /// Banner text about the chat cache (fallback, blocked or
     /// cleared claim); `None` when healthy.
     notice: Option<SharedString>,
+    /// Chats the startup repair moved off a LID address, for the
+    /// stores keyed by address to follow in the same moment. Empty
+    /// after the first snapshot.
+    repaired: Vec<(ChatId, ChatId)>,
 }
 
 /// Requests to the sync worker, alongside protocol events.
@@ -403,7 +407,12 @@ impl ChatList {
                     snapshot = newer;
                 }
                 let applied = this.update(cx, |list, cx| {
+                    let mut snapshot = snapshot;
+                    let repaired = std::mem::take(&mut snapshot.repaired);
                     list.snapshot = list.mark_own(snapshot, cx);
+                    if !repaired.is_empty() {
+                        list.move_crm(&repaired);
+                    }
                     list.resolve_lids(cx);
                     list.name_businesses(cx);
                     cx.notify();
@@ -583,6 +592,29 @@ impl ChatList {
             .flat_map(|row| row.addresses.iter().chain([&row.id]).cloned())
             .chain(chats.iter().cloned())
             .collect()
+    }
+
+    /// Moves the notes, tags and follow-ups of the chats the startup
+    /// repair moved off a LID address onto their phone number, in the
+    /// same moment the rows moved, so the two cannot be left
+    /// half-migrated. Idempotent: a second snapshot finds nothing.
+    fn move_crm(&self, moves: &[(ChatId, ChatId)]) {
+        let moved = self.crm.borrow_mut().move_chats(moves);
+        if moved.is_empty() {
+            return;
+        }
+        for (from, to) in &moved {
+            natizap_ui::log_note(&format!(
+                "crm notes and tags moved: {} -> {}",
+                from.as_str(),
+                to.as_str()
+            ));
+        }
+        natizap_ui::log_note(&format!(
+            "crm: {} chats' notes, tags and follow-ups moved off their LID address",
+            moved.len()
+        ));
+        self.crm.borrow().save(&self.crm_path);
     }
 
     /// Locks `row`'s chat on this computer, or unlocks it. Only here: the
@@ -1059,6 +1091,7 @@ async fn sync(
             );
         }
     }
+    let mut moved: Vec<(ChatId, ChatId)> = Vec::new();
     // A chat an earlier run merged under a LID address comes back that
     // way at every start: the row is here, but nothing titles it and
     // nothing matches it by name or number, while the messages and the
@@ -1066,6 +1099,7 @@ async fn sync(
     // first list is built, so the first render already shows it fixed.
     if !owner.fell_back && !owner.blocked {
         let repaired = book.heal_lid_rows();
+        moved = repaired.clone();
         for (from, to) in &repaired {
             natizap_ui::log_note(&format!(
                 "chat merged under a LID moved to its phone number: {} -> {}",
@@ -1086,7 +1120,12 @@ async fn sync(
     }
     let mut names = Arc::new(book.names());
     if snapshots
-        .send(snapshot_for(&book, &names, &owner))
+        .send(snapshot_for(
+            &book,
+            &names,
+            &owner,
+            std::mem::take(&mut moved),
+        ))
         .await
         .is_err()
     {
@@ -1137,7 +1176,7 @@ async fn sync(
             owner.reset = false;
         }
         if snapshots
-            .send(snapshot_for(&book, &names, &owner))
+            .send(snapshot_for(&book, &names, &owner, Vec::new()))
             .await
             .is_err()
         {
@@ -1153,15 +1192,18 @@ fn snapshot_for(
     book: &ChatBook,
     names: &Arc<HashMap<ChatId, PersonName>>,
     owner: &OwnerState,
+    repaired: Vec<(ChatId, ChatId)>,
 ) -> Snapshot {
-    if owner.blocked {
+    let mut snapshot = if owner.blocked {
         Snapshot {
             notice: owner.notice.clone(),
             ..Snapshot::default()
         }
     } else {
         snapshot(book, names, owner.notice.clone())
-    }
+    };
+    snapshot.repaired = repaired;
+    snapshot
 }
 
 /// Settles ownership for `linked` (phone JID). Pairing claims;
@@ -1382,6 +1424,7 @@ fn snapshot(
         locked: rows(book.locked()),
         names: names.clone(),
         notice,
+        repaired: Vec::new(),
     }
 }
 
