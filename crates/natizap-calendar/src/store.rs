@@ -120,6 +120,21 @@ impl Store {
         Ok(id)
     }
 
+    /// Points event `id` at the addresses it is known by now: its own
+    /// chat and the people it is with, after a chat moved address.
+    pub(crate) fn set_addresses(
+        &self,
+        id: i64,
+        chat: Option<&ChatId>,
+        people: &[ChatId],
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "UPDATE events SET chat = ?2, people = ?3 WHERE id = ?1",
+            params![id, chat.map(ChatId::as_str), join(people)],
+        )?;
+        Ok(())
+    }
+
     /// Takes event `id` off the calendar.
     pub(crate) fn remove(&self, id: i64) -> rusqlite::Result<()> {
         self.connection

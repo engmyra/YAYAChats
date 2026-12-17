@@ -22,8 +22,15 @@ impl Root {
     ) {
         let naming = calendar.clone();
         cx.observe(chats, move |_, chats, cx| {
-            let titles = chats.read(cx).titles();
+            let (titles, repaired) = {
+                let chats = chats.read(cx);
+                (chats.titles(), chats.take_repaired())
+            };
             naming.update(cx, |calendar, cx| calendar.set_names(titles, cx));
+            // The chats the startup repair moved off a LID address: an
+            // event that named one names its phone number now. Empty on
+            // every later run, so this is a no-op then.
+            calendar.read(cx).move_chats(repaired);
         })
         .detach();
         cx.observe(calendar, |root, _, cx| {

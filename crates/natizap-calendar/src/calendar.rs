@@ -27,6 +27,9 @@ enum Input {
     Add(NewEvent),
     Remove(i64),
     Dismiss(String),
+    /// Chats the startup repair moved off a LID address: the events
+    /// that name one name its phone number from now on.
+    Moved(Vec<(ChatId, ChatId)>),
 }
 
 /// What the calendar shows: its events and the plans waiting for an
@@ -242,11 +245,29 @@ impl Calendar {
         self.send(Input::Remove(id));
     }
 
+    /// Points the events at the address each chat now lives at, after
+    /// the startup repair moved it off a LID address. The store is the
+    /// worker's, so the moves travel in as an input.
+    pub fn move_chats(&self, moves: Vec<(ChatId, ChatId)>) {
+        if moves.is_empty() {
+            return;
+        }
+        self.send(Input::Moved(moves));
+    }
+
     fn send(&self, input: Input) {
         if self.inputs.try_send(input).is_err() {
             tracing::error!("the calendar's worker stopped");
         }
     }
+}
+
+/// Where `address` leads after `moves`, when it moved.
+fn moved_to(moves: &[(ChatId, ChatId)], address: &ChatId) -> Option<ChatId> {
+    moves
+        .iter()
+        .find(|(from, _)| from == address)
+        .map(|(_, to)| to.clone())
 }
 
 /// The worker's own state beside the store.
@@ -294,6 +315,60 @@ impl Worker {
                         .retain(|suggestion| suggestion.proposal != *proposal);
                 }
                 true
+            }
+            Input::Moved(moves) => {
+                if moves.is_empty() {
+                    return false;
+                }
+                let events = match store.from(Local::now().date_naive()) {
+                    Ok(events) => events,
+                    Err(error) => {
+                        tracing::error!(%error, "could not read the calendar to move its chats");
+                        return false;
+                    }
+                };
+                let mut changed = 0;
+                for event in &events {
+                    let mut chat = event.chat.clone();
+                    if let Some(at) = chat.as_deref().and_then(|chat| moved_to(&moves, chat)) {
+                        chat = Some(at);
+                    }
+                    // A person can arrive twice after a move: the LID and
+                    // the phone number both name them, and an event says
+                    // each person once.
+                    let mut people: Vec<ChatId> = Vec::with_capacity(event.people.len());
+                    for person in &event.people {
+                        let person = moved_to(&moves, person).unwrap_or_else(|| person.clone());
+                        if !people.contains(&person) {
+                            people.push(person);
+                        }
+                    }
+                    if chat == event.chat && people == event.people {
+                        continue;
+                    }
+                    match store.set_addresses(event.id, chat.as_ref(), &people) {
+                        Ok(()) => changed += 1,
+                        Err(error) => {
+                            tracing::error!(
+                                %error,
+                                "could not point a calendar event at its chat's phone number"
+                            );
+                        }
+                    }
+                }
+                if changed > 0 {
+                    for (from, to) in &moves {
+                        natizap_ui::log_note(&format!(
+                            "calendar event moved: {} -> {}",
+                            from.as_str(),
+                            to.as_str()
+                        ));
+                    }
+                    natizap_ui::log_note(&format!(
+                        "calendar: {changed} events now name their chat's phone number"
+                    ));
+                }
+                changed > 0
             }
             Input::Remove(id) => {
                 if let Err(error) = store.remove(id) {
