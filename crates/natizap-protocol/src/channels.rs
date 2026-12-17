@@ -10,7 +10,7 @@ use whatsapp_rust::prelude::Client;
 use whatsapp_rust::wacore::iq::mex_operations::{fetch_all_newsletters_metadata, fetch_newsletter};
 use whatsapp_rust::wacore::request::InfoQuery;
 use whatsapp_rust::wacore_binary::{
-    builder::NodeBuilder, Jid, NodeContent, NodeContentRef, NodeRef, Server,
+    Jid, NodeContent, NodeContentRef, NodeRef, Server, builder::NodeBuilder,
 };
 use whatsapp_rust::{NewsletterMessage, NewsletterMetadata, NewsletterVerification, mex_operation};
 
@@ -229,9 +229,43 @@ impl Protocol {
 /// is not JSON, lets the error carry a capped raw summary — length,
 /// attributes and the first bytes in hex — instead of nothing.
 async fn list_subscribed(client: &Arc<Client>) -> Result<Vec<Channel>, String> {
+    // WhatsApp answers the WAWeb persisted query in Argo binary
+    // (`<result format="argo">`, no schema in the payload) for this
+    // Android-class pairing, which cannot be decoded without the
+    // operation's wire type. Two subscribed queries are known that ask
+    // for the same list — the desktop one and the web one, both
+    // answering under `xwa2_newsletter_subscribed` — so ask each in
+    // turn, JSON only, and keep the WAWeb query as the last fallback.
+    const EMPTY_VARIABLES: &[u8] = br#"{"variables":{}}"#;
+    const WAWEB_VARIABLES: &[u8] =
+        br#"{"variables":{"fetch_status_metadata":false,"fetch_wamo_sub":false}}"#;
+    let attempts: [(&str, &str, &[u8]); 3] = [
+        ("desktop", "8621797084555037", EMPTY_VARIABLES),
+        ("web", "6388546374527196", EMPTY_VARIABLES),
+        (
+            "WAWeb",
+            fetch_all_newsletters_metadata::DOC_ID,
+            WAWEB_VARIABLES,
+        ),
+    ];
+    let mut refused: Vec<String> = Vec::with_capacity(attempts.len());
+    for (name, query_id, variables) in attempts {
+        match ask_subscribed(client, query_id, variables).await {
+            Ok(channels) => return Ok(channels),
+            Err(error) => refused.push(format!("{name} query {query_id}: {error}")),
+        }
+    }
+    Err(refused.join("; "))
+}
+
+async fn ask_subscribed(
+    client: &Arc<Client>,
+    query_id: &str,
+    variables: &[u8],
+) -> Result<Vec<Channel>, String> {
     let query = NodeBuilder::new("query")
-        .attr("query_id", fetch_all_newsletters_metadata::DOC_ID)
-        .bytes(br#"{"variables":{"fetch_status_metadata":false,"fetch_wamo_sub":false}}"#.to_vec())
+        .attr("query_id", query_id)
+        .bytes(variables.to_vec())
         .build();
     let response = client
         .send_iq(InfoQuery::get(
