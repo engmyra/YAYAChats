@@ -761,7 +761,7 @@ impl ChatList {
             // (`rate-overlimit`), and then refuses what the user opens too:
             // these background ones leave room between them.
             cx.background_executor().timer(BUSINESS_LOOKUP_GAP).await;
-            let _ = this.update(cx, |list, _cx| {
+            let _ = this.update(cx, |list, cx| {
                 let profile = match answer {
                     Ok(profile) => profile,
                     // Refused, most likely for asking too often: no more
