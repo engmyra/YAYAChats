@@ -1,0 +1,90 @@
+# Checks every workspace crate and runs the workspace's tests on each
+# push, so a compile error or a failing test shows up here instead of in
+# a build made by hand. release.yml stays what it is: it packages a
+# version tag, and this workflow never publishes anything.
+
+name: check
+
+on:
+  push:
+    branches: [batch5-base]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to the same branch cancels the run it supersedes: the newest
+# commit is the one worth checking.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+# Building runs every crate's build script, FFmpeg and whisper.cpp: the
+# token reads the repository and nothing else. No secrets are used.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-2022
+    # Cold, this compiles FFmpeg, whisper.cpp and SQLite from source
+    # before the first workspace crate; warm, rust-cache hands the
+    # dependencies back.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Keeps the token out of .git/config, where build scripts could read it.
+          persist-credentials: false
+
+      # FFmpeg's configure script needs a POSIX shell and make (from the
+      # runner's MSYS2), the MSVC compiler, and nasm for its assembly;
+      # bindgen needs LLVM. Nothing else is installed: this build is
+      # checked and tested, never packaged.
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          if (-not (Test-Path C:\msys64)) { choco install msys2 -y --no-progress }
+          if (-not (Test-Path "C:\Program Files\LLVM")) { choco install llvm -y --no-progress }
+          C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed nasm make diffutils perl
+
+      # The runner's preinstalled Rust can trail the one the workspace
+      # needs (rust-version in Cargo.toml).
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-15
+        with:
+          toolchain: stable
+
+      # Keyed on the lockfile, the way release.yml's is: a lockfile change
+      # reuses most of the previous cache. This workflow builds the dev
+      # profile, which release.yml never does, so it keeps a cache of its
+      # own under its own key.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: check
+          cache-on-failure: true
+
+      # Every crate checked, all errors grouped by file in one report:
+      # cargo build stops at the first failing crate, this does not. Both
+      # steps build the dev profile, so they share target/debug and the
+      # native libraries are compiled once.
+      - name: Check all crates
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\usr\bin;$env:PATH"
+          python scripts/check_all.py --locked
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\usr\bin;$env:PATH"
+          cargo test --workspace --locked
+
+      # Only a failure leaves anything behind: the grouped error list the
+      # check step writes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: check-all-errors
+          path: check-all-errors.txt
+          if-no-files-found: ignore
