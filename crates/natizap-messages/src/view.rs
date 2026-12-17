@@ -77,7 +77,6 @@ mod summing;
 mod text;
 mod thread;
 mod tiling;
-mod transcribing;
 mod translating;
 mod tray;
 mod typing;
@@ -85,6 +84,7 @@ mod undo;
 mod unread;
 mod viewer;
 mod voice_notes;
+pub use voice_notes::VoiceBar;
 mod votes;
 
 use arrivals::Arrivals;
@@ -107,7 +107,6 @@ use spelling::Spellcheck;
 pub use stickers::StickerFavoriteToggled;
 pub(crate) use text::author_name;
 pub use tiling::{DraggedPane, MaximizeToggled, Tiling};
-pub(crate) use transcribing::{transcribe_button, transcript_block};
 pub(crate) use translating::translation_line;
 use tray::Tray;
 use unread::UnreadBand;
@@ -166,6 +165,13 @@ pub struct ConversationView {
     tray: Tray,
     emoji_picker: Entity<EmojiPicker>,
     voices: Voices,
+    /// The voice notes right after the playing one in its chat,
+    /// captured when it started, so the chain keeps playing in
+    /// order after the user leaves that chat.
+    voice_queue: std::collections::VecDeque<crate::items::MediaView>,
+    /// The chat the playing voice note came from, for the player
+    /// bar above the tabs.
+    voice_from: Option<SharedString>,
     /// Whether a task is redrawing the playing note.
     ticking: bool,
     /// A message's right-click menu or delete question, when open.
@@ -200,9 +206,6 @@ pub struct ConversationView {
     info: Option<MessageInfo>,
     /// Which listed quick reply Enter uses.
     quick_lit: usize,
-    /// The voice note waiting on the user's word to download the speech
-    /// model, and its file.
-    transcribe_asked: Option<(String, PathBuf)>,
     /// A poll being written.
     poll_draft: Option<Entity<PollComposer>>,
     /// The poll bubble whose votes show, by id.
@@ -450,6 +453,8 @@ impl ConversationView {
             tray: Tray::default(),
             emoji_picker,
             voices: Voices::default(),
+            voice_queue: std::collections::VecDeque::new(),
+            voice_from: None,
             ticking: false,
             message_popup: None,
             pinned_index: 0,
@@ -466,7 +471,6 @@ impl ConversationView {
             spelling: Spellcheck::new(spelling),
             info: None,
             quick_lit: 0,
-            transcribe_asked: None,
             poll_draft: None,
             votes_shown: None,
             selection: None,
@@ -563,7 +567,9 @@ impl ConversationView {
             }
             self.find = None;
             self.contact_filter = None;
-            self.voices.stop();
+            // A voice note keeps playing across chats, with its
+            // player bar above the tabs; only its own controls, a
+            // video note, or the end of its chain stop it.
             self.stop_note(cx);
             self.discard_note(cx);
             // A newly opened chat is where the user is about to type.
@@ -688,8 +694,7 @@ impl ConversationView {
             .is_some_and(|marking| std::mem::take(&mut marking.deleting))
         {
             true
-        } else if self.transcribe_asked.take().is_some()
-            || std::mem::take(&mut self.dictation.asking)
+        } else if std::mem::take(&mut self.dictation.asking)
             || self.later_picker.take().is_some()
             || self.poll_draft.take().is_some()
             || self.votes_shown.take().is_some()
@@ -1022,7 +1027,6 @@ impl Render for ConversationView {
             .children(self.message_popup(cx))
             .children(self.marking_dialog(cx))
             .children(self.info_dialog(window, cx))
-            .children(self.transcribe_dialog(cx))
             .children(self.dictate_dialog(cx))
             .children(self.reaction_picker(cx))
             .children(self.attach_menu(cx))

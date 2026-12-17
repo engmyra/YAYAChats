@@ -11,7 +11,7 @@ use gpui::{Context, FontWeight, Window, div, px, rgb};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT};
 use natizap_ui::{Button, ButtonVariant, football_enabled, prayer_enabled};
 
-use crate::football::{LEAGUES, Match, fetch};
+use crate::football::{LEAGUES, Match, fetch, source};
 use crate::prayer::{CITIES, Method, NAMES, hhmm, times};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +121,11 @@ impl ExtrasPane {
                         pane.football_note = if matches.is_empty() {
                             "No matches today.".into()
                         } else {
-                            format!("{} · ESPN, unofficial", LEAGUES[pane.league].1)
+                            format!(
+                                "{} · {}",
+                                LEAGUES[pane.league].1,
+                                source(LEAGUES[pane.league].0)
+                            )
                         };
                         pane.matches = matches;
                     }
@@ -233,8 +237,12 @@ impl Render for ExtrasPane {
                             .text_color(rgb(if m.live { theme.accent } else { theme.muted }))
                             .child(if m.live {
                                 format!("● LIVE {}", m.status)
-                            } else {
+                            } else if m.kickoff.is_empty() {
                                 m.status.clone()
+                            } else if m.status.is_empty() || m.status == "Scheduled" {
+                                m.kickoff.clone()
+                            } else {
+                                format!("{} · {}", m.status, m.kickoff)
                             }),
                     );
                 for event in &m.events {

@@ -88,5 +88,5 @@ pub use view::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView, DraftsChanged,
     DraggedPane, HeaderNotes, HeaderTag, MaximizeToggled, MediaBrowserChanged, MuteRequested,
     PlanDismissed, PlanOffer, PlanTaken, PlayRequested, ProfileRequested, StickerFavoriteToggled,
-    Tiling,
+    Tiling, VoiceBar,
 };

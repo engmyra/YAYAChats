@@ -76,6 +76,21 @@ impl Root {
         });
         cx.subscribe(&view, |_, _, _: &MediaBrowserChanged, cx| cx.notify())
             .detach();
+        // The voice player bar above the tabs lives here, so the
+        // root redraws as the note plays — throttled to a few
+        // steps a second, and only while a note is playing.
+        let voice_step = std::rc::Rc::new(std::cell::Cell::new(-1_i64));
+        cx.observe(&view, move |_, view, cx| {
+            let step = view.read(cx).voice_bar().map_or(-1, |bar| {
+                #[expect(clippy::cast_possible_wrap, reason = "a note's seconds are small")]
+                let quarters = (bar.position.as_millis() / 250) as i64;
+                quarters * 4 + i64::from(bar.playing) * 2 + i64::from(bar.has_next)
+            });
+            if voice_step.replace(step) != step {
+                cx.notify();
+            }
+        })
+        .detach();
         Self::play_videos(&view, window, cx);
         Self::open_profiles(&view, window, cx);
         Self::open_numbers(&view, cx);

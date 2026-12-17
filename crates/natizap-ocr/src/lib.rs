@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use ocrs::{ImageSource, OcrEngine, OcrEngineParams, OcrInput};
+use ocrs::{DecodeMethod, ImageSource, OcrEngine, OcrEngineParams, OcrInput};
 use rten::{Model, Value, ValueOrView};
 use rten_tensor::prelude::*;
 use sha2::{Digest as _, Sha256};
@@ -163,6 +163,10 @@ impl TextModels {
         let engine = OcrEngine::new(OcrEngineParams {
             detection_model: Some(load(MODELS[0].name)?),
             recognition_model: Some(load(MODELS[1].name)?),
+            // Beam search over the greedy default: English lines
+            // read with far fewer wrong letters, for a little
+            // more time on a background thread.
+            decode_method: DecodeMethod::BeamSearch { width: 8 },
             ..OcrEngineParams::default()
         })
         .map_err(|error| OcrError::Model(error.to_string()))?;
@@ -195,7 +199,21 @@ impl TextReader {
     ///
     /// Fails when the picture cannot be read or decoded.
     pub fn read(&self, path: &Path) -> Result<String, OcrError> {
-        let picture = image::open(path)?.into_rgb8();
+        let picture = prepared(path)?;
+        let lines = self.read_picture(&picture)?;
+        if !lines.is_empty() {
+            return Ok(lines.join("\n"));
+        }
+        // Nothing found: a dark screenshot's white-on-black text is
+        // invisible to models trained on dark-on-light, so read it
+        // inverted before giving up.
+        let mut inverted = picture;
+        image::imageops::invert(&mut inverted);
+        Ok(self.read_picture(&inverted)?.join("\n"))
+    }
+
+    /// The lines read from one prepared picture.
+    fn read_picture(&self, picture: &image::RgbImage) -> Result<Vec<String>, OcrError> {
         let source = ImageSource::from_bytes(picture.as_raw(), picture.dimensions())
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         let input = self
@@ -221,7 +239,7 @@ impl TextReader {
                 read.push(chosen.trim().to_owned());
             }
         }
-        Ok(read.join("\n"))
+        Ok(read)
     }
 
     /// One line read by the Arabic model: its text in logical order and
@@ -249,6 +267,36 @@ impl TextReader {
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         Ok(decode_arabic(&scores, steps, classes))
     }
+}
+
+/// The picture at `path` as the models read it best: turned the
+/// way its EXIF orientation says (a phone photo read sideways is
+/// garbage, and `image::open` does not turn it), and a small
+/// picture — WhatsApp shrinks photos, and small text is where
+/// English reading fell apart — enlarged and sharpened so the
+/// recognition crops carry real strokes.
+fn prepared(path: &Path) -> Result<image::RgbImage, OcrError> {
+    use image::ImageDecoder as _;
+
+    let mut decoder = image::ImageReader::open(path)
+        .map_err(|source| OcrError::io(path, source))?
+        .with_guessed_format()
+        .map_err(|source| OcrError::io(path, source))?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    let longest = picture.width().max(picture.height());
+    if longest < 1400 {
+        let scale = (2800 / longest.max(1)).clamp(2, 3);
+        picture = picture.resize(
+            picture.width() * scale,
+            picture.height() * scale,
+            image::imageops::FilterType::Lanczos3,
+        );
+        picture = picture.unsharpen(1.0, 2);
+    }
+    Ok(picture.into_rgb8())
 }
 
 /// A line image as the Arabic model takes it: `[1, 3, 48, width]`, the

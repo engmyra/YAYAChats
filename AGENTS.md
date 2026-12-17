@@ -373,7 +373,13 @@ one file), and the options always showing; when it lands on a
 video, `ConversationView` emits
 `PlayRequested`, which the binary answers with a `PlayerView` handed back
 through `ConversationView::show_player`. Voice notes and audio files play
-inside their bubble; both players share `natizap-playback`. A sticker
+inside their bubble; both players share `natizap-playback`. A voice note
+keeps playing when its chat is left: the chain of voice notes right after
+it in that chat is captured when it starts and plays on in order, and a
+player bar top-left above the pane's tabs (play/pause, seek track, time,
+speed, next, stop, the chat it came from) controls it from any chat.
+There is no transcribe button in a voice note's player (removed at the
+owner's request; composer dictation stays). A sticker
 with a sound (WhatsApp wraps it in `audioStickerMessage`, its sound a
 separate audio file beside the sticker image; sent bare, the other
 side never receives it) shows a speaker badge and plays or pauses it on click,

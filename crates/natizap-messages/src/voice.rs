@@ -18,6 +18,8 @@ pub(crate) struct VoiceState {
     pub(crate) playing: bool,
     /// The file is still downloading.
     pub(crate) loading: bool,
+    /// How long the note is, once known.
+    pub(crate) duration: Option<Duration>,
 }
 
 /// What every voice bubble needs to draw itself.
@@ -129,6 +131,20 @@ impl Voices {
         }
     }
 
+    /// The chosen speed's label, for the player bar.
+    pub(crate) fn speed_label(&self) -> &'static str {
+        self.speed.label()
+    }
+
+    /// The next speed up, wrapping to normal: the bar's speed pill.
+    pub(crate) fn cycle_speed(&mut self) {
+        let at = Speed::ALL
+            .iter()
+            .position(|speed| *speed == self.speed)
+            .unwrap_or(0);
+        self.set_speed(Speed::ALL[(at + 1) % Speed::ALL.len()]);
+    }
+
     /// Opens the speed menu of `message_id`'s bubble, or closes it if open.
     pub(crate) fn toggle_speed_menu(&mut self, message_id: &SharedString) {
         self.speed_menu = if self.speed_menu.as_ref() == Some(message_id) {
@@ -200,6 +216,7 @@ impl Voices {
                 progress: 0.0,
                 playing: false,
                 loading: true,
+                duration: None,
             });
         };
         let status = playback.status();
@@ -221,7 +238,65 @@ impl Voices {
             progress,
             playing: !current.paused,
             loading: false,
+            duration: status.duration,
         })
+    }
+
+    /// The note playing, read without disturbing it: the player bar
+    /// above the tabs shows this, whichever chat is open now.
+    pub(crate) fn peek(&self) -> Option<VoiceState> {
+        let current = self.current.as_ref().filter(|current| !current.sticker)?;
+        let Some(playback) = &current.playback else {
+            return Some(VoiceState {
+                message_id: current.message_id.clone(),
+                position: Duration::ZERO,
+                progress: 0.0,
+                playing: false,
+                loading: true,
+                duration: None,
+            });
+        };
+        let status = playback.status();
+        if status.ended || status.error.is_some() {
+            return None;
+        }
+        let position = playback.position();
+        let progress = status
+            .duration
+            .filter(|total| !total.is_zero())
+            .map_or(0.0, |total| {
+                (position.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
+            });
+        Some(VoiceState {
+            message_id: current.message_id.clone(),
+            position,
+            progress,
+            playing: !current.paused,
+            loading: false,
+            duration: status.duration,
+        })
+    }
+
+    /// Which note is playing or paused, if any.
+    pub(crate) fn current_id(&self) -> Option<&SharedString> {
+        self.current.as_ref().map(|current| &current.message_id)
+    }
+
+    /// Pauses the playing note, or resumes the paused one.
+    pub(crate) fn toggle_current(&mut self) {
+        if let Some(current) = self.current.as_mut() {
+            if let Some(playback) = &current.playback {
+                current.paused = !current.paused;
+                playback.set_paused(current.paused);
+            }
+        }
+    }
+
+    /// Jumps to `fraction` of the playing note, whichever it is.
+    pub(crate) fn seek_current(&self, fraction: f32) {
+        if let Some(id) = self.current_id().cloned() {
+            self.seek(&id, fraction);
+        }
     }
 
     /// Whether what the bubble shows changes as time passes.

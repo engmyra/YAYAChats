@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, Pixels, Window, canvas, div, px, rgb,
+    Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, MouseButton, MouseDownEvent, Pixels,
+    Window, canvas, div, px, rgb, svg,
 };
 use natizap_chats::ChatRow;
 use natizap_layout::{Axis, Edge, GutterId, Landing, PaneId, PaneTree, Rect, Tabs};
 use natizap_messages::{ConversationView, OpenChat, Pane, Tiling};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{HandleState, ResizeAxis, resize_handle};
+use natizap_ui::{HandleState, Icon, ResizeAxis, resize_handle};
 
 use super::home::home;
 use super::{Place, Root};
@@ -425,6 +426,7 @@ impl Root {
             .flex()
             .flex_col()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.focus_pane(id, cx)))
+            .children(self.voice_bar(&view, theme, cx))
             .children(self.tab_bar(id, theme, cx))
             .child(shown)
             .when(focused, |tile| {
@@ -437,6 +439,156 @@ impl Root {
                         .border_color(rgb(theme.accent)),
                 )
             })
+    }
+
+    /// The playing voice note's bar, top-left above the tabs: it
+    /// stays while the note plays, whichever chat the pane shows
+    /// now, with play/pause, a seek track, speed, next and stop.
+    fn voice_bar(
+        &self,
+        view: &Entity<ConversationView>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let bar = view.read(cx).voice_bar()?;
+        let clock = |time: std::time::Duration| {
+            format!("{}:{:02}", time.as_secs() / 60, time.as_secs() % 60)
+        };
+        let time = match bar.duration {
+            Some(total) => format!("{} / {}", clock(bar.position), clock(total)),
+            None => clock(bar.position),
+        };
+        let title = bar.from.clone().unwrap_or_else(|| "Voice message".into());
+        let button = |id: &'static str, icon: Icon| {
+            div()
+                .id(id)
+                .size(px(26.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|button| button.bg(rgb(theme.raised)))
+                .child(
+                    svg()
+                        .path(icon.path())
+                        .size(px(13.0))
+                        .text_color(rgb(theme.text)),
+                )
+        };
+        let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        let measure = Rc::clone(&bounds);
+        let seek_view = view.clone();
+        let track = div()
+            .id("voice-bar-track")
+            .w(px(180.0))
+            .h(px(14.0))
+            .flex_none()
+            .relative()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+                if let Some(area) = bounds.get() {
+                    let fraction =
+                        f32::from(event.position.x - area.origin.x) / f32::from(area.size.width);
+                    seek_view.update(cx, |view, cx| view.voice_bar_seek(fraction, cx));
+                }
+                cx.stop_propagation();
+            })
+            .child(
+                canvas(move |area, _, _| measure.set(Some(area)), |_, (), _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(rgb(theme.muted).opacity(0.35))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(180.0 * bar.progress.clamp(0.0, 1.0)))
+                            .rounded_full()
+                            .bg(rgb(theme.accent)),
+                    ),
+            );
+        let toggle_view = view.clone();
+        let speed_view = view.clone();
+        let next_view = view.clone();
+        let stop_view = view.clone();
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .child(
+                    button(
+                        "voice-bar-toggle",
+                        if bar.playing { Icon::Pause } else { Icon::Play },
+                    )
+                    .bg(rgb(theme.accent))
+                    .on_click(move |_, _, cx| {
+                        toggle_view.update(cx, |view, cx| view.voice_bar_toggle(cx));
+                    }),
+                )
+                .child(
+                    div()
+                        .max_w(px(180.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.text))
+                        .child(title),
+                )
+                .child(track)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.muted))
+                        .child(if bar.loading {
+                            "Loading…".to_owned()
+                        } else {
+                            time
+                        }),
+                )
+                .child(
+                    div()
+                        .id("voice-bar-speed")
+                        .flex_none()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_full()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.muted))
+                        .cursor_pointer()
+                        .hover(|pill| pill.bg(rgb(theme.raised)))
+                        .on_click(move |_, _, cx| {
+                            speed_view.update(cx, |view, cx| view.voice_bar_speed(cx));
+                        })
+                        .child(bar.speed),
+                )
+                .when(bar.has_next, |row| {
+                    row.child(button("voice-bar-next", Icon::ChevronRight).on_click(
+                        move |_, _, cx| {
+                            next_view.update(cx, |view, cx| view.voice_bar_next(cx));
+                        },
+                    ))
+                })
+                .child(
+                    button("voice-bar-stop", Icon::Close).on_click(move |_, _, cx| {
+                        stop_view.update(cx, |view, cx| view.voice_bar_stop(cx));
+                    }),
+                ),
+        )
     }
 
     /// The gap between two panes, which resizes them when dragged and
