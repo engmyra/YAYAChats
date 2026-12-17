@@ -747,7 +747,16 @@ impl MessageLog {
             .get(chat)
             .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
             .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
-            .unwrap_or_else(|| chat.as_str().to_owned())
+            // A person chat WhatsApp addresses by LID and never paired
+            // has neither: the list calls it "Unknown contact", and so
+            // does this, rather than showing the bare address.
+            .unwrap_or_else(|| {
+                if chat.is_group() {
+                    "Group".to_owned()
+                } else {
+                    "Unknown contact".to_owned()
+                }
+            })
     }
 }
 

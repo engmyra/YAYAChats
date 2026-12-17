@@ -247,6 +247,27 @@ impl Root {
             self.drop_profile(cx);
             self.arrangement.drawer = false;
             self.place = super::Place::Chats;
+            // A raw title reaching here has no saved name behind
+            // it (one would have replaced it above): never head
+            // the chat, or its tab, with the bare address. Name it
+            // as the list would: a group "Group", a person with
+            // only a LID "Unknown contact"; a person with a number
+            // keeps the number the caller handed over.
+            let title = if raw(&title) {
+                if address.is_group() {
+                    "Group".into()
+                } else if let Some(number) = address.phone_number() {
+                    if title.trim().is_empty() || title.as_ref() == address.as_str() {
+                        number.into()
+                    } else {
+                        title
+                    }
+                } else {
+                    "Unknown contact".into()
+                }
+            } else {
+                title
+            };
             let chat = OpenChat {
                 id: address.clone(),
                 verified: false,
