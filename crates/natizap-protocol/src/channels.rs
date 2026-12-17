@@ -10,7 +10,7 @@ use whatsapp_rust::prelude::Client;
 use whatsapp_rust::wacore::iq::mex_operations::{fetch_all_newsletters_metadata, fetch_newsletter};
 use whatsapp_rust::wacore::request::InfoQuery;
 use whatsapp_rust::wacore_binary::{
-    Jid, NodeBuilder, NodeContent, NodeContentRef, NodeRef, Server,
+    builder::NodeBuilder, Jid, NodeContent, NodeContentRef, NodeRef, Server,
 };
 use whatsapp_rust::{NewsletterMessage, NewsletterMetadata, NewsletterVerification, mex_operation};
 
