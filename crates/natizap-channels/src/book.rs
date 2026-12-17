@@ -60,6 +60,9 @@ pub struct ChannelBook {
     pub(crate) posts: Vec<Post>,
     /// Fetching the open channel's posts.
     fetching: bool,
+    /// A subscribed-list refresh is running; a second ask waits
+    /// for the next one instead of stacking hung queries.
+    refreshing: bool,
     /// Every earlier post of the open channel is here.
     reached_start: bool,
     _tasks: Vec<Task<()>>,
@@ -116,6 +119,11 @@ impl ChannelBook {
                     let channels = lock(store.as_ref())
                         .and_then(|store| store.channels().ok())
                         .unwrap_or_default();
+                    tracing::info!(
+                        count = channels.len(),
+                        path = %path.display(),
+                        "channels store loaded"
+                    );
                     let auto_rules: HashMap<ChatId, AutoRule> = lock(store.as_ref())
                         .and_then(|store| store.auto_rules().ok())
                         .unwrap_or_default()
@@ -137,6 +145,7 @@ impl ChannelBook {
                 let refreshed_first = !book.channels.is_empty();
                 if !refreshed_first {
                     book.channels = channels;
+                book.refreshing = false;
                 } else {
                     // A count the refresh could not read stays the
                     // one already kept, not unknown.
@@ -250,6 +259,7 @@ impl ChannelBook {
             open: None,
             posts: Vec::new(),
             fetching: false,
+            refreshing: false,
             reached_start: false,
             _tasks: vec![follow, loading],
         }
@@ -301,14 +311,51 @@ impl ChannelBook {
 
     /// Asks WhatsApp again which channels the account follows.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            tracing::info!("channels refresh already running; not asking again");
+            return;
+        }
+        self.refreshing = true;
+        tracing::info!(dir = %self.dir.display(), "channels refresh asking WhatsApp");
         let listing = self.protocol.read(cx).channels(cx);
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let channels = match listing.await {
-                Ok(channels) => channels,
-                Err(error) => {
-                    tracing::warn!(%error, "could not list the channels followed");
-                    return;
+            // The subscribed-list MEX query has hung with no answer
+            // and no error, leaving Channels empty and the log
+            // silent: give it thirty seconds, say so, and let the
+            // next ask (reconnect, or opening Channels) try again.
+            let (send, recv) = std::sync::mpsc::channel();
+            cx.spawn(async move |_, _| {
+                let _ = send.send(listing.await);
+            })
+            .detach();
+            let mut waited = std::time::Duration::ZERO;
+            let channels = loop {
+                match recv.try_recv() {
+                    Ok(Ok(channels)) => break channels,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "could not list the channels followed");
+                        let _ = this.update(cx, |book, _| book.refreshing = false);
+                        return;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        tracing::warn!("channel listing stopped before WhatsApp answered");
+                        let _ = this.update(cx, |book, _| book.refreshing = false);
+                        return;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        if waited >= std::time::Duration::from_secs(30) {
+                            tracing::warn!(
+                                "channel listing timed out after 30s; keeping the known list"
+                            );
+                            let _ = this.update(cx, |book, _| book.refreshing = false);
+                            return;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        waited += std::time::Duration::from_millis(500);
+                    }
                 }
             };
             // An empty answer is a failed read, never proof the
@@ -319,6 +366,7 @@ impl ChannelBook {
             // channel goes through `unfollow`, not this listing.
             if channels.is_empty() {
                 tracing::warn!("channel listing came back empty; keeping the known list");
+                let _ = this.update(cx, |book, _| book.refreshing = false);
                 return;
             }
             tracing::info!(count = channels.len(), "channels followed listed");

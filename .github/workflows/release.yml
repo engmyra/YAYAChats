@@ -29,6 +29,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  YAYACHATS_BUILD: ${{ github.sha }}
 
 jobs:
   linux:

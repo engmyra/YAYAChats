@@ -56,6 +56,10 @@ impl Root {
             cx.observe(&book, |_, _, cx| cx.notify()).detach();
             self.places.channels = Some((list, feed));
         }
+        // Opening Channels asks again: the refresh otherwise runs
+        // only on a Connected event, which a book built after the
+        // connection (or a hung first query) never sees again.
+        self.channels.update(cx, |book, cx| book.refresh(cx));
         self.own_shown = false;
         self.place = Place::Channels;
         cx.notify();
