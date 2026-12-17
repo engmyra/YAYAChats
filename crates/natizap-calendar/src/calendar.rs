@@ -330,7 +330,10 @@ impl Worker {
                 let mut changed = 0;
                 for event in &events {
                     let mut chat = event.chat.clone();
-                    if let Some(at) = chat.as_deref().and_then(|chat| moved_to(&moves, chat)) {
+                    // `moved_to` wants the address by reference, so the
+                    // option is read with `as_ref` rather than `as_deref`:
+                    // ChatId is not a pointer to dereference.
+                    if let Some(at) = chat.as_ref().and_then(|chat| moved_to(&moves, chat)) {
                         chat = Some(at);
                     }
                     // A person can arrive twice after a move: the LID and

@@ -273,12 +273,15 @@ impl TaskBook {
             }
             if changed {
                 moved += 1;
+                // The store keeps one task per row, so each changed task
+                // is written on its own: `save` takes a single task, not
+                // the whole list.
+                if let Err(error) = self.store.save(task) {
+                    tracing::error!(%error, "could not keep a task moved off its LID address");
+                }
             }
         }
         if moved > 0 {
-            if let Err(error) = self.store.save(&self.tasks) {
-                tracing::error!(%error, "could not keep the tasks moved off their LID address");
-            }
             cx.notify();
         }
         moved

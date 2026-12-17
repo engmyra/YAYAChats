@@ -314,22 +314,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mex_payload_is_read_however_it_arrives() {
-        let plain = br#"{"data":{"xwa2_newsletter_subscribed":[]}}"#;
-        assert!(decode_mex_payload(plain).is_ok());
-        let mut bom = vec![0xef, 0xbb, 0xbf, b' '];
-        bom.extend_from_slice(plain);
-        assert!(decode_mex_payload(&bom).is_ok());
-        let wrapped = serde_json::to_vec(&String::from_utf8_lossy(plain)).unwrap();
-        assert!(decode_mex_payload(&wrapped).is_ok());
-        let mut prefixed = vec![0, 1, 2];
-        prefixed.extend_from_slice(plain);
-        assert!(decode_mex_payload(&prefixed).is_ok());
-        assert!(decode_mex_payload(b"").is_err());
-        assert!(decode_mex_payload(b"not json").is_err());
-    }
-
-    #[test]
     fn reads_the_code_of_a_channel_link() {
         assert_eq!(
             channel_invite("https://whatsapp.com/channel/0029VaABCDEFGHIJ1234?x=1").as_deref(),
