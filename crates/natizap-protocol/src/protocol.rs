@@ -504,6 +504,26 @@ impl Protocol {
             .run(cx, move |client| profile::profile(client, jid))
     }
 
+    /// The LID/phone-number pair behind each of `chats`, where
+    /// WhatsApp discloses one: the pairing a saved contact's name
+    /// and chat need to meet when they arrived under different
+    /// addresses.
+    pub fn lid_pairs(
+        &self,
+        chats: &[ChatId],
+        cx: &App,
+    ) -> Task<Result<Vec<(ChatId, ChatId)>, ActionError>> {
+        let mut jids = Vec::with_capacity(chats.len());
+        for chat in chats {
+            match actions::jid(chat) {
+                Ok(jid) => jids.push(jid),
+                Err(error) => return Task::ready(Err(error)),
+            }
+        }
+        self.connection
+            .run(cx, move |client| profile::lid_pairs(client, jids))
+    }
+
     /// Asks the phone to send again the `count` messages of `chat` sent
     /// before `before`. They arrive as a history sync.
     pub fn resend_history(

@@ -107,7 +107,13 @@ impl ChatSwitcher {
     fn matches(&self, cx: &gpui::App) -> Vec<Choice> {
         let list = self.list.read(cx);
         let query = self.search.read(cx).text();
-        let chats = || list.rows().iter().chain(list.archived().iter());
+        let chats = || {
+            list.rows()
+                .iter()
+                .chain(list.archived().iter())
+                .chain(list.snoozed().iter())
+                .chain(list.locked().iter())
+        };
         let known: HashSet<&ChatId> = chats().flat_map(|row| row.addresses.iter()).collect();
         let mut choices: Vec<Choice> = ranked(chats(), query)
             .into_iter()
@@ -254,10 +260,24 @@ fn people(
     if query.is_empty() {
         return Vec::new();
     }
+    // A saved name may sit under the LID alone (its phone
+    // pairing not learned yet): offer it rather than hide the
+    // contact, but never twice when both addresses are known.
+    let phone_named: HashSet<String> = names
+        .iter()
+        .filter(|(address, _)| address.phone_number().is_some())
+        .filter_map(|(_, name)| name.saved.as_ref().map(|saved| saved.to_lowercase()))
+        .collect();
     let mut people: Vec<(bool, PersonChosen)> = names
         .iter()
-        // A phone-number address opens a chat; a LID alone may not.
-        .filter(|(address, _)| address.phone_number().is_some() && !known.contains(address))
+        .filter(|(address, name)| {
+            !known.contains(address)
+                && (address.phone_number().is_some()
+                    || !name
+                        .saved
+                        .as_ref()
+                        .is_some_and(|saved| phone_named.contains(&saved.to_lowercase())))
+        })
         .filter_map(|(address, name)| {
             let saved = name.saved.as_deref()?;
             let lower = saved.to_lowercase();
@@ -447,7 +467,7 @@ mod tests {
                 .map(|person| person.title.to_string())
                 .collect()
         };
-        assert_eq!(titles(&HashSet::new()), ["Ana Souza", "Mariana"]);
+        assert_eq!(titles(&HashSet::new()), ["Ana Lid", "Ana Souza", "Mariana"]);
         assert_eq!(titles(&HashSet::from([&ana])), ["Mariana"]);
     }
 

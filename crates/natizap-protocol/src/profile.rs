@@ -8,8 +8,8 @@ use whatsapp_rust::wacore::iq::usync::UserInfo;
 use whatsapp_rust::wacore_binary::JidExt as _;
 use whatsapp_rust::{Jid, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
 
-use crate::ActionError;
 use crate::business::{self, Business};
+use crate::{ActionError, ChatId};
 
 /// What a person's or business's profile shows besides their picture.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,4 +106,53 @@ pub(crate) async fn picture(
         )));
     }
     Ok(Some(response.body))
+}
+
+/// The LID and phone-number pair for each of `jids` WhatsApp will
+/// disclose: first from the mappings the library already keeps on
+/// disk (learned from messages, history and app-state, but never
+/// read back by the chat list), then one batched contacts query
+/// for the rest. A saved contact whose name arrived under one
+/// address while their chat sits under the other stays raw and
+/// split until this pairing is learned.
+pub(crate) async fn lid_pairs(
+    client: std::sync::Arc<Client>,
+    jids: Vec<Jid>,
+) -> Result<Vec<(ChatId, ChatId)>, ActionError> {
+    let mut pairs: Vec<(ChatId, ChatId)> = Vec::new();
+    let mut missing = Vec::new();
+    for jid in &jids {
+        match client.get_lid_pn_entry(jid).await {
+            Ok(Some(mapping)) => pairs.push((
+                ChatId::new(&format!("{}@lid", mapping.lid)),
+                ChatId::new(&format!("{}@s.whatsapp.net", mapping.phone_number)),
+            )),
+            _ => missing.push(jid.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        let info = client
+            .contacts()
+            .get_user_info(&missing)
+            .await
+            .map_err(|error| ActionError::refused(&error))?;
+        for entry in info.values() {
+            let pair = match (&entry.lid, &entry.pn_jid) {
+                (Some(lid), Some(pn)) => Some((lid.clone(), pn.clone())),
+                (Some(lid), None) if entry.jid.to_string().ends_with("@s.whatsapp.net") => {
+                    Some((lid.clone(), entry.jid.clone()))
+                }
+                (None, Some(pn)) if entry.jid.to_string().ends_with("@lid") => {
+                    Some((entry.jid.clone(), pn.clone()))
+                }
+                _ => None,
+            };
+            if let Some((lid, pn)) = pair {
+                pairs.push((ChatId::new(&lid.to_string()), ChatId::new(&pn.to_string())));
+            }
+        }
+    }
+    pairs.sort();
+    pairs.dedup();
+    Ok(pairs)
 }

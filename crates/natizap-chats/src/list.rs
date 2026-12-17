@@ -257,6 +257,10 @@ pub struct ChatList {
     asked: HashSet<ChatId>,
     /// Whether a question is in flight.
     asking: bool,
+    /// Addresses already asked for their LID/phone pairing.
+    lid_asked: HashSet<ChatId>,
+    /// Whether a pairing question is in flight.
+    lid_asking: bool,
     snapshot: Snapshot,
     /// The colored labels put on chats, synced with the phone's lists.
     pub(crate) labels: crate::labels::Labels,
@@ -335,6 +339,7 @@ impl ChatList {
                 }
                 let applied = this.update(cx, |list, cx| {
                     list.snapshot = list.mark_own(snapshot, cx);
+                    list.resolve_lids(cx);
                     list.name_businesses(cx);
                     cx.notify();
                 });
@@ -364,6 +369,8 @@ impl ChatList {
             protocol: protocol.clone(),
             asked: HashSet::new(),
             asking: false,
+            lid_asked: HashSet::new(),
+            lid_asking: false,
             snapshot: Snapshot::default(),
             labels,
             labels_path,
@@ -406,7 +413,8 @@ impl ChatList {
     /// every address it goes by.
     #[must_use]
     pub fn titles(&self) -> HashMap<ChatId, SharedString> {
-        self.rows()
+        let mut titles: HashMap<ChatId, SharedString> = self
+            .rows()
             .iter()
             .chain(self.archived().iter())
             .chain(self.snoozed().iter())
@@ -417,7 +425,17 @@ impl ChatList {
                     .chain([&row.id])
                     .map(|address| (address.clone(), row.title.clone()))
             })
-            .collect()
+            .collect();
+        // Saved people without a row yet: a header or notification
+        // naming them must not fall back to the raw LID.
+        for (address, name) in self.names().iter() {
+            if let Some(saved) = &name.saved {
+                titles
+                    .entry(address.clone())
+                    .or_insert_with(|| saved.clone().into());
+            }
+        }
+        titles
     }
 
     /// Everyone's names, by each address they are known under, people
@@ -610,6 +628,101 @@ impl ChatList {
         snapshot
     }
 
+    /// Learns the LID/phone pairing behind chats and saved
+    /// contacts known under one address only. Fix32 read the
+    /// pairing off contact/history sync, but those events do not
+    /// arrive for everyone already stored: the name stayed under
+    /// the phone number, the chat under its LID, raw in headers,
+    /// missing from contact search, split in the list. The
+    /// library keeps mappings on disk and the contacts service
+    /// answers in batches; ask both, fifty at a time.
+    fn resolve_lids(&mut self, cx: &mut Context<Self>) {
+        if self.lid_asking {
+            return;
+        }
+        let rows: Vec<&ChatRow> = self
+            .snapshot
+            .rows
+            .iter()
+            .chain(self.snapshot.archived.iter())
+            .chain(self.snapshot.snoozed.iter())
+            .chain(self.snapshot.locked.iter())
+            .collect();
+        let known: HashSet<&ChatId> = rows
+            .iter()
+            .flat_map(|row| row.addresses.iter().chain([&row.id]))
+            .collect();
+        let mut batch: Vec<ChatId> = Vec::new();
+        // Chats first: a person chat with a single address and no
+        // saved name showing (raw LID, bare number, unknown).
+        for row in &rows {
+            if row.id.is_group() || row.addresses.len() > 1 {
+                continue;
+            }
+            let unnamed = row.title.as_ref() == "Unknown contact"
+                || row
+                    .addresses
+                    .iter()
+                    .any(|address| address.phone_number().as_deref() == Some(&*row.title))
+                || row
+                    .addresses
+                    .iter()
+                    .all(|address| address.phone_number().is_none());
+            if unnamed && !self.lid_asked.contains(&row.id) {
+                batch.push(row.id.clone());
+            }
+        }
+        // Then saved contacts with no chat row under the address
+        // their name arrived under.
+        for (address, name) in self.snapshot.names.iter() {
+            if name.saved.is_some()
+                && !known.contains(address)
+                && !self.lid_asked.contains(address)
+                && !batch.contains(address)
+            {
+                batch.push(address.clone());
+            }
+        }
+        batch.truncate(50);
+        if batch.is_empty() {
+            return;
+        }
+        for address in &batch {
+            self.lid_asked.insert(address.clone());
+        }
+        let asking = self.protocol.read(cx).lid_pairs(&batch, cx);
+        self.lid_asking = true;
+        cx.spawn(async move |this, cx| {
+            let answer = asking.await;
+            let retry = answer.is_err();
+            let _ = this.update(cx, |list, _cx| {
+                list.lid_asking = false;
+                match answer {
+                    Ok(pairs) => {
+                        for (lid, phone) in pairs {
+                            list.send(Input::Change(ChatChange::SameChat(lid, phone)));
+                        }
+                    }
+                    Err(error) => {
+                        // Offline or refused: forget the ask and
+                        // try again shortly, not never.
+                        tracing::debug!(%error, "LID pairing lookups paused");
+                        for address in &batch {
+                            list.lid_asked.remove(address);
+                        }
+                    }
+                }
+            });
+            // Pace batches under the contacts rate limit; a
+            // refused batch waits longer.
+            cx.background_executor()
+                .timer(Duration::from_secs(if retry { 30 } else { 2 }))
+                .await;
+            let _ = this.update(cx, |list, cx| list.resolve_lids(cx));
+        })
+        .detach();
+    }
+
     /// Asks, one at a time, whether chats known only by their number are
     /// businesses, and whether businesses without a seal have one: chats
     /// from before natizap read business names from messages have neither.
@@ -648,7 +761,7 @@ impl ChatList {
             // (`rate-overlimit`), and then refuses what the user opens too:
             // these background ones leave room between them.
             cx.background_executor().timer(BUSINESS_LOOKUP_GAP).await;
-            let _ = this.update(cx, |list, cx| {
+            let _ = this.update(cx, |list, _cx| {
                 let profile = match answer {
                     Ok(profile) => profile,
                     // Refused, most likely for asking too often: no more
