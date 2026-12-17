@@ -96,7 +96,7 @@ impl Protocol {
                 .list_subscribed()
                 .await
                 .map(|channels| channels.into_iter().map(Channel::of).collect())
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .map_err(|error| ActionError::Rejected(detail(&error)))
         })
     }
 
@@ -130,7 +130,7 @@ impl Protocol {
                 .newsletter()
                 .get_messages(channel, count, before)
                 .await
-                .map_err(|error| ActionError::Rejected(error.to_string()))?
+                .map_err(|error| ActionError::Rejected(detail(&error)))?
                 .into_iter()
                 .map(ChannelPost::of)
                 .collect();
@@ -158,7 +158,7 @@ impl Protocol {
                 .send_reaction_raw(&channel, server_id, &emoji)
                 .await
                 .map(|_| ())
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .map_err(|error| ActionError::Rejected(detail(&error)))
         })
     }
 
@@ -169,12 +169,12 @@ impl Protocol {
             let found = newsletter
                 .get_metadata_by_invite(&invite)
                 .await
-                .map_err(|error| ActionError::Rejected(error.to_string()))?;
+                .map_err(|error| ActionError::Rejected(detail(&error)))?;
             let mut channel = newsletter
                 .join(&found.jid)
                 .await
                 .map(Channel::of)
-                .map_err(|error| ActionError::Rejected(error.to_string()))?;
+                .map_err(|error| ActionError::Rejected(detail(&error)))?;
             if let Some(count) = subscriber_count(&client, channel.id.as_str()).await {
                 channel.followers = Some(count);
             }
@@ -193,7 +193,7 @@ impl Protocol {
                 .newsletter()
                 .leave(&channel)
                 .await
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .map_err(|error| ActionError::Rejected(detail(&error)))
         })
     }
 
@@ -213,9 +213,28 @@ impl Protocol {
                 .newsletter()
                 .set_follower_mute(&channel, muted)
                 .await
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .map_err(|error| ActionError::Rejected(detail(&error)))
         })
     }
+}
+
+/// A refusal with its whole cause chain. The library's top
+/// message for a refused MEX query is only "IQ request failed";
+/// WhatsApp's own code and text ("received a server error
+/// response: code=403, text=...") sit two sources down, and
+/// without them the log cannot say why Channels is empty.
+fn detail(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut said = error.to_string();
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        let text = source.to_string();
+        if !said.contains(&text) {
+            said.push_str(" <- ");
+            said.push_str(&text);
+        }
+        cause = source.source();
+    }
+    said
 }
 
 /// A MEX count as WhatsApp sends it: a JSON number, or a decimal
@@ -249,7 +268,7 @@ async fn subscriber_count(client: &Arc<Client>, channel: &str) -> Option<u64> {
     let response = match client.mex().execute(request).await {
         Ok(response) => response,
         Err(error) => {
-            tracing::warn!(%error, %channel, "channel follower count unavailable");
+            tracing::warn!(error = %detail(&error), %channel, "channel follower count unavailable");
             return None;
         }
     };
