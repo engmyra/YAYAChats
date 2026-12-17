@@ -82,7 +82,7 @@ impl std::fmt::Debug for ChannelBook {
 
 /// After a failed, empty or timed-out listing: clears the
 /// running flag and, while retries remain and the list is
-/// still empty, asks again in fifteen seconds. Opening
+/// still empty, asks again in a minute. Opening
 /// Channels while still connecting used to spend the one ask
 /// on an Offline error and never ask again until a reconnect
 /// event that might not come.
@@ -101,11 +101,11 @@ fn retry_later(this: &gpui::WeakEntity<ChannelBook>, cx: &mut gpui::AsyncApp) {
     if !retry {
         return;
     }
-    note("channels refresh will retry in 15s".to_owned());
+    note("channels refresh will retry in 60s".to_owned());
     let this = this.clone();
     cx.spawn(async move |cx| {
         cx.background_executor()
-            .timer(std::time::Duration::from_secs(15))
+            .timer(std::time::Duration::from_secs(60))
             .await;
         let _ = this.update(cx, |book, cx| book.refresh_again(cx));
     })

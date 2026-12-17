@@ -6,7 +6,6 @@ use gpui_tokio::{JoinError, Tokio};
 use whatsapp_rust::prelude::wa;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
-use whatsapp_rust::wacore::store::device::default_history_sync_config;
 
 use whatsapp_rust::sync_task::MajorSyncTask;
 use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
@@ -689,43 +688,23 @@ async fn run(
             source,
         })?;
 
+    // Original natizap pairing: only the OS name is overridden, so
+    // the library defaults stand (platform UNKNOWN, no full-sync
+    // demand, default client profile). The Android-class pairing
+    // this fork added for view-once made WhatsApp answer the
+    // channels MEX queries in Argo binary, which nothing here can
+    // decode, so Channels stayed empty; the original pairing is
+    // answered in JSON. Device props travel at pairing: this
+    // takes effect on the next link (unlink + relink), and
+    // view-once may go back to "see on phone" stubs.
     let bot = Bot::builder()
         .with_backend(store)
-        // The win_hybrid sync row (a full history backfill and
-        // on-demand history; the browser row left fresh links with
-        // chat names but no messages, and the phone ignored
-        // on-demand requests for empty chats), but an Android-class
-        // platform type: WhatsApp withholds view-once content from
-        // web/UWP-class companions, fanning out only an
-        // `<unavailable type="view_once">` stub with no ciphertext
-        // to open, while Android-class companions are sent the
-        // sealed content itself. Device props travel at pairing,
-        // so this takes effect on the next link; a link made as
-        // UWP keeps getting stubs until it is relinked.
-        .with_device_props(
-            DevicePropsOverride::new()
-                .with_os(DEVICE_NAME)
-                .with_platform_type(wa::device_props::PlatformType::ANDROID_PHONE)
-                .with_require_full_sync(true)
-                .with_history_sync_config(
-                    default_history_sync_config()
-                        .with_full_sync_days_limit(365)
-                        .with_on_demand_ready(true)
-                        .with_complete_on_demand_ready(true),
-                ),
-        )
+        .with_device_props(DevicePropsOverride::new().with_os(DEVICE_NAME))
         .with_event_handler(fanout)
         .build()
         .await
         .map_err(StartError::Client)?;
 
-    // The Android identity the device props declare, in the login
-    // payload too: a web user agent beside Android device props is
-    // a shape no real client sends, and view-once fanout is decided
-    // by the class of device WhatsApp takes this to be.
-    bot.client()
-        .set_client_profile(whatsapp_rust::wacore::client_profile::ClientProfile::android("13"))
-        .await;
     connection.set(Some(bot.client()));
     // Raw stanzas are what tells which chat the account read on its other
     // devices (see `read_elsewhere`); the client forwards them while held.
