@@ -370,6 +370,12 @@ pub struct MessageLog {
     photos: Photos,
     /// Messages translated, and the models translating them.
     translating: Translating,
+    /// Whether the user is looking at the chats now: arrivals in an
+    /// open chat are acknowledged only then, never while another
+    /// place shows or the window is inactive.
+    reading: bool,
+    /// Acknowledgements held while not reading, sent on return.
+    held_reads: Vec<(ChatId, Vec<Unread>)>,
     _tasks: [Task<()>; 9],
 }
 
@@ -632,6 +638,8 @@ impl MessageLog {
             held: None,
             speech: SpeechModel::in_dir(models_dir),
             transcripts: Arc::default(),
+            reading: true,
+            held_reads: Vec::new(),
             photos: Photos::new(TextModels::in_dir(models_dir)),
             translating: Translating::new(models_dir),
             _tasks: [
@@ -958,19 +966,39 @@ impl MessageLog {
                 .detach();
             }
             Output::Unread { chat, messages } => {
-                let marking = self.protocol.read(cx).mark_read(&chat, messages, cx);
-                cx.background_spawn(async move {
-                    if let Err(error) = marking.await {
-                        tracing::warn!(%error, "could not mark messages as read");
-                    }
-                })
-                .detach();
+                if self.reading {
+                    self.acknowledge(chat, messages, cx);
+                } else {
+                    self.held_reads.push((chat, messages));
+                }
             }
         }
     }
 }
 
 impl MessageLog {
+    /// Tells the log whether the user is looking at the chats:
+    /// while they are not, arrivals in an open chat stay unread
+    /// and their acknowledgements wait; on return they go out.
+    pub fn set_reading(&mut self, reading: bool, cx: &mut Context<Self>) {
+        self.reading = reading;
+        if reading {
+            for (chat, messages) in std::mem::take(&mut self.held_reads) {
+                self.acknowledge(chat, messages, cx);
+            }
+        }
+    }
+
+    fn acknowledge(&self, chat: ChatId, messages: Vec<Unread>, cx: &mut Context<Self>) {
+        let marking = self.protocol.read(cx).mark_read(&chat, messages, cx);
+        cx.background_spawn(async move {
+            if let Err(error) = marking.await {
+                tracing::warn!(%error, "could not mark messages as read");
+            }
+        })
+        .detach();
+    }
+
     /// The folder the maps of shared places are kept in.
     pub(crate) fn maps_dir(&self) -> &Arc<Path> {
         &self.maps_dir

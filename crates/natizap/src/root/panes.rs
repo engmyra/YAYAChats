@@ -310,7 +310,7 @@ impl Root {
     }
 
     /// Lights the focused pane's chat in the list.
-    fn light_focused(&self, cx: &mut Context<Self>) {
+    pub(super) fn light_focused(&self, cx: &mut Context<Self>) {
         let chat = self
             .messages
             .read(cx)

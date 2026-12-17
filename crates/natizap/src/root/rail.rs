@@ -79,6 +79,18 @@ impl Root {
     pub(super) fn show_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.place;
         self.rail_chose(place, was);
+        // A chat counts as on screen only while the chats place
+        // shows: in Football, Channels or any other place its
+        // arrivals stay unread and carry their badge.
+        if place == Place::Chats {
+            self.messages
+                .update(cx, |messages, cx| messages.set_reading(true, cx));
+            self.light_focused(cx);
+        } else {
+            self.chats.read(cx).open(None);
+            self.messages
+                .update(cx, |messages, cx| messages.set_reading(false, cx));
+        }
         match place {
             Place::Chats => {
                 self.close_own_profile(cx);
@@ -122,6 +134,19 @@ impl Root {
         let on_profile = self.own_shown;
         let archive_shown = self.chat_list.read(cx).archive_shown();
         let mut rail = Rail::new().top(mark(self.session.read(cx).state(), theme));
+        // Unread chats sign on the rail itself, so another place
+        // (Football, Channels, Tasks) never hides that messages
+        // wait; archived unread signs on Archived, muted chats
+        // keep their grey row badge only.
+        let (unread_chats, unread_archived) = {
+            let chats = self.chats.read(cx);
+            let count = |rows: &[natizap_chats::ChatRow]| {
+                rows.iter()
+                    .filter(|row| !row.muted && (row.unread > 0 || row.marked_unread))
+                    .count()
+            };
+            (count(chats.rows()), count(chats.archived()))
+        };
         for (place, id, icon) in PLACES {
             // Remote switches hide football/prayer whole, like recording.
             if (place == Place::Football && !natizap_ui::football_enabled())
@@ -129,7 +154,11 @@ impl Root {
             {
                 continue;
             }
-            let tooltip = self.place_tooltip(place, cx);
+            let tooltip = if place == Place::Chats && unread_chats > 0 {
+                format!("Chats · {} unread", count_label(unread_chats as u32))
+            } else {
+                self.place_tooltip(place, cx).to_owned()
+            };
             let button = Button::new(id)
                 .icon(icon)
                 .variant(ButtonVariant::Ghost)
@@ -141,34 +170,65 @@ impl Root {
                 .on_click(cx.listener(move |root, _, window, cx| {
                     root.show_place(place, window, cx);
                 }));
-            if place == Place::Football && live > 0 {
-                rail = rail.top(
-                    div().relative().child(button).child(
-                        div()
-                            .absolute()
-                            .top(px(4.0))
-                            .right(px(4.0))
-                            .size(px(8.0))
-                            .rounded_full()
-                            .bg(rgb(theme.accent)),
-                    ),
-                );
-            } else {
-                rail = rail.top(button);
-            }
+            // The football live dot and the chats unread badge
+            // share the button's slot; they never meet, each on
+            // its own place.
+            rail = rail.top(
+                div()
+                    .relative()
+                    .child(button)
+                    .when(place == Place::Football && live > 0, |slot| {
+                        slot.child(
+                            div()
+                                .absolute()
+                                .top(px(4.0))
+                                .right(px(4.0))
+                                .size(px(8.0))
+                                .rounded_full()
+                                .bg(rgb(theme.accent)),
+                        )
+                    })
+                    .when(place == Place::Chats && unread_chats > 0, |slot| {
+                        slot.child(div().absolute().top(px(-4.0)).right(px(-6.0)).child(badge(
+                            count_label(unread_chats as u32),
+                            BadgeTone::Accent,
+                            theme,
+                        )))
+                    }),
+            );
             // Archived sits directly under Chats, the list it filters.
             if place == Place::Chats {
                 rail = rail.top(
-                    Button::new("rail-archive")
-                        .icon(Icon::Archive)
-                        .variant(ButtonVariant::Ghost)
-                        .round()
-                        .selected(self.place == Place::Chats && archive_shown && !on_profile)
-                        .tooltip("Archived")
-                        .on_click(cx.listener(|root, _, window, cx| {
-                            root.show_place(Place::Chats, window, cx);
-                            root.chat_list.update(cx, |list, cx| list.show_archive(cx));
-                        })),
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("rail-archive")
+                                .icon(Icon::Archive)
+                                .variant(ButtonVariant::Ghost)
+                                .round()
+                                .selected(
+                                    self.place == Place::Chats && archive_shown && !on_profile,
+                                )
+                                .tooltip(if unread_archived > 0 {
+                                    format!(
+                                        "Archived · {} unread",
+                                        count_label(unread_archived as u32)
+                                    )
+                                } else {
+                                    "Archived".to_owned()
+                                })
+                                .on_click(cx.listener(|root, _, window, cx| {
+                                    root.show_place(Place::Chats, window, cx);
+                                    root.chat_list.update(cx, |list, cx| list.show_archive(cx));
+                                })),
+                        )
+                        .when(unread_archived > 0, |slot| {
+                            slot.child(div().absolute().top(px(-4.0)).right(px(-6.0)).child(badge(
+                                count_label(unread_archived as u32),
+                                BadgeTone::Accent,
+                                theme,
+                            )))
+                        }),
                 );
             }
         }

@@ -301,7 +301,7 @@ impl ChatList {
         let reads_tx = inputs_tx.clone();
         cx.background_spawn(async move {
             while let Ok(read) = reads.recv().await {
-                let change = ChatChange::Read(read.chat, true);
+                let change = ChatChange::ReadMessages(read.chat, read.ids);
                 if reads_tx.send(Input::Change(change)).await.is_err() {
                     break;
                 }

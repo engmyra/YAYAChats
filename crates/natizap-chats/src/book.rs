@@ -223,6 +223,10 @@ pub(crate) enum ChatChange {
     Archived(ChatId, bool),
     /// Read on another device (`true`) or marked as unread (`false`).
     Read(ChatId, bool),
+    /// These messages were read on another device: the chat is read
+    /// only when its latest message is among them, so a replayed
+    /// receipt for an older message never clears a newer unread one.
+    ReadMessages(ChatId, Vec<String>),
     /// Messages cleared; the chat stays.
     Cleared(ChatId),
     /// The chat was deleted.
@@ -364,6 +368,17 @@ impl ChatBook {
                     chat.unread = 0;
                 }
                 chat.marked_unread = !read;
+            }),
+            ChatChange::ReadMessages(id, ids) => self.update(&id, |chat| {
+                let latest_read = chat
+                    .preview
+                    .as_ref()
+                    .and_then(|preview| preview.id.as_ref())
+                    .is_some_and(|latest| ids.iter().any(|id| id == latest));
+                if latest_read {
+                    chat.unread = 0;
+                    chat.marked_unread = false;
+                }
             }),
             ChatChange::Cleared(id) => self.update(&id, |chat| chat.preview = None),
         }
@@ -762,6 +777,22 @@ mod tests {
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
 
         book.apply(ChatChange::Message(chat.clone(), message("reply", 3, true)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn a_replayed_receipt_for_an_older_message_keeps_newer_unread() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        let mut first = message("one", 1, false);
+        first.id = Some("M1".into());
+        let mut second = message("two", 2, false);
+        second.id = Some("M2".into());
+        book.apply(ChatChange::Message(chat.clone(), first));
+        book.apply(ChatChange::Message(chat.clone(), second));
+        book.apply(ChatChange::ReadMessages(chat.clone(), vec!["M1".into()]));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
+        book.apply(ChatChange::ReadMessages(chat.clone(), vec!["M2".into()]));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
     }
 

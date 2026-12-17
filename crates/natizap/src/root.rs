@@ -308,6 +308,22 @@ impl Root {
         Self::share_download_rules(&chats, messages, cx);
         Self::follow_list_menu(&chat_list, &chats, messages, cx);
         Self::feed_notifier(&notifier, &chats, messages, window, cx);
+        // An inactive window reads nothing: arrivals in the open
+        // chat stay unread until the window is active again.
+        cx.observe_window_activation(window, |root, window, cx| {
+            if window.is_window_active() {
+                if root.place == Place::Chats {
+                    root.messages
+                        .update(cx, |messages, cx| messages.set_reading(true, cx));
+                    root.light_focused(cx);
+                }
+            } else {
+                root.chats.read(cx).open(None);
+                root.messages
+                    .update(cx, |messages, cx| messages.set_reading(false, cx));
+            }
+        })
+        .detach();
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
         Self::follow_calendar(&calendar, &chats, cx);
         Self::follow_tasks(&tasks, &chats, cx);
