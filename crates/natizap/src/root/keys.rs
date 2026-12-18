@@ -313,14 +313,7 @@ impl Root {
                 cx.notify();
             });
         };
-        Some(
-            dialog(
-                window,
-                shortcuts_sheet(&self.shared.hotkeys, theme, window, cx),
-                close,
-                theme,
-            )
-            .into_any_element(),
-        )
+        let sheet = shortcuts_sheet(&self.shared.hotkeys, theme, window, cx);
+        Some(dialog(window, sheet, close, theme).into_any_element())
     }
 }

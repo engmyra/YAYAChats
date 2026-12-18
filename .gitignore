@@ -6,3 +6,6 @@
 /dist
 # packaging/windows/natizap.ico is checked in: the build embeds it
 # in the executable, so it must exist before cargo build runs.
+
+build.log
+*.rs.tmp.*
