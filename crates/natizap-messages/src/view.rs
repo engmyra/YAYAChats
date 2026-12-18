@@ -256,6 +256,12 @@ pub struct ConversationView {
     favorite_stickers: HashSet<String>,
     /// Files about to be sent, shown in place of the messages.
     sending: Option<Entity<SendPreview>>,
+    /// The staged preview is collapsed to the Photo draft bar over
+    /// the composer: the files stay staged in `sending`, the
+    /// conversation and composer show and work, Open restores the
+    /// preview. Per pane, like the preview itself; leaving the
+    /// chat keeps the staged files as its auto-saved draft instead.
+    sending_minimized: bool,
     /// The open chat's photo drafts, offered over the composer.
     photo_drafts: Vec<crate::photo_drafts::PhotoDraft>,
     /// The photo draft open in the preview, if it came from one: sent
@@ -496,6 +502,7 @@ impl ConversationView {
             sticker_picker: None,
             favorite_stickers: HashSet::new(),
             sending: None,
+            sending_minimized: false,
             photo_drafts: Vec::new(),
             photo_draft_open: None,
             saving_photo_draft: false,
@@ -557,6 +564,7 @@ impl ConversationView {
             // automatically, and its bar offers it on return.
             self.flush_preview_draft(left.as_ref().map(SharedString::as_str), cx);
             self.sending = None;
+            self.sending_minimized = false;
             self.photo_draft_open = None;
             self.auto_draft_saved = None;
             self.draft_limit_warning = false;
@@ -745,16 +753,18 @@ impl ConversationView {
         } else if self.viewing.take().is_some() || self.browsing.take().is_some() {
             cx.emit(MediaBrowserChanged);
             cx.notify();
-        } else if self.sending.is_some() {
-            // Backing out of the preview keeps its draft, as closing
-            // it does.
+        } else if self.sending.is_some() && !self.sending_minimized {
+            // Backing out of the preview minimizes it to the Photo
+            // draft bar, as its minimize button does: what is
+            // staged stays staged and its draft is kept now, not
+            // on the debounce. Minimized already, Escape falls
+            // through to whatever else is open, and never throws
+            // the staged files away.
             let chat = self.shown_chat.clone();
             self.flush_preview_draft(chat.as_ref().map(SharedString::as_str), cx);
-            self.sending = None;
-            self.photo_draft_open = None;
-            self.auto_draft_saved = None;
-            // The composer returns with the preview gone; it was
-            // not drawn under it, so it takes the keyboard back at
+            self.sending_minimized = true;
+            // The composer returns under the bar; it was not drawn
+            // under the preview, so it takes the keyboard back at
             // the next draw rather than now.
             self.refocus = true;
             cx.notify();
@@ -809,7 +819,10 @@ impl Render for ConversationView {
         // composer is not drawn at all: keep the refocus waiting
         // until the composer is drawn again, or it focuses a field
         // that is not on screen and the keyboard is lost.
-        if self.marking.is_none() && self.sending.is_none() && std::mem::take(&mut self.refocus) {
+        if self.marking.is_none()
+            && (self.sending.is_none() || self.sending_minimized)
+            && std::mem::take(&mut self.refocus)
+        {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
         let open = self
@@ -959,7 +972,7 @@ impl Render for ConversationView {
             .on_action(cx.listener(|this, action, _, cx| this.delete_chosen(action, cx)))
             .on_action(cx.listener(|this, _: &SumUpChat, _, cx| this.sum_up(cx)))
             .map(|pane| {
-                if let Some(preview) = self.sending.clone() {
+                if let Some(preview) = self.sending.clone().filter(|_| !self.sending_minimized) {
                     // Pasted, dropped or picked files wait in a panel
                     // inside this chat's borders, under the header:
                     // capped both ways, the picture fitted inside it,
@@ -969,8 +982,11 @@ impl Render for ConversationView {
                     // caption field is where the user writes, and the
                     // composer — draft text, reply and edit bars
                     // included, all kept in state — returns exactly
-                    // as it was when the preview closes. A later
-                    // minimize would only relax that one condition.
+                    // as it was when the preview closes. Minimized,
+                    // the preview is not drawn here at all: the
+                    // conversation shows, the composer and its icons
+                    // work under the Photo draft bar, and Open on
+                    // that bar brings this panel back as it was.
                     pane.child(header_alone(header)).child(
                         div()
                             .flex_1()
@@ -1033,9 +1049,12 @@ impl Render for ConversationView {
             }))
             .children(self.typing_note(cx))
             // No composer (or marking bar standing in for it) while
-            // files are staged: no empty strip is left under the
-            // preview panel, which takes the freed height instead.
-            .children(if self.sending.is_none() {
+            // the preview panel shows: no empty strip is left under
+            // it, which takes the freed height instead. Minimized,
+            // the composer returns in full under the Photo draft
+            // bar — typing, sending text and every icon work while
+            // the files stay staged.
+            .children(if self.sending.is_none() || self.sending_minimized {
                 Some(match self.marking_bar(cx) {
                     Some(bar) => bar.into_any_element(),
                     None => self.composer(window, cx).into_any_element(),

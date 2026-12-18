@@ -17,7 +17,8 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, FilesPasted, Icon};
 use super::ConversationView;
 use crate::quote::quote_block;
 use crate::send_preview::{
-    PreviewChanged, PreviewClosed, PreviewDiscarded, PreviewSent, SendPreview, write_pasted,
+    PreviewChanged, PreviewClosed, PreviewDiscarded, PreviewMinimized, PreviewSent, SendPreview,
+    write_pasted,
 };
 use crate::text_pill::text_pill;
 
@@ -114,6 +115,12 @@ impl ConversationView {
                 }
                 preview.add(paths, cx);
             });
+            if self.sending_minimized {
+                // More files staged from the composer (attach, drop
+                // or paste) while minimized: show them joining the
+                // rest instead of hiding the change behind the bar.
+                self.restore_preview(window, cx);
+            }
             return;
         }
         let caption = self.composer.read(cx).text().trim().to_owned();
@@ -238,6 +245,19 @@ impl ConversationView {
             this.schedule_auto_draft(cx);
         })
         .detach();
+        cx.subscribe_in(&preview, window, |this, _, _: &PreviewMinimized, _, cx| {
+            // Minimized to the Photo draft bar: the staged
+            // files and captions stay in the preview entity,
+            // their draft is kept now (not on the debounce),
+            // and the composer takes the keyboard back at the
+            // next draw, when it is on screen again.
+            let chat = this.shown_chat.clone();
+            this.flush_preview_draft(chat.as_ref().map(SharedString::as_str), cx);
+            this.sending_minimized = true;
+            this.refocus = true;
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(
             &preview,
             window,
@@ -264,14 +284,26 @@ impl ConversationView {
         .detach();
         window.focus(&preview.read(cx).focus_handle(cx), cx);
         self.sending = Some(preview);
+        self.sending_minimized = false;
         // Staged just now: keep its draft without waiting for a change,
         // so switching account or closing the app loses nothing.
         self.schedule_auto_draft(cx);
         cx.notify();
     }
 
+    /// Open on the Photo draft bar: the minimized preview shows
+    /// again exactly as it was, caption field focused.
+    pub(super) fn restore_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preview) = &self.sending {
+            self.sending_minimized = false;
+            window.focus(&preview.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
     /// Goes back from the files about to be sent to the conversation.
     pub(super) fn close_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.sending_minimized = false;
         if self.sending.take().is_some() {
             // The composer was not drawn while the preview showed,
             // so focusing it now would focus a field not on screen:

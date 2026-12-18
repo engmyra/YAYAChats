@@ -61,10 +61,73 @@ impl ConversationView {
     /// automatically when the chat or preview was left, each to reopen
     /// in the preview or delete for good.
     pub(super) fn photo_draft_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = *cx.theme();
+        if self.sending_minimized
+            && let Some(label) = self
+                .sending
+                .as_ref()
+                .and_then(|preview| preview.read(cx).draft_label())
+        {
+            // The minimized preview itself, in the kept drafts' own
+            // bar and words: it stands in for them (its auto-saved
+            // draft is the same staging, and another draft cannot
+            // open while files are staged), Open restores the
+            // preview as it was, the trash throws the staged files
+            // and their draft away. The label carries the count
+            // when more than one file waits.
+            return Some(
+                div().flex().flex_col().gap_1().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(13.0))
+                        .child(
+                            svg()
+                                .path(Icon::Camera.path())
+                                .size(px(14.0))
+                                .flex_none()
+                                .text_color(rgb(theme.accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(theme.accent))
+                                .child(cx.tr("Photo draft")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme.muted))
+                                .child(label),
+                        )
+                        .child(
+                            Button::new("open-minimized-preview")
+                                .label(cx.tr("Open").to_owned())
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restore_preview(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("discard-minimized-preview")
+                                .icon(Icon::Trash)
+                                .variant(ButtonVariant::Ghost)
+                                .round()
+                                .tooltip(cx.tr("Delete draft"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.forget_auto_draft(cx);
+                                    this.close_preview(window, cx);
+                                })),
+                        ),
+                ),
+            );
+        }
         if self.photo_drafts.is_empty() {
             return None;
         }
-        let theme = *cx.theme();
         Some(
             div()
                 .flex()

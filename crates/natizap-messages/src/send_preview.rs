@@ -46,6 +46,11 @@ pub(crate) struct PreviewSent {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreviewClosed;
 
+/// The user minimized the preview: what is staged stays staged,
+/// captions and all, behind the Photo draft bar over the composer.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreviewMinimized;
+
 /// The user threw the staged files away, or removed every one: the
 /// chat's draft of them goes too.
 #[derive(Debug, Clone, Copy)]
@@ -100,6 +105,7 @@ pub(crate) struct SendPreview {
 
 impl EventEmitter<PreviewSent> for SendPreview {}
 impl EventEmitter<PreviewClosed> for SendPreview {}
+impl EventEmitter<PreviewMinimized> for SendPreview {}
 impl EventEmitter<PreviewDiscarded> for SendPreview {}
 impl EventEmitter<PreviewChanged> for SendPreview {}
 
@@ -475,6 +481,33 @@ impl SendPreview {
                 .collect(),
             as_document: self.as_document,
             view_once: self.view_once && self.can_view_once(),
+        })
+    }
+
+    /// Collapses the preview to the Photo draft bar: the caption
+    /// being typed is kept first, so nothing staged is lost.
+    fn minimize(&mut self, cx: &mut Context<Self>) {
+        self.keep_caption(cx);
+        cx.emit(PreviewMinimized);
+    }
+
+    /// What the Photo draft bar says of what is staged while the
+    /// preview is minimized: the first file's caption, else its
+    /// name, with how many files wait when more than one does —
+    /// the same words a kept draft's bar uses. `None` when nothing
+    /// is staged.
+    pub(crate) fn draft_label(&self) -> Option<String> {
+        let first = self.files.first()?;
+        let caption = first.caption.trim();
+        let label = if caption.is_empty() {
+            first.name.to_string()
+        } else {
+            caption.to_owned()
+        };
+        Some(if self.files.len() > 1 {
+            format!("{label} · {}", self.files.len())
+        } else {
+            label
         })
     }
 

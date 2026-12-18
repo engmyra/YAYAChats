@@ -372,10 +372,16 @@ preview, where pasted, dropped or picked files of any type wait
 (a mail program's drag, which carries no file paths, drops its
 virtual `.msg`/`.eml` file the same way on Windows) in a capped
 panel inside the chat's borders under the header (the main composer
-and its icon row are not drawn while files are staged — the
+and its icon row are not drawn while the preview shows — the
 preview's caption field is where the user writes, and the composer,
 its draft, reply and edit state kept, returns when the preview
-closes), the picture fitted and clipped in its own room at its
+closes; the preview header's minimize button, and Escape, collapse
+it to the Photo draft bar over the composer instead: staged files
+and captions stay staged, the conversation and the full composer
+with its icons work — text can be sent, staging more files restores
+the preview — Open on the bar restores the panel as it was, its
+trash discards, and leaving the chat keeps the auto-saved draft as
+closing does), the picture fitted and clipped in its own room at its
 own aspect (the preview box follows the file's dimensions, an
 edited copy's included, never stretched to a fixed shape), the
 caption in its own opaque row below it, a thumbnail strip only when

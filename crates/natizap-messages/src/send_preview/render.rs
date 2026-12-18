@@ -305,6 +305,17 @@ fn top_bar(file: &Staged, selected: usize, cx: &mut Context<SendPreview>) -> Div
                         .child(file_size(size))
                 })),
         )
+        .child(
+            // Collapse to the Photo draft bar over the composer:
+            // the staged files and captions stay, the conversation
+            // and the main composer come back, Open restores this.
+            Button::new("minimize-preview")
+                .icon(Icon::Minimize)
+                .variant(ButtonVariant::Ghost)
+                .round()
+                .tooltip(cx.tr("Minimize"))
+                .on_click(cx.listener(|this, _, _, cx| this.minimize(cx))),
+        )
         .when(file.kind == ContentKind::Photo, |bar| {
             bar.child(
                 Button::new("edit-photo")
