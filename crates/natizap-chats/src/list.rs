@@ -1121,6 +1121,45 @@ fn stored_lid_pairs(messages_path: &Path) -> Vec<(ChatId, ChatId)> {
         .collect()
 }
 
+/// Incoming messages stored for `addresses` after `after` and
+/// after this account's latest own message there: what a stale
+/// mark-read replay does not cover. Read-only and best-effort,
+/// as `stored_lid_pairs`: no store yields none and the book's
+/// recovered minimum of one stands.
+fn stored_unread_count(messages_path: &Path, addresses: &[ChatId], after: i64) -> Option<u32> {
+    let connection = rusqlite::Connection::open_with_flags(
+        messages_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    let placeholders = vec!["?"; addresses.len()].join(", ");
+    let count: i64 =
+        connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM messages
+                 WHERE chat IN ({placeholders}) AND from_me = 0 AND deleted = 0
+                   AND sent_at > ?
+                   AND sent_at > COALESCE(
+                       (SELECT MAX(sent_at) FROM messages
+                        WHERE chat IN ({placeholders}) AND from_me = 1), 0)"
+                ),
+                rusqlite::params_from_iter(
+                    addresses
+                        .iter()
+                        .map(|address| rusqlite::types::Value::Text(address.as_str().to_owned()))
+                        .chain([rusqlite::types::Value::Integer(after)])
+                        .chain(addresses.iter().map(|address| {
+                            rusqlite::types::Value::Text(address.as_str().to_owned())
+                        })),
+                ),
+                |row| row.get(0),
+            )
+            .ok()?;
+    u32::try_from(count).ok()
+}
+
 async fn sync(
     cache_path: PathBuf,
     account: Account,
@@ -1430,7 +1469,25 @@ fn handle(
         Input::Event(event) => {
             if !owner.blocked {
                 for change in changes(&event) {
+                    // A stale mark-read replay over a zeroed
+                    // counter: recount the stored incoming
+                    // messages it does not cover, so recovery
+                    // restores the exact badge, not just one.
+                    let recount = match &change {
+                        ChatChange::Read(id, true, Some(covered)) => book
+                            .unread_recovery(id, *covered)
+                            .map(|(addresses, after)| (id.clone(), addresses, after)),
+                        _ => None,
+                    };
                     book.apply(change);
+                    if let Some((id, addresses, after)) = recount {
+                        let messages_path = cache_path.with_file_name("messages.db");
+                        if let Some(count) = stored_unread_count(&messages_path, &addresses, after)
+                            && count > 1
+                        {
+                            book.apply(ChatChange::RecoverUnread(id, count));
+                        }
+                    }
                 }
             }
         }

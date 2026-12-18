@@ -24,6 +24,24 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Same whisper.cpp ggml baseline release.yml pins: without it ggml
+  # probes the runner CPU and its CMake configure differs from the
+  # release build that succeeds.
+  GGML_NATIVE: "OFF"
+  GGML_SSE42: "ON"
+  GGML_AVX: "OFF"
+  GGML_AVX_VNNI: "OFF"
+  GGML_AVX2: "OFF"
+  GGML_BMI2: "OFF"
+  GGML_FMA: "OFF"
+  GGML_F16C: "OFF"
+  GGML_AVX512: "OFF"
+  GGML_AVX512_VBMI: "OFF"
+  GGML_AVX512_VNNI: "OFF"
+  GGML_AVX512_BF16: "OFF"
+  GGML_AMX_TILE: "OFF"
+  GGML_AMX_INT8: "OFF"
+  GGML_AMX_BF16: "OFF"
 
 jobs:
   check:
@@ -74,7 +92,11 @@ jobs:
       # own under its own key.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: check
+          # v2: the v1 cache was saved on failure from runs whose FFmpeg
+          # configure could not link (MSYS link shadow, pre-fix133), so
+          # its dev-profile native artifacts are poisoned; a fresh key
+          # rebuilds them once with the fixed setup.
+          key: check-v2
           cache-on-failure: true
 
       # Every crate checked, all errors grouped by file in one report:
@@ -86,6 +108,13 @@ jobs:
         run: |
           $env:PATH = "C:\msys64\usr\bin;$env:PATH"
           python scripts/check_all.py --locked
+
+      - name: Show why FFmpeg's configure failed
+        if: failure()
+        shell: bash
+        run: |
+          find target -path '*ffbuild/config.log' -exec tail -n 60 {} \;
+          where link || true
 
       - name: Test
         shell: pwsh

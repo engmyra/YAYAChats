@@ -4,7 +4,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-use gpui::{Entity, FocusHandle};
+use gpui::{Bounds, Entity, FocusHandle, Pixels, Point, ScrollHandle};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
@@ -126,12 +126,35 @@ impl PdfDocument {
         Ok(pages.join("\n\n"))
     }
 
+    /// The written characters of page `index` with their places, and
+    /// the page's size in points, for selecting text over the drawn
+    /// page. Blocks while it reads; run it off the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no such page, or reading it trips over the file.
+    pub(crate) fn page_words(&self, index: usize) -> Result<(f32, f32, Vec<Written>), PdfError> {
+        let cache = InterpreterCache::new();
+        let (width, height, collector) = self.collect(index, &cache)?;
+        Ok((width, height, collector.written))
+    }
+
     /// The text of one page, read with `cache` shared across the document.
     fn text_of<'a>(
         &'a self,
         index: usize,
         cache: &InterpreterCache<'a>,
     ) -> Result<String, PdfError> {
+        Ok(self.collect(index, cache)?.2.into_text())
+    }
+
+    /// The written characters of one page, read with `cache` shared
+    /// across the document, with the page's size in points.
+    fn collect<'a>(
+        &'a self,
+        index: usize,
+        cache: &InterpreterCache<'a>,
+    ) -> Result<(f32, f32, TextCollector), PdfError> {
         let page = catch_unwind(AssertUnwindSafe(|| self.pdf.pages().get(index)))
             .map_err(|_| PdfError::Drawing)?
             .ok_or(PdfError::Empty)?;
@@ -151,7 +174,7 @@ impl PdfDocument {
             interpret_page(page, &mut context, &mut collector);
         }))
         .map_err(|_| PdfError::Drawing)?;
-        Ok(collector.into_text())
+        Ok((width, height, collector))
     }
 
     /// Draws page `index` about `width` points wide, on white. Blocks while
@@ -164,9 +187,8 @@ impl PdfDocument {
         let page = catch_unwind(AssertUnwindSafe(|| self.pdf.pages().get(index)))
             .map_err(|_| PdfError::Drawing)?
             .ok_or(PdfError::Empty)?;
-        let (page_width, page_height) =
-            catch_unwind(AssertUnwindSafe(|| page.render_dimensions()))
-                .map_err(|_| PdfError::Drawing)?;
+        let (page_width, page_height) = catch_unwind(AssertUnwindSafe(|| page.render_dimensions()))
+            .map_err(|_| PdfError::Drawing)?;
         let scale = (width / page_width.max(1.0)).min(MAX_HEIGHT / page_height.max(1.0));
         let settings = PixmapSettings {
             x_scale: scale,
@@ -199,17 +221,49 @@ impl PdfDocument {
 
 /// One written character of a page, where it stands and how big it is
 /// written, so the page's lines and words can be put back together.
-struct Written {
+#[derive(Debug, Clone)]
+pub(crate) struct Written {
     /// Where the character starts, across the page.
-    x: f64,
+    pub(crate) x: f64,
     /// Where the character stands, down the page.
-    y: f64,
+    pub(crate) y: f64,
     /// Where the character ends, across the page.
-    end: f64,
+    pub(crate) end: f64,
     /// How big it is written, in points.
-    size: f64,
+    pub(crate) size: f64,
     /// The character itself, or the few a ligature stands for.
-    text: String,
+    pub(crate) text: String,
+}
+
+/// The characters between two places in `written`, as text with its
+/// lines and word gaps put back, for copying a selection.
+pub(crate) fn selected_text(written: &[Written]) -> String {
+    text_of_written(written)
+}
+
+/// Characters as text: a new line where the writing drops to another
+/// line, a space where a word gap stands with no space written in it.
+fn text_of_written(written: &[Written]) -> String {
+    let mut text = String::new();
+    let mut before: Option<&Written> = None;
+    for written in written {
+        if let Some(before) = before {
+            let size = written.size.max(before.size).max(1.0);
+            if (written.y - before.y).abs() > size * 0.5 {
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            } else if written.x - before.end > size * 0.25
+                && !text.ends_with([' ', '\n'])
+                && !written.text.starts_with(' ')
+            {
+                text.push(' ');
+            }
+        }
+        text.push_str(&written.text);
+        before = Some(written);
+    }
+    text.trim().to_owned()
 }
 
 /// A device that draws nothing and keeps only the written characters,
@@ -230,26 +284,7 @@ impl TextCollector {
     /// another line, a space where a word gap stands with no space
     /// written in it.
     fn into_text(self) -> String {
-        let mut text = String::new();
-        let mut before: Option<&Written> = None;
-        for written in &self.written {
-            if let Some(before) = before {
-                let size = written.size.max(before.size).max(1.0);
-                if (written.y - before.y).abs() > size * 0.5 {
-                    if !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                } else if written.x - before.end > size * 0.25
-                    && !text.ends_with([' ', '\n'])
-                    && !written.text.starts_with(' ')
-                {
-                    text.push(' ');
-                }
-            }
-            text.push_str(&written.text);
-            before = Some(written);
-        }
-        text.trim().to_owned()
+        text_of_written(&self.written)
     }
 }
 
@@ -354,6 +389,35 @@ pub(crate) struct PdfView {
     /// The keyboard while the viewer shows, so Left and Right turn
     /// pages instead of moving the composer caret behind it.
     pub(crate) focus: FocusHandle,
+    /// The shown page's written characters with their places, once
+    /// read, for selecting text over the drawn page.
+    pub(crate) words: Vec<Written>,
+    /// The shown page's size in points, for placing the selection
+    /// over the drawn page at any zoom.
+    pub(crate) page_size: (f32, f32),
+    /// The selected characters, anchor and moving end as places in
+    /// `words`, while text is selected.
+    pub(crate) selection: Option<(usize, usize)>,
+    /// A press on the page being followed: a click turns the page, a
+    /// drag past a few points selects text instead.
+    pub(crate) drag: Option<PdfDrag>,
+    /// Where the drawn page stands in the window, last painted, so a
+    /// press can be placed on the page.
+    pub(crate) bounds: Option<Bounds<Pixels>>,
+    /// The page body's scroll, so zooming can keep the point under
+    /// the cursor where it is.
+    pub(crate) scroll: ScrollHandle,
+}
+
+/// A press on the drawn page, followed until it lifts.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PdfDrag {
+    /// Where the press began, in the window.
+    pub(crate) start: Point<Pixels>,
+    /// The character the press began on, as a place in the words.
+    pub(crate) anchor: usize,
+    /// The press has moved far enough to be a selection, not a click.
+    pub(crate) moved: bool,
 }
 
 impl PdfView {
@@ -376,6 +440,12 @@ impl PdfView {
             copying: false,
             copy_notice: None,
             focus,
+            words: Vec::new(),
+            page_size: (0.0, 0.0),
+            selection: None,
+            drag: None,
+            bounds: None,
+            scroll: ScrollHandle::new(),
         }
     }
 

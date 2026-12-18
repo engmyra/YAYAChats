@@ -121,6 +121,8 @@ const PT_BR: Catalog = &[
     ("Restart", "Reiniciar"),
     ("Panes", "Painéis"),
     ("Split right", "Dividir à direita"),
+    ("Open chat in new tab", "Abrir conversa em nova guia"),
+    ("Open chat in split", "Abrir conversa dividida"),
     ("Split down", "Dividir abaixo"),
     ("New tab", "Nova guia"),
     ("New tab (Ctrl+T)", "Nova guia (Ctrl+T)"),

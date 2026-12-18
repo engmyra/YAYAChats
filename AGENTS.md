@@ -265,7 +265,7 @@ instead of the feature failing silently.
 Features talk to each other only through the binary: the chat list emits
 `ChatSelected`, the binary opens that chat in `MessageLog` and tells
 `ChatList` it is on screen; its `ChatOpenedBeside` (Open beside, or a
-Ctrl+click) splits the focused pane and opens the chat there: the chat
+Ctrl+Shift+click) splits the focused pane and opens the chat there: the chat
 area is the layout's `PaneTree`, rows and columns split as an editor
 splits its own, as many as fit at `LEAST_PANE` each, the gaps between
 them dragged to resize them (a double click evens them out). A swipe left on a chat row opens choosing several chats at once, that
@@ -278,7 +278,7 @@ moves its pane there. Each pane holds its chats as tabs (the layout's
 `Tabs`), headed by a row of them: a click in the list shows the chat
 in the pane's passing tab, which the next click takes over, until a
 message sent there (`MessageSent`) or a double click keeps it; the
-list's `ChatOpenedInTab` (a middle click, or Open in new tab) and Ctrl+T
+list's `ChatOpenedInTab` (Ctrl+click, a middle click, or Open in new tab) and Ctrl+T
 open a kept one beside it; its `ChatOpenedInWindow` (Open in new window)
 opens a second main window on the same account with that chat open —
 the features are shared, each window keeps its own panes. A call
@@ -321,7 +321,10 @@ or file name), which the binary hands to
 `ChatListView::set_drafts`, so a chat with an unsent draft says so —
 one line under its name, shown once the chat is left, not while it is
 open — and stands in the list where that time puts it, as if a message
-had been sent then; clearing, discarding or sending the draft lets it
+had been sent then; merely typing in the open chat tells the list
+nothing and moves nothing, the draft is handed over on leaving the
+chat (a sent message moves it by its own time); clearing, discarding
+or sending the draft lets it
 fall back to its last message's place, and a draft never lifts a chat
 past the pinned group or a locked-shut chat. Files staged in the send
 preview keep themselves as that chat's draft automatically — on
@@ -352,7 +355,8 @@ the full-size picture cache ahead of drawing, `preload_picture`, so opening and 
 or previous show at once; nothing downloads for the preload), whose bar offers Scan text on a photo: the
 words are read on this computer with the same `natizap-ocr` models
 photo search uses (asking before their one download; ocrs finds the
-lines and reads Latin, PaddleOCR's Arabic recognition model reads
+lines and reads Latin, PaddleOCR's English PP-OCRv5 model re-reads
+every line and its Arabic recognition model reads
 Arabic lines, the fitting reading kept per line), shown selectable
 in a side panel with Copy all, never for what opens only once; a
 received view-once photo, video or voice message opens here on a
@@ -911,7 +915,7 @@ organizing rule of the codebase.
 | `natizap-profiles` | shared  | Profile pictures: fetched on sight, cached on disk, made to upload. |
 | `natizap-speech`   | shared  | Speech to text on this computer: whisper.cpp and its model. |
 | `natizap-spelling` | shared  | Spelling checked on this computer: Hunspell dictionaries, pt-BR and en. |
-| `natizap-ocr`      | shared  | Text read from photos on this computer, so search finds them: ocrs detection and Latin recognition, PaddleOCR Arabic recognition. |
+| `natizap-ocr`      | shared  | Text read from photos on this computer, so search finds them: ocrs detection and Latin recognition, PaddleOCR English and Arabic recognition, banded reading of tall scans. |
 | `natizap-translate` | shared | Messages translated online by Google's free service (no key, text leaves the computer) or on this computer by OPUS-MT models run by candle. |
 | `natizap-ui`       | shared  | Theme, fonts, icons, window frame and the component library. |
 | `natizap-themes`   | feature | Native and user-made themes, the one in use, and their editor. |

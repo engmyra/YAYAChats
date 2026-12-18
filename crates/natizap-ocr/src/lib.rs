@@ -1,7 +1,10 @@
 //! Text read from pictures on this computer, so photos are found by the
-//! words in them: `ocrs` finds the lines and reads Latin letters, and a
-//! `PaddleOCR` Arabic recognition model reads Arabic lines. The models are
-//! downloaded once into natizap's models folder when the user turns it on.
+//! words in them: `ocrs` finds the lines and reads Latin letters, a
+//! `PaddleOCR` PP-OCRv5 English recognition model re-reads every line
+//! (it is far stronger on document scans than the ocrs recognizer), and
+//! a `PaddleOCR` Arabic recognition model reads Arabic lines. The
+//! models are downloaded once into natizap's models folder when the
+//! user turns it on.
 //!
 //! [`TextModels`] fetches and checks the models; [`TextReader`], loaded
 //! from them, reads a picture. Both block: run them off the UI thread.
@@ -10,13 +13,12 @@ use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use ocrs::{DecodeMethod, ImageSource, OcrEngine, OcrEngineParams, OcrInput};
+use ocrs::{DecodeMethod, ImageSource, OcrEngine, OcrEngineParams};
 use rten::{Model, Value, ValueOrView};
-use rten_tensor::prelude::*;
 use sha2::{Digest as _, Sha256};
 
 /// About how much the models weigh, to tell the user before downloading.
-pub const MODELS_MEGABYTES: u32 = 21;
+pub const MODELS_MEGABYTES: u32 = 29;
 
 /// One model file: where it is kept, where it comes from, and its SHA-256.
 /// The checksum makes sure a moved or replaced file is not taken for it.
@@ -26,11 +28,12 @@ struct ModelFile {
     sum: &'static str,
 }
 
-/// The models: the ocrs pair (detection, Latin recognition) and `PaddleOCR`'s
-/// `arabic_PP-OCRv3_rec` recognition model (Apache-2.0, converted to ONNX;
-/// the copy fetched here is the `monkt/paddleocr-onnx` mirror of it).
-/// Whoever already has the ocrs pair downloads only the Arabic model.
-const MODELS: [ModelFile; 3] = [
+/// The models: the ocrs pair (detection, Latin recognition) and
+/// `PaddleOCR`'s English PP-OCRv5 and `arabic_PP-OCRv3_rec` recognition
+/// models (Apache-2.0, converted to ONNX; the copies fetched here are
+/// the `monkt/paddleocr-onnx` mirror of them). Whoever already has the
+/// earlier models downloads only the English one.
+const MODELS: [ModelFile; 4] = [
     ModelFile {
         name: "text-detection.onnx",
         url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",
@@ -40,6 +43,11 @@ const MODELS: [ModelFile; 3] = [
         name: "text-recognition.onnx",
         url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx",
         sum: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5",
+    },
+    ModelFile {
+        name: "english-recognition.onnx",
+        url: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx",
+        sum: "4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994cd7",
     },
     ModelFile {
         name: "arabic-recognition.onnx",
@@ -55,8 +63,14 @@ const MODELS: [ModelFile; 3] = [
 #[allow(clippy::unicode_not_nfc)]
 const ARABIC_ALPHABET: &str = "!#$%&'(+,-./0123456789:?@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyzÉéءآأؤإئابةتثجحخدذرزسشصضطظعغفقكلمنهوىيًٌٍَُِّْٰٓٔٱٹپچڈڑژکڭگںھۀہۂۃۆۇۈۋیېےۓە١٢٣٤٥٦٧٨٩";
 
-/// The height the Arabic model reads a line at; the width follows the
-/// line's shape.
+/// The English model's dictionary, in class order (its `dict.txt`
+/// joined): 436 characters, with the CTC blank before them and a space
+/// after, 438 output classes. Digits and Latin first, then punctuation,
+/// symbols and accented letters a document scan carries.
+const ENGLISH_ALPHABET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\"#$%&'()*+,-./:;<=>?@[\\]_`{|}^~©®℉№Ω℮™∆✓✔✗✘✕☑☒●▪▫◼▶◀⬆¤¦§¨ª«¬¯°²³´µ¶¸¹º»¼½¾¿×‐‑‒—―‖‗‘’‚‛“”„‟†‡‣․…‧‰‴‵‶‷‸‹›※‼‽‾−₤₡₹₽₴₿¢€£¥ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫⅰⅱⅲⅳⅴⅵⅶⅷⅸⅹⅺⅻ➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏➐➑➒➓❶❷❸❹❺❻❼❽❾❿①②③④⑤⑥⑦⑧⑨⑩↑→↓↕←↔⇒⇐⇔∀∃∄∴∵∝∞∩∪∂∫∬∭∮∯∰∑∏√∛∜∱∲∳∶∷∼∖∗≈≠≡≤≥⊂⊃⊥⊾⊿□∥∋ƒ′″ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρσςτυφχψωÅℏ⌀⍺⍵𝑢𝜓०‥︽﹥•÷∕∙⋅·±∓∟∠∡∢℧☺";
+
+/// The height the PaddleOCR models read a line at; the width follows
+/// the line's shape.
 const ARABIC_LINE_HEIGHT: usize = 48;
 
 /// What can go wrong reading text from pictures.
@@ -172,7 +186,8 @@ impl TextModels {
         .map_err(|error| OcrError::Model(error.to_string()))?;
         Ok(TextReader {
             engine,
-            arabic: load(MODELS[2].name)?,
+            english: load(MODELS[2].name)?,
+            arabic: load(MODELS[3].name)?,
         })
     }
 }
@@ -180,6 +195,7 @@ impl TextModels {
 /// Reads the text in pictures.
 pub struct TextReader {
     engine: OcrEngine,
+    english: Model,
     arabic: Model,
 }
 
@@ -200,7 +216,7 @@ impl TextReader {
     /// Fails when the picture cannot be read or decoded.
     pub fn read(&self, path: &Path) -> Result<String, OcrError> {
         let picture = prepared(path)?;
-        let mut best = self.read_picture(&picture)?;
+        let mut best = self.read_tiled(&picture)?;
         // A dark screenshot's white-on-black text is hard for models
         // trained on dark-on-light: even when some lines read, many are
         // missed, so a mostly-dark picture is also read inverted and
@@ -208,7 +224,7 @@ impl TextReader {
         if mean_luminance(&picture) < 110 {
             let mut inverted = picture.clone();
             image::imageops::invert(&mut inverted);
-            let lines = self.read_picture(&inverted)?;
+            let lines = self.read_tiled(&inverted)?;
             if score(&lines) > score(&best) {
                 best = lines;
             }
@@ -222,7 +238,7 @@ impl TextReader {
                 image::imageops::rotate90(&picture),
                 image::imageops::rotate270(&picture),
             ] {
-                let lines = self.read_picture(&turned)?;
+                let lines = self.read_tiled(&turned)?;
                 if score(&lines) > score(&best) {
                     best = lines;
                 }
@@ -231,8 +247,57 @@ impl TextReader {
         Ok(best.join("\n"))
     }
 
-    /// The lines read from one prepared picture.
-    fn read_picture(&self, picture: &image::RgbImage) -> Result<Vec<String>, OcrError> {
+    /// The lines of a picture, read in overlapping horizontal bands
+    /// when it is tall. The detection model sees every picture squeezed
+    /// to its fixed input (about 800x600), so on a dense A4 scan the
+    /// small lines merge and vanish before recognition ever sees them;
+    /// a band a third of the page tall keeps them apart. Bands overlap
+    /// so a line on a seam is read whole in one of them, and the merge
+    /// drops the duplicate. Short pictures read in one pass as before.
+    fn read_tiled(&self, picture: &image::RgbImage) -> Result<Vec<String>, OcrError> {
+        let (width, height) = picture.dimensions();
+        if height < 1500 {
+            return Ok(self
+                .read_picture(picture)?
+                .into_iter()
+                .map(|(_, line)| line)
+                .collect());
+        }
+        let bands = (height / 900).clamp(2, 4);
+        let band = height / bands;
+        let overlap = band / 5;
+        let mut placed: Vec<(f32, String)> = Vec::new();
+        for index in 0..bands {
+            let top = (index * band).saturating_sub(if index == 0 { 0 } else { overlap });
+            let bottom = if index + 1 == bands {
+                height
+            } else {
+                (index + 1) * band + overlap
+            };
+            let crop = image::imageops::crop_imm(picture, 0, top, width, bottom - top).to_image();
+            for (y, line) in self.read_picture(&crop)? {
+                placed.push((y + top as f32, line));
+            }
+        }
+        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut lines: Vec<(f32, String)> = Vec::new();
+        for (y, line) in placed {
+            // The same line read in two bands: same words at nearly the
+            // same place. A repeated line elsewhere on the page (a table
+            // row twice) stands far enough away to keep both.
+            let duplicate = lines.iter().any(|(kept_y, kept)| {
+                (kept_y - y).abs() < overlap as f32 / 2.0 && alike(kept, &line)
+            });
+            if !duplicate {
+                lines.push((y, line));
+            }
+        }
+        Ok(lines.into_iter().map(|(_, line)| line).collect())
+    }
+
+    /// The lines read from one prepared picture, each with the vertical
+    /// centre of its words, for merging band readings in page order.
+    fn read_picture(&self, picture: &image::RgbImage) -> Result<Vec<(f32, String)>, OcrError> {
         let source = ImageSource::from_bytes(picture.as_raw(), picture.dimensions())
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         let input = self
@@ -251,40 +316,47 @@ impl TextReader {
         let mut read = Vec::new();
         for (line, latin) in lines.iter().zip(latin) {
             let latin = latin.map_or_else(String::new, |line| line.to_string());
-            // A failed Arabic reading never loses the Latin one.
-            let arabic = self.read_arabic_line(&input, line).ok().flatten();
-            let chosen = choose_line(&latin, arabic.as_ref());
+            // A failed PaddleOCR reading never loses the Latin one.
+            let english = self
+                .read_paddle_line(&self.english, ENGLISH_ALPHABET, false, picture, line)
+                .ok()
+                .flatten();
+            let arabic = self
+                .read_paddle_line(&self.arabic, ARABIC_ALPHABET, true, picture, line)
+                .ok()
+                .flatten();
+            let chosen = choose_line(&latin, english.as_ref(), arabic.as_ref());
             if !chosen.trim().is_empty() {
-                read.push(chosen.trim().to_owned());
+                let y =
+                    line.iter().map(|word| word.center().y).sum::<f32>() / line.len().max(1) as f32;
+                read.push((y, chosen.trim().to_owned()));
             }
         }
         Ok(read)
     }
 
-    /// One line read by the Arabic model: its text in logical order and
+    /// One line read by a PaddleOCR model: its text (reversed into
+    /// logical order for Arabic, which the model reads visually) and
     /// the mean probability of the characters kept, or nothing when the
     /// model read no characters.
-    fn read_arabic_line(
+    fn read_paddle_line(
         &self,
-        input: &OcrInput,
+        model: &Model,
+        alphabet: &str,
+        reverse: bool,
+        picture: &image::RgbImage,
         line: &[rten_imageproc::RotatedRect],
     ) -> Result<Option<(String, f32)>, OcrError> {
-        let grey = self
-            .engine
-            .prepare_recognition_input(input, line)
-            .map_err(|error| OcrError::Reading(error.to_string()))?;
-        let [height, width] = grey.shape();
-        let Some(tensor) = arabic_input(&grey.into_data(), height, width) else {
+        let Some(tensor) = paddle_input(picture, line) else {
             return Ok(None);
         };
-        let output = self
-            .arabic
+        let output = model
             .run_one(ValueOrView::Value(tensor), None)
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         let ([_, steps, classes], scores) = output
             .into_shape_vec::<f32, 3>()
             .map_err(|error| OcrError::Reading(error.to_string()))?;
-        Ok(decode_arabic(&scores, steps, classes))
+        Ok(decode_ctc(&scores, steps, classes, alphabet, reverse))
     }
 }
 
@@ -390,30 +462,61 @@ fn stretch_contrast(picture: &mut image::RgbImage) {
     }
 }
 
-/// A line image as the Arabic model takes it: `[1, 3, 48, width]`, the
-/// grey line resized to its height (width following the line's shape,
-/// bounded so a very long line stays cheap) and copied to the three
-/// channels. ocrs grey runs -0.5 (black) to 0.5 (white); the model was
-/// trained on pixels scaled to -1 to 1, which is twice that.
+/// A line cropped straight from the picture as a PaddleOCR model takes
+/// it: `[1, 3, 48, width]`, colour kept, pixels scaled to -1 to 1, a
+/// small white margin each side so the first and last letters are not
+/// cropped tight. Cropping here instead of reusing ocrs' recognition
+/// input matters: ocrs fills everything outside the word polygon with
+/// black, which the English model reads as stray letters at both ends
+/// of every line.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn arabic_input(grey: &[f32], height: usize, width: usize) -> Option<Value> {
-    // A white margin each side: the model drops the space between words
-    // when a line is cropped tight to its first and last letters.
-    let margin = ARABIC_LINE_HEIGHT / 2;
-    let line_width = (width * ARABIC_LINE_HEIGHT / height.max(1)).clamp(8, 1600);
+fn paddle_input(picture: &image::RgbImage, line: &[rten_imageproc::RotatedRect]) -> Option<Value> {
+    use rten_imageproc::BoundingRect as _;
+
+    let mut left = f32::MAX;
+    let mut top = f32::MAX;
+    let mut right = f32::MIN;
+    let mut bottom = f32::MIN;
+    for word in line {
+        let rect = word.bounding_rect();
+        left = left.min(rect.left());
+        top = top.min(rect.top());
+        right = right.max(rect.right());
+        bottom = bottom.max(rect.bottom());
+    }
+    if !left.is_finite() || right <= left || bottom <= top {
+        return None;
+    }
+    // A little air around the words: detection boxes hug the letters,
+    // and both models read better with the line's own background
+    // showing above and below.
+    let pad_x = (bottom - top) * 0.35;
+    let pad_y = (bottom - top) * 0.22;
+    let (img_w, img_h) = picture.dimensions();
+    let x0 = (left - pad_x).max(0.0);
+    let y0 = (top - pad_y).max(0.0);
+    let x1 = (right + pad_x).min(img_w as f32);
+    let y1 = (bottom + pad_y).min(img_h as f32);
+    let (crop_w, crop_h) = (x1 - x0, y1 - y0);
+    if crop_w < 4.0 || crop_h < 4.0 {
+        return None;
+    }
+    let margin = 8usize;
+    let line_width = ((crop_w * ARABIC_LINE_HEIGHT as f32 / crop_h) as usize).clamp(8, 1600);
     let out_width = line_width + 2 * margin;
     let mut data = vec![1.0; 3 * ARABIC_LINE_HEIGHT * out_width];
     for y in 0..ARABIC_LINE_HEIGHT {
-        let source_y = (y as f32 + 0.5) * height as f32 / ARABIC_LINE_HEIGHT as f32 - 0.5;
+        let source_y = y0 + (y as f32 + 0.5) * crop_h / ARABIC_LINE_HEIGHT as f32 - 0.5;
         for x in 0..line_width {
-            let source_x = (x as f32 + 0.5) * width as f32 / line_width as f32 - 0.5;
-            let value = (sample(grey, height, width, source_x, source_y) * 2.0).clamp(-1.0, 1.0);
+            let source_x = x0 + (x as f32 + 0.5) * crop_w / line_width as f32 - 0.5;
+            let pixel = sample_rgb(picture, source_x, source_y);
             for channel in 0..3 {
-                data[(channel * ARABIC_LINE_HEIGHT + y) * out_width + margin + x] = value;
+                data[(channel * ARABIC_LINE_HEIGHT + y) * out_width + margin + x] =
+                    pixel[channel] / 127.5 - 1.0;
             }
         }
     }
@@ -421,32 +524,43 @@ fn arabic_input(grey: &[f32], height: usize, width: usize) -> Option<Value> {
     Value::from_shape([1, 3, ARABIC_LINE_HEIGHT, out_width], data).ok()
 }
 
-/// Bilinear sampling of a grey line image, edges held.
+/// Bilinear sampling of a colour picture, edges held.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn sample(grey: &[f32], height: usize, width: usize, x: f32, y: f32) -> f32 {
+fn sample_rgb(picture: &image::RgbImage, x: f32, y: f32) -> [f32; 3] {
+    let (width, height) = picture.dimensions();
     let x = x.clamp(0.0, width.saturating_sub(1) as f32);
     let y = y.clamp(0.0, height.saturating_sub(1) as f32);
-    let (x0, y0) = (x as usize, y as usize);
+    let (x0, y0) = (x as u32, y as u32);
     let (x1, y1) = ((x0 + 1).min(width - 1), (y0 + 1).min(height - 1));
     let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-    let at = |row: usize, col: usize| grey.get(row * width + col).copied().unwrap_or(0.5);
-    let top = at(y0, x0) * (1.0 - fx) + at(y0, x1) * fx;
-    let bottom = at(y1, x0) * (1.0 - fx) + at(y1, x1) * fx;
-    top * (1.0 - fy) + bottom * fy
+    let mut out = [0.0; 3];
+    for channel in 0..3 {
+        let at = |row: u32, col: u32| f32::from(picture.get_pixel(col, row)[channel]);
+        let top = at(y0, x0) * (1.0 - fx) + at(y0, x1) * fx;
+        let bottom = at(y1, x0) * (1.0 - fx) + at(y1, x1) * fx;
+        out[channel] = top * (1.0 - fy) + bottom * fy;
+    }
+    out
 }
 
-/// Greedy CTC decoding of the Arabic model's scores: the best class per
-/// step, blanks and repeats dropped. The model reads a line in visual
-/// order, so the text is reversed into logical order before it is shown
-/// or searched. Nothing when no character was kept or the output shape
-/// is not this model's.
+/// Greedy CTC decoding of a PaddleOCR model's scores: the best class
+/// per step, blanks and repeats dropped. The Arabic model reads a line
+/// in visual order, so its text is reversed into logical order before
+/// it is shown or searched. Nothing when no character was kept or the
+/// output shape is not this model's.
 #[allow(clippy::cast_precision_loss)]
-fn decode_arabic(scores: &[f32], steps: usize, classes: usize) -> Option<(String, f32)> {
-    let alphabet: Vec<char> = ARABIC_ALPHABET.chars().collect();
+fn decode_ctc(
+    scores: &[f32],
+    steps: usize,
+    classes: usize,
+    alphabet: &str,
+    reverse: bool,
+) -> Option<(String, f32)> {
+    let alphabet: Vec<char> = alphabet.chars().collect();
     if classes != alphabet.len() + 2 || scores.len() < steps * classes {
         return None;
     }
@@ -474,28 +588,86 @@ fn decode_arabic(scores: &[f32], steps: usize, classes: usize) -> Option<(String
         return None;
     }
     let mean = confidence / kept.len() as f32;
-    let text: String = kept.into_iter().rev().collect();
+    let text: String = if reverse {
+        kept.into_iter().rev().collect()
+    } else {
+        kept.into_iter().collect()
+    };
     Some((text.trim().to_owned(), mean))
 }
 
 /// Which reading of a line to keep. The Arabic reading wins when it
 /// actually holds Arabic letters read with confidence and the Latin
 /// reading is not plainly a longer Latin line; it also fills in when
-/// the Latin recognizer read nothing. Otherwise the Latin reading,
-/// which knows accents no better but Latin words far better, stands.
-fn choose_line(latin: &str, arabic: Option<&(String, f32)>) -> String {
-    let Some((arabic, confidence)) = arabic else {
-        return latin.to_owned();
-    };
-    let arabic_letters = arabic.chars().filter(|c| is_arabic(*c)).count();
+/// the Latin recognizers read nothing. Between the two Latin readings
+/// the PaddleOCR English one wins when it is confident and holds about
+/// as much text: on document scans it reads digits, codes and table
+/// cells the ocrs recognizer garbles, while ocrs keeps lines the
+/// English model is unsure of.
+fn choose_line(
+    latin: &str,
+    english: Option<&(String, f32)>,
+    arabic: Option<&(String, f32)>,
+) -> String {
     let latin_letters = latin.chars().filter(|c| c.is_alphanumeric()).count();
-    let arabic_line =
-        arabic_letters >= 2 && *confidence >= 0.5 && arabic_letters * 2 >= latin_letters;
-    if arabic_line || (latin.trim().is_empty() && *confidence >= 0.5) {
-        arabic.clone()
-    } else {
-        latin.to_owned()
+    if let Some((arabic, confidence)) = arabic {
+        let arabic_letters = arabic.chars().filter(|c| is_arabic(*c)).count();
+        let arabic_line =
+            arabic_letters >= 2 && *confidence >= 0.5 && arabic_letters * 2 >= latin_letters;
+        if arabic_line || (latin.trim().is_empty() && *confidence >= 0.5) {
+            return arabic.clone();
+        }
     }
+    if let Some((english, confidence)) = english {
+        let english_letters = english.chars().filter(|c| c.is_alphanumeric()).count();
+        if *confidence >= 0.6 && english_letters * 5 >= latin_letters * 4 {
+            return english.clone();
+        }
+        if latin.trim().is_empty() && *confidence >= 0.5 {
+            return english.clone();
+        }
+    }
+    latin.to_owned()
+}
+
+/// A line's words with case, spacing and punctuation flattened, so the
+/// same line read in two bands compares equal despite small reading
+/// differences in spacing.
+/// Whether two readings are the same line read twice: normalized text
+/// identical, or near enough that only a few letters differ (the two
+/// bands crop the seam line differently, so its readings rarely match
+/// exactly).
+fn alike(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize(a), normalize(b));
+    if a == b {
+        return true;
+    }
+    let (long, short) = if a.len() >= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    if short.len() < 8 || short.len() * 5 < long.len() * 4 {
+        return false;
+    }
+    // Dice coefficient over character bigrams.
+    let bigrams = |s: &str| -> Vec<(char, char)> { s.chars().zip(s.chars().skip(1)).collect() };
+    let (mut pool, other) = (bigrams(long), bigrams(short));
+    let mut shared = 0usize;
+    for gram in &other {
+        if let Some(at) = pool.iter().position(|kept| kept == gram) {
+            pool.remove(at);
+            shared += 1;
+        }
+    }
+    shared * 10 >= (pool.len() + shared + other.len()) * 4
+}
+
+fn normalize(line: &str) -> String {
+    line.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Whether a character is in an Arabic script block.
@@ -533,7 +705,7 @@ mod tests {
         {
             scores[step * classes + class] = 0.9;
         }
-        let (text, confidence) = decode_arabic(&scores, 5, classes).unwrap();
+        let (text, confidence) = decode_ctc(&scores, 5, classes, ARABIC_ALPHABET, true).unwrap();
         assert_eq!(text, "ام");
         assert!(confidence > 0.89);
     }
@@ -541,16 +713,45 @@ mod tests {
     #[test]
     fn arabic_wins_its_line_and_latin_keeps_its_own() {
         let arabic = ("تشكيل المباراة".to_owned(), 0.95);
-        assert_eq!(choose_line("tshky1", Some(&arabic)), "تشكيل المباراة");
+        assert_eq!(choose_line("tshky1", None, Some(&arabic)), "تشكيل المباراة");
         let stray = ("اب".to_owned(), 0.9);
         assert_eq!(
-            choose_line("Matchday Al Ahly vs Asyut Petroleum", Some(&stray)),
+            choose_line("Matchday Al Ahly vs Asyut Petroleum", None, Some(&stray)),
             "Matchday Al Ahly vs Asyut Petroleum"
         );
         let unsure = ("تشكيل المباراة".to_owned(), 0.3);
-        assert_eq!(choose_line("tshky1", Some(&unsure)), "tshky1");
-        assert_eq!(choose_line("", Some(&arabic)), "تشكيل المباراة");
-        assert_eq!(choose_line("Hello", None), "Hello");
+        assert_eq!(choose_line("tshky1", None, Some(&unsure)), "tshky1");
+        assert_eq!(choose_line("", None, Some(&arabic)), "تشكيل المباراة");
+        assert_eq!(choose_line("Hello", None, None), "Hello");
+    }
+
+    #[test]
+    fn english_model_wins_a_confident_document_line() {
+        // The ocrs reading garbles the code; the English model's
+        // confident reading of about the same length stands.
+        let english = ("Site ZM-LSK-0142 VSWR 1.18".to_owned(), 0.92);
+        assert_eq!(
+            choose_line("Site ZM-1SK-O142 VSWR 1.18", Some(&english), None),
+            "Site ZM-LSK-0142 VSWR 1.18"
+        );
+        // Unsure, or holding far less text: the ocrs reading stands.
+        let unsure = ("Site".to_owned(), 0.4);
+        assert_eq!(
+            choose_line("Site survey report", Some(&unsure), None),
+            "Site survey report"
+        );
+        let short = ("Site".to_owned(), 0.95);
+        assert_eq!(
+            choose_line("Site survey report Lusaka", Some(&short), None),
+            "Site survey report Lusaka"
+        );
+        assert_eq!(ENGLISH_ALPHABET.chars().count(), 436);
+    }
+
+    #[test]
+    fn band_duplicates_normalize_equal() {
+        assert_eq!(normalize("Site ID: ZM-0142"), normalize("site id zm 0142"));
+        assert_ne!(normalize("Total 12"), normalize("Total 13"));
     }
 
     #[test]
@@ -580,7 +781,7 @@ mod tests {
     }
 
     /// Reads a real picture with the real models. Point
-    /// `NATIZAP_OCR_MODELS` at a folder holding the three model files
+    /// `NATIZAP_OCR_MODELS` at a folder holding the four model files
     /// and `NATIZAP_OCR_IMAGE` at a picture, then run with `--ignored`.
     #[test]
     #[ignore = "needs the downloaded models and a picture"]

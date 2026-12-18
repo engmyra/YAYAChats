@@ -11,7 +11,7 @@ use crate::Shortcut;
 pub struct Hotkey {
     shortcut: Shortcut,
     what: &'static str,
-    action: Box<dyn Action>,
+    action: Option<Box<dyn Action>>,
     listed: bool,
 }
 
@@ -21,7 +21,18 @@ impl Hotkey {
         Self {
             shortcut,
             what,
-            action: Box::new(action),
+            action: Some(Box::new(action)),
+            listed: true,
+        }
+    }
+
+    /// Listed in the shortcuts sheet but not bound: a mouse gesture
+    /// with modifiers, as Ctrl+click on a chat row.
+    pub fn mouse(shortcut: Shortcut, what: &'static str) -> Self {
+        Self {
+            shortcut,
+            what,
+            action: None,
             listed: true,
         }
     }
@@ -48,8 +59,8 @@ impl Hotkey {
 
     /// The action the shortcut fires.
     #[must_use]
-    pub fn action(&self) -> &dyn Action {
-        self.action.as_ref()
+    pub fn action(&self) -> Option<&dyn Action> {
+        self.action.as_deref()
     }
 }
 
@@ -86,10 +97,11 @@ pub fn bind_hotkeys(groups: &[HotkeyGroup], cx: &mut App) {
         .iter()
         .flat_map(|group| &group.hotkeys)
         .filter_map(|hotkey| {
+            let action = hotkey.action.as_ref()?;
             let keys = hotkey.shortcut.keys();
             // `secondary` only resolves through `load`: `KeyBinding::new`
             // panics on it.
-            KeyBinding::load(keys, hotkey.action.boxed_clone(), None, false, None, cx)
+            KeyBinding::load(keys, action.boxed_clone(), None, false, None, cx)
                 .inspect_err(|error| tracing::error!(%error, keys, "invalid key binding"))
                 .ok()
         })

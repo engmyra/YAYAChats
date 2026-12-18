@@ -762,10 +762,15 @@ impl ChatListView {
                                     } else if this.choosing() {
                                         this.toggle_chosen(&clicked.id, cx);
                                     } else if click.modifiers().secondary(cx) {
+                                        // Ctrl+click opens a new tab;
+                                        // Ctrl+Shift+click opens beside,
+                                        // in a split pane.
                                         if this.locked_shut(&clicked) {
                                             cx.emit(LockedChatRequested(clicked.clone()));
-                                        } else {
+                                        } else if click.modifiers().shift {
                                             cx.emit(ChatOpenedBeside(clicked.clone()));
+                                        } else {
+                                            cx.emit(ChatOpenedInTab(clicked.clone()));
                                         }
                                     } else if this.locked_shut(&clicked) {
                                         // A hit row is no way past the lock,

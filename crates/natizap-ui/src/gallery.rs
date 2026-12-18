@@ -152,7 +152,7 @@ impl Render for Gallery {
             ))
             .child(section(
                 "Shortcuts sheet",
-                shortcuts_sample(theme, cx),
+                shortcuts_sample(theme, window, cx),
                 theme,
             ))
             .child(section("Keycaps", keycaps_sample(theme), theme))
@@ -479,7 +479,7 @@ impl Render for DemoPage {
 }
 
 /// The shortcuts sheet with a few made-up shortcuts.
-fn shortcuts_sample(theme: Theme, cx: &App) -> Div {
+fn shortcuts_sample(theme: Theme, window: &mut Window, cx: &mut App) -> Div {
     let groups = [
         HotkeyGroup::new(
             "Chats",
@@ -497,7 +497,7 @@ fn shortcuts_sample(theme: Theme, cx: &App) -> Div {
             )],
         ),
     ];
-    shortcuts_sheet(&groups, theme, cx)
+    shortcuts_sheet(&groups, theme, window, cx)
 }
 
 /// Keycaps for a short and a long shortcut.

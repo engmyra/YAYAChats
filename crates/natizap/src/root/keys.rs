@@ -299,7 +299,7 @@ impl Root {
     /// The shortcuts sheet over the window, while it is asked for.
     pub(super) fn shortcuts_layer(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.shortcuts_shown {
@@ -316,7 +316,7 @@ impl Root {
         Some(
             dialog(
                 window,
-                shortcuts_sheet(&self.shared.hotkeys, theme, cx),
+                shortcuts_sheet(&self.shared.hotkeys, theme, window, cx),
                 close,
                 theme,
             )

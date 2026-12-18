@@ -91,7 +91,7 @@ impl CommandPalette {
         let chosen = self
             .matches(cx)
             .get(index)
-            .map(|(_, hotkey)| hotkey.action().boxed_clone());
+            .and_then(|(_, hotkey)| hotkey.action().map(|action| action.boxed_clone()));
         if let Some(action) = chosen {
             cx.emit(CommandChosen(action));
         }
@@ -111,7 +111,12 @@ fn matching<'a>(
     let query = query.trim().to_lowercase();
     let (mut starting, rest): (Vec<_>, Vec<_>) = groups
         .iter()
-        .flat_map(|group| group.listed().map(move |hotkey| (group.title(), hotkey)))
+        .flat_map(|group| {
+            group
+                .listed()
+                .filter(|hotkey| hotkey.action().is_some())
+                .map(move |hotkey| (group.title(), hotkey))
+        })
         .filter(|(group, hotkey)| {
             tr(hotkey.what()).to_lowercase().contains(&query)
                 || tr(group).to_lowercase().contains(&query)

@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClipboardItem, Context, KeyDownEvent, Window, div, img, px, relative, rgb, svg,
+    AnyElement, ClipboardItem, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent, Window, canvas, div, img, point, px, rgb,
+    svg,
 };
 use image::codecs::jpeg::JpegEncoder;
 use natizap_ui::Tr as _;
@@ -17,7 +19,9 @@ use natizap_ui::{
 };
 
 use super::ConversationView;
-use crate::pdf::{FIT_WIDTH, MAX_WIDTH, MIN_WIDTH, PdfDocument, PdfError, PdfView};
+use crate::pdf::{
+    FIT_WIDTH, MAX_WIDTH, MIN_WIDTH, PdfDocument, PdfDrag, PdfError, PdfView, selected_text,
+};
 
 impl ConversationView {
     /// Opens `file` in the PDF viewer: its page count is read first, then
@@ -44,6 +48,7 @@ impl ConversationView {
                     Ok(pages) if pages > 0 => {
                         view.pages = pages;
                         this.draw_pdf_page(cx);
+                        this.load_pdf_words(cx);
                     }
                     Ok(_) => view.error = Some(PdfError::Empty),
                     Err(error) => view.error = Some(error),
@@ -127,7 +132,11 @@ impl ConversationView {
         view.page = page;
         view.jump = None;
         view.copy_notice = None;
+        view.words.clear();
+        view.selection = None;
+        view.drag = None;
         self.draw_pdf_page(cx);
+        self.load_pdf_words(cx);
     }
 
     /// Shows the page before or after the one shown.
@@ -144,6 +153,11 @@ impl ConversationView {
     /// moving its caret instead.
     fn pdf_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if self.pdf.as_ref().is_none_or(|view| view.jump.is_some()) {
+            return;
+        }
+        if event.keystroke.modifiers.control && event.keystroke.key.as_str() == "c" {
+            self.copy_pdf_selection(cx);
+            cx.stop_propagation();
             return;
         }
         let step = match event.keystroke.key.as_str() {
@@ -169,6 +183,173 @@ impl ConversationView {
             view.width = FIT_WIDTH;
         }
         self.draw_pdf_page(cx);
+    }
+
+    /// Reads the shown page's written characters off the UI thread,
+    /// so text can be selected over the drawn page.
+    fn load_pdf_words(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.pdf.as_ref() else {
+            return;
+        };
+        if view.pages == 0 {
+            return;
+        }
+        let (path, page) = (view.path.clone(), view.page);
+        let read_for = path.clone();
+        let reading = cx.background_spawn(async move {
+            PdfDocument::open(&path).and_then(|document| document.page_words(page))
+        });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = this.pdf.as_mut() else {
+                    return;
+                };
+                if view.path != read_for || view.page != page {
+                    return;
+                }
+                if let Ok((width, height, words)) = read {
+                    view.page_size = (width, height);
+                    view.words = words;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Zooms by `factor`, keeping the point under `at` (in the
+    /// window) where it is when there is one: Ctrl+wheel and pinch
+    /// zoom into what the reader is pointing at, not the corner.
+    fn zoom_pdf_at(&mut self, factor: f32, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        let before = view.width;
+        view.width = (view.width * factor).clamp(MIN_WIDTH, MAX_WIDTH);
+        let actual = view.width / before;
+        if let Some(at) = at
+            && (actual - 1.0).abs() > f32::EPSILON
+        {
+            let body = view.scroll.bounds();
+            let cursor = point(at.x - body.origin.x, at.y - body.origin.y);
+            let offset = view.scroll.offset();
+            // The content point under the cursor, scaled, put back
+            // under the cursor: offsets run negative as content
+            // scrolls up and left.
+            view.scroll.set_offset(point(
+                cursor.x - (cursor.x - offset.x) * actual,
+                cursor.y - (cursor.y - offset.y) * actual,
+            ));
+        }
+        self.draw_pdf_page(cx);
+    }
+
+    /// The character nearest a press at `at` in the window, as a
+    /// place in the page's words.
+    fn pdf_word_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let view = self.pdf.as_ref()?;
+        let bounds = view.bounds?;
+        if view.words.is_empty() || view.page_size.0 <= 0.0 {
+            return None;
+        }
+        let scale = f64::from(view.width / view.page_size.0);
+        let x = f64::from(at.x - bounds.origin.x) / scale;
+        let y = f64::from(at.y - bounds.origin.y) / scale;
+        view.words
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = (a.y - y).abs() * 4.0 + (a.x - x).abs();
+                let db = (b.y - y).abs() * 4.0 + (b.x - x).abs();
+                da.total_cmp(&db)
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// A press on the page: remembered, so a click can turn the
+    /// page and a drag can select text instead.
+    fn pdf_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let anchor = self.pdf_word_at(event.position).unwrap_or(0);
+        if let Some(view) = self.pdf.as_mut() {
+            view.drag = Some(PdfDrag {
+                start: event.position,
+                anchor,
+                moved: false,
+            });
+        }
+        cx.stop_propagation();
+    }
+
+    /// The press moving: past a few points it is a text selection,
+    /// highlighted as it goes.
+    fn pdf_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        let Some(drag) = view.drag.as_mut() else {
+            return;
+        };
+        let far = (event.position.x - drag.start.x).abs() > px(4.0)
+            || (event.position.y - drag.start.y).abs() > px(4.0);
+        if !far && !drag.moved {
+            return;
+        }
+        drag.moved = true;
+        let anchor = drag.anchor;
+        if let Some(focus) = self.pdf_word_at(event.position)
+            && let Some(view) = self.pdf.as_mut()
+        {
+            view.selection = Some((anchor, focus));
+            cx.notify();
+        }
+    }
+
+    /// The press lifting: a click (no drag) turns the page by the
+    /// half pressed, as readers do; a drag leaves the selection
+    /// standing for Ctrl+C or the copy button.
+    fn pdf_release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        let Some(drag) = view.drag.take() else {
+            return;
+        };
+        cx.stop_propagation();
+        if drag.moved {
+            return;
+        }
+        // A plain click clears any selection and turns the page.
+        view.selection = None;
+        let Some(bounds) = view.bounds else {
+            return;
+        };
+        let step = if event.position.x < bounds.origin.x + bounds.size.width / 2.0 {
+            -1
+        } else {
+            1
+        };
+        self.step_pdf_page(step, cx);
+    }
+
+    /// Copies the selected text, when there is a selection.
+    fn copy_pdf_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        let Some((anchor, focus)) = view.selection else {
+            return;
+        };
+        let (from, to) = (anchor.min(focus), anchor.max(focus));
+        let text = selected_text(&view.words[from..=to.min(view.words.len().saturating_sub(1))]);
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            view.copy_notice = Some("Selected text copied.");
+            cx.notify();
+        }
     }
 
     /// Asks for a page number to jump to, or stops asking.
@@ -370,6 +551,15 @@ impl ConversationView {
             header = header.child(div().w(px(64.0)).flex_none().child(input));
         }
         let header = header
+            .when(view.selection.is_some(), |header| {
+                header.child(
+                    Button::new("pdf-copy-selection")
+                        .label(cx.tr("Copy selection"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_pdf_selection(cx))),
+                )
+            })
             .child(
                 Button::new("pdf-copy-page")
                     .label(cx.tr("Copy page text"))
@@ -401,54 +591,82 @@ impl ConversationView {
         let shown: AnyElement = match (view.image.clone(), view.error) {
             (_, Some(error)) => notice(error.reason(), theme, cx),
             (Some(file), None) => {
-                // Clicking the page turns it, as readers do: the
-                // right half goes on, the left half goes back. The
-                // zones sit over the picture only, so the wheel
-                // still scrolls, the header buttons still work, and
-                // the first and last page simply have nowhere to go.
-                let can_back = view.page > 0;
-                let can_on = view.page + 1 < view.pages;
+                // One surface over the picture: a click turns the
+                // page by the half pressed, a drag selects the
+                // written text under it. The surface sits over the
+                // picture only, so plain wheel still scrolls the
+                // body and the header buttons still work.
+                let scale = if view.page_size.0 > 0.0 {
+                    view.width / view.page_size.0
+                } else {
+                    1.0
+                };
+                let highlights: Vec<AnyElement> = match view.selection {
+                    Some((anchor, focus)) => {
+                        let (from, to) = (anchor.min(focus), anchor.max(focus));
+                        view.words
+                            .iter()
+                            .skip(from)
+                            .take(to - from + 1)
+                            .map(|word| {
+                                div()
+                                    .absolute()
+                                    .left(px((word.x as f32) * scale))
+                                    .top(px(((word.y - word.size) as f32) * scale))
+                                    .w(px(((word.end - word.x).max(1.0) as f32) * scale))
+                                    .h(px((word.size as f32) * 1.25 * scale))
+                                    .bg(rgb(theme.accent))
+                                    .opacity(0.35)
+                                    .into_any_element()
+                            })
+                            .collect()
+                    }
+                    None => Vec::new(),
+                };
+                let measuring = cx.weak_entity();
                 div()
                     .relative()
                     .flex_none()
                     .child(img(file).id("pdf-page").flex_none())
+                    .children(highlights)
                     .child(
-                        div()
-                            .id("pdf-page-prev-zone")
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(relative(0.5))
-                            .tooltip(Tooltip::text(cx.tr(if can_back {
-                                "Previous page"
-                            } else {
-                                "First page"
-                            })))
-                            .when(can_back, |zone| {
-                                zone.cursor_pointer().on_click(
-                                    cx.listener(|this, _, _, cx| this.step_pdf_page(-1, cx)),
-                                )
-                            }),
+                        canvas(
+                            move |bounds, _, cx| {
+                                let _ = measuring.update(cx, |this, _| {
+                                    if let Some(view) = this.pdf.as_mut() {
+                                        view.bounds = Some(bounds);
+                                    }
+                                });
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
                     )
                     .child(
                         div()
-                            .id("pdf-page-next-zone")
+                            .id("pdf-page-surface")
                             .absolute()
-                            .right_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(relative(0.5))
-                            .tooltip(Tooltip::text(cx.tr(if can_on {
-                                "Next page"
-                            } else {
-                                "Last page"
-                            })))
-                            .when(can_on, |zone| {
-                                zone.cursor_pointer().on_click(
-                                    cx.listener(|this, _, _, cx| this.step_pdf_page(1, cx)),
-                                )
-                            }),
+                            .inset_0()
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(
+                                cx.tr("Drag to select text; click a side to turn the page"),
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event, _, cx| this.pdf_press(event, cx)),
+                            )
+                            .on_mouse_move(
+                                cx.listener(|this, event, _, cx| this.pdf_drag(event, cx)),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, event, _, cx| this.pdf_release(event, cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, event, _, cx| this.pdf_release(event, cx)),
+                            ),
                     )
                     .into_any_element()
             }
@@ -471,6 +689,27 @@ impl ConversationView {
             .justify_center()
             .overflow_x_scroll()
             .overflow_y_scroll()
+            .track_scroll(&view.scroll)
+            // Ctrl+wheel zooms at the cursor; plain wheel keeps
+            // scrolling the page, untouched.
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if event.modifiers.control {
+                    let delta = event.delta.pixel_delta(px(20.0)).y;
+                    if delta != px(0.0) {
+                        let factor = (-f32::from(delta) * 0.002).exp();
+                        this.zoom_pdf_at(factor, Some(event.position), cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            // Pinch zooms at its centre, where the platform
+            // reports the gesture.
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                if event.delta != 0.0 {
+                    this.zoom_pdf_at(1.0 + event.delta, Some(event.position), cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(shown);
         let mut panel = div()
             .id("pdf-viewer")

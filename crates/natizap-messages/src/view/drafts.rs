@@ -176,11 +176,15 @@ impl ConversationView {
         });
         self.swapping_drafts = false;
     }
-    /// The composer changed in the open chat: its draft follows at
-    /// once, so the chat list moves the chat as if a message had just
-    /// been sent, and lets it fall back to its last message's place
-    /// when the text is cleared or sent. An edit under way is not a
-    /// draft. Keeping it across launches still happens on leaving.
+    /// The composer changed in the open chat: its draft follows in
+    /// memory, stamped when it last changed, but the chat list is
+    /// NOT told yet — merely writing in a chat must not move it up
+    /// the list. The list hears of the draft when the chat is left
+    /// (`swap_drafts` emits), and only then does the chat stand
+    /// where the draft's time puts it, as a kept draft; a sent
+    /// message moves it by its own time as before. An edit under
+    /// way is not a draft. Keeping it across launches still happens
+    /// on leaving.
     pub(super) fn draft_typed(&mut self, cx: &mut Context<Self>) {
         if self.swapping_drafts || self.editing.is_editing() {
             return;
@@ -189,10 +193,7 @@ impl ConversationView {
             return;
         };
         let text = self.composer.read(cx).text().to_owned();
-        let (_, changed) = self.drafts.keep(chat, &text, now());
-        if changed {
-            self.emit_drafts(cx);
-        }
+        self.drafts.keep(chat, &text, now());
     }
 }
 

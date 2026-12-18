@@ -118,6 +118,8 @@ pub(crate) fn hotkeys() -> Rc<[HotkeyGroup]> {
         Hotkey::new(Shortcut::new("secondary-\\"), "Split right", SplitRight),
         Hotkey::new(Shortcut::new("secondary-|"), "Split down", SplitDown),
         Hotkey::new(Shortcut::new("secondary-t"), "New tab", NewTab),
+        Hotkey::mouse(Shortcut::new("secondary-click"), "Open chat in new tab"),
+        Hotkey::mouse(Shortcut::new("secondary-shift-click"), "Open chat in split"),
         Hotkey::new(Shortcut::new("secondary-w"), "Close tab", CloseTab),
         Hotkey::new(Shortcut::new("ctrl-tab"), "Next tab", NextTab),
         Hotkey::new(Shortcut::new("ctrl-shift-tab"), "Previous tab", PreviousTab),
