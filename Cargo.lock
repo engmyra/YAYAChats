@@ -5473,6 +5473,7 @@ dependencies = [
  "gpui",
  "hayro",
  "image",
+ "natizap-chats",
  "natizap-ocr",
  "natizap-outbox",
  "natizap-playback",
