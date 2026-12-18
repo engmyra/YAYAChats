@@ -48,6 +48,19 @@ jobs:
           if (-not (Test-Path C:\msys64)) { choco install msys2 -y --no-progress }
           if (-not (Test-Path "C:\Program Files\LLVM")) { choco install llvm -y --no-progress }
           C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed nasm make diffutils perl
+          # MSYS2's coreutils `link` shadows MSVC's linker inside `sh`, and
+          # FFmpeg's configure then finds a compiler that cannot link
+          # anything (ffmpeg-sys-next build script panics). Same removal
+          # release.yml does; bindgen needs LIBCLANG_PATH too.
+          Remove-Item C:\msys64\usr\bin\link.exe
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # MSVC compiler environment (cl.exe/link.exe on PATH), as in
+      # release.yml: without it FFmpeg's configure cannot find a working
+      # C compiler once MSYS2's sh leads PATH.
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
 
       # The runner's preinstalled Rust can trail the one the workspace
       # needs (rust-version in Cargo.toml).
