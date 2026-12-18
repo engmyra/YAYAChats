@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Window, WindowHandle, div,
-    rgb,
+    App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Role, Window,
+    WindowHandle, div, rgb,
 };
 use natizap_backup::BackupSettings;
 use natizap_calendar::Calendar;
@@ -805,7 +805,13 @@ impl Render for Root {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
+        // The window's own focus target, taken at startup and whenever
+        // no chat holds the keyboard: without an id and a role it has
+        // no accessibility node, so a screen reader announces the whole
+        // window instead of the element that owns the shortcuts.
         Self::answer_keys(div(), cx)
+            .id("root")
+            .role(Role::Application)
             .track_focus(&self.focus)
             .size_full()
             .on_mouse_down(
