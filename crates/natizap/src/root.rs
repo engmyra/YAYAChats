@@ -439,16 +439,33 @@ impl Root {
         self.on_close = Some(on_close);
     }
 
-    /// Holds a close back to ask first, when more than one chat is open:
-    /// whether it held it back, so the close waits for the answer.
-    pub(crate) fn close_asked(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.close_confirmed {
-            return false;
-        }
+    /// How many chats this window holds open: shown panes, their
+    /// tabs, parked spaces and restored tabs still waiting. Counted
+    /// by tabs held as well as by distinct chats, so two panes or
+    /// two tabs of one chat, and tabs not yet reopened, still ask.
+    pub(crate) fn open_chat_count(&self, cx: &App) -> usize {
         let mut chats: BTreeSet<ChatId> = BTreeSet::new();
         self.panes.open_chats(&self.messages, cx, &mut chats);
         self.spaces.tab_chats(&mut chats);
-        let open = chats.len();
+        let held = self.panes.held_count() + self.spaces.held_count();
+        chats.len().max(held)
+    }
+
+    /// Holds a close back to ask first, when more than one chat is open:
+    /// whether it held it back, so the close waits for the answer.
+    pub(crate) fn close_asked(&mut self, cx: &mut Context<Self>) -> bool {
+        self.close_asked_extra(0, cx)
+    }
+
+    /// As `close_asked`, with `extra` chats open in other windows
+    /// (a chat's own window) counted too: quitting closes those as
+    /// well, so they ask as well.
+    pub(crate) fn close_asked_extra(&mut self, extra: usize, cx: &mut Context<Self>) -> bool {
+        if self.close_confirmed {
+            return false;
+        }
+        let open = self.open_chat_count(cx) + extra;
+        tracing::info!(open, "close asked: chats open");
         if open <= 1 {
             return false;
         }
@@ -461,7 +478,11 @@ impl Root {
     /// open: whether it held it back, so quitting waits for the answer
     /// and Close then quits instead of only closing this window.
     pub(crate) fn quit_asked(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.close_asked(cx) {
+        self.quit_asked_extra(0, cx)
+    }
+
+    pub(crate) fn quit_asked_extra(&mut self, extra: usize, cx: &mut Context<Self>) -> bool {
+        if !self.close_asked_extra(extra, cx) {
             return false;
         }
         self.quit_pending = true;
@@ -529,6 +550,7 @@ impl Root {
             AlertDialog::new(title, move |_, cx| {
                 let _ = dismissing.update(cx, |root, cx| root.cancel_close(cx));
             })
+            .over()
             .action(cx.tr("Cancel"), ButtonVariant::Ghost, move |_, cx| {
                 let _ = cancel.update(cx, |root, cx| root.cancel_close(cx));
             })

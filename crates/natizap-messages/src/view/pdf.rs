@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent, Window, canvas, div, img, point, px, rgb,
-    svg,
+    MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, ScrollEvent, Window, canvas, div, img,
+    point, px, rgb, svg,
 };
 use image::codecs::jpeg::JpegEncoder;
 use natizap_ui::Tr as _;
@@ -624,10 +624,29 @@ impl ConversationView {
                     None => Vec::new(),
                 };
                 let measuring = cx.weak_entity();
+                // The page is shown at exactly the zoom width: without
+                // an explicit size the flex body constrains the picture
+                // to the panel, so the percent changed while the page
+                // did not, and the leftover box painted black below it.
+                // Height follows the page ratio; the old drawing scales
+                // at once while the sharper one is drawn.
+                let shown_height = if view.page_size.0 > 0.0 && view.page_size.1 > 0.0 {
+                    view.width * view.page_size.1 / view.page_size.0
+                } else {
+                    view.width * 1.3
+                };
                 div()
                     .relative()
                     .flex_none()
-                    .child(img(file).id("pdf-page").flex_none())
+                    .w(px(view.width))
+                    .h(px(shown_height))
+                    .bg(rgb(0xffffff))
+                    .child(
+                        img(file)
+                            .id("pdf-page")
+                            .size_full()
+                            .object_fit(ObjectFit::Fill),
+                    )
                     .children(highlights)
                     .child(
                         canvas(
@@ -686,7 +705,7 @@ impl ConversationView {
             .min_h_0()
             .w_full()
             .flex()
-            .justify_center()
+            .items_start()
             .overflow_x_scroll()
             .overflow_y_scroll()
             .track_scroll(&view.scroll)

@@ -720,8 +720,21 @@ impl Shell {
             cx.quit();
             return;
         };
+        // Chats open in their own windows close with the app too:
+        // count them, so main plus one chat window still asks.
+        let extra: usize = cx
+            .windows()
+            .into_iter()
+            .filter(|window| window.window_id() != main.window_id())
+            .filter_map(|window| window.downcast::<Root>())
+            .filter_map(|window| {
+                window
+                    .update(cx, |root, _, cx| root.open_chat_count(cx))
+                    .ok()
+            })
+            .sum();
         let asked = main
-            .update(cx, |root, _, cx| root.quit_asked(cx))
+            .update(cx, |root, _, cx| root.quit_asked_extra(extra, cx))
             .unwrap_or(false);
         if asked {
             self.show(None, cx);

@@ -41,6 +41,15 @@ impl Spaces {
         }
     }
 
+    /// How many chats the spaces not shown hold in their tabs.
+    pub(in crate::root) fn held_count(&self) -> usize {
+        self.parked
+            .iter()
+            .flatten()
+            .map(|panes| panes.held_count())
+            .sum()
+    }
+
     /// How many spaces there are, counting the one shown.
     fn count(&self) -> usize {
         self.parked.len().max(1)

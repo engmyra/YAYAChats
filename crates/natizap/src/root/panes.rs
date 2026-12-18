@@ -111,6 +111,21 @@ impl Panes {
         }
     }
 
+    /// How many chats this window holds in tabs, counting a chat
+    /// held twice (two panes, or a tab and a split) twice, and the
+    /// tabs still waiting to come back from last run. The distinct
+    /// count alone missed those: two panes of one chat, or restored
+    /// tabs not yet reopened, closed without the warning.
+    pub(super) fn held_count(&self) -> usize {
+        let tabs: usize = self.tabs.values().map(|tabs| tabs.items().len()).sum();
+        let waiting: usize = self
+            .waiting
+            .iter()
+            .map(|(_, tabs)| tabs.items().len())
+            .sum();
+        tabs + waiting
+    }
+
     /// Whether the chat area holds more than one pane.
     pub(super) fn is_split(&self) -> bool {
         self.tree.is_split()
