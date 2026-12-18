@@ -9,9 +9,13 @@
 //! sent, a new file's name prefixed with its message's local
 //! date and time (`YYYY-MM-DD_HH-MM-SS_`, stickers excepted;
 //! files already there keep their names and keep being found
-//! under them), so their files can be found by who and when and outlive
-//! natizap's own data. That folder is the primary place, not a
-//! copy: the app reads, plays and opens the file from there, and a
+//! under them), so their files can be found by who and when and
+//! outlive natizap's own data. A group's files go one folder
+//! deeper, under whoever sent them (the account's own number for
+//! what it sent), so one chat's date does not pile every member's
+//! files together; a one-to-one chat keeps the layout it had.
+//! That folder is the primary place, not a copy: the app reads,
+//! plays and opens the file from there, and a
 //! file sent from here is written there first, not into natizap's
 //! media folder with a copy beside it. Stickers land in a
 //! `Stickers` folder inside their chat date's `Download` or `Sent`,
@@ -23,12 +27,12 @@
 //! the other way round) keeps being found where it is until a
 //! download-folder move reorganizes it into the new root.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone as _};
 use gpui::{AppContext as _, Context};
-use natizap_protocol::{ChatId, ContentKind};
+use natizap_protocol::{ChatId, ContentKind, PersonName};
 
 use super::{DownloadFolderChanged, MessageLog};
 use crate::export::file_name;
@@ -227,8 +231,14 @@ impl MessageLog {
         if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return None;
         }
-        let chat = self.chat_title(&fetch.origin.chat);
-        self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me, fetch.kind)
+        self.kind_folder(
+            &fetch.origin.chat,
+            fetch.sent_at,
+            fetch.origin.from_me,
+            fetch.kind,
+            fetch.origin.sender.as_ref(),
+            fetch.sender_phone.as_ref(),
+        )
     }
 
     pub(super) fn download_target(&self, fetch: &Fetch) -> PathBuf {
@@ -265,7 +275,7 @@ impl MessageLog {
         sent_at: i64,
         kind: ContentKind,
     ) -> Option<PathBuf> {
-        self.kind_folder(&self.chat_title(chat), sent_at, true, kind)
+        self.kind_folder(chat, sent_at, true, kind, None, None)
     }
 
     /// Where a file about to be sent is written first: its chat's
@@ -388,21 +398,88 @@ impl MessageLog {
 
     /// The folder for one kind of file in one chat on one date:
     /// root, account, chat, the local date, then `Sent` or
-    /// `Download`. A date that cannot be read keeps
-    /// `Sent`/`Download` straight in the chat's folder, never a
+    /// `Download`, and in a group one deeper, under whoever sent it.
+    /// A date that cannot be read keeps `Sent`/`Download` straight
+    /// in the chat's folder, never a
     /// 1970 folder. Nothing while the account's number is not known
     /// yet, rather than mixing accounts in one folder or creating
     /// a name folder beside the number one.
     fn kind_folder(
         &self,
-        chat: &str,
+        chat: &ChatId,
         sent_at: i64,
         from_me: bool,
         kind: ContentKind,
+        sender: Option<&ChatId>,
+        sender_phone: Option<&ChatId>,
     ) -> Option<PathBuf> {
         let root = self.download_root()?;
         let account = self.account_folders.first()?;
-        Some(kind_folder(&root, account, chat, sent_at, from_me, kind))
+        let sender = self.sender_folder(chat, from_me, sender, sender_phone);
+        Some(kind_folder(
+            &root,
+            account,
+            &self.chat_title(chat),
+            sent_at,
+            from_me,
+            kind,
+            sender.as_deref(),
+        ))
+    }
+
+    /// The folder a group's file goes under inside `Download` or
+    /// `Sent`: the sender's saved name, else their number, else
+    /// their address, made safe for a folder name. This account's
+    /// own files go under its own number. Nothing in a one-to-one
+    /// chat, whose layout stays exactly as it was, and nothing
+    /// while the account's number is not known yet.
+    fn sender_folder(
+        &self,
+        chat: &ChatId,
+        from_me: bool,
+        sender: Option<&ChatId>,
+        sender_phone: Option<&ChatId>,
+    ) -> Option<String> {
+        if !chat.is_group() {
+            return None;
+        }
+        if from_me {
+            return self.account_folders.first().cloned();
+        }
+        let sender = sender?;
+        Some(sender_folder_name(&self.names, sender, sender_phone))
+    }
+
+    /// Every folder a sender may already have files under, best
+    /// first: the folder new files land in, then the number and
+    /// address folders a file landed in before a saved name (or a
+    /// LID pairing) was known, so learning either never orphans
+    /// what is already there or downloads it again.
+    fn sender_folders(
+        &self,
+        chat: &ChatId,
+        from_me: bool,
+        sender: Option<&ChatId>,
+        sender_phone: Option<&ChatId>,
+    ) -> Vec<String> {
+        let Some(primary) = self.sender_folder(chat, from_me, sender, sender_phone) else {
+            return Vec::new();
+        };
+        let mut folders = vec![primary];
+        if !from_me && let Some(sender) = sender {
+            for alternative in [
+                number_folder_name(sender, sender_phone),
+                file_name(sender.as_str()),
+            ]
+            .into_iter()
+            .chain(sender_phone.map(|phone| file_name(phone.as_str())))
+            {
+                if !folders.contains(&alternative) {
+                    folders.push(alternative);
+                }
+            }
+        }
+        folders
     }
 
     /// `fetch`'s file in a download root, once it downloaded there:
@@ -421,17 +498,68 @@ impl MessageLog {
         if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return None;
         }
-        candidate_folders(
+        let senders = self.sender_folders(
+            &fetch.origin.chat,
+            fetch.origin.from_me,
+            fetch.origin.sender.as_ref(),
+            fetch.sender_phone.as_ref(),
+        );
+        let title = self.chat_title(&fetch.origin.chat);
+        let found = candidate_folders(
             &self.download_roots(),
             &self.account_folders,
-            &self.chat_title(&fetch.origin.chat),
+            &title,
             fetch.sent_at,
             fetch.origin.from_me,
             fetch.kind,
+            &senders,
             self.download_folder(),
         )
         .into_iter()
-        .find_map(|folder| downloaded_in(&folder, fetch))
+        .find_map(|folder| downloaded_in(&folder, fetch));
+        // A sender renamed since the file landed sits under the old
+        // saved name, which nothing here can still name: the other
+        // sender folders beside this date's `Download`/`Sent` are
+        // looked in too (a document still needs its size to match),
+        // so a rename never downloads the file a second time.
+        found.or_else(|| {
+            if !fetch.origin.chat.is_group() {
+                return None;
+            }
+            self.download_roots().iter().find_map(|root| {
+                self.account_folders.iter().find_map(|account| {
+                    let plain = kind_folder(
+                        root,
+                        account,
+                        &title,
+                        fetch.sent_at,
+                        fetch.origin.from_me,
+                        fetch.kind,
+                        None,
+                    );
+                    let kind_dir = if fetch.kind == ContentKind::Sticker {
+                        plain.parent()?.to_owned()
+                    } else {
+                        plain
+                    };
+                    let mut subfolders: Vec<PathBuf> = std::fs::read_dir(&kind_dir)
+                        .ok()?
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| path.is_dir())
+                        .collect();
+                    subfolders.sort();
+                    subfolders.into_iter().find_map(|folder| {
+                        let folder = if fetch.kind == ContentKind::Sticker {
+                            folder.join("Stickers")
+                        } else {
+                            folder
+                        };
+                        downloaded_in(&folder, fetch)
+                    })
+                })
+            })
+        })
     }
 
     /// How the download-folder move is going or went, while it
@@ -495,8 +623,9 @@ impl MessageLog {
             cx.notify();
             return;
         }
-        // The chat titles planning names folders by, kept with
-        // the job so a resumed plan names the same folders.
+        // The chat titles and the senders' saved names planning
+        // names folders by, kept with the job so a resumed plan
+        // names the same folders.
         let chats: HashSet<&ChatId> = self
             .titles
             .keys()
@@ -511,12 +640,27 @@ impl MessageLog {
             .into_iter()
             .map(|chat| (chat.as_str().to_owned(), self.chat_title(chat)))
             .collect();
+        // A group's files go under their sender, named by the name
+        // saved for them: that name is kept here, since the store a
+        // resumed plan reads does not hold it. A sender with none is
+        // named by their number or address, which their own record
+        // carries.
+        let senders = self
+            .names
+            .iter()
+            .filter_map(|(address, name)| {
+                name.saved
+                    .as_deref()
+                    .map(|saved| (address.as_str().to_owned(), file_name(saved)))
+            })
+            .collect();
         let job = MoveJob::new(
             old_root,
             new_root.clone(),
             self.account_folders.clone(),
             self.prefs.keep_view_once_sent,
             titles,
+            senders,
         );
         self.download_move = Some(MoveProgress::preparing(new_root, true));
         cx.notify();
@@ -847,16 +991,23 @@ fn default_root(downloads: Option<PathBuf>, home: Option<PathBuf>) -> Option<Pat
 }
 
 /// Every folder a chat's downloads may already be in, best first:
-/// the account/chat/date/`Download`-or-`Sent` layout in use now,
-/// then the account/date/`Download`-or-`Sent` layout without the
-/// chat, then the older account/chat/date and account/chat
-/// layouts, the root in use before the other and the account's
-/// folder in use before its number and earlier names throughout,
-/// and the pre-account layout (straight in the chosen folder)
-/// last. That layout only ever existed in a chosen folder, never
-/// in the default root, where a folder beside the accounts is
-/// another account's. Nothing is moved: older files keep being
+/// the account/chat/date/`Download`-or-`Sent` layout in use now
+/// (in a group, under each folder its sender may have landed in
+/// first and straight in the kind folder after them, so what
+/// landed before the sender level, a saved name or a LID pairing
+/// keeps being found), then the account/date/`Download`-or-`Sent` layout
+/// without the chat, then the older account/chat/date and
+/// account/chat layouts, the root in use before the other and the
+/// account's folder in use before its number and earlier names
+/// throughout, and the pre-account layout (straight in the chosen
+/// folder) last. That layout only ever existed in a chosen folder,
+/// never in the default root, where a folder beside the accounts
+/// is another account's. Nothing is moved: older files keep being
 /// found where they are.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one file's places, as the layouts name them"
+)]
 fn candidate_folders(
     roots: &[PathBuf],
     accounts: &[String],
@@ -864,14 +1015,25 @@ fn candidate_folders(
     sent_at: i64,
     from_me: bool,
     kind: ContentKind,
+    senders: &[String],
     chosen: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut folders = Vec::new();
     for root in roots {
         for account in accounts {
-            let folder = kind_folder(root, account, chat, sent_at, from_me, kind);
-            if !folders.contains(&folder) {
-                folders.push(folder);
+            for sender in senders.iter().map(Some).chain([None]) {
+                let folder = kind_folder(
+                    root,
+                    account,
+                    chat,
+                    sent_at,
+                    from_me,
+                    kind,
+                    sender.map(String::as_str),
+                );
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
             }
         }
     }
@@ -921,6 +1083,9 @@ fn download_folder(root: &Path, account: &str, chat: &str) -> PathBuf {
 /// be read), then `Sent` for this account's own media or
 /// `Download` for what arrived, with a sticker's inside
 /// `Stickers` there so they do not bury the photos and files.
+/// A group's files go one deeper still, inside a folder named by
+/// `sender`, so one member's files do not bury another's; a
+/// sticker's `Stickers` folder sits inside that sender folder.
 fn kind_folder(
     root: &Path,
     account: &str,
@@ -928,17 +1093,53 @@ fn kind_folder(
     sent_at: i64,
     from_me: bool,
     kind: ContentKind,
+    sender: Option<&str>,
 ) -> PathBuf {
     let folder = dated(download_folder(root, account, chat), sent_at).join(if from_me {
         "Sent"
     } else {
         "Download"
     });
+    let folder = match sender.filter(|sender| !sender.is_empty()) {
+        Some(sender) => folder.join(sender),
+        _ => folder,
+    };
     if kind == ContentKind::Sticker {
         folder.join("Stickers")
     } else {
         folder
     }
+}
+
+/// The folder a group's file goes under, by who sent it: the name
+/// saved for them, else their number, else their address, made safe
+/// for a folder name on any system. `phone` is the address their
+/// number is read from, which WhatsApp sends beside a LID, so a
+/// person it knows both by LID and by number lands in one folder,
+/// never two.
+fn sender_folder_name(
+    names: &HashMap<ChatId, PersonName>,
+    sender: &ChatId,
+    phone: Option<&ChatId>,
+) -> String {
+    let phone = phone.unwrap_or(sender);
+    [sender, phone]
+        .into_iter()
+        .find_map(|address| names.get(address).and_then(|name| name.saved.as_deref()))
+        .map_or_else(|| number_folder_name(sender, Some(phone)), file_name)
+}
+
+/// The folder a sender's address names on its own: the number it
+/// carries, written the way the account's folder is (`+` and
+/// digits), else the address itself, made safe for a folder name.
+/// A LID carries no number, so its files are named by the number
+/// beside it when there is one.
+fn number_folder_name(sender: &ChatId, phone: Option<&ChatId>) -> String {
+    phone
+        .unwrap_or(sender)
+        .phone_number()
+        .and_then(|number| phone_folder_name(&number))
+        .unwrap_or_else(|| file_name(sender.as_str()))
 }
 
 /// One kind of file's folder in the layout without the chat level:
@@ -1045,10 +1246,24 @@ pub(super) fn copy_sent(
     // A copy already kept under this name (or a numbered twin) at
     // the same size is the copy: pressing the message again must
     // not pile up another one beside it.
+    // The folder new copies land in, and where a copy kept before
+    // the sender level sits: straight in `Sent`, or in its
+    // `Stickers` for a sticker. Either counts, never duplicated.
+    let mut places = vec![folder.to_owned()];
+    if let Some(parent) = folder.parent() {
+        places.push(parent.to_owned());
+        if folder.file_name().is_some_and(|name| name == "Stickers")
+            && let Some(grandparent) = parent.parent()
+        {
+            places.push(grandparent.join("Stickers"));
+        }
+    }
     if let Ok(kept_size) = std::fs::metadata(kept).map(|meta| meta.len())
-        && let Some(existing) = [name, plain_name]
-            .into_iter()
-            .find_map(|candidate| same_size_twin(folder, &file_name(candidate), kept_size))
+        && let Some(existing) = places.iter().find_map(|place| {
+            [name, plain_name]
+                .into_iter()
+                .find_map(|candidate| same_size_twin(place, &file_name(candidate), kept_size))
+        })
     {
         return Ok(existing);
     }
@@ -1420,6 +1635,7 @@ mod tests {
             sent_at,
             false,
             ContentKind::Photo,
+            None,
         );
         assert_eq!(
             chosen,
@@ -1432,6 +1648,7 @@ mod tests {
             sent_at,
             true,
             ContentKind::Photo,
+            None,
         );
         assert_eq!(
             chosen_sent,
@@ -1447,6 +1664,7 @@ mod tests {
             sent_at,
             false,
             ContentKind::Photo,
+            None,
         );
         assert_eq!(
             default,
@@ -1467,6 +1685,7 @@ mod tests {
             0,
             true,
             ContentKind::Photo,
+            None,
         );
         assert_eq!(undated, Path::new("/chosen/Mahmoud/Family/Sent"));
         // Stickers land in Stickers inside Download or Sent.
@@ -1477,7 +1696,8 @@ mod tests {
                 "Family",
                 sent_at,
                 false,
-                ContentKind::Sticker
+                ContentKind::Sticker,
+                None
             ),
             Path::new("/chosen/Mahmoud/Family/2026-12-13/Download/Stickers")
         );
@@ -1488,9 +1708,49 @@ mod tests {
                 "Family",
                 sent_at,
                 true,
-                ContentKind::Sticker
+                ContentKind::Sticker,
+                None
             ),
             Path::new("/chosen/Mahmoud/Family/2026-12-13/Sent/Stickers")
+        );
+        // A group's file goes one folder deeper, under its sender;
+        // this account's own sent files under its own number.
+        assert_eq!(
+            kind_folder(
+                Path::new("/chosen"),
+                "Mahmoud",
+                "Family",
+                sent_at,
+                false,
+                ContentKind::Photo,
+                Some("+260971234567")
+            ),
+            Path::new("/chosen/Mahmoud/Family/2026-12-13/Download/+260971234567")
+        );
+        assert_eq!(
+            kind_folder(
+                Path::new("/chosen"),
+                "Mahmoud",
+                "Family",
+                sent_at,
+                true,
+                ContentKind::Photo,
+                Some("+260971234567")
+            ),
+            Path::new("/chosen/Mahmoud/Family/2026-12-13/Sent/+260971234567")
+        );
+        // A sticker's Stickers folder sits inside its sender's.
+        assert_eq!(
+            kind_folder(
+                Path::new("/chosen"),
+                "Mahmoud",
+                "Family",
+                sent_at,
+                false,
+                ContentKind::Sticker,
+                Some("+260971234567")
+            ),
+            Path::new("/chosen/Mahmoud/Family/2026-12-13/Download/+260971234567/Stickers")
         );
     }
 
@@ -1622,6 +1882,7 @@ mod tests {
                 sent_at,
                 false,
                 ContentKind::Photo,
+                &[],
                 Some(Path::new("/chosen"))
             ),
             [
@@ -1661,6 +1922,7 @@ mod tests {
             sent_at,
             true,
             ContentKind::Photo,
+            &[],
             None,
         );
         // Own media is looked for in the chat's Sent first and the
@@ -1685,6 +1947,71 @@ mod tests {
         assert!(
             !folders.contains(&PathBuf::from("/home/ana/Downloads/YAYAChats/Family")),
             "{folders:?}"
+        );
+        // A group's file is looked for under its sender first and
+        // straight in the kind folder after it, so a file that
+        // landed before the sender level keeps being found.
+        let folders = candidate_folders(
+            &roots[1..],
+            &accounts,
+            "Family",
+            sent_at,
+            false,
+            ContentKind::Photo,
+            &["+260971234567".to_owned()],
+            None,
+        );
+        assert_eq!(
+            &folders[..4],
+            [
+                PathBuf::from(
+                    "/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download/+260971234567"
+                ),
+                PathBuf::from(
+                    "/home/ana/Downloads/YAYAChats/+260971234567/Family/2026-12-13/Download"
+                ),
+                PathBuf::from(
+                    "/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Download/+260971234567"
+                ),
+                PathBuf::from("/home/ana/Downloads/YAYAChats/Mahmoud/Family/2026-12-13/Download"),
+            ],
+            "{folders:?}"
+        );
+    }
+
+    #[test]
+    fn a_sender_lands_in_one_folder_by_saved_name_then_number() {
+        let mut names = HashMap::new();
+        let lid = ChatId::new("123456789012345@lid");
+        let phone = ChatId::new("260971234567@s.whatsapp.net");
+        // The name is saved under the phone address; the LID's files
+        // use it too, made safe for a folder name.
+        names.insert(
+            phone.clone(),
+            PersonName {
+                saved: Some("Ana / work: plans".to_owned()),
+                chosen: None,
+            },
+        );
+        assert_eq!(
+            sender_folder_name(&names, &lid, Some(&phone)),
+            "Ana _ work_ plans"
+        );
+        // No saved name: the number, as the account's folder writes
+        // it, so a LID and its number never make two folders.
+        assert_eq!(
+            sender_folder_name(&HashMap::new(), &lid, Some(&phone)),
+            "+260971234567"
+        );
+        assert_eq!(
+            sender_folder_name(&HashMap::new(), &phone, None),
+            "+260971234567"
+        );
+        // A LID nobody paired with a number has neither: its address,
+        // made safe, rather than the bare address with its `@`.
+        assert_eq!(
+            sender_folder_name(&HashMap::new(), &lid, None),
+            "123456789012345@lid"
         );
     }
 }

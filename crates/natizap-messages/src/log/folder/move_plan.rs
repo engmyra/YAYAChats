@@ -124,6 +124,7 @@ pub(super) fn plan_move(
     locations: &[MediaLocation],
     keep_view_once_sent: bool,
     chat_title: &dyn Fn(&ChatId) -> String,
+    sender_folder: &dyn Fn(&ChatId, bool, Option<&ChatId>, Option<&ChatId>) -> Option<String>,
 ) -> MovePlan {
     let mut planner = Planner::default();
     if let Some(old_root) = old_root
@@ -149,6 +150,7 @@ pub(super) fn plan_move(
         locations,
         keep_view_once_sent,
         chat_title,
+        sender_folder,
         &mut planner,
     );
     plan_sweep(media_dir, new_root, account, &mut planner);
@@ -190,8 +192,9 @@ fn plan_tree(from: &Path, to: &Path, planner: &mut Planner) {
 
 /// Plans the recorded media files still in natizap's own media
 /// folder into `new_root`, reorganized as new downloads land:
-/// account, chat, date, `Download` or `Sent` (a sticker's inside
-/// `Stickers`, its sound beside it), under the file's own name or
+/// account, chat, date, `Download` or `Sent` (a group's inside a
+/// folder named by its sender, a sticker's inside
+/// `Stickers` there, its sound beside it), under the file's own name or
 /// the name a download of it would take. What opens once and is
 /// not kept stays, counted as left, and the sweep leaves it too.
 #[expect(
@@ -205,6 +208,7 @@ fn plan_recorded(
     locations: &[MediaLocation],
     keep_view_once_sent: bool,
     chat_title: &dyn Fn(&ChatId) -> String,
+    sender_folder: &dyn Fn(&ChatId, bool, Option<&ChatId>, Option<&ChatId>) -> Option<String>,
     planner: &mut Planner,
 ) {
     for location in locations {
@@ -221,6 +225,12 @@ fn plan_recorded(
         if !was.is_file() {
             continue;
         }
+        let sender = sender_folder(
+            &location.chat,
+            location.from_me,
+            location.sender.as_ref(),
+            location.sender_phone.as_ref(),
+        );
         let folder = kind_folder(
             new_root,
             account,
@@ -228,6 +238,7 @@ fn plan_recorded(
             location.sent_at,
             location.from_me,
             location.kind,
+            sender.as_deref(),
         );
         let name = location
             .name
@@ -335,6 +346,13 @@ fn plan_sweep(media_dir: &Path, new_root: &Path, account: &str, planner: &mut Pl
 /// resumed plan names the same folders the first attempt would.
 pub(super) type Titles = HashMap<String, String>;
 
+/// The folder names the senders' saved names give, by their
+/// address, kept with the job for the same reason as [`Titles`]: a
+/// resumed plan must put each member's files under the same folder
+/// the first attempt chose. A sender missing here has no saved
+/// name, and is named by their number or address.
+pub(super) type Senders = HashMap<String, String>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +404,8 @@ mod tests {
                 view_once,
                 name: None,
                 file: media.join(file),
+                sender: None,
+                sender_phone: None,
             }
         };
         let locations = [
@@ -401,6 +421,7 @@ mod tests {
             &locations,
             true,
             &|_| "Family".to_owned(),
+            &|_, _, _, _| None,
         );
 
         // Nothing moved yet; every destination is decided, taken
@@ -453,6 +474,99 @@ mod tests {
         destinations.sort();
         destinations.dedup();
         assert_eq!(destinations.len(), plan.entries.len());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn plans_a_groups_files_under_their_sender() -> std::io::Result<()> {
+        let sent_at = Local
+            .with_ymd_and_hms(2026, 12, 15, 9, 30, 0)
+            .single()
+            .expect("the test time exists")
+            .timestamp();
+        let root = std::env::temp_dir().join(format!("natizap-move-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let media = root.join("AppData/natizap/media");
+        let new_root = root.join("chosen");
+        std::fs::create_dir_all(&media)?;
+        std::fs::write(media.join("ABC.jpg"), b"received")?;
+        std::fs::write(media.join("DEF.jpg"), b"sent")?;
+        let group = ChatId::new("120363000000000000@g.us");
+        let sender = ChatId::new("260971234567@s.whatsapp.net");
+        let locations = [
+            MediaLocation {
+                chat: group.clone(),
+                id: "ABC".into(),
+                from_me: false,
+                sent_at,
+                kind: ContentKind::Photo,
+                view_once: false,
+                name: None,
+                file: media.join("ABC.jpg"),
+                sender: Some(sender),
+                sender_phone: None,
+            },
+            MediaLocation {
+                chat: group,
+                id: "DEF".into(),
+                from_me: true,
+                sent_at,
+                kind: ContentKind::Photo,
+                view_once: false,
+                name: None,
+                file: media.join("DEF.jpg"),
+                sender: None,
+                sender_phone: None,
+            },
+        ];
+        // What the job's kept names and the log resolve: this
+        // account's own files go under its own number.
+        let plan = plan_move(
+            None,
+            &new_root,
+            &["+260971234567".to_owned()],
+            &media,
+            &locations,
+            true,
+            &|_| "Family".to_owned(),
+            &|chat: &ChatId, from_me: bool, sender: Option<&ChatId>, _: Option<&ChatId>| {
+                if !chat.is_group() {
+                    return None;
+                }
+                if from_me {
+                    return Some("+260971234567".to_owned());
+                }
+                sender.map(|sender| {
+                    sender
+                        .as_str()
+                        .trim_end_matches("@s.whatsapp.net")
+                        .to_owned()
+                })
+            },
+        );
+        let dest = |was: &Path| {
+            plan.entries
+                .iter()
+                .find(|entry| entry.was == was)
+                .map(|entry| entry.now.clone())
+        };
+        assert_eq!(
+            dest(&media.join("ABC.jpg")),
+            Some(
+                new_root
+                    .join("+260971234567/Family/2026-12-15/Download/260971234567")
+                    .join("WhatsApp Photo ABC.jpg")
+            )
+        );
+        assert_eq!(
+            dest(&media.join("DEF.jpg")),
+            Some(
+                new_root
+                    .join("+260971234567/Family/2026-12-15/Sent/+260971234567")
+                    .join("WhatsApp Photo DEF.jpg")
+            )
+        );
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

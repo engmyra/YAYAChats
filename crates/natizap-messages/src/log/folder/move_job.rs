@@ -17,7 +17,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::move_plan::Titles;
+use super::move_plan::{Senders, Titles};
 
 /// What a download-folder move did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +159,9 @@ pub(super) struct MoveJob {
     /// Chat titles for planning, kept only until the plan is:
     /// after that every destination is already decided.
     pub(super) titles: Titles,
+    /// The senders' saved names for planning, kept as long: a
+    /// group's files go under their sender's folder.
+    pub(super) senders: Senders,
     pub(super) phase: Phase,
     pub(super) entries: Vec<MoveEntry>,
     pub(super) left: usize,
@@ -167,13 +170,14 @@ pub(super) struct MoveJob {
 
 impl MoveJob {
     /// A new move from `old_root` to `new_root` for `accounts`,
-    /// planning recorded files with `titles`.
+    /// planning recorded files with `titles` and `senders`.
     pub(super) fn new(
         old_root: Option<PathBuf>,
         new_root: PathBuf,
         accounts: Vec<String>,
         keep_view_once_sent: bool,
         titles: Titles,
+        senders: Senders,
     ) -> Self {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -185,6 +189,7 @@ impl MoveJob {
             accounts,
             keep_view_once_sent,
             titles,
+            senders,
             phase: Phase::Planning,
             entries: Vec::new(),
             left: 0,
@@ -248,6 +253,11 @@ impl MoveJob {
             for (chat, title) in titles {
                 text.push_str(&format!("title {}\t{}\n", escape(chat), escape(title)));
             }
+            let mut senders: Vec<_> = self.senders.iter().collect();
+            senders.sort();
+            for (address, folder) in senders {
+                text.push_str(&format!("sender {}\t{}\n", escape(address), escape(folder)));
+            }
         }
         for entry in &self.entries {
             text.push_str(&format!(
@@ -274,6 +284,7 @@ impl MoveJob {
             accounts: Vec::new(),
             keep_view_once_sent: true,
             titles: Titles::new(),
+            senders: Senders::new(),
             phase: Phase::Planning,
             entries: Vec::new(),
             left: 0,
@@ -314,6 +325,13 @@ impl MoveJob {
                     job.titles.insert(
                         unescape(chat).ok_or_else(corrupt)?,
                         unescape(title).ok_or_else(corrupt)?,
+                    );
+                }
+                "sender" => {
+                    let (address, folder) = value.split_once('\t').ok_or_else(corrupt)?;
+                    job.senders.insert(
+                        unescape(address).ok_or_else(corrupt)?,
+                        unescape(folder).ok_or_else(corrupt)?,
                     );
                 }
                 "entry" => {
@@ -417,6 +435,7 @@ mod tests {
             accounts: vec!["Mahmoud".to_owned()],
             keep_view_once_sent: true,
             titles: Titles::new(),
+            senders: Senders::new(),
             phase: Phase::Moving,
             entries,
             left: 0,
@@ -437,8 +456,14 @@ mod tests {
     fn kept_job_reads_back_as_written() {
         let mut titles = Titles::new();
         titles.insert("1@s.whatsapp.net".to_owned(), "Family\t\\home\n".to_owned());
+        let mut senders = Senders::new();
+        senders.insert(
+            "260971234567@s.whatsapp.net".to_owned(),
+            "Ana _ work".to_owned(),
+        );
         let job = MoveJob {
             titles,
+            senders,
             phase: Phase::Planning,
             entries: vec![entry(
                 PathBuf::from("/old/a\tb.jpg"),

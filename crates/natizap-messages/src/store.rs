@@ -387,6 +387,13 @@ pub(crate) struct MediaLocation {
     pub(crate) view_once: bool,
     pub(crate) name: Option<String>,
     pub(crate) file: PathBuf,
+    /// Who sent it, in a group: their folder in `Download` is named
+    /// by this.
+    pub(crate) sender: Option<ChatId>,
+    /// Their phone-number address, when WhatsApp sent one beside a
+    /// LID, so one person's files land in one folder rather than
+    /// one for the LID and one for the number.
+    pub(crate) sender_phone: Option<ChatId>,
 }
 
 /// Every message natizap has seen, on disk.
@@ -1052,12 +1059,14 @@ impl MessageStore {
     }
 
     /// Every recorded media file, with what names its download
-    /// folder: its chat, date, direction and kind. A download-folder
-    /// move reads this to reorganize files still in natizap's own
-    /// media folder into account/chat/date/`Download`-`Sent`.
+    /// folder: its chat, date, direction, kind and, in a group, who
+    /// sent it. A download-folder move reads this to reorganize
+    /// files still in natizap's own media folder into
+    /// account/chat/date/`Download`-`Sent`.
     pub(crate) fn media_locations(&self) -> rusqlite::Result<Vec<MediaLocation>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id, from_me, sent_at, kind, view_once, media_name, media_file \
+            "SELECT chat, id, from_me, sent_at, kind, view_once, media_name, media_file, \
+             sender, sender_phone \
              FROM messages WHERE media_file IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| {
@@ -1071,6 +1080,12 @@ impl MessageStore {
                 view_once: row.get::<_, Option<u8>>(5)?.is_some(),
                 name: row.get(6)?,
                 file: PathBuf::from(row.get::<_, String>(7)?),
+                sender: row
+                    .get::<_, Option<String>>(8)?
+                    .map(|jid| ChatId::new(&jid)),
+                sender_phone: row
+                    .get::<_, Option<String>>(9)?
+                    .map(|jid| ChatId::new(&jid)),
             })
         })?;
         rows.collect()

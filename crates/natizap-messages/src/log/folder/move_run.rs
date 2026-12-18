@@ -14,6 +14,7 @@ use natizap_protocol::ChatId;
 
 use super::move_job::{MoveJob, MoveProgress, MoveState, Phase};
 use super::move_plan::plan_move;
+use super::number_folder_name;
 use crate::store::MessageStore;
 
 /// Sends progress at most every so often, and always when forced:
@@ -91,6 +92,29 @@ pub(super) fn execute(
                 .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
                 .unwrap_or_else(|| chat.as_str().to_owned())
         };
+        // A group's files go under their sender: the name saved for
+        // them when this job kept one, else their number or address,
+        // which their own record carries. This account's own files go
+        // under its own number, as new ones do.
+        let senders = &job.senders;
+        let own = job.accounts.first().cloned();
+        let sender_folder =
+            |chat: &ChatId, from_me: bool, sender: Option<&ChatId>, phone: Option<&ChatId>| {
+                if !chat.is_group() {
+                    return None;
+                }
+                if from_me {
+                    return own.clone();
+                }
+                let sender = sender?;
+                Some(
+                    senders
+                        .get(sender.as_str())
+                        .or_else(|| phone.and_then(|phone| senders.get(phone.as_str())))
+                        .cloned()
+                        .unwrap_or_else(|| number_folder_name(sender, phone)),
+                )
+            };
         let plan = plan_move(
             job.old_root.as_deref(),
             &job.new_root,
@@ -99,6 +123,7 @@ pub(super) fn execute(
             &locations,
             job.keep_view_once_sent,
             &chat_title,
+            &sender_folder,
         );
         job.entries = plan.entries;
         job.left = plan.left;

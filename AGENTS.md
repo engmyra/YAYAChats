@@ -154,7 +154,15 @@ read, never created again, moved or deleted on its own — the
 channel's name and the post's date, else `media/channels/` while the
 account's number is not known;
 chat downloads land under the account's number, the
-chat's name, the message's date and `Download` inside it — a
+chat's name, the message's date and `Download` inside it (a
+group's under a folder named by its sender there: the name saved
+for them, else their number, else their address, made safe for a
+folder name, and this account's own number for what it sent, so
+one member's files do not bury another's and a sender WhatsApp
+knows both by LID and by number lands in one folder, and a
+sender WhatsApp does not name lands straight in `Download`; a
+one-to-one chat keeps the layout it had, and a sticker's
+`Stickers` folder sits inside its sender's) — a
 stored choice naming natizap's own `media/` folder is never the
 download folder: it is ignored and dropped from the setting at
 startup, downloads go to the default `Downloads/YAYAChats`, and
@@ -164,6 +172,7 @@ keep-view-once-sent setting is on, as it is by default; off keeps
 none, and turning it off removes nothing already kept), forwarded
 media included — fetched into `Sent` after acceptance when it was
 not downloaded here — is kept in the same chat and date's `Sent`
+(in a group under this account's own number there)
 once WhatsApp accepts it, under the picked file's own name prefixed with the message's local date and time (`YYYY-MM-DD_HH-MM-SS_name.ext`, new `Download` and `Sent` files alike, stickers excepted, applied once and never doubled; files already there keep their plain names, are never renamed, and keep being found under them — plain, prefixed and numbered/`- Copy` twins alike — so nothing downloads or copies twice; the chat still shows the original name), the
 account refreshed before the folder is decided and the exact
 `Sent` path, or any reason there is no copy, noted in
@@ -200,7 +209,12 @@ waits to resume, the folder cannot be chosen by hand under it
 leaving every file where it is) —
 and files in the older account/date/`Download`-or-`Sent`, account/chat/date, undated,
 name-named, pre-account or other-root folders keep being found
-where they are, never moved;
+where they are, never moved, and a group's are looked for in the
+sender's folders first (the number/address folder from before a
+saved name or LID pairing was known, and the other sender
+folders beside it after a rename) and straight in
+`Download`/`Sent` after them, so what landed before the sender
+level keeps being found;
 Download all shows only while files remain, saying how many
 (or the percent, only while every downloading file's size is
 known — an unknown size falls back to the count, never inflating

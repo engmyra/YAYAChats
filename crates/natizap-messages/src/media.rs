@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use natizap_protocol::{ContentKind, Media, MediaOrigin};
+use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin};
 
 use crate::first_page;
 use crate::message::Message;
@@ -27,6 +27,11 @@ pub(crate) struct Fetch {
     /// a document in the download folder is found by this,
     /// since its own name can belong to another document too.
     pub(crate) saved: Option<PathBuf>,
+    /// Who sent it, in a group: their folder in `Download` is named
+    /// by this. The address their number is read from when WhatsApp
+    /// sent one beside a LID, so one person's files land in one
+    /// folder rather than one for the LID and one for the number.
+    pub(crate) sender_phone: Option<ChatId>,
     /// The message it came in, to ask for it again once its link expired.
     pub(crate) origin: MediaOrigin,
 }
@@ -47,6 +52,7 @@ impl Fetch {
                 .filter(|text| !text.trim().is_empty()),
             media: message.media.clone()?,
             saved: message.media_file.clone(),
+            sender_phone: message.sender_phone.clone(),
             origin: MediaOrigin {
                 chat: message.chat.clone(),
                 message_id: message.id.clone(),
@@ -261,6 +267,7 @@ mod tests {
                 ..Media::default()
             },
             saved: None,
+            sender_phone: None,
             origin: MediaOrigin {
                 chat: natizap_protocol::ChatId::new("1@lid"),
                 message_id: "3EB0:ab/c".into(),

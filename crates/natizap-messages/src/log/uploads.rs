@@ -110,6 +110,7 @@ impl MessageLog {
                                 caption: None,
                                 media: describe(&outgoing),
                                 saved: None,
+                                sender_phone: None,
                                 origin: MediaOrigin {
                                     chat: origin_chat,
                                     message_id: id,
