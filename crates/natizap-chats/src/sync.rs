@@ -370,8 +370,11 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
             .or_else(|| conversation.display_name.clone()),
         preview,
         active_at,
-        unread: conversation.unread_count.unwrap_or(0),
-        marked_unread: conversation.marked_as_unread.unwrap_or(false),
+        // No count sent is silence, not zero: the book keeps the
+        // counter it holds rather than clearing it. A stub for the
+        // address a chat moved away from arrives like this.
+        unread: conversation.unread_count,
+        marked_unread: conversation.marked_as_unread,
         disappearing: conversation
             .ephemeral_expiration
             .filter(|&seconds| seconds > 0),

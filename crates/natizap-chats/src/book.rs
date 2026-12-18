@@ -191,10 +191,13 @@ pub(crate) struct HistoryChat {
     pub(crate) preview: Option<Preview>,
     /// Latest activity, in Unix seconds.
     pub(crate) active_at: i64,
-    /// Unread messages at snapshot time.
-    pub(crate) unread: u32,
-    /// Marked as unread by hand.
-    pub(crate) marked_unread: bool,
+    /// Unread messages at snapshot time, when the snapshot carries a
+    /// count at all: a stub for the address a chat moved away from can
+    /// arrive without one, and reading that silence as zero wiped the
+    /// counter off a chat holding unread messages.
+    pub(crate) unread: Option<u32>,
+    /// Marked as unread by hand, when the snapshot says.
+    pub(crate) marked_unread: Option<bool>,
     /// When the chat was pinned.
     pub(crate) pinned_at: Option<i64>,
     /// Mute state.
@@ -414,12 +417,30 @@ impl ChatBook {
                 match (snapshot_at, known_at) {
                     (Some(snapshot), Some(known)) if snapshot < known => {}
                     (Some(snapshot), Some(known)) if snapshot > known => {
-                        chat.unread = history.unread;
-                        chat.marked_unread = history.marked_unread;
+                        // The phone's own count stands as sent,
+                        // clearing included - but only a count it
+                        // actually sent. A stub that carries none is
+                        // silence, and silence keeps the counter the
+                        // chat already holds.
+                        if let Some(unread) = history.unread {
+                            chat.unread = unread;
+                        }
+                        if let Some(marked) = history.marked_unread {
+                            chat.marked_unread = marked;
+                        }
                     }
                     _ => {
-                        chat.unread = chat.unread.max(history.unread);
-                        chat.marked_unread |= history.marked_unread;
+                        // Only ever raises, and only from a count that
+                        // was sent. Written out rather than leaning on
+                        // `Option`'s ordering, where `None` sorts below
+                        // every `Some`: `max` would work and read as a
+                        // bug.
+                        if let Some(unread) = history.unread {
+                            chat.unread = chat.unread.max(unread);
+                        }
+                        if let Some(marked) = history.marked_unread {
+                            chat.marked_unread |= marked;
+                        }
                     }
                 }
                 if let Some(preview) = history.preview {
@@ -545,6 +566,15 @@ impl ChatBook {
     #[must_use]
     pub(crate) fn snoozed(&self, now: i64) -> Vec<&Chat> {
         self.ordered(|chat| !chat.archived && !chat.locked && chat.is_snoozed(now))
+    }
+
+    /// The chats snoozed at Unix time `now` that are locked as well. The
+    /// Snoozed folder lists them with the rest; `snoozed` leaves them
+    /// out because the rail counts the locked rows on their own, and a
+    /// chat counted in both would sign twice.
+    #[must_use]
+    pub(crate) fn locked_snoozed(&self, now: i64) -> Vec<&Chat> {
+        self.ordered(|chat| !chat.archived && chat.locked && chat.is_snoozed(now))
     }
 
     /// The locked chats, archived or not, in the list's order.
@@ -1218,7 +1248,7 @@ mod tests {
             chat.clone(),
             HistoryChat {
                 preview: Some(message("history", 10, false)),
-                unread: 3,
+                unread: Some(3),
                 ..Default::default()
             },
         ));
@@ -1234,11 +1264,26 @@ mod tests {
             chat.clone(),
             HistoryChat {
                 preview: Some(message("read on the phone", 70, true)),
-                unread: 0,
+                unread: Some(0),
                 ..Default::default()
             },
         ));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+
+        // A newer stub carrying no count at all is silence, not
+        // zero: the counter the chat holds stays.
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("newer still", 80, false),
+        ));
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("stub", 90, false)),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
     }
 
     #[test]
@@ -1250,7 +1295,7 @@ mod tests {
             chat.clone(),
             HistoryChat {
                 preview: Some(message("reply", 2, true)),
-                unread: 1,
+                unread: Some(1),
                 ..Default::default()
             },
         ));

@@ -108,7 +108,9 @@ impl ChatListView {
         }
     }
 
-    /// The snoozed chats' way in, over the rest.
+    /// The snoozed chats' way in, over the rest. The count is the
+    /// folder's own rows, locked snoozed chats included, so the number
+    /// beside it is always the number it opens.
     pub(super) fn snoozed_entry(&self, theme: Theme, cx: &mut Context<Self>) -> Option<Div> {
         let count = self.list.read(cx).snoozed().len();
         (count > 0).then(|| {

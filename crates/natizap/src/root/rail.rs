@@ -139,7 +139,11 @@ impl Root {
         // wait; archived unread signs on Archived. Muted and
         // snoozed chats sign too: their row badge is grey, but
         // a chat holding unread messages must never look read
-        // from the rail. Locked chats stay out, as everywhere.
+        // from the rail. Locked chats sign in the folder they belong
+        // to, as their row badge does there: leaving them out made the
+        // counter vanish from a chat the moment it was locked. A locked
+        // chat that is snoozed is counted with the snoozed ones, so it
+        // is left out of the locked count here.
         let (unread_chats, unread_archived) = {
             let chats = self.chats.read(cx);
             let count = |rows: &[natizap_chats::ChatRow]| {
@@ -147,9 +151,18 @@ impl Root {
                     .filter(|row| row.unread > 0 || row.marked_unread)
                     .count()
             };
+            let locked = |archived: bool| {
+                chats
+                    .locked()
+                    .iter()
+                    .filter(|row| row.archived == archived)
+                    .filter(|row| row.snoozed_until.is_none())
+                    .filter(|row| row.unread > 0 || row.marked_unread)
+                    .count()
+            };
             (
-                count(chats.rows()) + count(chats.snoozed()),
-                count(chats.archived()),
+                count(chats.rows()) + count(chats.snoozed()) + locked(false),
+                count(chats.archived()) + locked(true),
             )
         };
         for (place, id, icon) in PLACES {

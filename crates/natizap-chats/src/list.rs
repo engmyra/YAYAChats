@@ -1456,10 +1456,20 @@ fn snapshot(
             })
             .collect()
     };
+    // The Snoozed folder shows every snoozed chat, the locked ones
+    // included: a chat that is both is in neither `listed` nor
+    // `snoozed`, and that left it in no folder at all. The rail counts
+    // the locked rows separately, so `snoozed` itself stays as it is
+    // and the two sets are joined here.
+    let snoozed: Vec<&Chat> = book
+        .snoozed(now)
+        .into_iter()
+        .chain(book.locked_snoozed(now))
+        .collect();
     Snapshot {
         rows: rows(book.listed(now)),
         archived: rows(book.archived()),
-        snoozed: rows(book.snoozed(now)),
+        snoozed: rows(snoozed),
         locked: rows(book.locked()),
         names: names.clone(),
         notice,
