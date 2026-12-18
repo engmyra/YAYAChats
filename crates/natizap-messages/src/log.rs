@@ -315,6 +315,11 @@ pub struct MessageLog {
     /// Attachments being downloaded, by message id, with what to do with
     /// each once it lands.
     fetching: HashMap<String, Vec<Then>>,
+    /// Where each attachment downloaded this run, by message id: a
+    /// stale fetch built before the download landed (its recorded
+    /// path still empty) finds the file here instead of fetching a
+    /// second copy beside it.
+    saved_files: HashMap<String, PathBuf>,
     /// Videos whose still is being taken, by message id.
     posters: HashSet<String>,
     /// Downloads and stills that failed, by message id: kept out of the
@@ -614,6 +619,7 @@ impl MessageLog {
             account_folders: folder::account_folders(own_name.as_deref(), own_phone.as_deref()),
             store_path,
             fetching: HashMap::new(),
+            saved_files: HashMap::new(),
             posters: HashSet::new(),
             failed: Failed::default(),
             background: Background::default(),
@@ -863,10 +869,17 @@ impl MessageLog {
                     // shown, and doing that before notifying kept
                     // the just-opened chat blank until it finished.
                     cx.notify();
-                    let starting: Vec<Fetch> = fetch
-                        .into_iter()
-                        .filter(|fetch| self.starts_on_its_own(&chat, fetch, cx))
-                        .collect();
+                    // Already on disk settles first, rules aside:
+                    // the sign must clear without a download.
+                    let mut starting: Vec<Fetch> = Vec::new();
+                    for fetch in fetch {
+                        if self.reconcile_saved(&fetch, cx) {
+                            continue;
+                        }
+                        if self.starts_on_its_own(&chat, &fetch, cx) {
+                            starting.push(fetch);
+                        }
+                    }
                     for fetch in starting {
                         self.fetch(fetch, Then::Keep, cx);
                     }

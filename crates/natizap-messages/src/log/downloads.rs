@@ -332,12 +332,30 @@ impl MessageLog {
     /// document in the chosen folder is found again), else the
     /// media folder, else a download root's layout.
     pub(crate) fn saved_file(&self, fetch: &Fetch) -> Option<PathBuf> {
-        fetch
-            .saved
-            .clone()
+        self.saved_files
+            .get(&fetch.message_id)
+            .cloned()
             .filter(|path| path.exists())
+            .or_else(|| fetch.saved.clone().filter(|path| path.exists()))
             .or_else(|| Some(fetch.path_in(&self.media_dir)).filter(|path| path.exists()))
             .or_else(|| self.in_download_folder(fetch))
+    }
+
+    /// Records `fetch`'s file when it is already on disk, without
+    /// downloading: a chat opening shows the download sign from the
+    /// recorded path alone, so a file sitting in the download
+    /// folder under a stale or missing record must settle here,
+    /// whatever the automatic-download rules say. True when settled.
+    pub(super) fn reconcile_saved(&mut self, fetch: &Fetch, cx: &mut Context<Self>) -> bool {
+        if self.fetching.contains_key(&fetch.message_id) {
+            return false;
+        }
+        let Some(file) = self.saved_file(fetch) else {
+            return false;
+        };
+        let sound = self.sticker_sound_path(fetch);
+        self.saved(fetch.kind, &fetch.message_id, &file, sound, None, cx);
+        true
     }
 
     /// Sound plays in its bubble; other files open in the system's app for
@@ -774,6 +792,8 @@ impl MessageLog {
     ) {
         self.failed.recover_next.remove(message_id);
         self.failed.gone.remove(message_id);
+        self.saved_files
+            .insert(message_id.to_owned(), path.to_owned());
         let waiting = self.fetching.remove(message_id).unwrap_or_default();
         self.forget_job(message_id);
         self.send_input(Input::from(MessageChange::MediaSaved {

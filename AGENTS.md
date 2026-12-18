@@ -168,7 +168,11 @@ once WhatsApp accepts it, under the picked file's own name, the
 account refreshed before the folder is decided and the exact
 `Sent` path, or any reason there is no copy, noted in
 `yayachats.log` (a press on own media already on disk also keeps
-its `Sent` copy) — stickers stay in `media/`, as does view-once media
+its `Sent` copy; media already on disk — recorded path, this run's
+downloads, or the download folder, documents by name and size,
+numbered/`- Copy` twins included — is never downloaded again, and
+opening a chat records it and clears its download sign without a
+download, whatever the automatic-download rules say) — stickers stay in `media/`, as does view-once media
 that arrived or is sent with the keep setting off — Settings can
 move the download folder: this account's account/chat/date/
 `Download`-`Sent` folders move to the picked root as they are, a

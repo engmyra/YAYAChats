@@ -217,13 +217,22 @@ impl MessageLog {
     /// chosen folder never covered those fallbacks, which is how
     /// new files kept landing in AppData beside a chosen folder;
     /// the log now says so instead of silence.
+    /// The folder `fetch`'s file downloads into, without naming the
+    /// file: computing a path (a sticker's sound beside it) must not
+    /// log a download that is not happening.
+    fn download_folder_for(&self, fetch: &Fetch) -> Option<PathBuf> {
+        if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
+            return None;
+        }
+        let chat = self.chat_title(&fetch.origin.chat);
+        self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me, fetch.kind)
+    }
+
     pub(super) fn download_target(&self, fetch: &Fetch) -> PathBuf {
         if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return fetch.path_in(&self.media_dir);
         }
-        let chat = self.chat_title(&fetch.origin.chat);
-        let Some(folder) = self.kind_folder(&chat, fetch.sent_at, fetch.origin.from_me, fetch.kind)
-        else {
+        let Some(folder) = self.download_folder_for(fetch) else {
             natizap_ui::log_note(
                 "download kept in the media folder: no Download/Sent folder could be named \
                  (download root or account number unknown yet)",
@@ -303,9 +312,11 @@ impl MessageLog {
     /// folder once it downloads there, or beside the copy already
     /// on disk wherever that is.
     pub(super) fn sticker_sound_path(&self, fetch: &Fetch) -> Option<PathBuf> {
-        let base = self
-            .saved_file(fetch)
-            .unwrap_or_else(|| self.download_target(fetch));
+        let base = self.saved_file(fetch).unwrap_or_else(|| {
+            self.download_folder_for(fetch)
+                .map(|folder| folder.join(fetch.save_name()))
+                .unwrap_or_else(|| fetch.path_in(&self.media_dir))
+        });
         fetch.sound_path_in(base.parent()?)
     }
 
@@ -387,13 +398,13 @@ impl MessageLog {
     /// before each account got its own folder; so files already there
     /// keep being found and opened where they are, and nothing is
     /// moved or deleted. A document's own name can belong to another
-    /// document, so only names carrying their message (photos,
-    /// videos, voice notes) are trusted here; a document is found by
-    /// the path recorded when it downloaded.
+    /// document, so a document is trusted here only when the file's
+    /// size also matches the message's; names carrying their message
+    /// (photos, videos, voice notes) are trusted by name alone. A
+    /// numbered or `- Copy` twin of the same size counts too, so a
+    /// copy an earlier repeat download left stops the next one.
     pub(super) fn in_download_folder(&self, fetch: &Fetch) -> Option<PathBuf> {
-        if fetch.kind == ContentKind::Document
-            || (fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent))
-        {
+        if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return None;
         }
         candidate_folders(
@@ -406,8 +417,7 @@ impl MessageLog {
             self.download_folder(),
         )
         .into_iter()
-        .map(|folder| folder.join(fetch.save_name()))
-        .find(|path| path.exists())
+        .find_map(|folder| downloaded_in(&folder, fetch))
     }
 
     /// How the download-folder move is going or went, while it
@@ -1005,6 +1015,14 @@ pub(super) fn copy_sent(kept: &Path, folder: &Path, name: &str) -> std::io::Resu
     {
         return Ok(kept.to_owned());
     }
+    // A copy already kept under this name (or a numbered twin) at
+    // the same size is the copy: pressing the message again must
+    // not pile up another one beside it.
+    if let Ok(kept_size) = std::fs::metadata(kept).map(|meta| meta.len())
+        && let Some(existing) = same_size_twin(folder, &file_name(name), kept_size)
+    {
+        return Ok(existing);
+    }
     let target = free_name(folder, &file_name(name));
     std::fs::copy(kept, &target)?;
     Ok(target)
@@ -1031,6 +1049,78 @@ fn date_folder_name(sent_at: i64) -> Option<String> {
         .timestamp_opt(sent_at, 0)
         .single()
         .map(|sent| sent.format("%Y-%m-%d").to_string())
+}
+
+/// `fetch`'s file already in `folder`: its exact name, or a numbered
+/// or `- Copy` twin of the same size. A document needs the size to
+/// match as well as the name; other kinds carry their message id in
+/// the name, so the exact name alone is proof.
+fn downloaded_in(folder: &Path, fetch: &Fetch) -> Option<PathBuf> {
+    let size = fetch.media.size.filter(|size| *size > 0);
+    let exact = folder.join(fetch.save_name());
+    if exact.exists()
+        && (fetch.kind != ContentKind::Document
+            || size.is_some_and(|size| file_size(&exact) == Some(size)))
+    {
+        return Some(exact);
+    }
+    size.and_then(|size| same_size_twin(folder, &fetch.save_name(), size))
+}
+
+/// A file in `folder` named `name`, or a numbered/`- Copy` twin of
+/// it, whose size is exactly `size`; the exact name first.
+fn same_size_twin(folder: &Path, name: &str, size: u64) -> Option<PathBuf> {
+    let exact = folder.join(name);
+    if file_size(&exact) == Some(size) {
+        return Some(exact);
+    }
+    let mut twins: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|file| file.to_str())
+                .is_some_and(|file| is_twin_name(file, name))
+                && file_size(path) == Some(size)
+        })
+        .collect();
+    twins.sort();
+    twins.into_iter().next()
+}
+
+fn file_size(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+}
+
+/// Whether `file` is a numbered or `- Copy` twin of `name`:
+/// `plan (2).pdf`, `plan - Copy.pdf`, `plan - Copy (2).pdf`.
+fn is_twin_name(file: &str, name: &str) -> bool {
+    if file == name {
+        return false;
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    let Some(rest) = file
+        .strip_suffix(&extension)
+        .and_then(|file| file.strip_prefix(stem))
+    else {
+        return false;
+    };
+    let numbered = |rest: &str| {
+        rest.strip_prefix(" (")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|number| number.parse::<u32>().is_ok_and(|number| number >= 2))
+    };
+    numbered(rest)
+        || rest == " - Copy"
+        || rest
+            .strip_prefix(" - Copy")
+            .is_some_and(|rest| numbered(rest))
 }
 
 /// `folder`/`name`, or the next free name beside it: a file already
@@ -1151,6 +1241,37 @@ mod tests {
         assert_eq!(first.file_name(), Some("plan.pdf".as_ref()));
         assert_eq!(second.file_name(), Some("plan (2).pdf".as_ref()));
         assert_eq!(std::fs::read(&first)?, b"first");
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn a_same_size_twin_counts_as_already_downloaded() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("natizap-twin-{}", std::process::id()));
+        let folder = root.join("Sent");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("plan - Copy.xls"), b"12345")?;
+        std::fs::write(folder.join("plan (2).xls"), b"123")?;
+        std::fs::write(folder.join("other.xls"), b"12345")?;
+
+        assert!(is_twin_name("plan (2).xls", "plan.xls"));
+        assert!(is_twin_name("plan - Copy.xls", "plan.xls"));
+        assert!(is_twin_name("plan - Copy (3).xls", "plan.xls"));
+        assert!(!is_twin_name("plan.xls", "plan.xls"));
+        assert!(!is_twin_name("plan (1).xls", "plan.xls"));
+        assert!(!is_twin_name("plans (2).xls", "plan.xls"));
+        assert_eq!(
+            same_size_twin(&folder, "plan.xls", 5),
+            Some(folder.join("plan - Copy.xls"))
+        );
+        assert_eq!(same_size_twin(&folder, "plan.xls", 4), None);
+
+        // Keeping a Sent copy that is already there makes no second.
+        let kept = root.join("kept.xls");
+        std::fs::write(&kept, b"12345")?;
+        assert_eq!(
+            copy_sent(&kept, &folder, "plan.xls")?,
+            folder.join("plan - Copy.xls")
+        );
         std::fs::remove_dir_all(&root)
     }
 
