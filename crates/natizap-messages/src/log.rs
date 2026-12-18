@@ -395,6 +395,7 @@ impl EventEmitter<MessageSent> for MessageLog {}
 impl EventEmitter<DownloadFolderChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
+impl EventEmitter<DocumentReady> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
 impl EventEmitter<FileSendRequested> for MessageLog {}
 impl EventEmitter<ReminderDue> for MessageLog {}
@@ -519,6 +520,16 @@ pub(crate) struct Forwarded {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SoundReady {
     pub(crate) message_id: String,
+    pub(crate) file: PathBuf,
+}
+
+/// A document that is on disk and opens in the app: a PDF, which the viewer
+/// shows rather than the system's own app.
+#[derive(Debug, Clone)]
+pub(crate) struct DocumentReady {
+    /// The message it came with.
+    pub(crate) message_id: String,
+    /// Where it is on disk.
     pub(crate) file: PathBuf,
 }
 

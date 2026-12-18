@@ -4,15 +4,12 @@
 
 use std::fs::File;
 use std::io::BufWriter;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use hayro::hayro_interpret::InterpreterSettings;
-use hayro::hayro_syntax::Pdf;
-use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+use image::DynamicImage;
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, RgbaImage};
+
+use crate::pdf::{PdfDocument, PdfError};
 
 /// How wide a still is drawn: twice the card, for high-density screens.
 const WIDTH: u32 = 600;
@@ -90,43 +87,21 @@ pub(crate) fn save_still(document: &Path, still: &Path) -> Result<(), StillError
 }
 
 /// The first page of the PDF in `bytes`, drawn on white about the still's
-/// width.
+/// width by the same renderer the viewer draws its pages with.
 fn first_page(bytes: &[u8]) -> Result<DynamicImage, StillError> {
-    let pdf = Pdf::new(bytes.to_vec()).map_err(|_| StillError::UnreadablePdf)?;
-    let page = pdf.pages().first().ok_or(StillError::NoPages)?;
-    let (width, _) = page.render_dimensions();
     #[expect(
         clippy::cast_precision_loss,
         reason = "the still's width is a small count"
     )]
-    let scale = WIDTH as f32 / width.max(1.0);
-    let settings = PixmapSettings {
-        x_scale: scale,
-        y_scale: scale,
-        bg_color: WHITE,
-    };
-    // The PDF comes from whoever sent it: a renderer still missing pieces
-    // may trip over a file made to break it, and that must not take the
-    // app down with it.
-    let pixmap = catch_unwind(AssertUnwindSafe(|| {
-        render(
-            page,
-            &RenderCache::new(),
-            &InterpreterSettings::default(),
-            &RenderSettings::default(),
-            &settings,
-        )
-    }))
-    .map_err(|_| StillError::Drawing)?;
-    // Drawn on white, so every pixel is opaque and premultiplying changed
-    // nothing.
-    let rgba = RgbaImage::from_raw(
-        u32::from(pixmap.width()),
-        u32::from(pixmap.height()),
-        pixmap.data_as_u8_slice().to_vec(),
-    )
-    .ok_or(StillError::Drawing)?;
-    Ok(DynamicImage::ImageRgba8(rgba))
+    let width = WIDTH as f32;
+    PdfDocument::from_bytes(bytes.to_vec())
+        .and_then(|document| document.draw(0, width))
+        .map(DynamicImage::ImageRgba8)
+        .map_err(|error| match error {
+            PdfError::Unreadable | PdfError::Damaged => StillError::UnreadablePdf,
+            PdfError::Empty => StillError::NoPages,
+            PdfError::Drawing => StillError::Drawing,
+        })
 }
 
 /// The top of `page`, scaled to the still's width and cut to its height:

@@ -30,6 +30,7 @@ mod media_browser;
 mod media_view;
 mod message;
 mod overview;
+mod pdf;
 mod photo_drafts;
 mod poll;
 mod poll_composer;

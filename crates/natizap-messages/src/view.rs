@@ -25,7 +25,7 @@ use crate::carousel::Carousel;
 use crate::emoji::EmojiPicker;
 use crate::items::{Bubble, Item, MediaView};
 use crate::keys::{FindInChat, SumUpChat};
-use crate::log::{MessageLog, Pane, SendFailed, SoundReady};
+use crate::log::{DocumentReady, MessageLog, Pane, SendFailed, SoundReady};
 use crate::media_browser::MediaBrowser;
 use crate::poll::Ballot;
 use crate::poll_composer::PollComposer;
@@ -59,6 +59,7 @@ mod mentions;
 mod message_menu;
 mod note_recorder;
 mod notes;
+mod pdf;
 mod photo_drafts;
 mod pinned;
 mod plans;
@@ -224,6 +225,8 @@ pub struct ConversationView {
     flash: Option<(SharedString, Instant)>,
     /// The sticker shown large.
     viewing: Option<MediaView>,
+    /// The PDF open over the window.
+    pdf: Option<crate::pdf::PdfView>,
     /// The photo or video open over the window, among the chat's others.
     carousel: Option<Carousel>,
     /// The search in the open chat, while its bar shows.
@@ -432,6 +435,17 @@ impl ConversationView {
             this.keep_ticking(cx);
         })
         .detach();
+        // A PDF that is here, or has just been downloaded, opens in the
+        // viewer rather than the system's app.
+        cx.subscribe(&log, |this, _, ready: &DocumentReady, cx| {
+            let name = ready
+                .file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Document".to_owned());
+            this.open_pdf(name, ready.file.clone(), cx);
+        })
+        .detach();
         // Which GIFs are favorites, for the menus of the GIFs in chats.
         cx.defer_in(window, |this, _, cx| this.load_gifs(cx));
         Self {
@@ -486,6 +500,7 @@ impl ConversationView {
             going_to: None,
             flash: None,
             viewing: None,
+            pdf: None,
             carousel: None,
             find: None,
             contact_filter: None,
@@ -748,6 +763,9 @@ impl ConversationView {
                 carousel.scanning = gpui::Task::ready(());
             }
             cx.notify();
+        } else if self.pdf.take().is_some() {
+            // The PDF viewer answers Escape before what is under it.
+            cx.notify();
         } else if self.carousel.is_some() {
             self.close_carousel(cx);
         } else if self.viewing.take().is_some() || self.browsing.take().is_some() {
@@ -848,6 +866,7 @@ impl Render for ConversationView {
                 .bg(rgb(theme.pane))
                 .children(self.picture_viewer(window, cx))
                 .children(self.carousel_view(window, cx))
+                .children(self.pdf_viewer(window, cx))
                 .children(self.photo_editor_view(window, cx))
                 .into_any_element();
         };
@@ -1075,6 +1094,7 @@ impl Render for ConversationView {
             .children(self.poll_dialog(window, cx))
             .children(self.votes_dialog(window, cx))
             .children(self.picture_viewer(window, cx))
+            .children(self.pdf_viewer(window, cx))
             // Editing hides the carousel (its state kept, back on
             // close) so it cannot paint over the editor or steal
             // its keyboard.

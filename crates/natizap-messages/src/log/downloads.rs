@@ -10,7 +10,7 @@ use natizap_playback::save_poster;
 use natizap_protocol::{ActionError, ContentKind, Received};
 
 use super::jobs::DownloadState;
-use super::{Input, MessageLog, SoundReady};
+use super::{DocumentReady, Input, MessageLog, SoundReady};
 use crate::first_page;
 use crate::media::{Fetch, PosterJob, PosterSource};
 use crate::message::MessageChange;
@@ -364,6 +364,16 @@ impl MessageLog {
         match kind {
             ContentKind::VoiceMessage | ContentKind::Audio => {
                 cx.emit(SoundReady { message_id, file });
+            }
+            // A PDF opens in the viewer here, which reads it page by page;
+            // anything else still goes to the system's app for it.
+            ContentKind::Document
+                if file
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) =>
+            {
+                cx.emit(DocumentReady { message_id, file });
             }
             _ => cx.open_with_system(&file),
         }
