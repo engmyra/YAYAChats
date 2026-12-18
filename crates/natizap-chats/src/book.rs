@@ -320,18 +320,6 @@ impl ChatBook {
     /// filed under the phone number belong to it again. A second run
     /// finds nothing to move.
     pub(crate) fn heal_lid_rows(&mut self) -> Vec<(ChatId, ChatId)> {
-        // Where an address leads once the alias map is followed: an
-        // older merge that ran the other way can leave a chain.
-        fn final_chat(aliases: &HashMap<ChatId, ChatId>, from: &ChatId) -> ChatId {
-            let mut at = from.clone();
-            for _ in 0..4 {
-                match aliases.get(&at).filter(|next| **next != at) {
-                    Some(next) => at = next.clone(),
-                    None => break,
-                }
-            }
-            at
-        }
         let mut repairs: Vec<(ChatId, ChatId)> = self
             .aliases
             .iter()
@@ -341,48 +329,89 @@ impl ChatBook {
             .collect();
         // A fixed order, so two starts repair the same way.
         repairs.sort();
+        // Where each LID's chat ends up. Two phone numbers can name the
+        // same LID - the same person saved twice, or a number changed
+        // and both kept - and the first repair of the pass moves the
+        // row; the second finds it gone and follows it to that survivor.
+        let mut survivors: HashMap<ChatId, ChatId> = HashMap::new();
         let mut moved: Vec<(ChatId, ChatId)> = Vec::new();
         for (phone, old) in repairs {
-            let Some(mut chat) = self.chats.remove(&old) else {
-                // Moved already by an earlier entry of this pass.
+            if survivors.contains_key(&old) {
+                // Moved already by an earlier entry of this pass. Its
+                // own address is pointed at the survivor below, with
+                // every other address that led to the LID.
                 continue;
+            }
+            let survivor = match self.chats.remove(&old) {
+                Some(mut chat) => {
+                    chat.id = phone.clone();
+                    match self.chats.remove(&phone) {
+                        // A row is here under the phone number already:
+                        // fold the LID row into it rather than overwrite
+                        // it, so a preview, a count or a flag only one of
+                        // them held is not lost.
+                        Some(mut existing) => {
+                            existing.absorb(chat);
+                            self.chats.insert(phone.clone(), existing);
+                        }
+                        None => {
+                            self.chats.insert(phone.clone(), chat);
+                        }
+                    }
+                    self.dirty.chats.insert(old.clone());
+                    self.dirty.chats.insert(phone.clone());
+                    if self.open.as_ref() == Some(&old) {
+                        self.open = Some(phone.clone());
+                    }
+                    moved.push((old.clone(), phone.clone()));
+                    phone.clone()
+                }
+                // No row under the LID: the chat is filed under the
+                // phone number already, or nowhere. Every address that
+                // led there still points at this phone number below.
+                None => phone.clone(),
             };
-            chat.id = phone.clone();
-            match self.chats.remove(&phone) {
-                // A row is here under the phone number already: fold the
-                // LID row into it rather than overwrite it, so a preview,
-                // a count or a flag only one of them held is not lost.
-                Some(mut existing) => {
-                    existing.absorb(chat);
-                    self.chats.insert(phone.clone(), existing);
-                }
-                None => {
-                    self.chats.insert(phone.clone(), chat);
-                }
+            survivors.insert(old, survivor);
+        }
+        // Every address that led to one of those LIDs leads to its
+        // survivor now, in one pass over the whole map rather than one
+        // rewrite inside the move loop: a rewrite there could be skipped
+        // by an early exit, and the address it skipped filed the chat
+        // under a LID again at its next event, so the following start
+        // healed the same chat a second time.
+        let mut rewrites: Vec<(ChatId, ChatId)> = self
+            .aliases
+            .iter()
+            .filter_map(|(alias, target)| {
+                let end = final_chat(&self.aliases, target);
+                survivors
+                    .get(&end)
+                    .map(|survivor| (alias.clone(), survivor.clone()))
+            })
+            .collect();
+        rewrites.extend(
+            survivors
+                .iter()
+                .map(|(old, survivor)| (old.clone(), survivor.clone())),
+        );
+        // The survivor's own entry can still name the LID it came from:
+        // left there it points back at the survivor's new entry, and the
+        // two chase each other round the bound. It names itself instead.
+        for survivor in survivors.values() {
+            let stale = self.aliases.get(survivor).is_some_and(|target| {
+                let end = final_chat(&self.aliases, target);
+                survivors.contains_key(&end)
+            });
+            if stale {
+                rewrites.push((survivor.clone(), survivor.clone()));
             }
-            // Every address that led to the LID leads to the phone number
-            // now, the entry that named the LID as the chat included: the
-            // store has no delete, only an upsert, so that one becomes the
-            // phone number's own entry.
-            let leading: Vec<ChatId> = self
-                .aliases
-                .keys()
-                .filter(|alias| final_chat(&self.aliases, alias) == old)
-                .cloned()
-                .collect();
-            for alias in leading {
-                self.aliases.insert(alias.clone(), phone.clone());
-                self.dirty.aliases.push((alias, phone.clone()));
+        }
+        for (alias, survivor) in rewrites {
+            if self.aliases.get(&alias) == Some(&survivor) {
+                continue;
             }
-            // Arrivals under the old address still have to find the chat.
-            self.aliases.insert(old.clone(), phone.clone());
-            self.dirty.aliases.push((old.clone(), phone.clone()));
-            self.dirty.chats.insert(old.clone());
-            self.dirty.chats.insert(phone.clone());
-            if self.open.as_ref() == Some(&old) {
-                self.open = Some(phone.clone());
-            }
-            moved.push((old, phone));
+            self.aliases.insert(alias.clone(), survivor.clone());
+            self.dirty.aliases.push((alias, survivor));
         }
         moved
     }
@@ -739,7 +768,20 @@ impl ChatBook {
     }
 
     fn resolve<'a>(&'a self, id: &'a ChatId) -> &'a ChatId {
-        self.aliases.get(id).unwrap_or(id)
+        // An address can name another that itself moved: an older merge
+        // ran the other way, or two phone numbers were folded into one
+        // chat in two steps. Follow it to the end, as the startup repair
+        // does, so an event never files a chat under an address that is
+        // no longer a chat. One hop is the normal case and lands on the
+        // same answer it always did.
+        let mut at = id;
+        for _ in 0..ALIAS_HOPS {
+            match self.aliases.get(at) {
+                Some(next) if next != at => at = next,
+                _ => break,
+            }
+        }
+        at
     }
 
     /// Applies `f` to the chat, creating it on first sight. Changes for chats
@@ -819,6 +861,25 @@ impl ChatBook {
     }
 }
 
+/// How many addresses a chain is followed through before it is taken as
+/// it stands. A chain is a merge that ran before a later one re-pointed
+/// it; a cycle is broken by the same count rather than followed forever.
+const ALIAS_HOPS: usize = 4;
+
+/// Where `from` leads once the alias map is followed, at most
+/// [`ALIAS_HOPS`] times: an older merge that ran the other way can leave
+/// a chain, and a cycle stops at the bound instead of hanging.
+fn final_chat(aliases: &HashMap<ChatId, ChatId>, from: &ChatId) -> ChatId {
+    let mut at = from.clone();
+    for _ in 0..ALIAS_HOPS {
+        match aliases.get(&at).filter(|next| **next != at) {
+            Some(next) => at = next.clone(),
+            None => break,
+        }
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,6 +901,79 @@ mod tests {
 
     fn order(book: &ChatBook) -> Vec<&str> {
         book.listed(0).iter().map(|chat| chat.id.as_str()).collect()
+    }
+
+    /// A book with `chats` filed under their own ids and `aliases`
+    /// pointing where they point, as an older merge left it.
+    fn book_with(chats: &[&str], aliases: &[(&str, &str)]) -> ChatBook {
+        let mut book = ChatBook::default();
+        for chat in chats {
+            book.chats.insert(id(chat), Chat::new(id(chat)));
+        }
+        for (alias, chat) in aliases {
+            book.aliases.insert(id(alias), id(chat));
+        }
+        book
+    }
+    #[test]
+    fn two_phone_numbers_for_one_lid_end_on_one_chat() {
+        let mut book = book_with(
+            &["111@lid"],
+            &[
+                ("a@s.whatsapp.net", "111@lid"),
+                ("b@s.whatsapp.net", "111@lid"),
+            ],
+        );
+        let moved = book.heal_lid_rows();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0], (id("111@lid"), id("a@s.whatsapp.net")));
+        assert!(book.chats.contains_key(&id("a@s.whatsapp.net")));
+        assert!(!book.chats.contains_key(&id("111@lid")));
+        // The second number follows the survivor, and nothing is left
+        // pointing at the LID that was moved away.
+        assert_eq!(
+            book.resolve(&id("b@s.whatsapp.net")),
+            &id("a@s.whatsapp.net")
+        );
+        assert_eq!(book.resolve(&id("111@lid")), &id("a@s.whatsapp.net"));
+        assert!(book.aliases.values().all(|target| *target != id("111@lid")));
+    }
+    #[test]
+    fn a_two_hop_chain_files_the_chat_where_it_ends() {
+        let mut book = book_with(
+            &[],
+            &[
+                ("a@s.whatsapp.net", "b@s.whatsapp.net"),
+                ("b@s.whatsapp.net", "c@s.whatsapp.net"),
+            ],
+        );
+        book.apply(ChatChange::Read(id("a@s.whatsapp.net"), true));
+        assert!(book.chats.contains_key(&id("c@s.whatsapp.net")));
+        assert!(!book.chats.contains_key(&id("b@s.whatsapp.net")));
+        assert!(!book.chats.contains_key(&id("a@s.whatsapp.net")));
+    }
+
+    #[test]
+    fn a_cycle_of_aliases_stops_at_the_bound() {
+        let mut book = book_with(
+            &[],
+            &[
+                ("a@s.whatsapp.net", "b@s.whatsapp.net"),
+                ("b@s.whatsapp.net", "a@s.whatsapp.net"),
+            ],
+        );
+        // Follows at most ALIAS_HOPS addresses and answers one of them
+        // rather than looping for ever.
+        let resolved = book.resolve(&id("a@s.whatsapp.net")).clone();
+        assert!(resolved == id("a@s.whatsapp.net") || resolved == id("b@s.whatsapp.net"));
+    }
+
+    #[test]
+    fn a_chat_already_on_its_phone_number_is_left_alone() {
+        let mut book = book_with(&["a@s.whatsapp.net"], &[("111@lid", "a@s.whatsapp.net")]);
+        assert!(book.heal_lid_rows().is_empty());
+        assert!(book.chats.contains_key(&id("a@s.whatsapp.net")));
+        assert_eq!(book.resolve(&id("111@lid")), &id("a@s.whatsapp.net"));
     }
 
     #[test]
