@@ -36,7 +36,11 @@ pub fn shortcuts_sheet(
     } else {
         groups.len()
     };
-    let column = |groups: &[HotkeyGroup]| {
+    let scroll: ScrollHandle = window
+        .use_keyed_state("shortcuts-sheet-scroll", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    let column = |groups: &[HotkeyGroup], cx: &App| {
         div()
             .flex_1()
             .min_w_0()
@@ -45,10 +49,6 @@ pub fn shortcuts_sheet(
             .gap_5()
             .children(groups.iter().map(|group| group_list(group, theme, cx)))
     };
-    let scroll: ScrollHandle = window
-        .use_keyed_state("shortcuts-sheet-scroll", cx, |_, _| ScrollHandle::new())
-        .read(cx)
-        .clone();
     div()
         .relative()
         .w(width)
@@ -81,8 +81,8 @@ pub fn shortcuts_sheet(
                     div()
                         .flex()
                         .gap_10()
-                        .child(column(&groups[..split]))
-                        .when(two_columns, |row| row.child(column(&groups[split..]))),
+                        .child(column(&groups[..split], cx))
+                        .when(two_columns, |row| row.child(column(&groups[split..], cx))),
                 ),
         )
         .child(scrollbar("shortcuts-sheet-bar", &scroll, window, cx))
