@@ -11,7 +11,7 @@ use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 use natizap_protocol::{Account, ChatId, ContentKind, Disappearing, Marked, PersonName, Typing};
 use natizap_ui::{Tr as _, fill, is_right_to_left};
 
-use crate::book::{Chat, ChatBook, ChatChange, Mute, Preview};
+use crate::book::{Chat, ChatBook, ChatChange, Mute, Preview, PreviewDelivery};
 use crate::crm::CrmBook;
 use crate::store::{ChatStore, OwnerClaim};
 use crate::sync::{CHAT_EVENTS, changes};
@@ -73,6 +73,9 @@ pub struct ChatRow {
     /// The latest message's id and direction: exact history anchor.
     pub preview_id: Option<String>,
     pub preview_from_me: bool,
+    /// How far the latest message has gone, when this account sent
+    /// it: the ticks at the left of the preview.
+    pub(crate) preview_delivery: Option<PreviewDelivery>,
     /// Unread messages.
     pub unread: u32,
     /// Marked as unread by hand.
@@ -175,6 +178,11 @@ impl ChatRow {
             sent_at: chat.preview.as_ref().map(|preview| preview.sent_at),
             preview_id: chat.preview.as_ref().and_then(|p| p.id.clone()),
             preview_from_me: chat.preview.as_ref().is_some_and(|p| p.from_me),
+            preview_delivery: chat
+                .preview
+                .as_ref()
+                .filter(|p| p.from_me)
+                .map(|p| p.delivery.unwrap_or(PreviewDelivery::Sent)),
             unread: chat.unread,
             marked_unread: chat.marked_unread,
             pinned: chat.pinned_at.is_some(),
@@ -722,6 +730,7 @@ impl ChatList {
             from_me: true,
             author: None,
             id: None,
+            delivery: Some(PreviewDelivery::Sending),
         };
         self.send(Input::Change(ChatChange::Message(chat, preview)));
     }

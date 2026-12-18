@@ -13,6 +13,34 @@ fn named(name: &Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// How far a chat's latest message, sent by this account, has gone:
+/// the ticks at the left of its preview, as in its bubble. A group
+/// follows the bubble: the first delivered/read receipt moves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PreviewDelivery {
+    Sending,
+    Sent,
+    Delivered,
+    Read,
+}
+
+impl PreviewDelivery {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Sending => "sending",
+            Self::Sent => "sent",
+            Self::Delivered => "delivered",
+            Self::Read => "read",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [Self::Sending, Self::Sent, Self::Delivered, Self::Read]
+            .into_iter()
+            .find(|delivery| delivery.name() == name)
+    }
+}
+
 /// The latest message of a chat, as shown under its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Preview {
@@ -28,6 +56,8 @@ pub(crate) struct Preview {
     pub(crate) author: Option<String>,
     /// Its message id: the exact anchor a history ask counts back from.
     pub(crate) id: Option<String>,
+    /// How far it has gone, when this account sent it.
+    pub(crate) delivery: Option<PreviewDelivery>,
 }
 
 /// How long a chat stays muted.
@@ -119,13 +149,24 @@ impl Chat {
         self.snoozed_until.is_some_and(|until| until > now)
     }
 
-    fn show(&mut self, preview: Preview) {
+    fn show(&mut self, mut preview: Preview) {
         self.active_at = self.active_at.max(preview.sent_at);
         if self
             .preview
             .as_ref()
             .is_none_or(|current| current.sent_at <= preview.sent_at)
         {
+            // The same message seen again (its echo after a receipt,
+            // a history snapshot) never moves its ticks backwards.
+            if let Some(current) = &self.preview
+                && current.from_me
+                && preview.from_me
+                && current.sent_at == preview.sent_at
+                && (current.id.is_none() || preview.id.is_none() || current.id == preview.id)
+            {
+                preview.delivery = preview.delivery.max(current.delivery);
+                preview.id = preview.id.or_else(|| current.id.clone());
+            }
             self.preview = Some(preview);
         }
     }
@@ -247,6 +288,11 @@ pub(crate) enum ChatChange {
     ReadMessages(ChatId, Vec<String>),
     /// Messages cleared; the chat stays.
     Cleared(ChatId),
+    /// A delivered/read receipt for these messages in this chat:
+    /// the preview's ticks move forward when it is one of them (or
+    /// carries no id, as a message sent from this computer does
+    /// until WhatsApp echoes it).
+    PreviewDelivery(ChatId, Vec<String>, PreviewDelivery),
     /// The chat was deleted.
     Deleted(ChatId),
     /// The favorites, the whole list: every other chat is none.
@@ -636,6 +682,23 @@ impl ChatBook {
                 }
             }),
             ChatChange::Cleared(id) => self.update(&id, |chat| chat.preview = None),
+            ChatChange::PreviewDelivery(id, ids, delivery) => {
+                // Only a chat already known: a receipt must not
+                // create an empty row.
+                if self.get(&id).is_some() {
+                    self.update(&id, |chat| {
+                        if let Some(preview) = &mut chat.preview
+                            && preview.from_me
+                            && preview
+                                .id
+                                .as_ref()
+                                .is_none_or(|latest| ids.iter().any(|id| id == latest))
+                        {
+                            preview.delivery = preview.delivery.max(Some(delivery));
+                        }
+                    });
+                }
+            }
         }
     }
 
@@ -972,6 +1035,7 @@ mod tests {
             from_me,
             author: None,
             id: None,
+            delivery: from_me.then_some(PreviewDelivery::Sent),
         }
     }
 
@@ -991,6 +1055,39 @@ mod tests {
         }
         book
     }
+    #[test]
+    fn preview_ticks_only_move_forward() {
+        let mut book = ChatBook::default();
+        let chat = id("1@s.whatsapp.net");
+        let mut own = message("hi", 10, true);
+        own.id = Some("M1".into());
+        book.apply(ChatChange::Message(chat.clone(), own));
+        book.apply(ChatChange::PreviewDelivery(
+            chat.clone(),
+            vec!["M1".into()],
+            PreviewDelivery::Read,
+        ));
+        book.apply(ChatChange::PreviewDelivery(
+            chat.clone(),
+            vec!["M1".into()],
+            PreviewDelivery::Delivered,
+        ));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|chat| chat.preview.as_ref())
+                .and_then(|p| p.delivery),
+            Some(PreviewDelivery::Read)
+        );
+        // An incoming latest message carries no ticks.
+        book.apply(ChatChange::Message(chat.clone(), message("yo", 11, false)));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|chat| chat.preview.as_ref())
+                .and_then(|p| p.delivery),
+            None
+        );
+    }
+
     #[test]
     fn two_phone_numbers_for_one_lid_end_on_one_chat() {
         let mut book = book_with(

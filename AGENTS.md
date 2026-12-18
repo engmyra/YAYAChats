@@ -291,7 +291,12 @@ keeps one chat open per `Pane`, each drawn by a `ConversationView` of its
 own; the focused pane takes what the list, search and the keyboard open,
 closing a chat closes its pane, and the binary hides the chat list while
 the window is too narrow for it and two panes; `MessageLog` emits `MessageSent`, which the
-binary forwards to the chat list's preview. `ConversationView` emits
+binary forwards to the chat list's preview. A chat whose latest
+message this account sent shows its delivery ticks at the left of
+the preview, as in its bubble (clock sending, one check sent, two
+delivered, tinted read; a group follows the bubble's first receipt),
+kept in `chats.preview_delivery` and moved only forward by receipts
+and history. `ConversationView` emits
 `DraftsChanged` (what a chat holds unsent with when it last changed:
 draft text, kept in the store's `drafts.updated_at`, and media drafts,
 kept in `photo_drafts.updated_at`, previewed by their first caption

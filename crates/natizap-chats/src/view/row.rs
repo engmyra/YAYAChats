@@ -19,6 +19,7 @@ use natizap_ui::{BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label
 
 use super::ROW_HEIGHT;
 use super::snooze::wake_label;
+use crate::book::PreviewDelivery;
 use crate::crm::CrmTag;
 use crate::list::{ChatRow, Said};
 use natizap_ui::fill;
@@ -138,8 +139,12 @@ pub(super) fn chat_row(
                         .text_size(px(13.5))
                         .line_height(relative(1.3))
                         .text_color(rgb(theme.muted))
-                        .when(!typed && !locked_shut, |line| {
+                        .when(!typed && !locked_shut && !hide_preview, |line| {
                             line.children(
+                                row.preview_delivery
+                                    .map(|delivery| delivery_ticks(delivery, theme)),
+                            )
+                            .children(
                                 row.preview_kind
                                     .and_then(kind_icon)
                                     .map(|icon| status_icon(icon, theme)),
@@ -415,6 +420,23 @@ fn unread_badge(row: &ChatRow, theme: Theme) -> impl IntoElement + use<> {
         BadgeTone::Accent
     };
     badge(label, tone, theme)
+}
+
+/// The last sent message's ticks at the preview's left, as in its
+/// bubble: clock while sending, one check sent, two delivered,
+/// tinted once read.
+fn delivery_ticks(delivery: PreviewDelivery, theme: Theme) -> impl IntoElement {
+    let (icon, color) = match delivery {
+        PreviewDelivery::Sending => (Icon::Clock, theme.muted),
+        PreviewDelivery::Sent => (Icon::Check, theme.muted),
+        PreviewDelivery::Delivered => (Icon::Checks, theme.muted),
+        PreviewDelivery::Read => (Icon::Checks, theme.mint),
+    };
+    svg()
+        .path(icon.path())
+        .size(px(15.0))
+        .flex_none()
+        .text_color(rgb(color))
 }
 
 fn status_icon(icon: Icon, theme: Theme) -> impl IntoElement {

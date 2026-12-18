@@ -418,6 +418,7 @@ mod tests {
             sent_at: None,
             preview_id: None,
             preview_from_me: false,
+            preview_delivery: None,
             unread: 0,
             marked_unread: false,
             pinned: false,

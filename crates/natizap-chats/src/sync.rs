@@ -2,14 +2,16 @@
 
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind, MessageExt as _, wa};
 use natizap_protocol::whatsapp_rust::types::events::{InboundMessage, LazyHistorySync};
+use natizap_protocol::whatsapp_rust::types::presence::ReceiptType;
 use natizap_protocol::{ChatId, Content, ContentKind};
 
-use crate::book::{ChatChange, HistoryChat, Mute, Preview};
+use crate::book::{ChatChange, HistoryChat, Mute, Preview, PreviewDelivery};
 
 /// Protocol events the chat list learns from.
 pub(crate) const CHAT_EVENTS: &[EventKind] = &[
     EventKind::HistorySync,
     EventKind::Messages,
+    EventKind::Receipt,
     EventKind::PinUpdate,
     EventKind::MuteUpdate,
     EventKind::ArchiveUpdate,
@@ -36,6 +38,22 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
     match event {
         Event::HistorySync(history) => history_changes(history),
         Event::Messages(batch) => batch.messages.iter().flat_map(message_changes).collect(),
+        Event::Receipt(receipt) => {
+            let delivery = match receipt.r#type {
+                ReceiptType::Delivered => PreviewDelivery::Delivered,
+                ReceiptType::Read | ReceiptType::Played => PreviewDelivery::Read,
+                _ => return Vec::new(),
+            };
+            vec![ChatChange::PreviewDelivery(
+                id(&receipt.source.chat),
+                receipt
+                    .message_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                delivery,
+            )]
+        }
         Event::PinUpdate(pin) => {
             let at = pin
                 .action
@@ -248,6 +266,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
                 from_me: source.is_from_me,
                 author,
                 id: Some(inbound.info.id.to_string()),
+                delivery: source.is_from_me.then_some(PreviewDelivery::Sent),
             },
         ));
     }
@@ -357,6 +376,7 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
                 from_me,
                 author,
                 id: info.key.as_option().and_then(|key| key.id.clone()),
+                delivery: from_me.then(|| history_delivery(info)),
             })
         })
         .max_by_key(|preview| preview.sent_at);
@@ -384,6 +404,15 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
             .filter(|&end| end > 0)
             .map(|end| mute_from(i64::try_from(end).unwrap_or(MUTED_FOREVER))),
         archived: conversation.archived.unwrap_or(false),
+    }
+}
+
+fn history_delivery(info: &wa::WebMessageInfo) -> PreviewDelivery {
+    use wa::web_message_info::Status;
+    match info.status {
+        Some(Status::DELIVERY_ACK) => PreviewDelivery::Delivered,
+        Some(Status::READ | Status::PLAYED) => PreviewDelivery::Read,
+        _ => PreviewDelivery::Sent,
     }
 }
 

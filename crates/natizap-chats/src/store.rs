@@ -4,7 +4,7 @@ use rusqlite::{Connection, Row, params};
 
 use natizap_protocol::{ChatId, ContentKind};
 
-use crate::book::{Chat, ChatBook, Dirty, Mute, Person, Preview};
+use crate::book::{Chat, ChatBook, Dirty, Mute, Person, Preview, PreviewDelivery};
 
 /// Schema history: `MIGRATIONS[n]` upgrades a cache from version `n` to
 /// `n + 1`. Caches are migrated, never rebuilt: WhatsApp sends the history
@@ -75,6 +75,10 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS owner_blocked (
         jid TEXT PRIMARY KEY
     );",
+    // How far the preview message has gone, when this account sent
+    // it: the chat list's read ticks. Older previews leave it empty
+    // and show one tick until a receipt or history settles it.
+    "ALTER TABLE chats ADD COLUMN preview_delivery TEXT;",
 ];
 
 /// Every table holding one account's chats: what a different
@@ -328,8 +332,8 @@ impl ChatStore {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO chats (id, subject, preview_text, preview_sent_at,
                  preview_from_me, preview_author, active_at, unread, marked_unread, pinned_at,
-                 muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                 muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id, preview_delivery)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             )?;
             let mut delete = tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?;
             for id in &dirty.chats {
@@ -360,6 +364,7 @@ impl ChatStore {
                             chat.snoozed_until,
                             chat.blurred,
                             preview.and_then(|p| p.id.as_ref()),
+                            preview.and_then(|p| p.delivery).map(PreviewDelivery::name),
                         ])?;
                     }
                     None => {
@@ -447,6 +452,10 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
                 from_me: row.get("preview_from_me")?,
                 author: row.get("preview_author")?,
                 id: row.get("preview_id")?,
+                delivery: row
+                    .get::<_, Option<String>>("preview_delivery")?
+                    .as_deref()
+                    .and_then(PreviewDelivery::from_name),
             })
         }
         None => None,
@@ -535,6 +544,7 @@ mod tests {
             from_me: false,
             author: None,
             id: None,
+            delivery: None,
         };
         book.apply(ChatChange::Message(lid.clone(), preview.clone()));
         book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
@@ -591,6 +601,7 @@ mod tests {
                 sent_at: 7,
                 from_me: false,
                 author: None,
+                delivery: None,
             },
         ));
         book.apply(ChatChange::SameChat(
