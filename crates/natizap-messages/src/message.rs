@@ -171,6 +171,105 @@ pub(crate) struct PinNotice {
     pub(crate) target_sent_at: Option<i64>,
 }
 
+/// What a group change did, as the timeline says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoteKind {
+    /// The group was renamed.
+    Subject,
+    /// Its description was set, changed, or cleared.
+    Description,
+    /// A setting changed: who may edit, who may write, disappearing
+    /// messages.
+    Settings,
+    /// People were added.
+    Add,
+    /// People were removed.
+    Remove,
+    /// People left of their own accord.
+    Leave,
+    /// People became admins.
+    Promote,
+    /// People stopped being admins.
+    Demote,
+    /// Someone joined through an invite link.
+    Join,
+    /// The group was made.
+    Created,
+    /// The group was deleted.
+    Deleted,
+}
+
+impl NoteKind {
+    /// Every kind, to read a stored one back.
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Subject,
+        Self::Description,
+        Self::Settings,
+        Self::Add,
+        Self::Remove,
+        Self::Leave,
+        Self::Promote,
+        Self::Demote,
+        Self::Join,
+        Self::Created,
+        Self::Deleted,
+    ];
+
+    /// Stable name for storage.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Subject => "subject",
+            Self::Description => "description",
+            Self::Settings => "settings",
+            Self::Add => "add",
+            Self::Remove => "remove",
+            Self::Leave => "leave",
+            Self::Promote => "promote",
+            Self::Demote => "demote",
+            Self::Join => "join",
+            Self::Created => "created",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    /// The kind stored as `name`.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+/// A group change standing in its chat's timeline: who did what, when,
+/// with the names already worked out, so it reads the same after a
+/// contact is renamed as it did when it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SystemNote {
+    /// The chat it stands in.
+    pub(crate) chat: ChatId,
+    /// WhatsApp's id for the notification, so it is written once.
+    pub(crate) id: String,
+    /// When it happened, in Unix seconds.
+    pub(crate) at: i64,
+    /// What happened.
+    pub(crate) kind: NoteKind,
+    /// What the one who did it is called; `None` when the notification
+    /// did not say.
+    pub(crate) actor: Option<String>,
+    /// This account did it.
+    pub(crate) actor_is_me: bool,
+    /// What the people it happened to are called, in the order
+    /// WhatsApp named them.
+    pub(crate) people: Vec<String>,
+    /// This account is among them.
+    pub(crate) people_are_me: bool,
+    /// What it replaced: the name before a rename, the description
+    /// before it was rewritten.
+    pub(crate) old: Option<String>,
+    /// What it set.
+    pub(crate) new: Option<String>,
+    /// Which setting changed, for [`NoteKind::Settings`].
+    pub(crate) setting: Option<String>,
+}
+
 /// One fact learned about the messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MessageChange {

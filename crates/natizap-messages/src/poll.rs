@@ -8,7 +8,7 @@ use gpui::{App, SharedString};
 use natizap_protocol::{ChatId, Extra};
 use natizap_ui::Tr as _;
 
-use crate::message::{Message, PinNotice, Reaction};
+use crate::message::{Message, PinNotice, Reaction, SystemNote};
 use crate::store::Vote;
 
 /// What has been said about the messages on screen besides themselves.
@@ -21,6 +21,8 @@ pub(crate) struct Addons<'a> {
     /// The pin and unpin system entries standing among the
     /// messages, oldest first.
     pub(crate) pin_notices: &'a [PinNotice],
+    /// The group changes standing among the messages, oldest first.
+    pub(crate) notes: &'a [SystemNote],
 }
 
 /// Someone who voted on a poll, as the poll shows them.

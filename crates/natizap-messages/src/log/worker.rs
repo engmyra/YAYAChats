@@ -623,10 +623,16 @@ fn thread(
             tracing::error!(%error, "could not read the pin entries");
             Vec::new()
         });
+    // The group changes standing among them, from the same moment.
+    let notes = store.notes(&chat.addresses, since).unwrap_or_else(|error| {
+        tracing::error!(%error, "could not read the group changes");
+        Vec::new()
+    });
     let addons = Addons {
         reactions: &reactions,
         votes: &votes,
         pin_notices: &pin_notices,
+        notes: &notes,
     };
     let rows = items(&messages, &addons, &chat.title, members).into();
     let resend = resend(&messages);

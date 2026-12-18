@@ -20,7 +20,7 @@ mod sections;
 mod upcoming;
 
 pub use crm::{ContactNotes, ContactNotesChanged, ContactNotesExportRequested, ContactTag};
-pub use group_admin::MembersAddRequested;
+pub use group_admin::{GroupRenamed, MembersAddRequested};
 pub use i18n::PT_BR;
 pub use members::PersonOpened;
 pub use own::{OwnProfile, OwnProfileAddAccount, OwnProfileClosed, OwnProfileLogOut};

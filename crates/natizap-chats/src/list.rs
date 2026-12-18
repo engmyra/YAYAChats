@@ -715,6 +715,13 @@ impl ChatList {
         self.send(Input::Change(ChatChange::Subject(chat, subject, at)));
     }
 
+    /// Renames group `chat` in the list as it is now named on the phone
+    /// or here, without moving it: a rename is not news, and a chat
+    /// must not jump to the top because its name changed.
+    pub fn note_group_renamed(&self, chat: ChatId, subject: String) {
+        self.send(Input::Change(ChatChange::Renamed(chat, subject)));
+    }
+
     /// Reflects a message this computer sent in `chat`, before WhatsApp
     /// echoes it back: what it was, and its text or caption (empty for
     /// none).

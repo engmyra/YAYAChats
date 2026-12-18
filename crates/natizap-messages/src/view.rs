@@ -528,7 +528,7 @@ impl ConversationView {
         };
         let ids = items.iter().filter_map(|item| match item {
             Item::Bubble(bubble) => Some(&bubble.id),
-            Item::Day(_) | Item::PinnedNotice(_) => None,
+            Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
         });
         if open == self.shown_chat {
             self.arrivals.saw(ids, Instant::now());

@@ -64,6 +64,7 @@ pub(crate) fn chat_items(messages: &[Message]) -> Vec<Item> {
             reactions: &HashMap::new(),
             votes: &HashMap::new(),
             pin_notices: &[],
+            notes: &[],
         },
         "Ana",
         &Members::default(),

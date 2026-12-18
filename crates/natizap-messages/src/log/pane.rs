@@ -4,12 +4,16 @@ use std::sync::Arc;
 
 use chrono::Local;
 use gpui::{App, AppContext as _, Context};
-use natizap_protocol::{ChatId, GroupInfo, Member, Role};
+use natizap_protocol::{
+    ChatId, GroupInfo, GroupNotice, Member, NoticeKind as GroupNoticeKind, Role,
+};
 use natizap_ui::Tr as _;
 
 use super::{Input, MessageLog, OpenChat, Pinned};
 use crate::items::{Item, Members};
+use crate::message::{NoteKind, SystemNote};
 use crate::presence::Presence;
+use crate::store::MessageStore;
 
 /// Where a conversation shows: one of the panes the window's chat area
 /// is split into, by its number.
@@ -92,6 +96,120 @@ impl MessageLog {
         self.threads
             .iter()
             .map(|(pane, thread)| (*pane, &thread.open))
+    }
+
+    /// Writes a group change into its chat's timeline: kept, so it reads
+    /// the same after a restart, and shown at once where the chat is
+    /// open. Nothing is counted unread, nothing rings, and the chat's
+    /// preview keeps saying what was last said.
+    pub fn note(&mut self, notice: GroupNotice, old: Option<String>, cx: &mut Context<Self>) {
+        let note = self.system_note(notice, old, cx);
+        // WhatsApp echoes a rename made here back as a notification, a
+        // moment later and under its own id: the line is written once.
+        if note.kind == NoteKind::Subject
+            && let Some(name) = note.new.as_deref()
+        {
+            if let Some((said, at)) = self.renamed_recently.get(&note.chat)
+                && said == name
+                && (note.at - at).abs() <= 120
+            {
+                return;
+            }
+            self.renamed_recently
+                .insert(note.chat.clone(), (name.to_owned(), note.at));
+        }
+        let stored = note.clone();
+        let path = self.store_path.clone();
+        cx.background_spawn(async move {
+            match MessageStore::open(&path).and_then(|store| store.save_note(&stored)) {
+                Ok(()) => {}
+                Err(error) => tracing::warn!(%error, "could not keep a group change"),
+            }
+        })
+        .detach();
+        let mut shown = false;
+        for thread in self.threads.values_mut() {
+            if !thread.open.addresses.contains(&note.chat) {
+                continue;
+            }
+            // It happened now, so it stands after what is already shown.
+            let mut items: Vec<Item> = thread.items.to_vec();
+            items.push(Item::Note(Box::new(note.clone())));
+            thread.items = items.into();
+            shown = true;
+        }
+        if shown {
+            cx.notify();
+        }
+    }
+
+    /// Names `chat` as the phone names it now, on every pane showing it.
+    pub fn renamed(&mut self, chat: &ChatId, subject: &str, cx: &mut Context<Self>) {
+        let mut shown = false;
+        for thread in self.threads.values_mut() {
+            if !thread.open.addresses.contains(chat) {
+                continue;
+            }
+            thread.open.title = subject.to_owned().into();
+            shown = true;
+        }
+        if shown {
+            cx.notify();
+        }
+    }
+
+    /// `notice` as the timeline writes it, with the names worked out
+    /// here, where every chat's name is known.
+    fn system_note(&self, notice: GroupNotice, old: Option<String>, cx: &App) -> SystemNote {
+        let protocol = self.protocol.read(cx);
+        let actor_is_me = notice
+            .actor
+            .as_ref()
+            .is_some_and(|actor| protocol.is_own(actor));
+        let named = |address: &ChatId| -> String {
+            self.names
+                .get(address)
+                .and_then(|known| known.saved.clone().or_else(|| known.chosen.clone()))
+                .or_else(|| self.titles.get(address).map(|title| title.to_string()))
+                .or_else(|| address.phone_number())
+                .unwrap_or_else(|| address.as_str().to_owned())
+        };
+        let people: Vec<String> = notice
+            .people
+            .iter()
+            .map(|person| {
+                person
+                    .name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| named(&person.address))
+            })
+            .collect();
+        let people_are_me = notice
+            .people
+            .iter()
+            .any(|person| protocol.is_own(&person.address));
+        let actor = (!actor_is_me).then(|| {
+            notice
+                .actor_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| notice.actor.as_ref().map(&named))
+                .unwrap_or_default()
+        });
+        SystemNote {
+            chat: notice.chat,
+            id: notice.id,
+            at: notice.at,
+            kind: note_kind(notice.kind),
+            actor,
+            actor_is_me,
+            people,
+            people_are_me,
+            old,
+            new: notice.new,
+            setting: notice.setting.map(str::to_owned),
+        }
     }
 
     /// The rows `pane` shows.
@@ -308,5 +426,22 @@ impl MessageLog {
             });
         })
         .detach();
+    }
+}
+
+/// The timeline's name for a change WhatsApp reported.
+fn note_kind(kind: GroupNoticeKind) -> NoteKind {
+    match kind {
+        GroupNoticeKind::Subject => NoteKind::Subject,
+        GroupNoticeKind::Description => NoteKind::Description,
+        GroupNoticeKind::Settings => NoteKind::Settings,
+        GroupNoticeKind::Add => NoteKind::Add,
+        GroupNoticeKind::Remove => NoteKind::Remove,
+        GroupNoticeKind::Leave => NoteKind::Leave,
+        GroupNoticeKind::Promote => NoteKind::Promote,
+        GroupNoticeKind::Demote => NoteKind::Demote,
+        GroupNoticeKind::Join => NoteKind::Join,
+        GroupNoticeKind::Created => NoteKind::Created,
+        GroupNoticeKind::Deleted => NoteKind::Deleted,
     }
 }

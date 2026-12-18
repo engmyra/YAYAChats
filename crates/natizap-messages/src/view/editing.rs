@@ -272,7 +272,7 @@ mod tests {
             .into_iter()
             .find_map(|item| match item {
                 Item::Bubble(bubble) => Some(*bubble),
-                Item::Day(_) | Item::PinnedNotice(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
             })
             .unwrap_or_else(|| panic!("a text message lays out as a bubble"))
     }

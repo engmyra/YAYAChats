@@ -31,6 +31,34 @@ impl PartialEq for TabChat {
 }
 
 impl Root {
+    /// A chat's name may change while its tab waits: the tab shows the
+    /// name the list has now, without the chat being reopened.
+    pub(in crate::root) fn refresh_tab_titles(&mut self, cx: &mut Context<Self>) {
+        let titles: std::collections::HashMap<ChatId, SharedString> = {
+            let list = self.chats.read(cx);
+            list.rows()
+                .iter()
+                .chain(list.archived().iter())
+                .chain(list.snoozed().iter())
+                .map(|row| (row.id.clone(), row.title.clone()))
+                .collect()
+        };
+        let mut renamed = false;
+        for tabs in self.panes.tabs.values_mut() {
+            for TabChat(chat) in tabs.items_mut() {
+                if let Some(title) = titles.get(&chat.id)
+                    && *title != chat.title
+                {
+                    chat.title = title.clone();
+                    renamed = true;
+                }
+            }
+        }
+        if renamed {
+            cx.notify();
+        }
+    }
+
     /// `id`'s tabs, none until a chat opens in it.
     pub(in crate::root) fn tabs_mut(&mut self, id: PaneId) -> &mut Tabs<TabChat> {
         self.panes.tabs.entry(id).or_default()

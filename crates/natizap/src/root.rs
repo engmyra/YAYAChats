@@ -84,6 +84,8 @@ pub(crate) struct Features {
     pub(crate) session: Entity<Session>,
     pub(crate) chats: Entity<ChatList>,
     pub(crate) messages: Entity<MessageLog>,
+    /// This account's group changes, followed with no window open.
+    pub(crate) group_notices: Entity<crate::group_notes::GroupNotices>,
     pub(crate) pictures: Entity<ProfilePictures>,
     pub(crate) protocol: Entity<Protocol>,
     pub(crate) notifier: Entity<Notifier>,
@@ -137,6 +139,9 @@ pub(crate) struct Root {
     /// it logs how long closing took.
     panel_closed_at: Option<std::time::Instant>,
     messages: Entity<MessageLog>,
+    /// This account's group changes, kept so a chat's own window
+    /// shares the same follower as the main window.
+    group_notices: Entity<crate::group_notes::GroupNotices>,
     /// Chats visited, for the mouse's back and forward buttons.
     history: History<ChatId>,
     protocol: Entity<Protocol>,
@@ -212,6 +217,10 @@ impl Root {
             session,
             chats,
             messages,
+            // Kept by the account, which follows the changes with or
+            // without a window; the window only shows what it writes,
+            // and hands the same follower to a chat's own window.
+            group_notices,
             pictures,
             protocol,
             notifier,
@@ -225,7 +234,13 @@ impl Root {
             desk,
         } = features;
         let (messages, pictures) = (&messages, &pictures);
-        cx.observe(&chats, |_, _, cx| cx.notify()).detach();
+        // A chat's name may change while its tab waits, a group
+        // renamed on the phone above all: the tab follows the list.
+        cx.observe(&chats, |root, _, cx| {
+            root.refresh_tab_titles(cx);
+            cx.notify();
+        })
+        .detach();
         let pairing = cx.new(|cx| PairingView::new(session.clone(), cx));
         cx.observe(pictures, |_, _, cx| cx.notify()).detach();
         let chat_list = cx.new(|cx| ChatListView::new(chats.clone(), pictures.clone(), cx));
@@ -365,6 +380,7 @@ impl Root {
             closed_profile: None,
             panel_closed_at: None,
             messages: messages.clone(),
+            group_notices,
             history: History::default(),
             protocol,
             pictures: pictures.clone(),
@@ -415,6 +431,7 @@ impl Root {
             session: self.session.clone(),
             chats: self.chats.clone(),
             messages: self.messages.clone(),
+            group_notices: self.group_notices.clone(),
             pictures: self.pictures.clone(),
             protocol: self.protocol.clone(),
             notifier: self.notifier.clone(),

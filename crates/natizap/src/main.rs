@@ -7,6 +7,7 @@
 
 mod accounts;
 mod agents;
+mod group_notes;
 mod headless;
 mod history;
 mod i18n;

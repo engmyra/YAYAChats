@@ -7,8 +7,9 @@ use gpui::{Context, Entity, SharedString, Window};
 use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
     ChatSettings, ChatSummary, ChatWanted, ContactNotes, ContactNotesChanged,
-    ContactNotesExportRequested, ContactTag, DisappearingChosen, FavouriteToggled, MediaRequested,
-    MuteToggled, PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
+    ContactNotesExportRequested, ContactTag, DisappearingChosen, FavouriteToggled, GroupRenamed,
+    MediaRequested, MuteToggled, PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile,
+    TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
 use natizap_protocol::ChatId;
@@ -93,6 +94,43 @@ impl Root {
         )
         .detach();
         Self::add_members_through_picker(&panel, window, cx);
+        // A rename made here shows at once: the list, the header and
+        // the tab say the new name without the chat being reopened.
+        cx.subscribe(&panel, |root, _, renamed: &GroupRenamed, cx| {
+            let (chat, name) = (renamed.chat.clone(), renamed.name.clone());
+            let before = root
+                .chats
+                .read(cx)
+                .titles()
+                .get(&chat)
+                .map(|title| title.to_string());
+            root.chats.update(cx, |chats, cx| {
+                chats.note_group_renamed(chat.clone(), name.clone())
+            });
+            root.messages
+                .update(cx, |messages, cx| messages.renamed(&chat, &name, cx));
+            let Some(me) = root.protocol.read(cx).me().map(|me| me.phone) else {
+                return;
+            };
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+            let notice = natizap_protocol::GroupNotice {
+                chat: chat.clone(),
+                id: format!("renamed-{at}"),
+                at,
+                kind: natizap_protocol::NoticeKind::Subject,
+                actor: Some(me),
+                actor_name: None,
+                people: Vec::new(),
+                old: None,
+                new: Some(name),
+                setting: None,
+            };
+            root.messages
+                .update(cx, |messages, cx| messages.note(notice, before, cx));
+        })
+        .detach();
         cx.subscribe(&panel, |root, _, wanted: &ChatWanted, cx| {
             root.chat_with(&wanted.chat, wanted.title.clone(), cx);
         })

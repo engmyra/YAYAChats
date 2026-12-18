@@ -22,7 +22,7 @@ use crate::items::{Body, Bubble, Item, MediaView, QuotePreview};
 use crate::log::Download;
 use crate::log::{Transcript, Translation};
 use crate::media_view::{PICTURE_CORNER, render_media};
-use crate::message::Delivery;
+use crate::message::{Delivery, SystemNote};
 use crate::poll_view::Faces;
 use crate::quote::{name_and_phone, quoted};
 use crate::rich_text::{TextFocus, rich_text};
@@ -140,6 +140,7 @@ pub(crate) fn render_item(
             .child(day_pill(*day, cx))
             .into_any_element(),
         Item::PinnedNotice(notice) => pinned_notice(notice, view, shown.theme, cx),
+        Item::Note(note) => group_note(note, shown.theme, cx),
         Item::Bubble(bubble) => render_bubble(
             bubble,
             view,
@@ -155,6 +156,163 @@ pub(crate) fn render_item(
 
 /// A pin or unpin's system entry: a centered pill naming who did
 /// it, as on the phone; clicking it goes to the message it names.
+/// What a group change says, in the interface's language: who did what,
+/// to whom, and from what to what.
+fn note_label(note: &SystemNote, cx: &App) -> SharedString {
+    use crate::message::NoteKind;
+    // "You" when this account did it; otherwise the name the
+    // notification carried, or nothing when it carried none.
+    let who = note.actor.clone().unwrap_or_default();
+    let me = note.actor_is_me;
+    let people = if note.people_are_me && note.people.len() <= 1 {
+        cx.tr("you").to_string()
+    } else {
+        note.people.join(", ")
+    };
+    let said = match note.kind {
+        NoteKind::Subject => {
+            let new = note.new.clone().unwrap_or_default();
+            match (me, note.old.as_deref()) {
+                (true, Some(old)) => natizap_ui::fill(
+                    cx.tr("You changed the group name from {old} to {new}"),
+                    &[("old", old), ("new", &new)],
+                ),
+                (true, None) => natizap_ui::fill(
+                    cx.tr("You changed the group name to {new}"),
+                    &[("new", &new)],
+                ),
+                (false, Some(old)) => natizap_ui::fill(
+                    cx.tr("{actor} changed the group name from {old} to {new}"),
+                    &[("actor", &who), ("old", old), ("new", &new)],
+                ),
+                (false, None) => natizap_ui::fill(
+                    cx.tr("{actor} changed the group name to {new}"),
+                    &[("actor", &who), ("new", &new)],
+                ),
+            }
+        }
+        NoteKind::Description => {
+            let done = if note.new.is_some() {
+                cx.tr("changed the group description")
+            } else {
+                cx.tr("cleared the group description")
+            };
+            if me {
+                format!("{} {done}", cx.tr("You"))
+            } else {
+                natizap_ui::fill(cx.tr("{actor} {done}"), &[("actor", &who), ("done", done)])
+            }
+        }
+        NoteKind::Settings => {
+            let done = match note.setting.as_deref() {
+                Some("locked") => cx.tr("allowed only admins to edit the group info"),
+                Some("unlocked") => cx.tr("let any member edit the group info"),
+                Some("announce") => cx.tr("allowed only admins to send messages"),
+                Some("not_announce") => cx.tr("let any member send messages"),
+                Some("ephemeral") => cx.tr("turned on disappearing messages"),
+                Some("not_ephemeral") => cx.tr("turned off disappearing messages"),
+                _ => cx.tr("changed a group setting"),
+            };
+            if me {
+                format!("{} {done}", cx.tr("You"))
+            } else {
+                natizap_ui::fill(cx.tr("{actor} {done}"), &[("actor", &who), ("done", done)])
+            }
+        }
+        NoteKind::Add => natizap_ui::fill(
+            if me {
+                cx.tr("You added {people}")
+            } else {
+                cx.tr("{actor} added {people}")
+            },
+            &[("actor", &who), ("people", &people)],
+        ),
+        NoteKind::Remove => natizap_ui::fill(
+            if me {
+                cx.tr("You removed {people}")
+            } else {
+                cx.tr("{actor} removed {people}")
+            },
+            &[("actor", &who), ("people", &people)],
+        ),
+        NoteKind::Leave => natizap_ui::fill(
+            if me {
+                cx.tr("You left the group")
+            } else {
+                cx.tr("{people} left the group")
+            },
+            &[("people", &people)],
+        ),
+        NoteKind::Promote => natizap_ui::fill(
+            if me {
+                cx.tr("You made {people} an admin")
+            } else {
+                cx.tr("{actor} made {people} an admin")
+            },
+            &[("actor", &who), ("people", &people)],
+        ),
+        NoteKind::Demote => natizap_ui::fill(
+            if me {
+                cx.tr("You removed {people} as admin")
+            } else {
+                cx.tr("{actor} removed {people} as admin")
+            },
+            &[("actor", &who), ("people", &people)],
+        ),
+        NoteKind::Join => natizap_ui::fill(
+            if me {
+                cx.tr("You joined using this group's invite link")
+            } else {
+                cx.tr("{people} joined using this group's invite link")
+            },
+            &[("people", &people)],
+        ),
+        NoteKind::Created => {
+            if me {
+                cx.tr("You created the group").to_string()
+            } else {
+                natizap_ui::fill(cx.tr("{actor} created the group"), &[("actor", &who)])
+            }
+        }
+        NoteKind::Deleted => {
+            if me {
+                cx.tr("You deleted the group").to_string()
+            } else {
+                natizap_ui::fill(cx.tr("{actor} deleted the group"), &[("actor", &who)])
+            }
+        }
+    };
+    said.into()
+}
+
+/// A group change standing in the timeline: one muted line, centred,
+/// where it happened, as WhatsApp shows them.
+fn group_note(note: &SystemNote, theme: Theme, cx: &App) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .pt_2()
+        .pb_1()
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "group-note-{}-{}",
+                    note.chat.as_str(),
+                    note.id
+                )))
+                .max_w(relative(0.8))
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(rgb(theme.panel))
+                .text_size(px(12.0))
+                .text_color(rgb(theme.muted))
+                .child(note_label(note, cx)),
+        )
+        .into_any_element()
+}
+
 fn pinned_notice(
     notice: &crate::message::PinNotice,
     view: &WeakEntity<ConversationView>,

@@ -174,11 +174,16 @@ impl Account {
             .detach();
         })
         .detach();
+        // Every group change this account hears about, from here on,
+        // whether a window is open or not.
+        let group_notices =
+            cx.new(|cx| crate::group_notes::GroupNotices::new(&protocol, &chats, &messages, cx));
         let features = Features {
             shared: shared.clone(),
             session,
             chats,
             messages,
+            group_notices,
             pictures,
             protocol,
             notifier,

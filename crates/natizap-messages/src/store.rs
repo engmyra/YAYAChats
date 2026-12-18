@@ -6,7 +6,9 @@ use natizap_protocol::{ChatId, ContentKind, Forwarding, Media, Unread};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, params_from_iter};
 
-use crate::message::{Delivery, Message, MessageChange, PinNotice, Reaction, ViewOnce};
+use crate::message::{
+    Delivery, Message, MessageChange, NoteKind, PinNotice, Reaction, SystemNote, ViewOnce,
+};
 
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
 /// `n + 1`. Stores are migrated, never rebuilt: WhatsApp sends the history
@@ -302,6 +304,27 @@ const MIGRATIONS: &[&str] = &[
     // were saved, which every keeping used to overwrite.
     "ALTER TABLE photo_drafts ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
      UPDATE photo_drafts SET updated_at = created_at WHERE updated_at = 0;",
+    // The group changes WhatsApp reported while this account was
+    // linked, standing in their chat's timeline: a rename, people
+    // added or removed, a setting changed. Kept here, not as a
+    // message: nothing was said, so nothing counts as unread, nothing
+    // rings, and the chat's preview does not become "you changed the
+    // group name".
+    "CREATE TABLE IF NOT EXISTS system_notes (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        actor TEXT,
+        actor_is_me INTEGER NOT NULL,
+        people TEXT,
+        people_are_me INTEGER NOT NULL,
+        old_text TEXT,
+        new_text TEXT,
+        setting TEXT,
+        PRIMARY KEY (chat, id)
+     );
+     CREATE INDEX system_notes_by_chat ON system_notes (chat, at);",
 ];
 
 /// Every table holding one account's data: what a different
@@ -314,6 +337,7 @@ const ACCOUNT_TABLES: &[&str] = &[
     "stars",
     "pins",
     "pin_notices",
+    "system_notes",
     "drafts",
     "scheduled",
     "receipts",
@@ -875,6 +899,73 @@ impl MessageStore {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         notices.reverse();
         Ok(notices)
+    }
+
+    /// Keeps one group change, once: the same notification arriving
+    /// twice writes the same row.
+    pub(crate) fn save_note(&self, note: &SystemNote) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO system_notes
+                (chat, id, at, kind, actor, actor_is_me, people, people_are_me,
+                 old_text, new_text, setting)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                note.chat.as_str(),
+                note.id,
+                note.at,
+                note.kind.name(),
+                note.actor,
+                note.actor_is_me,
+                note.people.join("\u{1f}"),
+                note.people_are_me,
+                note.old,
+                note.new,
+                note.setting,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The group changes standing in any of `chats` at or after `since`
+    /// (Unix seconds), oldest first.
+    pub(crate) fn notes(&self, chats: &[ChatId], since: i64) -> rusqlite::Result<Vec<SystemNote>> {
+        let placeholders = vec!["?"; chats.len()].join(", ");
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT chat, id, at, kind, actor, actor_is_me, people, people_are_me,
+                    old_text, new_text, setting
+             FROM system_notes
+             WHERE chat IN ({placeholders}) AND at >= ?
+             ORDER BY at DESC LIMIT 500"
+        ))?;
+        let mut values: Vec<Value> = chats
+            .iter()
+            .map(|chat| chat.as_str().to_owned().into())
+            .collect();
+        values.push(since.into());
+        let mut notes = statement
+            .query_map(params_from_iter(values), |row| {
+                let kind: String = row.get(3)?;
+                let people: Option<String> = row.get(6)?;
+                Ok(SystemNote {
+                    chat: ChatId::new(&row.get::<_, String>(0)?),
+                    id: row.get(1)?,
+                    at: row.get(2)?,
+                    kind: NoteKind::from_name(&kind).unwrap_or(NoteKind::Settings),
+                    actor: row.get(4)?,
+                    actor_is_me: row.get(5)?,
+                    people: people
+                        .filter(|names| !names.is_empty())
+                        .map(|names| names.split('\u{1f}').map(str::to_owned).collect())
+                        .unwrap_or_default(),
+                    people_are_me: row.get(7)?,
+                    old: row.get(8)?,
+                    new: row.get(9)?,
+                    setting: row.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        notes.reverse();
+        Ok(notes)
     }
 
     /// The reactions on each of `messages`, by message id.

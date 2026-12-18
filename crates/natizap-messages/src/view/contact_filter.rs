@@ -228,7 +228,7 @@ fn narrowed(items: &[Item], chosen: &HashSet<String>) -> Vec<Item> {
             Item::Day(_) => day = Some(item.clone()),
             // A pin entry is nobody's message: it waits outside
             // the filter, with everyone showing again.
-            Item::PinnedNotice(_) => {}
+            Item::PinnedNotice(_) | Item::Note(_) => {}
             Item::Bubble(bubble) => {
                 if sender_key(bubble).is_some_and(|key| chosen.contains(&key)) {
                     if let Some(day) = day.take() {
@@ -603,7 +603,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Bubble(bubble) => Some(bubble.id.as_ref()),
-                Item::Day(_) | Item::PinnedNotice(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
             })
             .collect();
         assert_eq!(ids, ["2"]);

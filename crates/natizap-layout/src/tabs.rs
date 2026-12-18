@@ -42,6 +42,12 @@ impl<T: PartialEq> Tabs<T> {
         self
     }
 
+    /// The tabs, left to right, to change in place: a chat renamed
+    /// while its tab waits must not be reopened to show the new name.
+    pub fn items_mut(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+
     /// Every tab, left to right.
     #[must_use]
     pub fn items(&self) -> &[T] {

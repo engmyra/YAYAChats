@@ -381,6 +381,10 @@ pub struct MessageLog {
     reading: bool,
     /// Acknowledgements held while not reading, sent on return.
     held_reads: Vec<(ChatId, Vec<Unread>)>,
+    /// The last group rename written per chat, and when: WhatsApp
+    /// echoes a rename made here back as a notification, and the line
+    /// is written once.
+    renamed_recently: HashMap<ChatId, (String, i64)>,
     _tasks: [Task<()>; 9],
 }
 
@@ -648,6 +652,7 @@ impl MessageLog {
             held_reads: Vec::new(),
             photos: Photos::new(TextModels::in_dir(models_dir)),
             translating: Translating::new(models_dir),
+            renamed_recently: HashMap::new(),
             _tasks: [
                 forward,
                 sync,
@@ -897,7 +902,7 @@ impl MessageLog {
                     // once for the recent page, exact anchor.
                     let newest = items.iter().rev().find_map(|item| match item {
                         Item::Bubble(bubble) => Some(bubble.sent_at),
-                        Item::Day(_) | Item::PinnedNotice(_) => None,
+                        Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
                     });
                     if let Some(newest) = newest {
                         let mut ask = None;

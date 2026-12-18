@@ -40,7 +40,7 @@ impl ConversationView {
             .iter()
             .filter_map(|item| match item {
                 Item::Bubble(bubble) => bubble.poll.as_ref(),
-                Item::Day(_) | Item::PinnedNotice(_) => None,
+                Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
             })
             .flat_map(|poll| poll.chosen_by.iter().flatten())
             .filter_map(|voter| voter.id.clone())
@@ -202,7 +202,7 @@ impl ConversationView {
                         Item::Bubble(bubble) => bubble.author.as_ref().and_then(|author| {
                             pictures.update(cx, |pictures, cx| pictures.picture(&author.id, cx))
                         }),
-                        Item::Day(_) | Item::PinnedNotice(_) => None,
+                        Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
                     };
                     let lit = matches!(item, Item::Bubble(bubble)
                         if flash.as_ref().is_some_and(|(id, _)| *id == bubble.id));

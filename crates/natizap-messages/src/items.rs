@@ -14,7 +14,7 @@ pub(crate) use crate::authors::Members;
 use crate::authors::{Author, Mentioned, Senders};
 use crate::log::Forwarded;
 use crate::media::Fetch;
-use crate::message::{Delivery, Message, PinNotice, Reaction, ViewOnce};
+use crate::message::{Delivery, Message, PinNotice, Reaction, SystemNote, ViewOnce};
 use crate::poll::{Addons, PollState};
 use crate::preview::preview;
 
@@ -32,6 +32,9 @@ pub(crate) enum Item {
     /// A pin or unpin, as the system entry standing where it
     /// happened; a click goes to the message it names.
     PinnedNotice(PinNotice),
+    /// A group change, as the system entry standing where it
+    /// happened: a rename, people added or removed, a setting.
+    Note(Box<SystemNote>),
 }
 
 /// A message, ready to render.
@@ -256,14 +259,31 @@ pub(crate) fn items(
         .iter()
         .map(|message| (message.id.as_str(), message))
         .collect();
-    let mut items = Vec::with_capacity(messages.len() + addons.pin_notices.len() + 8);
+    let mut items =
+        Vec::with_capacity(messages.len() + addons.pin_notices.len() + addons.notes.len() + 8);
     let mut previous: Option<(&Message, NaiveDate)> = None;
     // The day last headed, by a message or a pin entry alike.
     let mut headed: Option<NaiveDate> = None;
     // A pin entry stands between the last message and the next:
     // the next starts a burst of its own under it.
     let mut notice_since = false;
-    let mut notices = addons.pin_notices.iter().peekable();
+    // The pins and the group changes stand among the messages in the
+    // order they happened, whichever they are.
+    let mut notices: Vec<Entry> = addons
+        .pin_notices
+        .iter()
+        .cloned()
+        .map(Entry::Pin)
+        .chain(
+            addons
+                .notes
+                .iter()
+                .cloned()
+                .map(|note| Entry::Note(Box::new(note))),
+        )
+        .collect();
+    notices.sort_by_key(Entry::at);
+    let mut notices = notices.into_iter().peekable();
     let mut folded = vec![false; messages.len()];
     for run in album::albums(messages) {
         folded[run.start + 1..run.end].fill(true);
@@ -280,20 +300,20 @@ pub(crate) fn items(
         }
         // Pin entries that happened before this message stand
         // before it, under their own day when it has turned.
-        while let Some(notice) = notices
+        while let Some(entry) = notices
             .peek()
-            .filter(|notice| notice.at < message.sent_at)
-            .map(|notice| (*notice).clone())
+            .filter(|entry| entry.at() < message.sent_at)
+            .cloned()
         {
             notices.next();
-            if let Some(at) = Local.timestamp_opt(notice.at, 0).single() {
+            if let Some(at) = Local.timestamp_opt(entry.at(), 0).single() {
                 let notice_day = at.date_naive();
                 if headed != Some(notice_day) {
                     items.push(Item::Day(notice_day));
                     headed = Some(notice_day);
                 }
             }
-            items.push(Item::PinnedNotice(notice));
+            items.push(entry.into_item());
             notice_since = true;
         }
         let new_day = headed != Some(day);
@@ -327,17 +347,43 @@ pub(crate) fn items(
     }
     // Pin entries after the last message shown — a pin just made
     // among them — stand at the end, under their day.
-    for notice in notices {
-        if let Some(at) = Local.timestamp_opt(notice.at, 0).single() {
+    for entry in notices {
+        if let Some(at) = Local.timestamp_opt(entry.at(), 0).single() {
             let notice_day = at.date_naive();
             if headed != Some(notice_day) {
                 items.push(Item::Day(notice_day));
                 headed = Some(notice_day);
             }
         }
-        items.push(Item::PinnedNotice(notice.clone()));
+        items.push(entry.into_item());
     }
     items
+}
+
+/// A system entry waiting for its place among the messages: a pin, or a
+/// group change.
+#[derive(Debug, Clone)]
+enum Entry {
+    Pin(PinNotice),
+    Note(Box<SystemNote>),
+}
+
+impl Entry {
+    /// When it happened, in Unix seconds.
+    fn at(&self) -> i64 {
+        match self {
+            Self::Pin(pin) => pin.at,
+            Self::Note(note) => note.at,
+        }
+    }
+
+    /// The row it stands as.
+    fn into_item(self) -> Item {
+        match self {
+            Self::Pin(pin) => Item::PinnedNotice(pin),
+            Self::Note(note) => Item::Note(note),
+        }
+    }
 }
 
 fn bubble(

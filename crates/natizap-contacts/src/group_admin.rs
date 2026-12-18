@@ -23,6 +23,17 @@ use crate::panel::{ProfilePanel, image};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MembersAddRequested;
 
+/// The group was renamed here and WhatsApp took it: the chat list, the
+/// header and every tab showing the group have to say the new name
+/// without being reopened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRenamed {
+    /// The group.
+    pub chat: ChatId,
+    /// Its name now.
+    pub name: String,
+}
+
 /// A line of the group that can be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupField {
@@ -68,6 +79,7 @@ pub(crate) struct Admin {
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
+impl EventEmitter<GroupRenamed> for ProfilePanel {}
 
 impl ProfilePanel {
     /// Whether this account may change the group's name, picture and
@@ -217,10 +229,19 @@ impl ProfilePanel {
         match field {
             GroupField::Name => {
                 let saving = protocol.set_group_name(&self.chat, text.clone(), cx);
+                let chat = self.chat.clone();
                 self.run_change(
                     saving,
                     "Could not rename the group: {error}",
-                    move |panel, (), _| panel.title = text.into(),
+                    move |panel, (), cx| {
+                        panel.title = text.clone().into();
+                        // The list, the header and the tabs follow here,
+                        // without waiting for the phone to echo it back.
+                        cx.emit(GroupRenamed {
+                            chat: chat.clone(),
+                            name: text.clone(),
+                        });
+                    },
                     cx,
                 );
             }

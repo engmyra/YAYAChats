@@ -263,6 +263,10 @@ pub(crate) enum ChatChange {
     /// just made here has no history yet, and its creation stub
     /// carries no name), with when it was learned, in Unix seconds.
     Subject(ChatId, String, i64),
+    /// A group renamed, here or on the phone. Unlike [`Self::Subject`]
+    /// it is not news of activity: the chat keeps its place in the
+    /// list, only its name changes.
+    Renamed(ChatId, String),
     /// Name from the phone's address book.
     ContactName(ChatId, String),
     /// Name the person chose for themselves.
@@ -592,6 +596,18 @@ impl ChatBook {
                 }
                 chat.active_at = chat.active_at.max(at);
             }),
+            ChatChange::Renamed(id, subject) => {
+                // The row has to be here to be renamed: a rename for an
+                // address with no row makes no empty stub, as an archive
+                // does not. `update` would make one.
+                let resolved = self.resolve(&id).clone();
+                if !subject.trim().is_empty()
+                    && let Some(chat) = self.chats.get_mut(&resolved)
+                {
+                    chat.subject = Some(subject);
+                    self.dirty.chats.insert(resolved);
+                }
+            }
             ChatChange::ContactName(id, name) => {
                 self.person(id).contact_name = Some(name);
             }

@@ -185,6 +185,6 @@ impl MessageLog {
 fn oldest_shown(items: &[Item]) -> Option<SharedString> {
     items.iter().find_map(|item| match item {
         Item::Bubble(bubble) => Some(bubble.id.clone()),
-        Item::Day(_) | Item::PinnedNotice(_) => None,
+        Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
     })
 }
