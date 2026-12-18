@@ -74,6 +74,7 @@ mod scrolling;
 mod smart;
 mod spelling;
 mod stickers;
+mod suggesting;
 mod summing;
 mod text;
 mod thread;
@@ -203,6 +204,8 @@ pub struct ConversationView {
     /// How often a reminder repeats, as its dialog chose.
     reminder_repeat: Option<crate::repeat::Repeat>,
     spelling: Spellcheck,
+    /// Typing suggestions over the composer.
+    suggesting: suggesting::Suggesting,
     /// The message whose info shows.
     info: Option<MessageInfo>,
     /// Which listed quick reply Enter uses.
@@ -489,6 +492,7 @@ impl ConversationView {
             later_repeat: None,
             reminder_repeat: None,
             spelling: Spellcheck::new(spelling),
+            suggesting: suggesting::Suggesting::default(),
             info: None,
             quick_lit: 0,
             poll_draft: None,

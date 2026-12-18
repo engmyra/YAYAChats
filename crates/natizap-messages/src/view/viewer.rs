@@ -171,6 +171,7 @@ impl ConversationView {
             || self.carousel.is_some()
             || self.editing_photo.is_some()
             || self.viewing.is_some()
+            || self.pdf.is_some()
     }
 
     /// Opens the all-chats window: every chat's downloaded media,

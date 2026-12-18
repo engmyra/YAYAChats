@@ -191,8 +191,8 @@ pub(crate) struct Root {
     /// places, and no other chat opens in it.
     chat_only: Option<ChatId>,
     /// What the close button asks, in the main window: the shell
-    /// hides it to the tray while that choice is on. A chat's own
-    /// window has none, and its close button closes it.
+    /// exits natizap, exactly as the tray's Exit does. A chat's own
+    /// window has none, and its close button closes only it.
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// How many chats were open when closing was asked, while the warning
     /// waits for an answer.
@@ -249,9 +249,10 @@ impl Root {
         // renamed on the phone above all: the tab follows the list.
         cx.observe(&chats, |root, chats, cx| {
             root.refresh_tab_titles(cx);
-            for (chat, addresses) in chats.read(cx).take_read_receipts() {
-                root.messages
-                    .update(cx, |log, _| log.acknowledge_chat(chat, addresses));
+            for (chat, addresses, latest) in chats.read(cx).take_read_receipts() {
+                root.messages.update(cx, |log, _| {
+                    log.acknowledge_chat(chat, addresses, latest);
+                });
             }
             cx.notify();
         })
@@ -433,7 +434,7 @@ impl Root {
     }
 
     /// Gives the main window's close button to the shell, which
-    /// decides between hiding to the tray and closing.
+    /// exits natizap with it, as the tray's Exit does.
     pub(crate) fn set_on_close(&mut self, on_close: Rc<dyn Fn(&mut Window, &mut App)>) {
         self.on_close = Some(on_close);
     }
@@ -506,10 +507,10 @@ impl Root {
         let view = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             on_close(window, cx);
-            // Answered once: hiding to the tray leaves this window
-            // alive, and its next close asks again instead of taking
-            // this answer. A window that closed is gone, and the
-            // update failing is that answer already spent.
+            // Answered once: a window left alive asks again on its
+            // next close instead of taking this answer. A window that
+            // closed is gone, and the update failing is that answer
+            // already spent.
             let _ = view.update(cx, |root, _| root.close_confirmed = false);
         });
     }

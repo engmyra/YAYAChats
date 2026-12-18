@@ -184,8 +184,8 @@ pub fn title_strip(
 }
 
 /// A [`title_strip`] whose close button asks `on_close` instead of
-/// closing the window itself: the main window, which hides to the
-/// tray while that choice is on and closes when it is off.
+/// closing the window itself: the main window, whose close button
+/// exits natizap, as the tray's Exit does.
 pub fn title_strip_closing(
     window: &mut Window,
     cx: &mut App,

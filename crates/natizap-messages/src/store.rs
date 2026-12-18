@@ -1023,25 +1023,30 @@ impl MessageStore {
     }
 
     /// The newest `count` messages others sent in `chats`, to acknowledge as
-    /// read.
+    /// read, each with the address it was filed under: a receipt goes to
+    /// that address, which may be the person's LID while the chat is
+    /// listed under their phone number, or the other way round.
     pub(crate) fn latest_incoming(
         &self,
         chats: &[ChatId],
         count: u32,
-    ) -> rusqlite::Result<Vec<Unread>> {
+    ) -> rusqlite::Result<Vec<(ChatId, Unread)>> {
         let placeholders = vec!["?"; chats.len()].join(", ");
         let mut statement = self.connection.prepare(&format!(
-            "SELECT id, sender FROM messages WHERE chat IN ({placeholders}) AND from_me = 0
+            "SELECT chat, id, sender FROM messages WHERE chat IN ({placeholders}) AND from_me = 0
              ORDER BY sent_at DESC LIMIT {count}"
         ))?;
         statement
             .query_map(params_from_iter(chats.iter().map(ChatId::as_str)), |row| {
-                Ok(Unread {
-                    id: row.get(0)?,
-                    sender: row
-                        .get::<_, Option<String>>(1)?
-                        .map(|jid| ChatId::new(&jid)),
-                })
+                Ok((
+                    ChatId::new(&row.get::<_, String>(0)?),
+                    Unread {
+                        id: row.get(1)?,
+                        sender: row
+                            .get::<_, Option<String>>(2)?
+                            .map(|jid| ChatId::new(&jid)),
+                    },
+                ))
             })?
             .collect()
     }

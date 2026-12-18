@@ -49,7 +49,7 @@ pub(crate) struct Shared {
     pub(crate) focus: Entity<Focus>,
     /// The sizes the user gave the window's parts.
     pub(crate) layout: Entity<Layout>,
-    /// Whether closing the window leaves natizap in the tray.
+    /// Whether natizap's icon shows in the tray while it runs.
     pub(crate) keep_running: Entity<KeepRunning>,
     /// The hold on automatic downloads in archived chats, every
     /// account alike.

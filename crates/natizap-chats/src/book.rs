@@ -284,8 +284,15 @@ pub(crate) enum ChatChange {
     Disappearing(ChatId, Option<u32>),
     /// Archived or unarchived.
     Archived(ChatId, bool),
-    /// Read on another device (`true`) or marked as unread (`false`).
-    Read(ChatId, bool),
+    /// Read on another device (`true`) or marked as unread (`false`),
+    /// covering messages sent up to the given Unix time when the
+    /// source says which ones it covers. App-state sync replays
+    /// this action at every connect, long after newer messages
+    /// arrived unread: unbounded, the replay zeroed their counter
+    /// and the row looked read while the phone still showed it
+    /// unread. `None` is a deliberate action here and now, covering
+    /// everything the chat holds.
+    Read(ChatId, bool, Option<i64>),
     /// These messages were read on another device: the chat is read
     /// only when its latest message is among them, so a replayed
     /// receipt for an older message never clears a newer unread one.
@@ -669,7 +676,22 @@ impl ChatBook {
             ChatChange::Blurred(id, blurred) => {
                 self.update(&id, |chat| chat.blurred = blurred);
             }
-            ChatChange::Read(id, read) => self.update(&id, |chat| {
+            ChatChange::Read(id, read, covered_until) => self.update(&id, |chat| {
+                // A replayed action covering only messages older
+                // than the latest known one says nothing about
+                // that message: it arrived after the action, so
+                // its unread (or its read state) stands.
+                let stale = covered_until.is_some_and(|until| {
+                    chat.preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.sent_at > until)
+                });
+                if stale {
+                    natizap_ui::log_note(
+                        "mark-read replay ignored: a newer message stands after it",
+                    );
+                    return;
+                }
                 if read {
                     chat.unread = 0;
                 }
@@ -1136,7 +1158,7 @@ mod tests {
                 ("b@s.whatsapp.net", "c@s.whatsapp.net"),
             ],
         );
-        book.apply(ChatChange::Read(id("a@s.whatsapp.net"), true));
+        book.apply(ChatChange::Read(id("a@s.whatsapp.net"), true, None));
         assert!(book.chats.contains_key(&id("c@s.whatsapp.net")));
         assert!(!book.chats.contains_key(&id("b@s.whatsapp.net")));
         assert!(!book.chats.contains_key(&id("a@s.whatsapp.net")));
@@ -1307,6 +1329,33 @@ mod tests {
         book.apply(ChatChange::ReadMessages(chat.clone(), vec!["M1".into()]));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
         book.apply(ChatChange::ReadMessages(chat.clone(), vec!["M2".into()]));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn a_replayed_mark_read_keeps_newer_unread() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("one", 10, false)));
+        book.apply(ChatChange::Message(chat.clone(), message("two", 20, false)));
+        // The phone marked the chat read covering only the first
+        // message; app-state replay delivers that action again at
+        // connect, after both arrived. The second stands unread.
+        book.apply(ChatChange::Read(chat.clone(), true, Some(10)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
+        assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
+        // A stale mark-unread likewise leaves a read chat read.
+        book.apply(ChatChange::Read(chat.clone(), true, Some(20)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("three", 30, false),
+        ));
+        book.apply(ChatChange::Read(chat.clone(), false, Some(20)));
+        assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // A deliberate action here covers everything.
+        book.apply(ChatChange::Read(chat.clone(), true, None));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
     }
 
@@ -1635,7 +1684,7 @@ mod tests {
             chat.clone(),
             message("live", 50, false),
         ));
-        book.apply(ChatChange::Read(chat.clone(), true));
+        book.apply(ChatChange::Read(chat.clone(), true, None));
         book.apply(ChatChange::History(
             chat.clone(),
             HistoryChat {

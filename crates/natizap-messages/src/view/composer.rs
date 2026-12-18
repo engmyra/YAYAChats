@@ -35,6 +35,7 @@ impl ConversationView {
             return;
         }
         let reply = self.replying.take().map(|replying| replying.reply);
+        self.learn_sent_words(&text, cx);
         let (text, mentions) = self.take_mentions(&text);
         self.unread.caught_up();
         let open = self
@@ -431,6 +432,7 @@ impl ConversationView {
             .map(|composer| Self::with_edit_key(composer, cx))
             .map(|composer| Self::with_quick_keys(composer, cx))
             .map(|composer| Self::with_mention_keys(composer, cx))
+            .map(|composer| Self::with_suggestion_keys(composer, cx))
             .children(self.mention_list(window, cx))
             .children(self.quick_list(cx))
             .children(self.tray_popover(cx))
@@ -455,6 +457,7 @@ impl ConversationView {
                 composer.child(rise_in("noting-in", self.note_bar(cx), 8.0))
             })
             .children(self.smart_chips(cx))
+            .children(self.suggestion_strip(cx))
             .when(!self.recording() && !self.noting(), |composer| {
                 composer.child(self.writing_bar(window, cx))
             })

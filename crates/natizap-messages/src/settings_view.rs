@@ -544,6 +544,8 @@ impl Render for ChatSettings {
         let dots = self.log.read(cx).backdrop() == Backdrop::Dots;
         let undo = self.log.read(cx).undo_send();
         let spelling = self.log.read(cx).spell_check();
+        let suggestions = self.log.read(cx).typing_suggestions();
+        let suggesting = self.log.clone();
         let (typing, backdrop, holding) = (self.log.clone(), self.log.clone(), self.log.clone());
         let checking = self.log.clone();
         div()
@@ -568,6 +570,14 @@ impl Render for ChatSettings {
                 cx.tr("Underline misspelled words, in Portuguese and English"),
                 Switch::new("spell-check", spelling).on_toggle(move |on, _, cx| {
                     checking.update(cx, |log, cx| log.set_spell_check(on, cx));
+                }),
+                theme,
+            ))
+            .child(setting(
+                cx.tr("Typing suggestions"),
+                cx.tr("Completions over the composer, learned on this computer only"),
+                Switch::new("typing-suggestions", suggestions).on_toggle(move |on, _, cx| {
+                    suggesting.update(cx, |log, cx| log.set_typing_suggestions(on, cx));
                 }),
                 theme,
             ))

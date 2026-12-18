@@ -300,6 +300,9 @@ pub(super) struct ChatPrefs {
     pub(super) speech: SpeechLanguage,
     /// Misspelled words are underlined in the composer.
     pub(super) spell_check: bool,
+    /// Completions are offered over the composer while typing, from
+    /// this account's learned words and the bundled list, all local.
+    pub(super) typing_suggestions: bool,
     /// Photos are read, so a search finds them by their words.
     pub(super) photo_text: bool,
     /// Which media downloads as soon as it shows.
@@ -349,6 +352,7 @@ impl Default for ChatPrefs {
             undo_send: false,
             speech: SpeechLanguage::default(),
             spell_check: true,
+            typing_suggestions: true,
             photo_text: false,
             auto_download: AutoDownload::default(),
             media_copies: None,
@@ -407,6 +411,8 @@ impl ChatPrefs {
                 .unwrap_or_default(),
             // On unless turned off, files written before it existed too.
             spell_check: value("spelling").is_none_or(|value| value != "off"),
+            // On unless turned off, files written before it existed too.
+            typing_suggestions: value("typing_suggestions").is_none_or(|value| value != "off"),
             photo_text: value("photo_text").is_some_and(|value| value == "on"),
             // Everything, as before the setting existed, until it is written.
             auto_download: {
@@ -466,12 +472,13 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
             self.speech.key(),
             if self.spell_check { "on" } else { "off" },
+            if self.typing_suggestions { "on" } else { "off" },
             if self.photo_text { "on" } else { "off" },
             self.auto_download.key(),
             self.auto_download.age.key(),
@@ -526,6 +533,7 @@ mod tests {
             undo_send: true,
             speech: SpeechLanguage::Portuguese,
             spell_check: false,
+            typing_suggestions: false,
             photo_text: true,
             auto_download: AutoDownload {
                 enabled: false,
@@ -563,6 +571,7 @@ mod tests {
                 undo_send: false,
                 speech: SpeechLanguage::Auto,
                 spell_check: true,
+                typing_suggestions: true,
                 photo_text: false,
                 auto_download: AutoDownload::default(),
                 media_copies: None,

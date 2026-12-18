@@ -1,7 +1,8 @@
-//! natizap running, with or without its window: the features of every
-//! account live here for the whole run, so closing the window to the tray
-//! keeps each connection and its notifications going, and the window
-//! opens again on the same state. The window shows one account at a time.
+//! natizap running: the features of every account live here for the
+//! whole run, and the window shows one account at a time. Closing the
+//! main window exits natizap, exactly as the tray's Exit does; the tray
+//! icon, while its choice is on, only offers opening or exiting while
+//! natizap runs.
 
 mod mini_call;
 mod replying;
@@ -55,11 +56,6 @@ pub(crate) struct Shell {
     /// Whether the main window is being presented: not minimized, and
     /// open. On Windows the platform reports a minimized window hidden.
     main_visible: bool,
-    /// The main window is hidden to the tray, not closed: it keeps
-    /// its place and state, and showing it is instant. Distinct from
-    /// minimized, which stays on the taskbar and does not pop back
-    /// for a ringing call.
-    main_hidden: bool,
     /// Hears the main window come and go, while it is open.
     main_visibility_watch: Option<Subscription>,
     /// The call's small floating window, while the main window is away
@@ -146,7 +142,6 @@ impl Shell {
             tray_generation: 0,
             reply: None,
             main_visible: false,
-            main_hidden: false,
             main_visibility_watch: None,
             mini: None,
             mini_dismissed: false,
@@ -192,11 +187,10 @@ impl Shell {
                     shell.open_reply(id, asked, cx);
                 },
             ),
-            // A call rings in natizap's window, showing the account called:
-            // one closed to the tray opens.
+            // A call rings in natizap's window, showing the account called.
             cx.subscribe(&features.desk, move |shell, _, _: &CallRang, cx| {
                 shell.switch_to(id, cx);
-                if shell.window.is_none() || shell.main_hidden {
+                if shell.window.is_none() {
                     shell.show(None, cx);
                 }
             }),
@@ -547,10 +541,6 @@ impl Shell {
     /// Shows the main window, opening it if it is closed, then the chat
     /// `with`, if given.
     pub(crate) fn show(&mut self, with: Option<&ChatId>, cx: &mut Context<Self>) {
-        if self.main_hidden {
-            self.main_hidden = false;
-            natizap_ui::log_note("window: shown from tray");
-        }
         let shown = self.window.and_then(|window| {
             window
                 .update(cx, |_, window, _| window.activate_window())
@@ -591,20 +581,14 @@ impl Shell {
         let watched = window.update(cx, |root, window, cx| {
             root.set_on_close(on_close);
             // Alt+F4, the taskbar's Close and the system menu ask the
-            // window, not the close button: the same answer, hide to
-            // the tray while that choice is on, close when it is off.
-            window.on_window_should_close(cx, move |window, cx| {
-                let hidden = closing
-                    .update(cx, |shell, cx| shell.hide_to_tray(window, cx))
-                    .unwrap_or(false);
-                if hidden {
-                    return false;
-                }
-                // The warning, when more than one chat is open, answers
-                // instead of the close going through.
-                !closing
-                    .update(cx, |shell, cx| shell.ask_close(cx))
-                    .unwrap_or(false)
+            // window, not the close button: the same answer as the
+            // close button and the tray's Exit, exiting natizap. The
+            // window itself never closes here: quitting takes it, and
+            // the warning, when more than one chat is open, answers
+            // first instead.
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = closing.update(cx, |shell, cx| shell.quit_asked(cx));
+                false
             });
             let visible = window.visibility().is_visible();
             let watch = window.observe_window_visibility(move |visibility, _, cx| {
@@ -623,9 +607,9 @@ impl Shell {
     }
 
     /// Follows the tray choice: on, natizap's icon shows in the tray
-    /// and closing the window leaves it running there; off, no icon
-    /// shows and closing quits. Turning it off takes the icon out at
-    /// once, turning it on puts it back.
+    /// while it runs; off, no icon shows. Closing the window exits
+    /// either way. Turning it off takes the icon out at once, turning
+    /// it on puts it back.
     pub(crate) fn start_tray(&mut self, cx: &mut Context<Self>) {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.observe(&self.shared.keep_running, |shell, _, cx| {
@@ -639,11 +623,7 @@ impl Shell {
     fn reconcile_tray(&mut self, cx: &mut Context<Self>) {
         if !self.shared.keep_running.read(cx).keep() {
             // Off: the icon goes now, and a start still on its way
-            // is discarded when it lands. Hidden to a tray that is
-            // going, natizap quits rather than running unseen.
-            if self.main_hidden {
-                cx.quit();
-            }
+            // is discarded when it lands.
             self.tray_generation += 1;
             self.tray_heard.clear();
             if let Some(tray) = self.tray.take() {
@@ -667,11 +647,11 @@ impl Shell {
                 let tray = match started {
                     Ok(tray) => tray,
                     Err(error) => {
-                        tracing::warn!(%error, "no tray icon; closing the window quits");
+                        tracing::warn!(%error, "no tray icon");
                         // Closed already, waiting on a tray that never
                         // came: nothing shows natizap, so it quits
                         // rather than running unseen.
-                        if wanted && (shell.window.is_none() || shell.main_hidden) {
+                        if wanted && shell.window.is_none() {
                             cx.quit();
                         }
                         if !wanted && shell.shared.keep_running.read(cx).keep() {
@@ -721,37 +701,14 @@ impl Shell {
         .detach();
     }
 
-    /// What the main window's close button asks: hide to the tray
-    /// while that choice is on, close for real when it is off.
+    /// What the main window's close button asks: exiting natizap,
+    /// exactly as the tray's Exit does, warning first when more than
+    /// one chat is open. It never hides to the tray.
     fn close_handler(&self, cx: &mut Context<Self>) -> Rc<dyn Fn(&mut Window, &mut App)> {
         let shell = cx.weak_entity();
-        Rc::new(move |window, cx| {
-            let hidden = shell
-                .update(cx, |shell, cx| shell.hide_to_tray(window, cx))
-                .unwrap_or(false);
-            if hidden {
-                return;
-            }
-            // More than one chat open: the warning answers in its place, and
-            // the window stays until it does.
-            if shell
-                .update(cx, |shell, cx| shell.ask_close(cx))
-                .unwrap_or(false)
-            {
-                return;
-            }
-            window.remove_window();
+        Rc::new(move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.quit_asked(cx));
         })
-    }
-
-    /// Asks the main window whether to close, when more than one chat is
-    /// open there: whether it asked, so the close waits for an answer.
-    fn ask_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(main) = self.window else {
-            return false;
-        };
-        main.update(cx, |root, _, cx| root.close_asked(cx))
-            .unwrap_or(false)
     }
 
     /// Quitting was asked from outside the window (the tray's Exit,
@@ -771,45 +728,6 @@ impl Shell {
         } else {
             cx.quit();
         }
-    }
-
-    /// Hides the main window to the tray instead of destroying it,
-    /// so closing is instant and reopening keeps its place and
-    /// state; whether it hid. It does not hide where the platform
-    /// cannot (only Windows can), with the tray choice off, or with
-    /// no tray icon to come back from: then the window closes as
-    /// before, and closing quits or leaves natizap in the tray by
-    /// the same rules as ever. Hidden counts as away, exactly as
-    /// closed to the tray did: the lock's timer runs, notifications
-    /// speak again, and arrivals in the open chat stay unread until
-    /// the window is back.
-    fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !cfg!(target_os = "windows")
-            || !self.shared.keep_running.read(cx).keep()
-            || (self.tray.is_none() && !self.tray_starting)
-        {
-            return false;
-        }
-        self.main_hidden = true;
-        self.main_visible = false;
-        window.hide_window();
-        natizap_ui::log_note("window: hidden to tray");
-        self.shared
-            .lock
-            .update(cx, |lock, cx| lock.set_window_active(false, cx));
-        if let Some(features) = self.features(self.active) {
-            features.notifier.update(cx, |notifier, _| {
-                notifier.set_focused(false);
-                notifier.set_open(HashSet::new());
-            });
-            features.chats.read(cx).open(None);
-            features
-                .messages
-                .update(cx, |messages, cx| messages.set_reading(false, cx));
-        }
-        // Hidden to the tray during a call: the call floats.
-        self.reconcile_mini(cx);
-        true
     }
 
     /// The window went: with it, whatever the user was looking at, so
@@ -855,30 +773,11 @@ impl Shell {
         }
         self.window = None;
         self.main_visible = false;
-        self.main_hidden = false;
         self.main_visibility_watch = None;
-        // Off, closing quits; on, it leaves natizap in the tray —
-        // unless no tray came, when closing quits too, so natizap
-        // never runs where nothing shows it. A tray still starting
-        // counts: its failure quits then, above.
-        if !self.shared.keep_running.read(cx).keep() || (self.tray.is_none() && !self.tray_starting)
-        {
-            cx.quit();
-            return;
-        }
-        // Closed to the tray is away, for the lock as for a window in the
-        // background.
-        self.shared
-            .lock
-            .update(cx, |lock, cx| lock.set_window_active(false, cx));
-        if let Some(features) = self.features(self.active) {
-            features.notifier.update(cx, |notifier, _| {
-                notifier.set_focused(false);
-                notifier.set_open(HashSet::new());
-            });
-        }
-        // Closed to the tray during a call: the call floats.
-        self.reconcile_mini(cx);
+        // The main window went without quitting first (the close
+        // button and Alt+F4 quit before it can): closing it exits
+        // natizap, never leaves it running in the tray unseen.
+        cx.quit();
     }
 }
 

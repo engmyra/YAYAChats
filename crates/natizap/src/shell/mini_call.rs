@@ -1,5 +1,5 @@
 //! The call's small floating window while the main window is away:
-//! minimized, or closed to the tray. It shows for a call that has been
+//! minimized. It shows for a call that has been
 //! answered, on whichever account, and goes when the main window comes
 //! back or the call ends. Clicking it brings the main window back, on
 //! the call's account.

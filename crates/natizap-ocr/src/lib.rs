@@ -200,16 +200,35 @@ impl TextReader {
     /// Fails when the picture cannot be read or decoded.
     pub fn read(&self, path: &Path) -> Result<String, OcrError> {
         let picture = prepared(path)?;
-        let lines = self.read_picture(&picture)?;
-        if !lines.is_empty() {
-            return Ok(lines.join("\n"));
+        let mut best = self.read_picture(&picture)?;
+        // A dark screenshot's white-on-black text is hard for models
+        // trained on dark-on-light: even when some lines read, many are
+        // missed, so a mostly-dark picture is also read inverted and
+        // the richer reading wins.
+        if mean_luminance(&picture) < 110 {
+            let mut inverted = picture.clone();
+            image::imageops::invert(&mut inverted);
+            let lines = self.read_picture(&inverted)?;
+            if score(&lines) > score(&best) {
+                best = lines;
+            }
         }
-        // Nothing found: a dark screenshot's white-on-black text is
-        // invisible to models trained on dark-on-light, so read it
-        // inverted before giving up.
-        let mut inverted = picture;
-        image::imageops::invert(&mut inverted);
-        Ok(self.read_picture(&inverted)?.join("\n"))
+        if best.is_empty() {
+            // Nothing found either way: a scan saved sideways with no
+            // EXIF orientation reads as garbage upright, so try both
+            // quarter turns before giving up. Only on empty, so the
+            // extra passes never slow a picture that already read.
+            for turned in [
+                image::imageops::rotate90(&picture),
+                image::imageops::rotate270(&picture),
+            ] {
+                let lines = self.read_picture(&turned)?;
+                if score(&lines) > score(&best) {
+                    best = lines;
+                }
+            }
+        }
+        Ok(best.join("\n"))
     }
 
     /// The lines read from one prepared picture.
@@ -287,16 +306,88 @@ fn prepared(path: &Path) -> Result<image::RgbImage, OcrError> {
     let mut picture = image::DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
     let longest = picture.width().max(picture.height());
-    if longest < 1400 {
-        let scale = (2800 / longest.max(1)).clamp(2, 3);
+    if longest < 2000 {
+        // Up to about 3000 on the long side: a 1600-wide screenshot's
+        // small text needs the same help a shrunk photo does.
+        let scale = (3000 / longest.max(1)).clamp(2, 3);
         picture = picture.resize(
             picture.width() * scale,
             picture.height() * scale,
             image::imageops::FilterType::Lanczos3,
         );
-        picture = picture.unsharpen(1.0, 2);
     }
-    Ok(picture.into_rgb8())
+    // Sharpen every size, not only enlarged ones: a full-size scan is
+    // often soft, and soft strokes are where letters merge.
+    picture = picture.unsharpen(0.8, 2);
+    let mut rgb = picture.into_rgb8();
+    stretch_contrast(&mut rgb);
+    Ok(rgb)
+}
+
+/// How much real text a reading holds: letters and digits, so a pass
+/// that found more of the picture beats one that found fragments.
+fn score(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .flat_map(|line| line.chars())
+        .filter(|c| c.is_alphanumeric())
+        .count()
+}
+
+/// The picture's mean luminance, 0 black to 255 white.
+fn mean_luminance(picture: &image::RgbImage) -> u32 {
+    let total: u64 = picture
+        .pixels()
+        .map(|pixel| {
+            (u64::from(pixel[0]) * 299 + u64::from(pixel[1]) * 587 + u64::from(pixel[2]) * 114)
+                / 1000
+        })
+        .sum();
+    let count = u64::from(picture.width()) * u64::from(picture.height());
+    u32::try_from(total / count.max(1)).unwrap_or(255)
+}
+
+/// A faded scan's grey-on-grey stretched to black-on-white: the 1st and
+/// 99th luminance percentiles become 0 and 255, every channel by the
+/// same affine map so colours keep their balance. A picture already
+/// using the full range (a normal photo) is left untouched.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn stretch_contrast(picture: &mut image::RgbImage) {
+    let mut histogram = [0u64; 256];
+    for pixel in picture.pixels() {
+        let luminance =
+            (u32::from(pixel[0]) * 299 + u32::from(pixel[1]) * 587 + u32::from(pixel[2]) * 114)
+                / 1000;
+        histogram[luminance as usize] += 1;
+    }
+    let count = u64::from(picture.width()) * u64::from(picture.height());
+    let percentile = |share: u64| -> usize {
+        let target = count * share / 100;
+        let mut seen = 0u64;
+        for (value, hits) in histogram.iter().enumerate() {
+            seen += hits;
+            if seen > target {
+                return value;
+            }
+        }
+        255
+    };
+    let (low, high) = (percentile(1), percentile(99));
+    // Already full-range, or so flat stretching would only amplify
+    // noise: leave it.
+    if high.saturating_sub(low) >= 200 || high.saturating_sub(low) < 24 {
+        return;
+    }
+    let scale = 255.0 / (high - low) as f32;
+    for pixel in picture.pixels_mut() {
+        for channel in &mut pixel.0 {
+            *channel = ((f32::from(*channel) - low as f32) * scale).clamp(0.0, 255.0) as u8;
+        }
+    }
 }
 
 /// A line image as the Arabic model takes it: `[1, 3, 48, width]`, the
@@ -460,6 +551,32 @@ mod tests {
         assert_eq!(choose_line("tshky1", Some(&unsure)), "tshky1");
         assert_eq!(choose_line("", Some(&arabic)), "تشكيل المباراة");
         assert_eq!(choose_line("Hello", None), "Hello");
+    }
+
+    #[test]
+    fn faded_scan_stretches_and_full_range_photo_stands() {
+        // Grey text (120) on light grey paper (200): stretched apart.
+        let mut faded = image::RgbImage::from_pixel(10, 10, image::Rgb([200, 200, 200]));
+        for pixel in faded.pixels_mut().take(50) {
+            *pixel = image::Rgb([120, 120, 120]);
+        }
+        stretch_contrast(&mut faded);
+        assert!(faded.get_pixel(0, 0)[0] < 40);
+        assert!(faded.get_pixel(9, 9)[0] > 215);
+        // Already black on white: untouched.
+        let mut full = image::RgbImage::from_pixel(10, 10, image::Rgb([255, 255, 255]));
+        for pixel in full.pixels_mut().take(50) {
+            *pixel = image::Rgb([0, 0, 0]);
+        }
+        let before = full.clone();
+        stretch_contrast(&mut full);
+        assert_eq!(full.as_raw(), before.as_raw());
+    }
+
+    #[test]
+    fn richer_reading_scores_higher() {
+        assert!(score(&["Hello world 123".to_owned()]) > score(&["Hel".to_owned()]));
+        assert_eq!(score(&[]), 0);
     }
 
     /// Reads a real picture with the real models. Point

@@ -1,5 +1,5 @@
 //! A call's small floating window, shown while the main window is
-//! minimized or closed to the tray: who, how long, and the controls that
+//! minimized: who, how long, and the controls that
 //! cannot wait for the main window. A click on its body asks for the main
 //! window back; dragging it moves it, and where it rests is kept.
 

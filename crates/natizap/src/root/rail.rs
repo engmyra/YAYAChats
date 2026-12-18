@@ -562,10 +562,7 @@ impl Root {
                 "Tray",
                 cx.new(|cx| TraySettings::new(keep_running, cx)),
             )
-            .searchable(&[(
-                "Keep running after close (near the clock)",
-                "tray close minimise",
-            )]),
+            .searchable(&[("Show in the tray (near the clock)", "tray icon exit close")]),
             SettingsPage::new(
                 Icon::Summary,
                 "About",

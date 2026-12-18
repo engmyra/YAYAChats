@@ -23,6 +23,19 @@ pub fn dialog(
     dialog_at(window, content, on_dismiss, theme, 2)
 }
 
+/// Like [`dialog`], but for a viewer opened from another dialog
+/// (the media, links and docs window, say): priority 3, the photo
+/// viewer's level, so it draws in front of that window instead of
+/// behind it, and closing it leaves that window showing again.
+pub fn dialog_viewer(
+    window: &Window,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    theme: Theme,
+) -> impl IntoElement {
+    dialog_at(window, content, on_dismiss, theme, 3)
+}
+
 /// Like [`dialog`], but over another dialog already showing (the
 /// settings window, say): a question asked from inside it must not
 /// be drawn under it.

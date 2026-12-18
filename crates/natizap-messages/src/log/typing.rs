@@ -140,6 +140,25 @@ impl MessageLog {
         self.keep_prefs(cx);
     }
 
+    /// Whether completions are offered over the composer while typing.
+    #[must_use]
+    pub fn typing_suggestions(&self) -> bool {
+        self.prefs.typing_suggestions
+    }
+
+    /// Offers completions while typing from now on, or not, and keeps it.
+    pub fn set_typing_suggestions(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.typing_suggestions = on;
+        self.keep_prefs(cx);
+    }
+
+    /// Where this account's learned words are kept, beside its chat
+    /// settings, so each account learns its own.
+    #[must_use]
+    pub(crate) fn learned_words_path(&self) -> std::path::PathBuf {
+        self.settings_path.with_file_name("learned-words.txt")
+    }
+
     /// The language voice notes are transcribed in.
     #[must_use]
     pub(crate) fn speech_language(&self) -> SpeechLanguage {

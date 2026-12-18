@@ -6,11 +6,15 @@ use std::io::BufWriter;
 use std::path::PathBuf;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Window, div, img, px, rgb, svg};
+use gpui::{
+    AnyElement, ClipboardItem, Context, KeyDownEvent, Window, div, img, px, relative, rgb, svg,
+};
 use image::codecs::jpeg::JpegEncoder;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, dialog};
+use natizap_ui::{
+    Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, Tooltip, dialog_viewer,
+};
 
 use super::ConversationView;
 use crate::pdf::{FIT_WIDTH, MAX_WIDTH, MIN_WIDTH, PdfDocument, PdfError, PdfView};
@@ -25,7 +29,7 @@ impl ConversationView {
         });
         let opened = file.clone();
         let dir = pages_dir(&file);
-        self.pdf = Some(PdfView::new(name, file, dir));
+        self.pdf = Some(PdfView::new(name, file, dir, cx.focus_handle()));
         cx.spawn(async move |this, cx| {
             let read = reading.await;
             let _ = this.update(cx, |this, cx| {
@@ -122,6 +126,7 @@ impl ConversationView {
         }
         view.page = page;
         view.jump = None;
+        view.copy_notice = None;
         self.draw_pdf_page(cx);
     }
 
@@ -132,6 +137,22 @@ impl ConversationView {
         };
         let page = view.page.saturating_add_signed(step);
         self.go_to_pdf_page(page, cx);
+    }
+
+    /// Left and Right turn pages while the viewer holds the
+    /// keyboard; while a page number is being typed, they keep
+    /// moving its caret instead.
+    fn pdf_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.pdf.as_ref().is_none_or(|view| view.jump.is_some()) {
+            return;
+        }
+        let step = match event.keystroke.key.as_str() {
+            "left" => -1,
+            "right" => 1,
+            _ => return,
+        };
+        self.step_pdf_page(step, cx);
+        cx.stop_propagation();
     }
 
     /// Draws the page wider or narrower, by `factor`.
@@ -184,6 +205,62 @@ impl ConversationView {
         self.go_to_pdf_page(page.max(1) - 1, cx);
     }
 
+    /// Copies the shown page's written text, or the whole document's
+    /// when `all`, to the clipboard, reading it off the UI thread. A
+    /// scanned page holds no written text, and the viewer says so
+    /// instead of copying nothing in silence.
+    fn copy_pdf_text(&mut self, all: bool, cx: &mut Context<Self>) {
+        let Some(view) = self.pdf.as_mut() else {
+            return;
+        };
+        if view.copying || view.pages == 0 {
+            return;
+        }
+        view.copying = true;
+        view.copy_notice = Some("Copying the text…");
+        let (path, page) = (view.path.clone(), view.page);
+        let copied_for = path.clone();
+        let reading = cx.background_spawn(async move {
+            PdfDocument::open(&path).and_then(|document| {
+                if all {
+                    document.all_text()
+                } else {
+                    document.page_text(page)
+                }
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = this.pdf.as_mut() else {
+                    return;
+                };
+                // Another document was opened while this one was read.
+                if view.path != copied_for {
+                    return;
+                }
+                view.copying = false;
+                view.copy_notice = Some(match read {
+                    Ok(text) if text.trim().is_empty() => {
+                        "No written text here: a scanned page's words are a picture."
+                    }
+                    Ok(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        if all {
+                            "All the document's text copied."
+                        } else {
+                            "Page text copied."
+                        }
+                    }
+                    Err(_) => "The text could not be read from this PDF.",
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Opens the document in the system's app for PDFs, for what this
     /// viewer cannot do.
     fn open_pdf_external(&mut self, cx: &mut Context<Self>) {
@@ -194,7 +271,20 @@ impl ConversationView {
     }
 
     /// The PDF viewer, while one is open.
-    pub(super) fn pdf_viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn pdf_viewer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // The viewer takes the keyboard as it opens, so Left and
+        // Right turn pages; while a page number is typed, its field
+        // keeps the keyboard.
+        if let Some(view) = self.pdf.as_ref()
+            && view.jump.is_none()
+            && !view.focus.contains_focused(window, cx)
+        {
+            window.focus(&view.focus, cx);
+        }
         let view = self.pdf.as_ref()?;
         let theme = *cx.theme();
         let page = view.page + 1;
@@ -281,6 +371,20 @@ impl ConversationView {
         }
         let header = header
             .child(
+                Button::new("pdf-copy-page")
+                    .label(cx.tr("Copy page text"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_pdf_text(false, cx))),
+            )
+            .child(
+                Button::new("pdf-copy-all")
+                    .label(cx.tr("Copy all text"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_pdf_text(true, cx))),
+            )
+            .child(
                 Button::new("pdf-external")
                     .label(cx.tr("Open external"))
                     .size(ButtonSize::Small)
@@ -296,7 +400,58 @@ impl ConversationView {
             );
         let shown: AnyElement = match (view.image.clone(), view.error) {
             (_, Some(error)) => notice(error.reason(), theme, cx),
-            (Some(file), None) => img(file).id("pdf-page").flex_none().into_any_element(),
+            (Some(file), None) => {
+                // Clicking the page turns it, as readers do: the
+                // right half goes on, the left half goes back. The
+                // zones sit over the picture only, so the wheel
+                // still scrolls, the header buttons still work, and
+                // the first and last page simply have nowhere to go.
+                let can_back = view.page > 0;
+                let can_on = view.page + 1 < view.pages;
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(img(file).id("pdf-page").flex_none())
+                    .child(
+                        div()
+                            .id("pdf-page-prev-zone")
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(0.5))
+                            .tooltip(Tooltip::text(cx.tr(if can_back {
+                                "Previous page"
+                            } else {
+                                "First page"
+                            })))
+                            .when(can_back, |zone| {
+                                zone.cursor_pointer().on_click(
+                                    cx.listener(|this, _, _, cx| this.step_pdf_page(-1, cx)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("pdf-page-next-zone")
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(0.5))
+                            .tooltip(Tooltip::text(cx.tr(if can_on {
+                                "Next page"
+                            } else {
+                                "Last page"
+                            })))
+                            .when(can_on, |zone| {
+                                zone.cursor_pointer().on_click(
+                                    cx.listener(|this, _, _, cx| this.step_pdf_page(1, cx)),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            }
             (None, None) => notice(
                 if view.drawing {
                     "Drawing the page…"
@@ -317,8 +472,27 @@ impl ConversationView {
             .overflow_x_scroll()
             .overflow_y_scroll()
             .child(shown);
-        let panel = div()
+        let mut panel = div()
             .id("pdf-viewer")
+            .track_focus(&view.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.pdf_key(event, cx)))
+            // Arrow keys as actions too: a focused field's Left/
+            // Right binding otherwise eats them before key-down.
+            // While a page number is typed, pdf_key leaves them.
+            .on_action(
+                cx.listener(|this, _: &natizap_ui::text_input::Left, _, cx| {
+                    if this.pdf.as_ref().is_some_and(|view| view.jump.is_none()) {
+                        this.step_pdf_page(-1, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &natizap_ui::text_input::Right, _, cx| {
+                    if this.pdf.as_ref().is_some_and(|view| view.jump.is_none()) {
+                        this.step_pdf_page(1, cx);
+                    }
+                }),
+            )
             .occlude()
             .w(px(880.0))
             .h(px(760.0))
@@ -328,11 +502,25 @@ impl ConversationView {
             .rounded_xl()
             .bg(rgb(theme.panel))
             .map(|surface| theme.glass(surface))
-            .child(header)
-            .child(body);
+            .child(header);
+        if let Some(notice) = view.copy_notice {
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(notice)),
+            );
+        }
+        let panel = panel.child(body);
         let closing = cx.weak_entity();
+        // Priority 3, above a dialog's 2: opened from the media,
+        // links and docs window, the viewer must come in front of
+        // it, not behind it; closing it leaves that window
+        // showing again, as the photo viewer does.
         Some(
-            dialog(
+            dialog_viewer(
                 window,
                 panel,
                 move |_, cx| {

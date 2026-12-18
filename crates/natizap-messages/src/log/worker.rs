@@ -335,12 +335,50 @@ impl Worker {
                     seat.refresh = true;
                 }
             }
-            Input::Acknowledge(chat, addresses) => {
+            Input::Acknowledge(chat, addresses, latest) => {
                 match self.store.latest_incoming(&addresses, ACKNOWLEDGED) {
-                    Ok(messages) if !messages.is_empty() => {
-                        shown.push(Output::Unread { chat, messages });
+                    Ok(found) => {
+                        // One receipt per address the messages were
+                        // filed under, as opening the chat sends them.
+                        let mut by_chat: Vec<(ChatId, Vec<Unread>)> = Vec::new();
+                        for (filed, message) in found {
+                            match by_chat.iter_mut().find(|(at, _)| *at == filed) {
+                                Some((_, messages)) => messages.push(message),
+                                None => by_chat.push((filed, vec![message])),
+                            }
+                        }
+                        // The newest message may not be kept here yet:
+                        // the list preview knows its id, and that is
+                        // the one whose ticks must turn blue. In a
+                        // group its sender is unknown here, so only a
+                        // one-to-one chat takes the preview's word.
+                        if let Some(latest) = latest.filter(|_| !chat.is_group())
+                            && !by_chat
+                                .iter()
+                                .flat_map(|(_, messages)| messages)
+                                .any(|message| message.id == latest)
+                        {
+                            by_chat.push((
+                                chat.clone(),
+                                vec![Unread {
+                                    id: latest,
+                                    sender: None,
+                                }],
+                            ));
+                        }
+                        if by_chat.is_empty() {
+                            tracing::warn!(
+                                "mark-read receipt skipped: no incoming messages kept for the chat"
+                            );
+                        }
+                        for (filed, messages) in by_chat {
+                            shown.push(Output::Unread {
+                                chat: filed,
+                                messages,
+                                explicit: true,
+                            });
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) => {
                         tracing::error!(%error, "could not read the messages to acknowledge");
                     }
@@ -482,7 +520,7 @@ fn show(
     });
     if seat.opened && chat.unread > 0 {
         match store.latest_incoming(&chat.addresses, chat.unread) {
-            Ok(messages) => unread.extend(messages),
+            Ok(messages) => unread.extend(messages.into_iter().map(|(_, message)| message)),
             Err(error) => tracing::error!(%error, "could not read unread messages"),
         }
     }
@@ -490,6 +528,7 @@ fn show(
         shown.push(Output::Unread {
             chat: chat.id.clone(),
             messages: unread,
+            explicit: false,
         });
     }
     if seat.opened || seat.refresh {

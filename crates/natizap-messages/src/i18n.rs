@@ -209,6 +209,27 @@ pub const PT_BR: Catalog = &[
     ("Translated", "Traduzido"),
     ("Translated from {language}", "Traduzido do {language}"),
     ("Copy translation", "Copiar tradução"),
+    // The PDF viewer's copy-text buttons and what copying did.
+    ("Copy page text", "Copiar texto da página"),
+    ("Previous page", "Página anterior"),
+    ("Next page", "Próxima página"),
+    ("First page", "Primeira página"),
+    ("Last page", "Última página"),
+    ("Copy all text", "Copiar todo o texto"),
+    ("Copying the text…", "Copiando o texto…"),
+    ("Page text copied.", "Texto da página copiado."),
+    (
+        "All the document's text copied.",
+        "Todo o texto do documento copiado.",
+    ),
+    (
+        "No written text here: a scanned page's words are a picture.",
+        "Sem texto escrito aqui: as palavras de uma página digitalizada são uma imagem.",
+    ),
+    (
+        "The text could not be read from this PDF.",
+        "Não foi possível ler o texto deste PDF.",
+    ),
     (
         "Auto-translate this chat",
         "Traduzir esta conversa automaticamente",

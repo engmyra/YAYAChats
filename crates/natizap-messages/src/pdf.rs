@@ -4,9 +4,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-use gpui::Entity;
-use hayro::hayro_interpret::InterpreterSettings;
+use gpui::{Entity, FocusHandle};
+use hayro::hayro_interpret::font::{Glyph, GlyphRun};
+use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, TransformExt as _, interpret_page,
+};
 use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::{BezPath, Rect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use image::RgbaImage;
@@ -88,6 +94,66 @@ impl PdfDocument {
         catch_unwind(AssertUnwindSafe(|| self.pdf.pages().len())).unwrap_or(0)
     }
 
+    /// The text written on page `index`, line by line as it is laid out.
+    /// Empty when the page holds no written text, as a scanned page does
+    /// not: its words are a picture, and only reading the picture (OCR)
+    /// could get them. Blocks while it reads; run it off the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no such page, or reading it trips over the file.
+    pub(crate) fn page_text(&self, index: usize) -> Result<String, PdfError> {
+        let cache = InterpreterCache::new();
+        self.text_of(index, &cache)
+    }
+
+    /// The text written on every page, pages apart by a blank line. A page
+    /// with no written text contributes nothing. Blocks while it reads;
+    /// run it off the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when reading a page trips over the file.
+    pub(crate) fn all_text(&self) -> Result<String, PdfError> {
+        let cache = InterpreterCache::new();
+        let mut pages = Vec::new();
+        for index in 0..self.pages() {
+            let text = self.text_of(index, &cache)?;
+            if !text.trim().is_empty() {
+                pages.push(text);
+            }
+        }
+        Ok(pages.join("\n\n"))
+    }
+
+    /// The text of one page, read with `cache` shared across the document.
+    fn text_of<'a>(
+        &'a self,
+        index: usize,
+        cache: &InterpreterCache<'a>,
+    ) -> Result<String, PdfError> {
+        let page = catch_unwind(AssertUnwindSafe(|| self.pdf.pages().get(index)))
+            .map_err(|_| PdfError::Drawing)?
+            .ok_or(PdfError::Empty)?;
+        let (width, height) = catch_unwind(AssertUnwindSafe(|| page.render_dimensions()))
+            .map_err(|_| PdfError::Drawing)?;
+        let mut collector = TextCollector::default();
+        // The PDF comes from whoever sent it: reading its text must not
+        // take the app down with it, any more than drawing it may.
+        catch_unwind(AssertUnwindSafe(|| {
+            let mut context = Context::new(
+                page.initial_transform(true).to_kurbo(),
+                Rect::new(0.0, 0.0, f64::from(width), f64::from(height)),
+                cache,
+                page.xref(),
+                InterpreterSettings::default(),
+            );
+            interpret_page(page, &mut context, &mut collector);
+        }))
+        .map_err(|_| PdfError::Drawing)?;
+        Ok(collector.into_text())
+    }
+
     /// Draws page `index` about `width` points wide, on white. Blocks while
     /// it draws; run it off the UI thread.
     ///
@@ -131,6 +197,128 @@ impl PdfDocument {
     }
 }
 
+/// One written character of a page, where it stands and how big it is
+/// written, so the page's lines and words can be put back together.
+struct Written {
+    /// Where the character starts, across the page.
+    x: f64,
+    /// Where the character stands, down the page.
+    y: f64,
+    /// Where the character ends, across the page.
+    end: f64,
+    /// How big it is written, in points.
+    size: f64,
+    /// The character itself, or the few a ligature stands for.
+    text: String,
+}
+
+/// A device that draws nothing and keeps only the written characters,
+/// for copying a page's text. Selectable text over the drawn page would
+/// need every character's place kept and hit-tested against the picture;
+/// copying the page or the whole document is the first step instead.
+#[derive(Default)]
+struct TextCollector {
+    /// Every character read, in the order the page writes them.
+    written: Vec<Written>,
+    /// The run read last, so a run drawn twice (filled and stroked)
+    /// is kept once.
+    last_run: Option<(i64, i64, String)>,
+}
+
+impl TextCollector {
+    /// The characters as text: a new line where the writing drops to
+    /// another line, a space where a word gap stands with no space
+    /// written in it.
+    fn into_text(self) -> String {
+        let mut text = String::new();
+        let mut before: Option<&Written> = None;
+        for written in &self.written {
+            if let Some(before) = before {
+                let size = written.size.max(before.size).max(1.0);
+                if (written.y - before.y).abs() > size * 0.5 {
+                    if !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                } else if written.x - before.end > size * 0.25
+                    && !text.ends_with([' ', '\n'])
+                    && !written.text.starts_with(' ')
+                {
+                    text.push(' ');
+                }
+            }
+            text.push_str(&written.text);
+            before = Some(written);
+        }
+        text.trim().to_owned()
+    }
+}
+
+impl Device<'_> for TextCollector {
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+
+    fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
+        let mut run = Vec::new();
+        for glyph in glyph_run.glyphs() {
+            let Some(text) = glyph.as_unicode().map(|unicode| match unicode {
+                BfString::Char(character) => character.to_string(),
+                BfString::String(text) => text,
+            }) else {
+                continue;
+            };
+            if text.chars().all(|character| character == '\0') {
+                continue;
+            }
+            let transform = props.transform * glyph.transform();
+            let [a, b, _, _, x, y] = transform.as_coeffs();
+            // The glyph transform carries the font size scaled down by
+            // the units per em, so the size comes back by scaling up.
+            let size = (a.hypot(b) * 1000.0).max(1.0);
+            let advance = match &**glyph {
+                Glyph::Outline(outline) => outline.advance_width(),
+                Glyph::Type3(type3) => type3.advance_width(),
+            };
+            let end = match advance {
+                Some(advance) if (0.0..=2000.0).contains(&advance) => {
+                    x + f64::from(advance) * size / 1000.0
+                }
+                _ => x + size * 0.5,
+            };
+            run.push(Written {
+                x,
+                y,
+                end,
+                size,
+                text,
+            });
+        }
+        if run.is_empty() {
+            return;
+        }
+        // Text both filled and stroked is drawn as the same run twice;
+        // keep it once, or every such word would copy doubled.
+        let key = (
+            (run[0].x * 10.0) as i64,
+            (run[0].y * 10.0) as i64,
+            run.iter().map(|written| written.text.as_str()).collect(),
+        );
+        if self.last_run.as_ref() == Some(&key) {
+            return;
+        }
+        self.last_run = Some(key);
+        self.written.extend(run);
+    }
+
+    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
+
+    fn pop_clip(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
 /// The viewer open over a conversation: which page shows, how wide it is
 /// drawn, and the page drawn last.
 #[derive(Debug)]
@@ -159,12 +347,19 @@ pub(crate) struct PdfView {
     pub(crate) generation: u64,
     /// The field a page number is typed into, once asked for.
     pub(crate) jump: Option<Entity<TextInput>>,
+    /// The page's or the document's text is being read for copying.
+    pub(crate) copying: bool,
+    /// What copying last did, in the reader's words, once it did.
+    pub(crate) copy_notice: Option<&'static str>,
+    /// The keyboard while the viewer shows, so Left and Right turn
+    /// pages instead of moving the composer caret behind it.
+    pub(crate) focus: FocusHandle,
 }
 
 impl PdfView {
     /// The viewer for the PDF at `path`, showing its first page at fit
     /// width, with nothing drawn yet; `dir` is where its pages are kept.
-    pub(crate) fn new(name: String, path: PathBuf, dir: PathBuf) -> Self {
+    pub(crate) fn new(name: String, path: PathBuf, dir: PathBuf, focus: FocusHandle) -> Self {
         Self {
             name,
             path,
@@ -178,6 +373,9 @@ impl PdfView {
             error: None,
             generation: 0,
             jump: None,
+            copying: false,
+            copy_notice: None,
+            focus,
         }
     }
 
@@ -238,6 +436,30 @@ trailer << /Root 1 0 R >>
                 .all(|channel| *channel > 200)
         );
         assert_eq!(document.draw(2, 600.0).unwrap_err(), PdfError::Empty);
+        Ok(())
+    }
+
+    /// A one-page PDF with two written lines, in a standard font.
+    const WRITTEN: &str = "%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj
+4 0 obj << /Length 66 >> stream
+BT /F1 24 Tf 72 720 Td (Hello PDF) Tj 0 -30 Td (Second line) Tj ET
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+    #[test]
+    fn reads_the_written_text_of_a_page() -> TestResult {
+        let document = PdfDocument::from_bytes(WRITTEN.as_bytes().to_vec())?;
+        assert_eq!(document.page_text(0)?, "Hello PDF\nSecond line");
+        assert_eq!(document.all_text()?, "Hello PDF\nSecond line");
+        // A page of drawing alone holds no written text to copy.
+        let drawn = PdfDocument::from_bytes(SQUARES.as_bytes().to_vec())?;
+        assert_eq!(drawn.page_text(0)?, "");
+        assert_eq!(drawn.all_text()?, "");
         Ok(())
     }
 

@@ -86,9 +86,23 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
             )]
         }
         Event::MarkChatAsReadUpdate(read) => {
+            // The action names the messages it covers: its range's
+            // last message time, or when the mutation was made.
+            // App-state full sync replays old actions at connect;
+            // without the bound a replayed mark-read zeroed the
+            // counter of messages that arrived after it, leaving
+            // the row looking read while the phone showed unread.
+            let covered_until = read
+                .action
+                .message_range
+                .as_option()
+                .and_then(|range| range.last_message_timestamp)
+                .filter(|&at| at > 0)
+                .or_else(|| read.action_timestamp.map(|at| at.as_secs()));
             vec![ChatChange::Read(
                 id(&read.jid),
                 read.action.read.unwrap_or(true),
+                covered_until,
             )]
         }
         Event::ClearChatUpdate(clear) => vec![ChatChange::Cleared(id(&clear.jid))],

@@ -159,7 +159,7 @@ enum Input {
     Names(Arc<HashMap<ChatId, PersonName>>),
     /// Acknowledge a chat's newest messages as read, for a chat marked
     /// read from the list and never opened.
-    Acknowledge(ChatId, Arc<[ChatId]>),
+    Acknowledge(ChatId, Arc<[ChatId]>, Option<String>),
     /// Something kept beside the messages, touching none.
     Aside(Aside),
 }
@@ -284,6 +284,9 @@ enum Output {
     Unread {
         chat: ChatId,
         messages: Vec<Unread>,
+        /// The user marked the chat read from the list: the receipt
+        /// goes out at once, never held for a window not reading.
+        explicit: bool,
     },
     /// The phone is asked for messages of a chat again: those on screen
     /// filed without their media, or those before the oldest shown.
@@ -997,10 +1000,18 @@ impl MessageLog {
                 })
                 .detach();
             }
-            Output::Unread { chat, messages } => {
-                if self.reading {
-                    self.acknowledge(chat, messages, cx);
+            Output::Unread {
+                chat,
+                messages,
+                explicit,
+            } => {
+                if explicit || self.reading {
+                    self.acknowledge(chat, messages, explicit, cx);
                 } else {
+                    tracing::info!(
+                        count = messages.len(),
+                        "read receipt held: window is not reading"
+                    );
                     self.held_reads.push((chat, messages));
                 }
             }
@@ -1016,7 +1027,7 @@ impl MessageLog {
         self.reading = reading;
         if reading {
             for (chat, messages) in std::mem::take(&mut self.held_reads) {
-                self.acknowledge(chat, messages, cx);
+                self.acknowledge(chat, messages, false, cx);
             }
         }
     }
@@ -1024,15 +1035,26 @@ impl MessageLog {
     /// Marks `chat` read from the list, which never opens it: its newest
     /// messages are acknowledged as opening the chat acknowledges them, so
     /// the sender gets the read receipt and the ticks change there too.
-    pub fn acknowledge_chat(&self, chat: ChatId, addresses: Arc<[ChatId]>) {
-        self.send_input(Input::Acknowledge(chat, addresses));
+    pub fn acknowledge_chat(&self, chat: ChatId, addresses: Arc<[ChatId]>, latest: Option<String>) {
+        tracing::info!("mark-read from the list: receipt asked for");
+        self.send_input(Input::Acknowledge(chat, addresses, latest));
     }
 
-    fn acknowledge(&self, chat: ChatId, messages: Vec<Unread>, cx: &mut Context<Self>) {
+    fn acknowledge(
+        &self,
+        chat: ChatId,
+        messages: Vec<Unread>,
+        explicit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let count = messages.len();
         let marking = self.protocol.read(cx).mark_read(&chat, messages, cx);
         cx.background_spawn(async move {
-            if let Err(error) = marking.await {
-                tracing::warn!(%error, "could not mark messages as read");
+            match marking.await {
+                Ok(()) => tracing::info!(count, explicit, "read receipt sent to WhatsApp"),
+                Err(error) => {
+                    tracing::warn!(%error, count, explicit, "could not mark messages as read");
+                }
             }
         })
         .detach();

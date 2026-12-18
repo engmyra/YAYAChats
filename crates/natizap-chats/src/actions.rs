@@ -23,7 +23,7 @@ impl ChatList {
         let change = match action {
             ChatAction::Pin(pinned) => ChatChange::Pinned(id, pinned.then(unix_now)),
             ChatAction::Archive(archived) => ChatChange::Archived(id, archived),
-            ChatAction::MarkRead(read) => ChatChange::Read(id, read),
+            ChatAction::MarkRead(read) => ChatChange::Read(id, read, None),
             ChatAction::Clear => ChatChange::Cleared(id),
             ChatAction::Delete => ChatChange::Deleted(id),
         };
@@ -32,8 +32,14 @@ impl ChatList {
             // The list clears unread here and on the other devices; only the
             // messages can send the receipt, so the app is told to.
             let mut owed = self.read_receipts.borrow_mut();
-            if !owed.iter().any(|(chat, _)| chat == &row.id) {
-                owed.push((row.id.clone(), Arc::clone(&row.addresses)));
+            if !owed.iter().any(|(chat, _, _)| chat == &row.id) {
+                // The preview's id too: the newest unread message may
+                // not be kept in the message store yet, and its id is
+                // the one the sender is waiting to see turn blue.
+                let latest = (!row.preview_from_me)
+                    .then(|| row.preview_id.clone())
+                    .flatten();
+                owed.push((row.id.clone(), Arc::clone(&row.addresses), latest));
             }
         }
         if action == ChatAction::Archive(true) && row.pinned {

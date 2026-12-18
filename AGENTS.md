@@ -221,11 +221,14 @@ known — an unknown size falls back to the count, never inflating
 the percent), and fetches them into the download folder, while Save all to…
 copies only the already-downloaded files to a folder the user
 picks — album pills, message and channel menus, the marking bar
-and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether natizap shows in the tray and closing leaves it there (off, no tray icon shows and closing quits), `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
+and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether natizap's icon shows in the tray while it runs (off, no tray icon shows; closing the window exits either way), `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
 as tabs, `backup.conf` for where and how often backups go, `cloud.conf` for the cloud sign-in tokens and backup password (never backed up), `models/` for the speech model voice notes are transcribed, dictation written down and calls captioned with, the models photos are read with for search and the ones messages are translated with (each downloaded
 once, when the user agrees), `dictionaries/` for the spelling
 dictionaries the system lacks and `spelling.txt` for the words the user
-added to them, `media/` for downloaded
+added to them, `learned-words.txt` beside each account's
+`conversation.conf` for the words its sent messages taught the typing
+suggestions (local only, most used first, capped; the bundled wordlist
+needs no download), `media/` for downloaded
 attachments, `media/thumbs/` for the small copies media grids draw,
 `media/maps/` for the OpenStreetMap tiles and the maps of shared places
 drawn from them,
@@ -850,12 +853,13 @@ service running natizap (systemd, set up by
 
 The binary builds the features once per run and keeps them in its `Shell`,
 not in the window: with the tray choice on, natizap's icon shows in the
-tray (`natizap-tray`'s `Tray`, whose `TrayAction`s reopen it or quit) and
-closing the window leaves it running there, still connected and
-notifying, and opening it again builds a fresh `Root` on the same
-features; turning the choice off takes the icon out at once, turning it
-on puts it back, and with it off no icon ever shows. Without a tray,
-closing quits. Only one natizap runs per
+tray while it runs (`natizap-tray`'s `Tray`, whose `TrayAction`s reopen it
+or quit); turning the choice off takes the icon out at once, turning it
+on puts it back, and with it off no icon ever shows. Closing the main
+window (its X, Alt+F4, the taskbar's Close) exits natizap directly,
+exactly as the tray's Exit and Cmd+Q do, warning first when more than one
+chat is open; it never hides to the tray. A chat's own window closes only
+itself. Only one natizap runs per
 data directory: a later launch asks the running one to show itself and
 exits.
 

@@ -315,7 +315,7 @@ pub struct ChatList {
     opened: RefCell<Option<ChatId>>,
     /// Chats marked read from the list whose newest messages still owe
     /// the sender a read receipt, for the app to acknowledge.
-    pub(crate) read_receipts: RefCell<Vec<(ChatId, Arc<[ChatId]>)>>,
+    pub(crate) read_receipts: RefCell<Vec<(ChatId, Arc<[ChatId]>, Option<String>)>>,
     snapshot: Snapshot,
     /// The colored labels put on chats, synced with the phone's lists.
     pub(crate) labels: crate::labels::Labels,
@@ -706,7 +706,7 @@ impl ChatList {
     pub fn open(&self, id: Option<ChatId>) {
         self.opened.borrow_mut().clone_from(&id);
         if let Some(id) = &id {
-            self.send(Input::Change(ChatChange::Read(id.clone(), true)));
+            self.send(Input::Change(ChatChange::Read(id.clone(), true, None)));
         }
         self.send(Input::Open(id));
     }
@@ -721,7 +721,7 @@ impl ChatList {
 
     /// Takes the chats marked read here whose newest messages still owe
     /// the sender a read receipt, for the app to acknowledge.
-    pub fn take_read_receipts(&self) -> Vec<(ChatId, Arc<[ChatId]>)> {
+    pub fn take_read_receipts(&self) -> Vec<(ChatId, Arc<[ChatId]>, Option<String>)> {
         std::mem::take(&mut *self.read_receipts.borrow_mut())
     }
 

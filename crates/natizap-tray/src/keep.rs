@@ -1,5 +1,6 @@
-//! Whether closing the window leaves natizap running in the tray, near
-//! the clock, or quits it; and the settings page that asks.
+//! Whether natizap's icon shows in the tray, near the clock, while it
+//! runs; and the settings page that asks. Closing the window exits
+//! natizap either way.
 
 use std::path::PathBuf;
 
@@ -24,8 +25,8 @@ impl std::fmt::Debug for KeepRunning {
 }
 
 impl KeepRunning {
-    /// Reads the choice kept at `path`; keeping running, as natizap has
-    /// always done, when none is kept there.
+    /// Reads the choice kept at `path`; showing the icon, as natizap
+    /// has always done, when none is kept there.
     pub fn new(path: PathBuf) -> Self {
         let keep = std::fs::read_to_string(&path)
             .map(|text| !text.lines().any(|line| line.trim() == "keep_running=off"))
@@ -33,7 +34,7 @@ impl KeepRunning {
         Self { keep, path }
     }
 
-    /// Whether closing the window leaves natizap in the tray.
+    /// Whether the tray icon shows while natizap runs.
     #[must_use]
     pub fn keep(&self) -> bool {
         self.keep
@@ -95,15 +96,15 @@ impl Render for TraySettings {
                         .flex()
                         .flex_col()
                         .gap_0p5()
-                        .child(cx.tr("Keep running in the tray (near the clock)"))
+                        .child(cx.tr("Show in the tray (near the clock)"))
                         .child(
                             div()
                                 .text_size(px(12.5))
                                 .text_color(rgb(theme.muted))
                                 .child(cx.tr(
-                                    "YAYAChats shows in the tray, and closing the window \
-                                     leaves it there, connected and notifying. Off, no tray \
-                                     icon shows and closing quits YAYAChats.",
+                                    "YAYAChats shows in the tray while it runs, so you can \
+                                     open it or exit from there. Closing the window exits \
+                                     YAYAChats either way. Off, no tray icon shows.",
                                 )),
                         ),
                 )
