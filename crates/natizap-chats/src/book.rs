@@ -428,7 +428,9 @@ impl ChatBook {
             ChatChange::SameChat(a, b) => self.link(&a, &b),
             ChatChange::Deleted(id) => {
                 let id = self.resolve(&id).clone();
-                self.chats.remove(&id);
+                if self.chats.remove(&id).is_some() {
+                    natizap_ui::log_note(&format!("chat deleted from the list: {}", id.as_str()));
+                }
                 self.dirty.chats.insert(id);
             }
             ChatChange::History(id, history) => self.update(&id, |chat| {
@@ -472,13 +474,27 @@ impl ChatBook {
                         }
                     }
                 }
+                // A history snapshot must not archive a chat
+                // already known here: after a relink the sync
+                // carries a stub for the address the chat moved
+                // away from (its LID, say) beside the live
+                // conversation, and the stub can say archived
+                // while the chat itself is not. Folding both
+                // into the healed row with a one-way latch took
+                // a listed chat out of the list seconds after
+                // it appeared. A snapshot only settles the
+                // archive of a chat first seen in it; archiving
+                // a known chat arrives as its own live update.
+                let first_seen = chat.preview.is_none() && chat.active_at == 0;
                 if let Some(preview) = history.preview {
                     chat.show(preview);
                 }
                 chat.active_at = chat.active_at.max(history.active_at);
                 chat.pinned_at = chat.pinned_at.or(history.pinned_at);
                 chat.mute = chat.mute.or(history.mute);
-                chat.archived |= history.archived;
+                if first_seen {
+                    chat.archived = history.archived;
+                }
                 chat.disappearing = chat.disappearing.or(history.disappearing);
             }),
             ChatChange::Message(id, preview) => {
@@ -530,7 +546,15 @@ impl ChatBook {
             ChatChange::Disappearing(id, seconds) => {
                 self.update(&id, |chat| chat.disappearing = seconds);
             }
-            ChatChange::Archived(id, archived) => self.update(&id, |chat| chat.archived = archived),
+            ChatChange::Archived(id, archived) => {
+                if archived {
+                    natizap_ui::log_note(&format!(
+                        "chat archived out of the list: {}",
+                        self.resolve(&id).as_str()
+                    ));
+                }
+                self.update(&id, |chat| chat.archived = archived);
+            }
             ChatChange::Favorites(ids) => self.set_favorites(&ids),
             ChatChange::Locked(id, locked) => self.update(&id, |chat| chat.locked = locked),
             ChatChange::AutoDownload(id, on) => {
@@ -844,9 +868,20 @@ impl ChatBook {
             self.dirty.chats.insert(alias.clone());
             self.dirty.chats.insert(keep.clone());
         }
-        for target in self.aliases.values_mut().filter(|target| **target == alias) {
-            target.clone_from(&keep);
-            self.dirty.aliases.push((alias.clone(), keep.clone()));
+        // Every address that led to the alias leads to the kept
+        // chat now, and each such pair is what persistence has
+        // to write: naming the alias instead left the other
+        // addresses pointing at it on disk, a chain the next
+        // start had to follow to find the chat at all.
+        let leading: Vec<ChatId> = self
+            .aliases
+            .iter()
+            .filter(|(_, target)| **target == alias)
+            .map(|(address, _)| address.clone())
+            .collect();
+        for address in leading {
+            self.aliases.insert(address.clone(), keep.clone());
+            self.dirty.aliases.push((address, keep.clone()));
         }
         self.aliases.insert(alias.clone(), keep.clone());
         self.dirty.aliases.push((alias.clone(), keep.clone()));
@@ -1158,6 +1193,46 @@ mod tests {
             .and_then(|c| c.preview.as_ref())
             .map(|p| p.text.as_str());
         assert_eq!(preview, Some("live"));
+    }
+
+    #[test]
+    fn late_history_stub_does_not_archive_a_known_chat() {
+        let mut book = ChatBook::default();
+        let chat = id("5511999@s.whatsapp.net");
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("live", 50, false),
+        ));
+        // The relink stub for the address the chat moved away
+        // from, folded into the same row, saying archived.
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("live", 50, false)),
+                active_at: 50,
+                archived: true,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.listed(0).len(), 1);
+        assert_eq!(book.archived().len(), 0);
+
+        // A chat first seen in a snapshot keeps the archive
+        // the snapshot says, and a live archive update still
+        // archives a known chat.
+        let other = id("5522888@s.whatsapp.net");
+        book.apply(ChatChange::History(
+            other.clone(),
+            HistoryChat {
+                preview: Some(message("old", 10, false)),
+                active_at: 10,
+                archived: true,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.archived().len(), 1);
+        book.apply(ChatChange::Archived(chat, true));
+        assert_eq!(book.listed(0).len(), 0);
     }
 
     #[test]
