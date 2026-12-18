@@ -3,19 +3,20 @@
 //! the keyboard open, the gaps between them dragged to resize them.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, MouseButton, MouseDownEvent, Pixels,
-    Window, canvas, div, px, rgb, svg,
+    App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, MouseButton, MouseDownEvent,
+    Pixels, Window, canvas, div, px, rgb, svg,
 };
 use natizap_chats::ChatRow;
 use natizap_layout::{Axis, Edge, GutterId, Landing, PaneId, PaneTree, Rect, Tabs};
-use natizap_messages::{ConversationView, OpenChat, Pane, Tiling};
+use natizap_messages::{ConversationView, MessageLog, OpenChat, Pane, Tiling};
+use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{HandleState, Icon, ResizeAxis, resize_handle};
 
@@ -80,6 +81,33 @@ impl Panes {
             keyboard_at: Some(tree.focused()),
             tree,
             waiting: Vec::new(),
+        }
+    }
+
+    /// Adds the different chats this window has open, in its panes and in
+    /// their tabs, to `chats`.
+    pub(super) fn open_chats(
+        &self,
+        log: &Entity<MessageLog>,
+        cx: &App,
+        chats: &mut BTreeSet<ChatId>,
+    ) {
+        for id in self.views.keys() {
+            if let Some(open) = log.read(cx).open_chat(Pane::numbered(self.base + id.0)) {
+                chats.insert(open.id.clone());
+            }
+        }
+        self.tab_chats(chats);
+    }
+
+    /// Adds the chats held in this window's tabs to `chats`: all a parked
+    /// space can be counted by, as its panes share the shown space's pane
+    /// numbers and its chats are closed in the log.
+    pub(super) fn tab_chats(&self, chats: &mut BTreeSet<ChatId>) {
+        for tabs in self.tabs.values() {
+            for tab in tabs.items() {
+                chats.insert(tab.0.id.clone());
+            }
         }
     }
 

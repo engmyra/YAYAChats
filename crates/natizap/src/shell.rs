@@ -594,8 +594,16 @@ impl Shell {
             // window, not the close button: the same answer, hide to
             // the tray while that choice is on, close when it is off.
             window.on_window_should_close(cx, move |window, cx| {
-                !closing
+                let hidden = closing
                     .update(cx, |shell, cx| shell.hide_to_tray(window, cx))
+                    .unwrap_or(false);
+                if hidden {
+                    return false;
+                }
+                // The warning, when more than one chat is open, answers
+                // instead of the close going through.
+                !closing
+                    .update(cx, |shell, cx| shell.ask_close(cx))
                     .unwrap_or(false)
             });
             let visible = window.visibility().is_visible();
@@ -684,7 +692,7 @@ impl Shell {
                 }
                 let heard = cx.subscribe(&tray, |shell, _, action: &TrayAction, cx| match action {
                     TrayAction::Open => shell.show(None, cx),
-                    TrayAction::Quit => cx.quit(),
+                    TrayAction::Quit => shell.quit_asked(cx),
                 });
                 let drawn = tray.clone();
                 let drawing = cx.subscribe(&themes, move |_, _, ThemeChosen(theme), cx| {
@@ -721,10 +729,48 @@ impl Shell {
             let hidden = shell
                 .update(cx, |shell, cx| shell.hide_to_tray(window, cx))
                 .unwrap_or(false);
-            if !hidden {
-                window.remove_window();
+            if hidden {
+                return;
             }
+            // More than one chat open: the warning answers in its place, and
+            // the window stays until it does.
+            if shell
+                .update(cx, |shell, cx| shell.ask_close(cx))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            window.remove_window();
         })
+    }
+
+    /// Asks the main window whether to close, when more than one chat is
+    /// open there: whether it asked, so the close waits for an answer.
+    fn ask_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(main) = self.window else {
+            return false;
+        };
+        main.update(cx, |root, _, cx| root.close_asked(cx))
+            .unwrap_or(false)
+    }
+
+    /// Quitting was asked from outside the window (the tray's Exit,
+    /// Cmd+Q): with more than one chat open in the main window, it
+    /// shows and the warning answers first; otherwise natizap quits
+    /// at once, as before.
+    pub(crate) fn quit_asked(&mut self, cx: &mut Context<Self>) {
+        let Some(main) = self.window else {
+            cx.quit();
+            return;
+        };
+        let asked = main
+            .update(cx, |root, _, cx| root.quit_asked(cx))
+            .unwrap_or(false);
+        if asked {
+            self.show(None, cx);
+        } else {
+            cx.quit();
+        }
     }
 
     /// Hides the main window to the tray instead of destroying it,

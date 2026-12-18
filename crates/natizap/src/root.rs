@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Role, Window,
+    AnyElement, App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Role, Window,
     WindowHandle, div, rgb,
 };
 use natizap_backup::BackupSettings;
@@ -32,7 +32,8 @@ use natizap_tasks::TaskBook;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
 use natizap_ui::{
-    CommandPalette, SettingsWindow, bare_window_frame, title_strip_closing, window_buttons_room,
+    AlertDialog, ButtonVariant, CommandPalette, SettingsWindow, bare_window_frame, fill,
+    title_strip_closing, window_buttons_room,
 };
 
 use crate::accounts::Shared;
@@ -193,6 +194,16 @@ pub(crate) struct Root {
     /// hides it to the tray while that choice is on. A chat's own
     /// window has none, and its close button closes it.
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// How many chats were open when closing was asked, while the warning
+    /// waits for an answer.
+    close_confirm: Option<usize>,
+    /// This close was already answered in the warning: it goes ahead
+    /// without asking again.
+    close_confirmed: bool,
+    /// The warning was asked by quitting (the tray's Exit, Cmd+Q), so
+    /// answering Close quits natizap instead of only closing or hiding
+    /// this window.
+    quit_pending: bool,
 }
 
 impl Root {
@@ -415,6 +426,9 @@ impl Root {
             locking,
             chat_only,
             on_close: None,
+            close_confirm: None,
+            close_confirmed: false,
+            quit_pending: false,
         }
     }
 
@@ -422,6 +436,106 @@ impl Root {
     /// decides between hiding to the tray and closing.
     pub(crate) fn set_on_close(&mut self, on_close: Rc<dyn Fn(&mut Window, &mut App)>) {
         self.on_close = Some(on_close);
+    }
+
+    /// Holds a close back to ask first, when more than one chat is open:
+    /// whether it held it back, so the close waits for the answer.
+    pub(crate) fn close_asked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.close_confirmed {
+            return false;
+        }
+        let mut chats: BTreeSet<ChatId> = BTreeSet::new();
+        self.panes.open_chats(&self.messages, cx, &mut chats);
+        self.spaces.tab_chats(&mut chats);
+        let open = chats.len();
+        if open <= 1 {
+            return false;
+        }
+        self.close_confirm = Some(open);
+        cx.notify();
+        true
+    }
+
+    /// Holds quitting back to ask first, when more than one chat is
+    /// open: whether it held it back, so quitting waits for the answer
+    /// and Close then quits instead of only closing this window.
+    pub(crate) fn quit_asked(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.close_asked(cx) {
+            return false;
+        }
+        self.quit_pending = true;
+        true
+    }
+
+    /// Backs out of closing the window: the warning closes and nothing
+    /// else happens. Whether a warning was open to back out of.
+    pub(crate) fn cancel_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let asked = self.close_confirm.take().is_some();
+        self.close_confirmed = false;
+        self.quit_pending = false;
+        if asked {
+            cx.notify();
+        }
+        asked
+    }
+
+    /// Closes the window now that the warning was answered: the same close
+    /// the close button does, without asking again.
+    pub(crate) fn close_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Answered once: a second Close while the first is still on
+        // its way does nothing, instead of closing twice.
+        if self.close_confirm.take().is_none() {
+            return;
+        }
+        cx.notify();
+        if std::mem::take(&mut self.quit_pending) {
+            cx.quit();
+            return;
+        }
+        self.close_confirmed = true;
+        let Some(on_close) = self.on_close.clone() else {
+            self.close_confirmed = false;
+            return;
+        };
+        // Deferred, as the shell defers closing its call windows:
+        // on_close asks this root again through the shell, and from
+        // inside this root's own update that would update it again
+        // and panic on gpui's lease. At the end of the effect cycle
+        // the root is back, close_confirmed answers for it, and the
+        // close goes through once.
+        let view = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            on_close(window, cx);
+            // Answered once: hiding to the tray leaves this window
+            // alive, and its next close asks again instead of taking
+            // this answer. A window that closed is gone, and the
+            // update failing is that answer already spent.
+            let _ = view.update(cx, |root, _| root.close_confirmed = false);
+        });
+    }
+
+    /// The warning closing shows while more than one chat is open.
+    fn close_warning(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.close_confirm?;
+        let view = cx.weak_entity();
+        let dismissing = view.clone();
+        let title = fill(
+            cx.tr("Close YAYAChats? {count} chats are open."),
+            &[("count", &open.to_string())],
+        );
+        let cancel = view.clone();
+        Some(
+            AlertDialog::new(title, move |_, cx| {
+                let _ = dismissing.update(cx, |root, cx| root.cancel_close(cx));
+            })
+            .action(cx.tr("Cancel"), ButtonVariant::Ghost, move |_, cx| {
+                let _ = cancel.update(cx, |root, cx| root.cancel_close(cx));
+            })
+            .action(cx.tr("Close"), ButtonVariant::Danger, move |window, cx| {
+                let _ = view.update(cx, |root, cx| root.close_now(window, cx));
+            })
+            .into_any_element(),
+        )
     }
 
     /// Opens `row`'s chat in a window of its own: just that
@@ -851,6 +965,7 @@ impl Render for Root {
             .children(self.switcher.clone())
             .children(browsers)
             .children(self.locked_chats_layer())
+            .children(self.close_warning(cx))
             .into_any_element()
     }
 }

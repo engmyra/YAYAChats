@@ -1,7 +1,9 @@
 //! What a Mac expects of an app beyond its window: a menu bar with Hide and
 //! Quit, and their keys.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::{App, KeyBinding, Menu, MenuItem, WeakEntity, actions};
+
+use crate::shell::Shell;
 
 actions!(
     natizap,
@@ -14,9 +16,13 @@ actions!(
 );
 
 /// Puts natizap's menu in the menu bar.
-pub(crate) fn add_menu(cx: &mut App) {
+pub(crate) fn add_menu(cx: &mut App, shell: WeakEntity<Shell>) {
     cx.on_action(|_: &Hide, cx| cx.hide());
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(move |_: &Quit, cx| {
+        if shell.update(cx, |shell, cx| shell.quit_asked(cx)).is_err() {
+            cx.quit();
+        }
+    });
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-q", Quit, None),

@@ -164,8 +164,6 @@ fn main() -> anyhow::Result<()> {
                 tracing::error!(?error, "could not open the components window");
             }
         });
-        #[cfg(target_os = "macos")]
-        macos::add_menu(cx);
         if let Err(error) = load_fonts(cx) {
             // System fonts still render every screen, just less consistently.
             tracing::error!(?error, "could not load the bundled fonts");
@@ -173,6 +171,8 @@ fn main() -> anyhow::Result<()> {
         startup::phase("building accounts and shell");
         let shell = shell(&data_dir, &executable, cx);
         startup::phase("accounts and shell built");
+        #[cfg(target_os = "macos")]
+        macos::add_menu(cx, shell.downgrade());
         shell.update(cx, |shell, cx| {
             shell.show(None, cx);
             shell.start_tray(cx);

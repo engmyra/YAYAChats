@@ -2,12 +2,14 @@
 //! time, as an editor keeps workspaces; the others wait, parked, with
 //! their chats closed in the messages' log.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, MouseButton, Window, div};
 use natizap_layout::{PaneId, Tabs};
 use natizap_messages::{ConversationView, OpenChat, Pane};
+use natizap_protocol::ChatId;
 use natizap_ui::theme::Theme;
 use natizap_ui::{TabFace, Tr as _, count_label, fill, tab, tab_row};
 
@@ -29,6 +31,14 @@ impl Spaces {
             .iter()
             .flatten()
             .flat_map(|panes| panes.views.values())
+    }
+
+    /// Adds the chats held in the tabs of the spaces not shown to
+    /// `chats`.
+    pub(in crate::root) fn tab_chats(&self, chats: &mut BTreeSet<ChatId>) {
+        for panes in self.parked.iter().flatten() {
+            panes.tab_chats(chats);
+        }
     }
 
     /// How many spaces there are, counting the one shown.

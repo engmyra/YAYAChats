@@ -119,7 +119,8 @@ impl Root {
                 {
                     return;
                 }
-                let closed = root.settings.take().is_some()
+                let closed = root.cancel_close(cx)
+                    || root.settings.take().is_some()
                     || root.chat_list.update(cx, |list, cx| list.close_dialog(cx))
                     || root.chat_list.update(cx, |list, cx| list.close_menu(cx))
                     || root
