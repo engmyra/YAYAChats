@@ -998,6 +998,23 @@ impl MessageStore {
         Ok(reactions)
     }
 
+    /// Who reacted to message `id`, and with what: the reactor is `None`
+    /// for this account's own reaction.
+    pub(crate) fn reactions_to(&self, id: &str) -> rusqlite::Result<Vec<(Option<ChatId>, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT reactor, emoji FROM reactions WHERE message_id = ?1 ORDER BY rowid",
+        )?;
+        statement
+            .query_map([id], |row| {
+                let reactor: String = row.get(0)?;
+                Ok((
+                    (!reactor.is_empty()).then(|| ChatId::new(&reactor)),
+                    row.get::<_, String>(1)?,
+                ))
+            })?
+            .collect()
+    }
+
     /// The newest `count` messages others sent in `chats`, to acknowledge as
     /// read.
     pub(crate) fn latest_incoming(

@@ -22,7 +22,7 @@ use crate::text_search::{Case, Kind};
 
 mod actions;
 mod backlog;
-pub(crate) use backlog::Seen;
+pub(crate) use backlog::{Reactor, Seen};
 pub(crate) mod calls;
 mod downloads;
 mod folder;

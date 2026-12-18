@@ -65,7 +65,8 @@ pub(super) fn hover_actions(bubble: &Bubble, view: &WeakEntity<ConversationView>
                     format!("forward-{}", bubble.id),
                     Icon::Forward,
                     cx.tr("Forward"),
-                ).on_click({
+                )
+                .on_click({
                     let (view, bubble) = (view.clone(), bubble.clone());
                     move |_, _, cx| {
                         let _ = view.update(cx, |view, cx| view.forward(&bubble, cx));
@@ -147,9 +148,9 @@ pub(super) fn quick_reactions(
         )
 }
 
-/// Reaction chips under a bubble; pressing the chip holding this
-/// account's own reaction takes that reaction back, other people's
-/// chips do nothing.
+/// Reaction chips under a bubble; pressing one shows the message's info,
+/// where everyone who reacted is listed and this account's own reaction can
+/// be taken back.
 pub(super) fn reaction_chips(
     bubble: &Bubble,
     view: &WeakEntity<ConversationView>,
@@ -166,28 +167,21 @@ pub(super) fn reaction_chips(
         .gap_1()
         .children(bubble.reactions.iter().map(|chip| {
             let mine = bubble.my_reaction.as_deref() == Some(chip.emoji.as_ref());
-            let emoji = chip.emoji.clone();
+            let bubble = bubble.clone();
+            let view = view.clone();
             div()
                 .id(format!("reaction-{}-{}", bubble.id, chip.emoji))
-                .when(mine, |chip_view| {
-                    chip_view
-                        .cursor_pointer()
-                        .bg(rgb(theme.raised))
-                        .tooltip(Tooltip::text(cx.tr("Remove reaction")))
-                        .on_click({
-                            let (view, bubble) = (view.clone(), bubble.clone());
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.react(&bubble, &emoji, cx);
-                                });
-                            }
-                        })
+                .cursor_pointer()
+                .tooltip(Tooltip::text(cx.tr("Message info")))
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| view.show_info(&bubble, cx));
                 })
                 .flex()
                 .items_center()
                 .gap_1()
                 .px_1p5()
                 .rounded_full()
+                .when(mine, |chip_view| chip_view.bg(rgb(theme.raised)))
                 .when(!mine, |chip_view| chip_view.bg(rgb(theme.panel)))
                 .border_1()
                 .border_color(rgb(theme.line))

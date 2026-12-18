@@ -23,6 +23,20 @@ pub(crate) struct Seen {
     pub(crate) read_at: Option<i64>,
 }
 
+/// Someone who reacted to a message, and with what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reactor {
+    /// What they are called: the chat's own name in a one-to-one chat, else
+    /// the address book's, else their number.
+    pub(crate) name: SharedString,
+    /// Their address in the chat, for their picture; `None` for this account.
+    pub(crate) address: Option<ChatId>,
+    /// What they reacted with.
+    pub(crate) emoji: SharedString,
+    /// This account reacted.
+    pub(crate) mine: bool,
+}
+
 /// A status update the message store kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredStatus {
@@ -85,6 +99,111 @@ impl MessageLog {
                     }
                 })
                 .collect()
+        })
+    }
+
+    /// Who reacted to message `id`, and with what, each named as the address
+    /// book or they call themselves. Read off the UI thread.
+    pub(crate) fn message_reactions(&self, pane: Pane, id: &str, cx: &App) -> Task<Vec<Reactor>> {
+        let (path, id, names) = (
+            self.store_path.clone(),
+            id.to_owned(),
+            Arc::clone(&self.names),
+        );
+        let someone = cx.tr("Someone");
+        let you = cx.tr("You");
+        // The other side of a one-to-one chat goes by the chat's own name.
+        let chat = self
+            .open_chat(pane)
+            .map(|open| (open.addresses.clone(), open.title.to_string()));
+        // A person may react under a LID and under their phone number, and
+        // the store keeps both rows: pair every known alias with the phone
+        // address (or the chat's first address) before reading, so one
+        // person is one row however they reacted. In a group the pairs come
+        // from the members and the group's phone list.
+        let mut aliases: Vec<(ChatId, ChatId)> = Vec::new();
+        if let Some(open) = self.open_chat(pane).filter(|open| !open.id.is_group()) {
+            let canonical = open
+                .addresses
+                .iter()
+                .find(|address| address.phone_number().is_some())
+                .unwrap_or(&open.id)
+                .clone();
+            aliases.extend(
+                open.addresses
+                    .iter()
+                    .map(|address| (address.clone(), canonical.clone())),
+            );
+        }
+        if let Some(group) = self.group(pane) {
+            for (other, phone) in &group.phones {
+                aliases.push((other.clone(), phone.clone()));
+                aliases.push((phone.clone(), phone.clone()));
+            }
+            for member in &group.members {
+                if let Some(phone) = &member.phone {
+                    aliases.push((member.address.clone(), phone.clone()));
+                    aliases.push((phone.clone(), phone.clone()));
+                }
+            }
+        }
+        cx.background_spawn(async move {
+            let mut seen: Vec<(String, Reactor)> = Vec::new();
+            // Rows come oldest first, so a later row for the same person is
+            // their newer reaction and replaces the earlier one below.
+            for (reactor, emoji) in read(&path, |store| store.reactions_to(&id)) {
+                let canonical = reactor.as_ref().map(|reactor| {
+                    aliases
+                        .iter()
+                        .find(|(alias, _)| alias == reactor)
+                        .map_or_else(|| reactor.clone(), |(_, canonical)| canonical.clone())
+                });
+                let name = canonical
+                    .as_ref()
+                    .and_then(|canonical| {
+                        chat.as_ref()
+                            .filter(|(addresses, _)| {
+                                addresses.contains(canonical)
+                                    || reactor
+                                        .as_ref()
+                                        .is_some_and(|reactor| addresses.contains(reactor))
+                            })
+                            .map(|(_, title)| title.clone())
+                            .or_else(|| {
+                                names
+                                    .get(canonical)
+                                    .or_else(|| reactor.as_ref().and_then(|r| names.get(r)))
+                                    .and_then(|name| {
+                                        name.saved.clone().or_else(|| name.chosen.clone())
+                                    })
+                            })
+                            .or_else(|| canonical.phone_number())
+                    })
+                    .unwrap_or_else(|| {
+                        if reactor.is_some() {
+                            someone.to_owned()
+                        } else {
+                            you.to_owned()
+                        }
+                    });
+                let key = canonical.as_ref().map_or_else(
+                    || "you".to_owned(),
+                    |canonical| canonical.as_str().to_owned(),
+                );
+                let reaction = Reactor {
+                    name: name.into(),
+                    mine: reactor.is_none(),
+                    address: canonical,
+                    emoji: emoji.into(),
+                };
+                // One row per person, whatever emoji each address used: the
+                // later row wins, so a changed reaction shows its new emoji.
+                match seen.iter_mut().find(|(seen_key, _)| seen_key == &key) {
+                    Some((_, seen)) => *seen = reaction,
+                    None => seen.push((key, reaction)),
+                }
+            }
+            seen.into_iter().map(|(_, reactor)| reactor).collect()
         })
     }
 
