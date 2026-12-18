@@ -184,7 +184,7 @@ impl PdfView {
     /// Whether page `index` is the one shown and already drawn at the width
     /// it would be drawn at.
     pub(crate) fn is_drawn(&self, index: usize, width: f32) -> bool {
-        self.image.as_ref().is_some_and(std::path::Path::exists)
+        self.image.as_ref().is_some_and(|path| path.exists())
             && self
                 .drawn
                 .is_some_and(|(drawn, at)| drawn == index && (at - width).abs() < 0.5)
@@ -247,10 +247,10 @@ trailer << /Root 1 0 R >>
         std::fs::create_dir_all(&dir)?;
         let file = dir.join("notes.pdf");
         std::fs::write(&file, b"this is not a pdf")?;
-        assert_eq!(PdfDocument::open(&file).unwrap_err(), PdfError::Damaged);
+        assert_eq!(PdfDocument::open(&file).err(), Some(PdfError::Damaged));
         assert_eq!(
-            PdfDocument::open(&dir.join("gone.pdf")).unwrap_err(),
-            PdfError::Unreadable
+            PdfDocument::open(&dir.join("gone.pdf")).err(),
+            Some(PdfError::Unreadable)
         );
         Ok(())
     }

@@ -1820,6 +1820,7 @@ mod tests {
                 kept: PathBuf::from("/kept.jpg"),
                 folder: PathBuf::from("/chosen/Mahmoud/Family/2026-12-14/Sent"),
                 name: "IMG_1234.jpg".into(),
+                plain_name: "IMG_1234.jpg".into(),
             }
             .needs_fetch()
         );

@@ -629,7 +629,7 @@ fn land_copy(was: &Path, partial: &Path, now: &Path) -> Result<(), MoveError> {
 mod tests {
     use super::*;
     use crate::log::folder::move_job::MoveEntry;
-    use crate::log::folder::move_plan::Titles;
+    use crate::log::folder::move_plan::{Senders, Titles};
 
     fn temp_root(name: &str) -> PathBuf {
         let root =
@@ -646,6 +646,7 @@ mod tests {
             accounts: vec!["Mahmoud".to_owned()],
             keep_view_once_sent: true,
             titles: Titles::new(),
+            senders: Senders::new(),
             phase: Phase::Moving,
             entries,
             left: 0,

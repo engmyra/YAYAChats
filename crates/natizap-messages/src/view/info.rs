@@ -364,6 +364,7 @@ fn reactions_section(info: &MessageInfo, view: &WeakEntity<ConversationView>, cx
                 .when(reactor.mine, |row| {
                     row.child(
                         div()
+                            .id("reaction-remove")
                             .flex_none()
                             .cursor_pointer()
                             .text_size(px(12.5))
