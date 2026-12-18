@@ -573,8 +573,12 @@ impl ConversationView {
             self.stop_note(cx);
             self.discard_note(cx);
             // A newly opened chat is where the user is about to type.
+            // If the chat left behind had files staged, the composer
+            // was not drawn there, so also refocus at the next draw,
+            // when this chat's composer is on screen.
             let focus: FocusHandle = self.composer.focus_handle(cx);
             window.focus(&focus, cx);
+            self.refocus = true;
         }
         // Files dropped on this chat's row in the list stage now that
         // it is the shown chat, after the draft swap above.
@@ -749,6 +753,10 @@ impl ConversationView {
             self.sending = None;
             self.photo_draft_open = None;
             self.auto_draft_saved = None;
+            // The composer returns with the preview gone; it was
+            // not drawn under it, so it takes the keyboard back at
+            // the next draw rather than now.
+            self.refocus = true;
             cx.notify();
         } else if self.thread.take().is_some() {
             cx.notify();
@@ -797,10 +805,11 @@ impl Render for ConversationView {
                 .update(cx, |composer, cx| composer.clear(window, cx));
         }
         // While messages are being marked the marking bar stands
-        // where the composer would: keep the refocus waiting until
-        // the composer is drawn again, or it focuses a field that
-        // is not on screen and the keyboard is lost.
-        if self.marking.is_none() && std::mem::take(&mut self.refocus) {
+        // where the composer would, and while files are staged the
+        // composer is not drawn at all: keep the refocus waiting
+        // until the composer is drawn again, or it focuses a field
+        // that is not on screen and the keyboard is lost.
+        if self.marking.is_none() && self.sending.is_none() && std::mem::take(&mut self.refocus) {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
         let open = self
@@ -952,12 +961,16 @@ impl Render for ConversationView {
             .map(|pane| {
                 if let Some(preview) = self.sending.clone() {
                     // Pasted, dropped or picked files wait in a panel
-                    // inside this chat's borders, between the header
-                    // and the composer: capped both ways, the picture
-                    // fitted inside it, caption and options always
-                    // showing. The composer under it stays showing
-                    // and working, its right-click options included
-                    // (their menus are drawn after the panel, below).
+                    // inside this chat's borders, under the header:
+                    // capped both ways, the picture fitted inside it,
+                    // caption and options always showing. The main
+                    // composer and its icon row are not drawn while
+                    // files are staged (below): the preview's own
+                    // caption field is where the user writes, and the
+                    // composer — draft text, reply and edit bars
+                    // included, all kept in state — returns exactly
+                    // as it was when the preview closes. A later
+                    // minimize would only relax that one condition.
                     pane.child(header_alone(header)).child(
                         div()
                             .flex_1()
@@ -1019,9 +1032,16 @@ impl Render for ConversationView {
                     )
             }))
             .children(self.typing_note(cx))
-            .child(match self.marking_bar(cx) {
-                Some(bar) => bar.into_any_element(),
-                None => self.composer(window, cx).into_any_element(),
+            // No composer (or marking bar standing in for it) while
+            // files are staged: no empty strip is left under the
+            // preview panel, which takes the freed height instead.
+            .children(if self.sending.is_none() {
+                Some(match self.marking_bar(cx) {
+                    Some(bar) => bar.into_any_element(),
+                    None => self.composer(window, cx).into_any_element(),
+                })
+            } else {
+                None
             })
             .children(self.files_dragged.zone(theme, cx))
             .children(self.message_popup(cx))

@@ -371,9 +371,11 @@ preview); while it is open the carousel/viewer under it is hidden (state kept, b
 preview, where pasted, dropped or picked files of any type wait
 (a mail program's drag, which carries no file paths, drops its
 virtual `.msg`/`.eml` file the same way on Windows) in a capped
-panel inside the chat's borders between the header and the composer
-(the composer stays showing and working, its right-click options
-included), the picture fitted and clipped in its own room at its
+panel inside the chat's borders under the header (the main composer
+and its icon row are not drawn while files are staged — the
+preview's caption field is where the user writes, and the composer,
+its draft, reply and edit state kept, returns when the preview
+closes), the picture fitted and clipped in its own room at its
 own aspect (the preview box follows the file's dimensions, an
 edited copy's included, never stretched to a fixed shape), the
 caption in its own opaque row below it, a thumbnail strip only when

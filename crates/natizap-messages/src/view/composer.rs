@@ -271,9 +271,14 @@ impl ConversationView {
     }
 
     /// Goes back from the files about to be sent to the conversation.
-    pub(super) fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.sending.take().is_some() {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            // The composer was not drawn while the preview showed,
+            // so focusing it now would focus a field not on screen:
+            // it takes the keyboard back at the next draw instead
+            // (the `refocus` path in render), on send, close and
+            // discard alike — all three come through here.
+            self.refocus = true;
             cx.notify();
         }
     }
