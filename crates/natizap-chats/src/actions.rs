@@ -45,13 +45,22 @@ impl ChatList {
         if action == ChatAction::Archive(true) && row.pinned {
             self.act(row, ChatAction::Pin(false), cx);
         }
-        let acting = self
-            .protocol
-            .read(cx)
-            .chat_action(&row.id, action, row.sent_at, cx);
+        let acting =
+            self.protocol
+                .read(cx)
+                .chat_action(&row.id, &row.addresses, action, row.sent_at, cx);
         cx.background_spawn(async move {
-            if let Err(error) = acting.await {
-                tracing::warn!(%error, ?action, "chat change not synced to the other devices");
+            match acting.await {
+                Ok(()) if matches!(action, ChatAction::Pin(_)) => {
+                    natizap_ui::log_note(&format!(
+                        "pin sync sent to WhatsApp: pinned={}",
+                        action == ChatAction::Pin(true)
+                    ));
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(%error, ?action, "chat change not synced to the other devices");
+                }
             }
         })
         .detach();

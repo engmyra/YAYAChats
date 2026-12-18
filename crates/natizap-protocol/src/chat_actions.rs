@@ -30,17 +30,42 @@ impl Protocol {
     pub fn chat_action(
         &self,
         chat: &ChatId,
+        addresses: &[ChatId],
         action: ChatAction,
         last_message_at: Option<i64>,
         cx: &App,
     ) -> Task<Result<(), ActionError>> {
-        let jid = match jid(chat) {
+        // Pin mutations are indexed by the address the phone knows
+        // the chat under: its phone number when one is known. A pin
+        // sent under the LID alone landed in a different app-state
+        // index than the phone reads, so it never showed there.
+        let pin_target = addresses
+            .iter()
+            .find(|address| address.phone_number().is_some())
+            .unwrap_or(chat);
+        let target = if matches!(action, ChatAction::Pin(_)) {
+            pin_target
+        } else {
+            chat
+        };
+        let jid = match jid(target) {
             Ok(jid) => jid,
             Err(error) => return Task::ready(Err(error)),
         };
         let range = last_message_at.map(|at| message_range(at, None, Vec::new()));
         self.connection.run(cx, move |client| async move {
             let actions = client.chat_actions();
+            // A LID-only chat may still have a known phone number
+            // in the pairing store even when the list has not
+            // linked the addresses yet.
+            let jid = if matches!(action, ChatAction::Pin(_)) && jid.server.is_lid_family() {
+                match client.get_lid_pn_entry(&jid.to_non_ad()).await {
+                    Ok(Some(mapping)) => Jid::pn(&*mapping.phone_number),
+                    _ => jid,
+                }
+            } else {
+                jid
+            };
             let result = match action {
                 ChatAction::Pin(true) => actions.pin_chat(&jid).await,
                 ChatAction::Pin(false) => actions.unpin_chat(&jid).await,
@@ -61,7 +86,20 @@ impl Protocol {
 
     /// Blocks the person at `chat` (`true`) or unblocks them.
     pub fn block(&self, chat: &ChatId, blocked: bool, cx: &App) -> Task<Result<(), ActionError>> {
-        let jid = match jid(chat) {
+        // Pin mutations are indexed by the address the phone knows
+        // the chat under: its phone number when one is known. A pin
+        // sent under the LID alone landed in a different app-state
+        // index than the phone reads, so it never showed there.
+        let pin_target = addresses
+            .iter()
+            .find(|address| address.phone_number().is_some())
+            .unwrap_or(chat);
+        let target = if matches!(action, ChatAction::Pin(_)) {
+            pin_target
+        } else {
+            chat
+        };
+        let jid = match jid(target) {
             Ok(jid) => jid,
             Err(error) => return Task::ready(Err(error)),
         };

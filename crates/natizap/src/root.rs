@@ -411,7 +411,27 @@ impl Root {
             tasks,
             channels,
             communities,
-            places: PlaceViews::default(),
+            places: {
+                // The prayer pane from the start, not on first opening
+                // its place: the azan reminder and the azkar pill at
+                // the window's top work over the chats too. A chat's
+                // own window keeps none, and the remote switch off
+                // keeps the whole place away as before.
+                let mut places = PlaceViews::default();
+                if chat_only.is_none() && natizap_ui::prayer_enabled() {
+                    let notifier = notifier.clone();
+                    let pane = cx.new(|cx| {
+                        natizap_extras::ExtrasPane::new(
+                            natizap_extras::ExtrasMode::Prayer,
+                            notifier,
+                            cx,
+                        )
+                    });
+                    cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+                    places.prayer = Some(pane);
+                }
+                places
+            },
             desk,
             call_views,
             call_window: None,

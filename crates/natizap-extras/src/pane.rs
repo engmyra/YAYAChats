@@ -43,6 +43,55 @@ const SWEEP_QUIET: Duration = Duration::from_secs(300);
 /// How many club names the picker draws at once, so a long list stays light.
 const PICKER_ROWS: usize = 40;
 
+/// The azkar shown in turn in the pill at the window's top: short,
+/// well-known remembrances, kept on this computer — no download.
+const AZKAR: [&str; 12] = [
+    "سُبْحَانَ اللهِ وَبِحَمْدِهِ",
+    "سُبْحَانَ اللهِ الْعَظِيمِ",
+    "الْحَمْدُ لِلَّهِ",
+    "اللهُ أَكْبَرُ",
+    "لَا إِلَهَ إِلَّا اللهُ",
+    "أَسْتَغْفِرُ اللهَ الْعَظِيمَ وَأَتُوبُ إِلَيْهِ",
+    "لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللهِ",
+    "اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ",
+    "سُبْحَانَ اللهِ، وَالْحَمْدُ لِلَّهِ، وَلَا إِلَهَ إِلَّا اللهُ، وَاللهُ أَكْبَرُ",
+    "رَضِيتُ بِاللهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ ﷺ نَبِيًّا",
+    "بِسْمِ اللهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ",
+    "اللَّهُمَّ إِنِّي أَسْأَلُكَ الْعَفْوَ وَالْعَافِيَةَ فِي الدُّنْيَا وَالْآخِرَةِ",
+];
+
+/// When the azkar pill shows by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AzkarWhen {
+    Startup,
+    Hourly,
+    AfterPrayer,
+}
+
+impl AzkarWhen {
+    fn label(self) -> &'static str {
+        match self {
+            AzkarWhen::Startup => "at startup",
+            AzkarWhen::Hourly => "every hour",
+            AzkarWhen::AfterPrayer => "after prayer",
+        }
+    }
+    fn next(self) -> Self {
+        match self {
+            AzkarWhen::Startup => AzkarWhen::Hourly,
+            AzkarWhen::Hourly => AzkarWhen::AfterPrayer,
+            AzkarWhen::AfterPrayer => AzkarWhen::Startup,
+        }
+    }
+    fn code(self) -> i32 {
+        match self {
+            AzkarWhen::Startup => 0,
+            AzkarWhen::Hourly => 1,
+            AzkarWhen::AfterPrayer => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtrasMode {
     Football,
@@ -127,7 +176,8 @@ pub struct ExtrasPane {
     reminder_min: i64,
     /// Whether the azan rings at the reminder: the banner stays either way.
     azan_ring: bool,
-    /// The user's own azan sound file; `None` is the built-in melody.
+    /// The user's own azan sound file; `None` is the attached default
+    /// azan recording.
     azan_file: Option<PathBuf>,
     /// The azan playing now, so it can be stopped from the pane.
     azan_playing: Option<AzanPlaying>,
@@ -136,6 +186,19 @@ pub struct ExtrasPane {
     /// The azan ringing now, shown by the window as a card like an
     /// incoming call, over whatever place is open.
     azan_call: Option<AzanCall>,
+    /// Whether the azkar pill shows at the window's top.
+    azkar_on: bool,
+    /// When it shows by itself.
+    azkar_when: AzkarWhen,
+    /// Which azkar comes next, kept across runs so they rotate.
+    azkar_at: usize,
+    /// The azkar showing now: its text, when it goes, and a count
+    /// so a newer one is not taken down by an older one's timer.
+    azkar_shown: Option<(String, Instant, u64)>,
+    azkar_seq: u64,
+    /// The hour / prayer an azkar last showed for, so each shows once.
+    azkar_hour: Option<String>,
+    azkar_prayer: Option<String>,
 }
 
 /// The azan ringing now, as the window's incoming-call-like card
@@ -247,6 +310,17 @@ impl ExtrasPane {
             reminded: None,
             banner: None,
             azan_call: None,
+            azkar_on: get("azkar").as_deref() != Some("0"),
+            azkar_when: match get("azkar_when").as_deref() {
+                Some("1") => AzkarWhen::Hourly,
+                Some("2") => AzkarWhen::AfterPrayer,
+                _ => AzkarWhen::Startup,
+            },
+            azkar_at: get("azkar_at").and_then(|v| v.parse().ok()).unwrap_or(0),
+            azkar_shown: None,
+            azkar_seq: 0,
+            azkar_hour: None,
+            azkar_prayer: None,
         };
         if mode == ExtrasMode::Football {
             pane.tick(cx);
@@ -263,6 +337,16 @@ impl ExtrasPane {
             })
             .detach();
         } else {
+            if pane.azkar_on && pane.azkar_when == AzkarWhen::Startup {
+                cx.spawn(async move |this, cx| {
+                    cx.background_spawn(async {
+                        std::thread::sleep(Duration::from_secs(2));
+                    })
+                    .await;
+                    let _ = this.update(cx, |pane, cx| pane.show_azkar(cx));
+                })
+                .detach();
+            }
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_spawn(async {
@@ -281,7 +365,7 @@ impl ExtrasPane {
 
     fn save(&self) {
         let mut text = format!(
-            "city={}\nmethod={}\nhanafi={}\nreminder={}\nmine={}\nazan={}\nazan_file={}\n",
+            "city={}\nmethod={}\nhanafi={}\nreminder={}\nmine={}\nazan={}\nazan_file={}\nazkar={}\nazkar_when={}\nazkar_at={}\n",
             self.city,
             self.method,
             i32::from(self.hanafi),
@@ -290,7 +374,10 @@ impl ExtrasPane {
             i32::from(self.azan_ring),
             self.azan_file
                 .as_ref()
-                .map_or(String::new(), |file| file.display().to_string())
+                .map_or(String::new(), |file| file.display().to_string()),
+            i32::from(self.azkar_on),
+            self.azkar_when.code(),
+            self.azkar_at
         );
         for slot in 0..CLUBS_MAX {
             let club = self.clubs.get(slot);
@@ -725,10 +812,11 @@ impl ExtrasPane {
         .detach();
     }
 
-    /// Rings the azan: the user's sound file when one is chosen (a file
-    /// that cannot be read falls back to the built-in melody), on a thread
-    /// of its own so decoding never stalls the window. Stoppable from the
-    /// pane while it plays.
+    /// Rings the azan: the user's sound file when one is chosen, else
+    /// the attached default azan recording (a file that cannot be read
+    /// falls back to that recording, and only then to the generated
+    /// melody), on a thread of its own so decoding never stalls the
+    /// window. Stoppable from the pane while it plays.
     fn ring_azan(&mut self) {
         self.stop_azan();
         let stop = Arc::new(AtomicBool::new(false));
@@ -745,6 +833,7 @@ impl ExtrasPane {
                             .ok()
                             .filter(|samples| !samples.is_empty())
                     })
+                    .or_else(default_azan_samples)
                     .map(|samples| {
                         samples
                             .into_iter()
@@ -813,6 +902,52 @@ impl ExtrasPane {
     }
 
     /// The details line under the prayer on its card.
+    /// The azkar showing now, for the window's pill at its top:
+    /// the text and a count naming this showing, so the fade plays
+    /// once per azkar. Nothing once its five seconds are up.
+    pub fn azkar(&self) -> Option<(String, u64)> {
+        let (text, until, seq) = self.azkar_shown.as_ref()?;
+        (Instant::now() < *until).then(|| (text.clone(), *seq))
+    }
+
+    /// Shows the next azkar for five seconds, then takes it down.
+    /// Nothing while azkar are off or the remote prayer switch is
+    /// false, like the rest of the Prayer place.
+    pub fn show_azkar(&mut self, cx: &mut Context<Self>) {
+        if !self.azkar_on || !prayer_enabled() {
+            return;
+        }
+        let text = AZKAR[self.azkar_at % AZKAR.len()].to_owned();
+        self.azkar_at = self.azkar_at.wrapping_add(1);
+        self.azkar_seq = self.azkar_seq.wrapping_add(1);
+        let seq = self.azkar_seq;
+        self.azkar_shown = Some((text, Instant::now() + Duration::from_secs(5), seq));
+        self.save();
+        cx.spawn(async move |this, cx| {
+            cx.background_spawn(async {
+                std::thread::sleep(Duration::from_secs(5));
+            })
+            .await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane
+                    .azkar_shown
+                    .as_ref()
+                    .is_some_and(|(_, _, shown)| *shown == seq)
+                {
+                    pane.azkar_shown = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Takes the azkar pill down at once, for a click on it.
+    pub fn dismiss_azkar(&mut self) {
+        self.azkar_shown = None;
+    }
+
     fn azan_details(&self, away: &str) -> String {
         format!(
             "{} \u{b7} {} \u{b7} Asr: {} \u{b7} {away}",
@@ -884,8 +1019,9 @@ impl ExtrasPane {
         // The remote switch off hides prayer whole: a card already
         // showing goes, and its azan is silenced with it.
         if !prayer_enabled() {
-            if self.azan_call.is_some() || self.azan_sounding() {
+            if self.azan_call.is_some() || self.azan_sounding() || self.azkar_shown.is_some() {
                 self.dismiss_azan();
+                self.azkar_shown = None;
                 cx.notify();
             }
             return;
@@ -899,9 +1035,6 @@ impl ExtrasPane {
             self.dismiss_azan();
             cx.notify();
         }
-        if self.reminder_min < 0 {
-            return;
-        }
         let now = Local::now();
         let minutes = f64::from(now.hour() * 60 + now.minute());
         let today = times(
@@ -910,6 +1043,41 @@ impl ExtrasPane {
             Method::ALL[self.method],
             self.hanafi,
         );
+        // The azkar pill on its own beat, whatever the reminder is set to.
+        if self.azkar_on {
+            match self.azkar_when {
+                AzkarWhen::Hourly => {
+                    let key = format!("{}-{}", now.date_naive(), now.hour());
+                    match &self.azkar_hour {
+                        None => self.azkar_hour = Some(key),
+                        Some(last) if *last != key => {
+                            self.azkar_hour = Some(key);
+                            self.show_azkar(cx);
+                        }
+                        _ => {}
+                    }
+                }
+                AzkarWhen::AfterPrayer => {
+                    for (i, at) in today.iter().enumerate() {
+                        if i == 1 {
+                            continue;
+                        }
+                        let key = format!("{}-{}", now.date_naive(), NAMES[i]);
+                        if minutes >= *at
+                            && minutes < at + 1.0
+                            && self.azkar_prayer.as_deref() != Some(&key)
+                        {
+                            self.azkar_prayer = Some(key);
+                            self.show_azkar(cx);
+                        }
+                    }
+                }
+                AzkarWhen::Startup => {}
+            }
+        }
+        if self.reminder_min < 0 {
+            return;
+        }
         for (i, at) in today.iter().enumerate() {
             if i == 1 {
                 continue; // Sunrise is shown, not reminded.
@@ -1797,7 +1965,7 @@ impl Render for ExtrasPane {
                                         |name| name.to_string_lossy().into_owned()
                                     )
                             ),
-                            None => "Azan sound: built-in".to_owned(),
+                            None => "Azan sound: built-in azan".to_owned(),
                         })
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(|pane, _, _, cx| pane.choose_azan_file(cx))),
@@ -1805,7 +1973,7 @@ impl Render for ExtrasPane {
             if self.azan_file.is_some() {
                 list = list.child(
                     Button::new("azan-builtin")
-                        .label("Use built-in azan sound")
+                        .label("Use built-in azan")
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.azan_file = None;
@@ -1814,6 +1982,52 @@ impl Render for ExtrasPane {
                         })),
                 );
             }
+            list = list
+                .child(
+                    div()
+                        .pt_2()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child("Azkar at the top of the window, for five seconds:"),
+                )
+                .child(
+                    Button::new("azkar-on")
+                        .label(if self.azkar_on {
+                            "Azkar: on"
+                        } else {
+                            "Azkar: off"
+                        })
+                        .variant(if self.azkar_on {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.azkar_on = !pane.azkar_on;
+                            if !pane.azkar_on {
+                                pane.azkar_shown = None;
+                            }
+                            pane.save();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("azkar-when")
+                        .label(format!("Azkar shows: {}", self.azkar_when.label()))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.azkar_when = pane.azkar_when.next();
+                            pane.azkar_hour = None;
+                            pane.save();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("azkar-test")
+                        .label("Show azkar now")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|pane, _, _, cx| pane.show_azkar(cx))),
+                );
             list = list.child(
                 Button::new("azan-test")
                     .label(if self.azan_sounding() {
@@ -1974,15 +2188,41 @@ mod tests {
 /// Sample rate the azan is decoded and played at.
 const AZAN_RATE: u32 = 48_000;
 
+/// The attached default azan recording (983,426 bytes), carried in the
+/// binary so a fresh install rings a real azan with no download and no
+/// file to pick. Existing users whose `azan_file` is empty get it as
+/// their default too; a chosen custom file and the silent switch are
+/// untouched.
+const DEFAULT_AZAN: &[u8] = include_bytes!("../assets/azan.mp3");
+
+/// The default azan's samples: the attached recording is written once
+/// beside the settings (rewritten when its size differs, so an updated
+/// recording replaces the old one) and decoded like any chosen file.
+/// `None` only when the write or the decode fails, leaving the
+/// generated melody as the last resort.
+fn default_azan_samples() -> Option<Vec<f32>> {
+    let path = data_dir().join("azan-default.mp3");
+    let current = std::fs::metadata(&path).is_ok_and(|meta| {
+        meta.len() == u64::try_from(DEFAULT_AZAN.len()).unwrap_or(u64::MAX)
+    });
+    if !current {
+        std::fs::create_dir_all(data_dir()).ok()?;
+        std::fs::write(&path, DEFAULT_AZAN).ok()?;
+    }
+    natizap_playback::sound_samples(&path, AZAN_RATE)
+        .ok()
+        .filter(|samples| !samples.is_empty())
+}
+
 /// The azan sounding now: `stop` silences it, `done` says it finished.
 struct AzanPlaying {
     stop: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 }
 
-/// The built-in azan sound: a short call-like melody (hijaz colour) drawn
-/// from plain tones, so it needs no file and no download. A user who wants
-/// a recorded azan picks their own file instead.
+/// Last-resort azan sound when neither a chosen file nor the attached
+/// recording can be read: a short call-like melody (hijaz colour) drawn
+/// from plain tones, so it needs no file and no download.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a few seconds of samples, far inside f32/f64 exact range"

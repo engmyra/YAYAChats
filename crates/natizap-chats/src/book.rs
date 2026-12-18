@@ -256,6 +256,10 @@ pub(crate) struct HistoryChat {
     pub(crate) marked_unread: Option<bool>,
     /// When the chat was pinned.
     pub(crate) pinned_at: Option<i64>,
+    /// Whether the snapshot said anything about pinning at all:
+    /// `pinned_at: None` with this set means unpinned on the
+    /// phone, without it means the snapshot was silent.
+    pub(crate) pinned_known: bool,
     /// Mute state.
     pub(crate) mute: Option<Mute>,
     /// Archived.
@@ -560,91 +564,106 @@ impl ChatBook {
                     self.dirty.chats.insert(resolved);
                 }
             }
-            ChatChange::History(id, history) => self.update(&id, |chat| {
-                chat.subject = chat.subject.take().or(history.name);
-                // A snapshot older than the latest message already
-                // known says nothing about what is unread now:
-                // raising the count from it resurrects a badge
-                // the user already read away. A snapshot whose
-                // latest message is newer than everything known
-                // is the phone's own count and stands as sent,
-                // clearing included. Anything in between only
-                // ever raises, as before.
-                let snapshot_at = history.preview.as_ref().map(|preview| preview.sent_at);
-                let known_at = chat.preview.as_ref().map(|preview| preview.sent_at);
-                // The included messages can be a truncated tail
-                // older than the latest known one while the
-                // conversation's own activity time is current: its
-                // unread count is then the phone's current count
-                // and may raise (recover) the counter, though it
-                // never clears on that evidence alone.
-                let current_by_activity = known_at
-                    .is_some_and(|known| history.active_at >= known && snapshot_at < known_at);
-                match (snapshot_at, known_at) {
-                    (Some(_), Some(_)) if current_by_activity => {
-                        if let Some(unread) = history.unread {
-                            chat.unread = chat.unread.max(unread);
-                        }
-                        if let Some(marked) = history.marked_unread {
-                            chat.marked_unread |= marked;
-                        }
-                    }
-                    (Some(snapshot), Some(known)) if snapshot < known => {}
-                    (Some(snapshot), Some(known)) if snapshot > known => {
-                        // The phone's own count stands as sent,
-                        // clearing included - but only a count it
-                        // actually sent. A stub that carries none is
-                        // silence, and silence keeps the counter the
-                        // chat already holds.
-                        if let Some(unread) = history.unread {
-                            chat.unread = unread;
-                            if unread == 0
-                                && let Some(snapshot) = snapshot_at
-                            {
-                                chat.read_up_to(snapshot);
+            ChatChange::History(id, history) => {
+                let own_address = self.resolve(&id) == &id;
+                self.update(&id, |chat| {
+                    chat.subject = chat.subject.take().or(history.name);
+                    // A snapshot older than the latest message already
+                    // known says nothing about what is unread now:
+                    // raising the count from it resurrects a badge
+                    // the user already read away. A snapshot whose
+                    // latest message is newer than everything known
+                    // is the phone's own count and stands as sent,
+                    // clearing included. Anything in between only
+                    // ever raises, as before.
+                    let snapshot_at = history.preview.as_ref().map(|preview| preview.sent_at);
+                    let known_at = chat.preview.as_ref().map(|preview| preview.sent_at);
+                    // The included messages can be a truncated tail
+                    // older than the latest known one while the
+                    // conversation's own activity time is current: its
+                    // unread count is then the phone's current count
+                    // and may raise (recover) the counter, though it
+                    // never clears on that evidence alone.
+                    let current_by_activity = known_at
+                        .is_some_and(|known| history.active_at >= known && snapshot_at < known_at);
+                    match (snapshot_at, known_at) {
+                        (Some(_), Some(_)) if current_by_activity => {
+                            if let Some(unread) = history.unread {
+                                chat.unread = chat.unread.max(unread);
+                            }
+                            if let Some(marked) = history.marked_unread {
+                                chat.marked_unread |= marked;
                             }
                         }
-                        if let Some(marked) = history.marked_unread {
-                            chat.marked_unread = marked;
+                        (Some(snapshot), Some(known)) if snapshot < known => {}
+                        (Some(snapshot), Some(known)) if snapshot > known => {
+                            // The phone's own count stands as sent,
+                            // clearing included - but only a count it
+                            // actually sent. A stub that carries none is
+                            // silence, and silence keeps the counter the
+                            // chat already holds.
+                            if let Some(unread) = history.unread {
+                                chat.unread = unread;
+                                if unread == 0
+                                    && let Some(snapshot) = snapshot_at
+                                {
+                                    chat.read_up_to(snapshot);
+                                }
+                            }
+                            if let Some(marked) = history.marked_unread {
+                                chat.marked_unread = marked;
+                            }
+                        }
+                        _ => {
+                            // Only ever raises, and only from a count that
+                            // was sent. Written out rather than leaning on
+                            // `Option`'s ordering, where `None` sorts below
+                            // every `Some`: `max` would work and read as a
+                            // bug.
+                            if let Some(unread) = history.unread {
+                                chat.unread = chat.unread.max(unread);
+                            }
+                            if let Some(marked) = history.marked_unread {
+                                chat.marked_unread |= marked;
+                            }
                         }
                     }
-                    _ => {
-                        // Only ever raises, and only from a count that
-                        // was sent. Written out rather than leaning on
-                        // `Option`'s ordering, where `None` sorts below
-                        // every `Some`: `max` would work and read as a
-                        // bug.
-                        if let Some(unread) = history.unread {
-                            chat.unread = chat.unread.max(unread);
-                        }
-                        if let Some(marked) = history.marked_unread {
-                            chat.marked_unread |= marked;
-                        }
+                    // A history snapshot must not archive a chat
+                    // already known here: after a relink the sync
+                    // carries a stub for the address the chat moved
+                    // away from (its LID, say) beside the live
+                    // conversation, and the stub can say archived
+                    // while the chat itself is not. Folding both
+                    // into the healed row with a one-way latch took
+                    // a listed chat out of the list seconds after
+                    // it appeared. A snapshot only settles the
+                    // archive of a chat first seen in it; archiving
+                    // a known chat arrives as its own live update.
+                    let first_seen = chat.preview.is_none() && chat.active_at == 0;
+                    if let Some(preview) = history.preview {
+                        chat.show(preview);
                     }
-                }
-                // A history snapshot must not archive a chat
-                // already known here: after a relink the sync
-                // carries a stub for the address the chat moved
-                // away from (its LID, say) beside the live
-                // conversation, and the stub can say archived
-                // while the chat itself is not. Folding both
-                // into the healed row with a one-way latch took
-                // a listed chat out of the list seconds after
-                // it appeared. A snapshot only settles the
-                // archive of a chat first seen in it; archiving
-                // a known chat arrives as its own live update.
-                let first_seen = chat.preview.is_none() && chat.active_at == 0;
-                if let Some(preview) = history.preview {
-                    chat.show(preview);
-                }
-                chat.active_at = chat.active_at.max(history.active_at);
-                chat.pinned_at = chat.pinned_at.or(history.pinned_at);
-                chat.mute = chat.mute.or(history.mute);
-                if first_seen {
-                    chat.archived = history.archived;
-                }
-                chat.disappearing = chat.disappearing.or(history.disappearing);
-            }),
+                    chat.active_at = chat.active_at.max(history.active_at);
+                    // A current snapshot from the chat's own address
+                    // settles pinning exactly, unpin included: the old
+                    // one-way `or` kept a chat pinned here forever
+                    // after the phone unpinned it. An alias stub or an
+                    // old snapshot only ever adds a pin.
+                    if history.pinned_known
+                        && (first_seen
+                            || (own_address && (current_by_activity || snapshot_at >= known_at)))
+                    {
+                        chat.pinned_at = history.pinned_at;
+                    } else {
+                        chat.pinned_at = chat.pinned_at.or(history.pinned_at);
+                    }
+                    chat.mute = chat.mute.or(history.mute);
+                    if first_seen {
+                        chat.archived = history.archived;
+                    }
+                    chat.disappearing = chat.disappearing.or(history.disappearing);
+                })
+            }
             ChatChange::Message(id, preview) => {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
                 self.update(&id, |chat| {
@@ -1334,6 +1353,37 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn current_history_snapshot_unpins_but_alias_stub_does_not() {
+        let mut book = ChatBook::default();
+        let chat = id("1@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 10, false)));
+        book.apply(ChatChange::Pinned(chat.clone(), Some(5)));
+        // Alias stub saying unpinned must not clear the live pin.
+        book.apply(ChatChange::SameChat(chat.clone(), id("9@lid")));
+        book.apply(ChatChange::History(
+            id("9@lid"),
+            HistoryChat {
+                preview: Some(message("hi", 10, false)),
+                active_at: 10,
+                pinned_known: true,
+                ..HistoryChat::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).and_then(|c| c.pinned_at), Some(5));
+        // Current snapshot from the chat's own address settles it.
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("hi", 10, false)),
+                active_at: 10,
+                pinned_known: true,
+                ..HistoryChat::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).and_then(|c| c.pinned_at), None);
+    }
+
     fn pinned_chats_keep_their_places_when_messages_arrive() {
         let mut book = ChatBook::default();
         for chat in ["a@s.whatsapp.net", "b@s.whatsapp.net"] {

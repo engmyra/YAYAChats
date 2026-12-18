@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::{AppContext as _, Context, Div, FontWeight, SharedString, div, px, rgb, svg};
 use natizap_extras::{ExtrasMode, ExtrasPane};
-use natizap_ui::motion::rise_in;
+use natizap_ui::motion::{fade_in, rise_in};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
 
@@ -38,6 +38,50 @@ impl Root {
         self.own_shown = false;
         self.place = place;
         cx.notify();
+    }
+
+    /// The azkar pill at the window's top, under the title strip
+    /// and clear of the window buttons at its right: five seconds,
+    /// then it goes by itself; a click takes it down sooner.
+    /// Nothing while no azkar shows or the remote prayer switch
+    /// is false.
+    pub(super) fn azkar_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !natizap_ui::prayer_enabled() {
+            return None;
+        }
+        let pane = self.places.prayer.clone()?;
+        let (text, seq) = pane.read(cx).azkar()?;
+        let theme = *cx.theme();
+        Some(
+            div()
+                .absolute()
+                .top(natizap_ui::TITLE_STRIP_HEIGHT + px(8.0))
+                .right(px(12.0))
+                .max_w(px(380.0))
+                .child(fade_in(
+                    SharedString::from(format!("azkar-pill-{seq}")),
+                    theme
+                        .glass(div())
+                        .id("azkar-pill")
+                        .px_4()
+                        .py_2()
+                        .rounded_full()
+                        .bg(rgb(theme.raised))
+                        .border_1()
+                        .border_color(rgb(theme.accent))
+                        .text_size(px(15.0))
+                        .child(text)
+                        .on_click(cx.listener(|root, _, _, cx| {
+                            if let Some(pane) = root.places.prayer.clone() {
+                                pane.update(cx, |pane, cx| {
+                                    pane.dismiss_azkar();
+                                    cx.notify();
+                                });
+                            }
+                            cx.notify();
+                        })),
+                )),
+        )
     }
 
     /// The azan ringing now, as a card like an incoming call over

@@ -55,11 +55,17 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
             )]
         }
         Event::PinUpdate(pin) => {
-            let at = pin
-                .action
-                .pinned
-                .unwrap_or(false)
-                .then(|| pin.timestamp.as_secs());
+            let pinned = pin.action.pinned.unwrap_or(false);
+            natizap_ui::log_note(&format!(
+                "pin sync received from WhatsApp: pinned={pinned} full_sync={}",
+                pin.from_full_sync
+            ));
+            let at = pinned.then(|| {
+                pin.action_timestamp
+                    .unwrap_or(pin.timestamp)
+                    .as_secs()
+                    .max(1)
+            });
             vec![ChatChange::Pinned(id(&pin.jid), at)]
         }
         Event::FavoritesUpdate(update) => vec![ChatChange::Favorites(
@@ -413,6 +419,7 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
             .ephemeral_expiration
             .filter(|&seconds| seconds > 0),
         pinned_at: conversation.pinned.filter(|&at| at > 0).map(i64::from),
+        pinned_known: conversation.pinned.is_some(),
         mute: conversation
             .mute_end_time
             .filter(|&end| end > 0)

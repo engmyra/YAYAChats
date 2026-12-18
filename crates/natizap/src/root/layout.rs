@@ -205,6 +205,8 @@ impl Root {
             // The azan card floats over any place, like the ringing
             // call card; it draws nothing while no azan rings.
             .children(self.azan_card(cx))
+            // The azkar pill under the title strip's right end.
+            .children(self.azkar_pill(cx))
             .child(self.call_views.picker.clone())
             // Chats stay readable offline, so the news floats over them
             // instead of replacing them.
