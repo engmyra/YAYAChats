@@ -8,7 +8,7 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, Div, EventEmitter, Focusable as _, FontWeight, SharedString,
-    Window, div, px, rgb,
+    Stateful, Window, div, px, rgb,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
@@ -252,7 +252,7 @@ fn same_chat(row: &ChatRow, chat: &ChatId) -> bool {
 }
 
 /// The row that asks for the chats past the few showing.
-fn more_row(more: usize, theme: Theme, cx: &mut Context<ChatListView>) -> Div {
+fn more_row(more: usize, theme: Theme, cx: &mut Context<ChatListView>) -> Stateful<Div> {
     div()
         .id("search-chats-more")
         .h(px(ROW_HEIGHT))
