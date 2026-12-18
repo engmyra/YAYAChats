@@ -313,6 +313,9 @@ pub struct ChatList {
     /// The chat on screen, even one with no row in the list
     /// (opened by address): its pairing is asked too.
     opened: RefCell<Option<ChatId>>,
+    /// Chats marked read from the list whose newest messages still owe
+    /// the sender a read receipt, for the app to acknowledge.
+    pub(crate) read_receipts: RefCell<Vec<(ChatId, Arc<[ChatId]>)>>,
     snapshot: Snapshot,
     /// The colored labels put on chats, synced with the phone's lists.
     pub(crate) labels: crate::labels::Labels,
@@ -475,6 +478,7 @@ impl ChatList {
             lid_asked: HashMap::new(),
             lid_asking: false,
             opened: RefCell::new(None),
+            read_receipts: RefCell::new(Vec::new()),
             snapshot: Snapshot::default(),
             labels,
             labels_path,
@@ -713,6 +717,12 @@ impl ChatList {
     /// later sync names it. The row is made if it is not here yet.
     pub fn note_group_subject(&self, chat: ChatId, subject: String, at: i64) {
         self.send(Input::Change(ChatChange::Subject(chat, subject, at)));
+    }
+
+    /// Takes the chats marked read here whose newest messages still owe
+    /// the sender a read receipt, for the app to acknowledge.
+    pub fn take_read_receipts(&self) -> Vec<(ChatId, Arc<[ChatId]>)> {
+        std::mem::take(&mut *self.read_receipts.borrow_mut())
     }
 
     /// Renames group `chat` in the list as it is now named on the phone

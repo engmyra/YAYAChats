@@ -236,8 +236,12 @@ impl Root {
         let (messages, pictures) = (&messages, &pictures);
         // A chat's name may change while its tab waits, a group
         // renamed on the phone above all: the tab follows the list.
-        cx.observe(&chats, |root, _, cx| {
+        cx.observe(&chats, |root, chats, cx| {
             root.refresh_tab_titles(cx);
+            for (chat, addresses) in chats.read(cx).take_read_receipts() {
+                root.messages
+                    .update(cx, |log, _| log.acknowledge_chat(chat, addresses));
+            }
             cx.notify();
         })
         .detach();

@@ -157,6 +157,9 @@ enum Input {
     Members(ChatId, Members),
     /// What people are called.
     Names(Arc<HashMap<ChatId, PersonName>>),
+    /// Acknowledge a chat's newest messages as read, for a chat marked
+    /// read from the list and never opened.
+    Acknowledge(ChatId, Arc<[ChatId]>),
     /// Something kept beside the messages, touching none.
     Aside(Aside),
 }
@@ -1005,6 +1008,13 @@ impl MessageLog {
                 self.acknowledge(chat, messages, cx);
             }
         }
+    }
+
+    /// Marks `chat` read from the list, which never opens it: its newest
+    /// messages are acknowledged as opening the chat acknowledges them, so
+    /// the sender gets the read receipt and the ticks change there too.
+    pub fn acknowledge_chat(&self, chat: ChatId, addresses: Arc<[ChatId]>) {
+        self.send_input(Input::Acknowledge(chat, addresses));
     }
 
     fn acknowledge(&self, chat: ChatId, messages: Vec<Unread>, cx: &mut Context<Self>) {

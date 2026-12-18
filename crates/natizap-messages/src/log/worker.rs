@@ -335,6 +335,17 @@ impl Worker {
                     seat.refresh = true;
                 }
             }
+            Input::Acknowledge(chat, addresses) => {
+                match self.store.latest_incoming(&addresses, ACKNOWLEDGED) {
+                    Ok(messages) if !messages.is_empty() => {
+                        shown.push(Output::Unread { chat, messages });
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "could not read the messages to acknowledge");
+                    }
+                }
+            }
             Input::Names(known) => {
                 self.names = known;
                 for seat in self.seats.values_mut() {
@@ -507,6 +518,10 @@ fn show(
 /// Messages shown before one the user went to, so it does not open at the
 /// very top of the chat.
 const REACH_CONTEXT: usize = 20;
+
+/// How many unread messages a chat marked read acknowledges: the newest
+/// ones carry the receipt, and WhatsApp counts the rest read with them.
+const ACKNOWLEDGED: u32 = 50;
 
 /// The messages the phone sends back at a time.
 const PHONE_PAGE: u8 = 50;

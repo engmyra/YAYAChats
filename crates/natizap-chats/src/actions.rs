@@ -3,6 +3,7 @@
 //! to the account's other devices.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
@@ -27,6 +28,14 @@ impl ChatList {
             ChatAction::Delete => ChatChange::Deleted(id),
         };
         self.send(Input::Change(change));
+        if action == ChatAction::MarkRead(true) {
+            // The list clears unread here and on the other devices; only the
+            // messages can send the receipt, so the app is told to.
+            let mut owed = self.read_receipts.borrow_mut();
+            if !owed.iter().any(|(chat, _)| chat == &row.id) {
+                owed.push((row.id.clone(), Arc::clone(&row.addresses)));
+            }
+        }
         if action == ChatAction::Archive(true) && row.pinned {
             self.act(row, ChatAction::Pin(false), cx);
         }
