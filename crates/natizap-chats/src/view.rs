@@ -43,11 +43,26 @@ pub use menu::{
     ChatForgotten, EarlierRequested, LetThroughToggled, LockPasswordRequested, PreviewHiddenToggled,
 };
 use row::{Line, chat_row, folded_row};
-pub use searching::QueryChanged;
+pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
 pub use stepping::{ChatAt, ChatStep, NextChat, NextUnreadChat, PreviousChat};
 
 const ROW_HEIGHT: f32 = 68.0;
 const AVATAR_SIZE: f32 = 44.0;
+
+/// One row the list draws: a chat, and the message a search found in it
+/// when the row is one the search merged into its Chats section.
+#[derive(Debug, Clone)]
+pub(super) struct ListRow {
+    pub(super) row: ChatRow,
+    pub(super) hit: Option<ChatHit>,
+}
+
+impl ListRow {
+    /// A row as the list draws it away from a search.
+    pub(super) fn plain(row: ChatRow) -> Self {
+        Self { row, hit: None }
+    }
+}
 
 /// The chat list column: heading, archive entry and the scrollable chats.
 #[derive(Debug)]
@@ -77,6 +92,13 @@ pub struct ChatListView {
     query: String,
     /// The messages holding what is typed, as the app hands them over.
     message_results: Option<AnyView>,
+    /// The chats the messages' search found what is typed in, and the
+    /// query they were found for.
+    hit_chats: Vec<ChatHit>,
+    hit_query: String,
+    /// Whether every chat the search found shows, rather than the first
+    /// few; cleared when the query changes.
+    all_hit_chats: bool,
     /// Who has a status, and whether it holds something unseen.
     rings: HashMap<ChatId, bool>,
     /// What AI agents do in which chats.
@@ -204,6 +226,9 @@ impl ChatListView {
             search_scroll: UniformListScrollHandle::new(),
             query: String::new(),
             message_results: None,
+            hit_chats: Vec::new(),
+            hit_query: String::new(),
+            all_hit_chats: false,
             rings: HashMap::new(),
             agents: HashMap::new(),
             popup: None,
@@ -333,7 +358,11 @@ impl Render for ChatListView {
                 .flex_col()
                 .pt_3()
                 .text_color(rgb(theme.text))
-                .child(Self::chats(rows, &self.scroll, cx))
+                .child(Self::chats(
+                    rows.into_iter().map(ListRow::plain).collect(),
+                    &self.scroll,
+                    cx,
+                ))
                 .children(self.popup(window, cx))
                 .into_any_element();
         }
@@ -360,7 +389,7 @@ impl Render for ChatListView {
             && query.trim().is_empty()
         {
             self.follow_ups_body(cx).into_any_element()
-        } else if let Some(searching) = self.searching(rows.clone(), cx) {
+        } else if let Some(searching) = self.searching(rows.clone(), window, cx) {
             searching
         } else if rows.is_empty() && nothing_yet && self.syncing {
             placeholder_rows(theme).into_any_element()
@@ -379,7 +408,11 @@ impl Render for ChatListView {
                 .when(catching_up, |body| {
                     body.child(Self::mark_all_read(&rows, cx))
                 })
-                .child(Self::chats(rows, &self.scroll, cx))
+                .child(Self::chats(
+                    rows.into_iter().map(ListRow::plain).collect(),
+                    &self.scroll,
+                    cx,
+                ))
                 .child(scrollbar("chats-scrollbar", &self.scroll, window, cx))
                 .into_any_element()
         };
@@ -469,7 +502,7 @@ impl ChatListView {
 
     /// `rows` as a lazily drawn list: only rows on screen are built.
     fn chats(
-        rows: Vec<ChatRow>,
+        rows: Vec<ListRow>,
         scroll: &UniformListScrollHandle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -482,13 +515,15 @@ impl ChatListView {
                 let now = Local::now();
                 rows[range]
                     .iter()
-                    .map(|row| {
+                    .map(|entry| {
+                        let row = &entry.row;
                         let selected = this.selected.as_ref() == Some(&row.id)
                             || matches!(
                                 &this.popup,
                                 Some(ChatPopup::Menu(chat, _, _)) if *chat == row.id
                             );
                         let clicked = row.clone();
+                        let opened_hit = entry.hit.clone();
                         let pressed = row.id.clone();
                         // Only rows on screen ask, so pictures load as the
                         // list scrolls.
@@ -553,6 +588,19 @@ impl ChatListView {
                         // last message, draft or typing either.
                         let line = if locked_shut {
                             None
+                        } else if let Some(hit) = &entry.hit {
+                            // What the search found here, in place of the
+                            // last message: the line around the match. A
+                            // hit with no message to go to says so, rather
+                            // than pretending the row jumps.
+                            Some(Line::Found {
+                                line: hit.line.clone(),
+                                found: hit.found.clone(),
+                                by: hit.id.as_ref().map_or_else(
+                                    || Some(cx.tr("No message to open").into()),
+                                    |_| hit.by.clone(),
+                                ),
+                            })
                         } else {
                             match agent {
                                 Some(agent) => Some(Line::Agent(agent)),
@@ -719,6 +767,21 @@ impl ChatListView {
                                         } else {
                                             cx.emit(ChatOpenedBeside(clicked.clone()));
                                         }
+                                    } else if this.locked_shut(&clicked) {
+                                        // A hit row is no way past the lock,
+                                        // however it got into the section.
+                                        cx.emit(LockedChatRequested(clicked.clone()));
+                                    } else if let Some(hit) = &opened_hit {
+                                        // A chat the search merged: open it
+                                        // at the message found, when there
+                                        // is one to go to.
+                                        this.selected = Some(clicked.id.clone());
+                                        cx.emit(SearchChatOpened {
+                                            row: clicked.clone(),
+                                            id: hit.id.clone(),
+                                            sent_at: hit.sent_at,
+                                        });
+                                        cx.notify();
                                     } else {
                                         this.select(clicked.clone(), cx);
                                     }

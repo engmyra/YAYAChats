@@ -1,16 +1,17 @@
 //! Searching every chat from the chat list: what is typed goes to the
-//! messages' search, its results show under the chats, and a result opens
-//! its message.
+//! messages' search, the chats it found show above the messages, and a
+//! result opens its message.
 
 use gpui::{AppContext as _, Context, Entity};
-use natizap_chats::{ChatList, ChatListView, QueryChanged};
+use natizap_chats::{ChatList, ChatListView, HitChatsChanged, QueryChanged, SearchChatOpened};
 use natizap_messages::{MessageLog, MessageSearch, SearchHitOpened};
 
 use super::Root;
 
 impl Root {
     /// Hands the chat list the messages' search, keeps it told of what is
-    /// typed and what chats are called, and opens a result.
+    /// typed, what chats are called and which hold a hit, and opens a
+    /// result.
     pub(super) fn search_messages(
         chat_list: &Entity<ChatListView>,
         chats: &Entity<ChatList>,
@@ -39,6 +40,17 @@ impl Root {
         })
         .detach();
 
+        // The chats holding a hit, which the Chats section shows above the
+        // messages: the list takes them as the search finds them, never
+        // reading the messages itself, so typing never waits on the
+        // database.
+        let merging = chat_list.clone();
+        cx.subscribe(&search, move |_, _, hits: &HitChatsChanged, cx| {
+            let (query, chats) = (hits.query.clone(), hits.chats.clone());
+            merging.update(cx, |list, cx| list.set_hit_chats(query, chats, cx));
+        })
+        .detach();
+
         let rows = chats.clone();
         cx.subscribe(&search, move |root, _, hit: &SearchHitOpened, cx| {
             let addresses = rows
@@ -51,6 +63,22 @@ impl Root {
             root.focused_view().update(cx, |conversation, cx| {
                 conversation.go_to(hit.id.clone(), hit.sent_at, addresses, cx);
             });
+        })
+        .detach();
+
+        // A chat the search merged opens at the message found in it; one
+        // with no message to go to opens as any chat does, the row having
+        // said so.
+        cx.subscribe(chat_list, move |root, _, opened: &SearchChatOpened, cx| {
+            if let Some(id) = opened.id.clone() {
+                let addresses = opened.row.addresses.to_vec();
+                root.focused_view().update(cx, |conversation, cx| {
+                    conversation.go_to(id, opened.sent_at, addresses, cx);
+                });
+            } else {
+                root.history.visit(opened.row.id.clone());
+                root.open_chat(&opened.row, cx);
+            }
         })
         .detach();
     }

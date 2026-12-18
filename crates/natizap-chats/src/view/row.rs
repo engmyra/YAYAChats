@@ -8,6 +8,8 @@
 //! line's right end, under those marks, inside the row's fixed
 //! height.
 
+use std::ops::Range;
+
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, FontWeight, SharedString, Stateful, div, px, relative, rgb, svg};
@@ -15,7 +17,9 @@ use natizap_protocol::ContentKind;
 use natizap_ui::i18n::weekday_name;
 use natizap_ui::theme::LABEL_COLORS;
 use natizap_ui::theme::Theme;
-use natizap_ui::{BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, verified_seal};
+use natizap_ui::{
+    BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, found_line, verified_seal,
+};
 
 use super::ROW_HEIGHT;
 use super::snooze::wake_label;
@@ -32,6 +36,13 @@ pub(super) enum Line {
     Agent(SharedString),
     /// What was written in it and not sent yet.
     Draft(SharedString),
+    /// What a search found in it: the line around the match, where the
+    /// match is in it, and who wrote it.
+    Found {
+        line: SharedString,
+        found: Vec<Range<usize>>,
+        by: Option<SharedString>,
+    },
 }
 
 /// One chat's row; `line`, when given, shows in place of the last
@@ -308,6 +319,15 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
                     .text_color(rgb(theme.accent)),
             )
             .child(text.text_color(rgb(theme.accent)).child(said)),
+        Some(Line::Found { line, found, by }) => shown
+            .children(by.map(|by| div().flex_none().child(format!("{by}: "))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(found_line(line, &found, theme)),
+            ),
         Some(Line::Draft(written)) => shown
             .child(
                 div()

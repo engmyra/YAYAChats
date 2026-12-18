@@ -1,27 +1,90 @@
-//! The list while a search is typed: the chats it matches, then the
-//! messages of every chat holding it, which the app hands over.
+//! The list while a search is typed: the chats it matches and the chats
+//! holding what it looks for, then the messages of every chat holding it,
+//! which the app hands over.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, AnyView, Context, Div, Focusable as _, FontWeight, Window, div, px, rgb};
-use natizap_ui::Tr as _;
+use gpui::{
+    AnyElement, AnyView, App, Context, Div, EventEmitter, Focusable as _, FontWeight, SharedString,
+    Window, div, px, rgb,
+};
+use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
+use natizap_ui::{Tr as _, fill, scrollbar};
 
-use super::{ChatListView, ROW_HEIGHT};
+use super::{ChatListView, ListRow, ROW_HEIGHT};
 use crate::list::ChatRow;
 
-/// The chats matching a search show at most this many rows, so the
-/// messages below keep room.
-const MOST_CHAT_ROWS: u8 = 4;
+/// The chats a search shows at most this many rows of, so the messages
+/// below keep room; the rest are a click away.
+const MOST_CHAT_ROWS: usize = 4;
+/// Once every chat holding a hit is asked for, this many of its rows show
+/// at once and the rest scroll, so the messages below keep room.
+const MOST_MERGED_ROWS: usize = 12;
 
 /// The user typed in the chat list's search field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryChanged(pub String);
+
+/// One chat holding what is typed, as the messages' search found it: the
+/// chat, its first hit and the line around the match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatHit {
+    /// The chat the hit is in.
+    pub chat: ChatId,
+    /// The message to open the chat at, when there is one to go to.
+    pub id: Option<SharedString>,
+    /// When that message was sent, to show the chat back far enough.
+    pub sent_at: i64,
+    /// The line around the match.
+    pub line: SharedString,
+    /// Where the match is in `line`.
+    pub found: Vec<Range<usize>>,
+    /// Who wrote it, in groups, or "You".
+    pub by: Option<SharedString>,
+}
+
+/// The chats holding what is typed changed: the list merges them into its
+/// Chats section. Carries the query they were found for, so a list already
+/// showing another one merges nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitChatsChanged {
+    /// The query the hits answer.
+    pub query: String,
+    /// The chats holding it, in the order their first hit comes.
+    pub chats: Vec<ChatHit>,
+}
+
+/// The user picked a chat the search found messages in: open it, at the
+/// message found when there is one to go to.
+#[derive(Debug, Clone)]
+pub struct SearchChatOpened {
+    /// The chat picked.
+    pub row: ChatRow,
+    /// The message to open it at, when there is one to go to.
+    pub id: Option<SharedString>,
+    /// When that message was sent, to show the chat back far enough.
+    pub sent_at: i64,
+}
+
+impl EventEmitter<SearchChatOpened> for ChatListView {}
 
 impl ChatListView {
     /// Shows `results`, the messages holding what is typed, under the
     /// chats it matches while a search is typed.
     pub fn set_message_results(&mut self, results: AnyView, cx: &mut Context<Self>) {
         self.message_results = Some(results);
+        cx.notify();
+    }
+
+    /// Hands over the chats the messages' search found what is typed in,
+    /// with the query they were found for: the Chats section merges them
+    /// above the messages, so the list never reads the messages itself.
+    pub fn set_hit_chats(&mut self, query: String, chats: Vec<ChatHit>, cx: &mut Context<Self>) {
+        self.hit_query = query;
+        self.hit_chats = chats;
         cx.notify();
     }
 
@@ -44,15 +107,20 @@ impl ChatListView {
         let query = self.search.read(cx).text().trim().to_owned();
         if query != self.query {
             self.query.clone_from(&query);
+            // What the last query found says nothing of this one, and the
+            // chats it found are asked for again once it is searched.
+            self.hit_chats.clear();
+            self.all_hit_chats = false;
             cx.emit(QueryChanged(query));
         }
     }
 
-    /// The chats `rows` that match, then the messages, while searching
+    /// The chats the search shows, then the messages, while searching
     /// with message results at hand.
     pub(super) fn searching(
         &self,
         rows: Vec<ChatRow>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = *cx.theme();
@@ -60,10 +128,21 @@ impl ChatListView {
             .message_results
             .clone()
             .filter(|_| !self.query.is_empty())?;
-        let shown = u8::try_from(rows.len())
-            .unwrap_or(u8::MAX)
-            .min(MOST_CHAT_ROWS);
-        let chats = (!rows.is_empty()).then(|| {
+        let merged = self.merged_rows(&rows, cx);
+        let total = merged.len();
+        // The chats matching by name come first, then the ones holding a
+        // hit; a few show until the rest are asked for, and a longer list
+        // scrolls in its own room.
+        let cap = if self.all_hit_chats {
+            total
+        } else {
+            MOST_CHAT_ROWS
+        };
+        let shown = total.min(cap);
+        let visible = shown.min(MOST_MERGED_ROWS);
+        let more = total - shown;
+        let rows_height = ROW_HEIGHT * f32::from(u8::try_from(visible).unwrap_or(u8::MAX));
+        let chats = (!merged.is_empty()).then(|| {
             div()
                 .flex_none()
                 .flex()
@@ -71,10 +150,25 @@ impl ChatListView {
                 .child(heading(cx.tr("Chats"), theme))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .h(px(ROW_HEIGHT * f32::from(shown)))
-                        .child(Self::chats(rows, &self.search_scroll, cx)),
+                        .relative()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .h(px(rows_height + if more > 0 { ROW_HEIGHT } else { 0.0 }))
+                                .child(Self::chats(
+                                    merged.into_iter().take(shown).collect(),
+                                    &self.search_scroll,
+                                    cx,
+                                ))
+                                .children((more > 0).then(|| more_row(more, theme, cx))),
+                        )
+                        .child(scrollbar(
+                            "search-chats-scrollbar",
+                            &self.search_scroll,
+                            window,
+                            cx,
+                        )),
                 )
         });
         Some(
@@ -88,6 +182,97 @@ impl ChatListView {
                 .into_any_element(),
         )
     }
+
+    /// The Chats section's rows while searching: the chats matching by
+    /// name first, as they come, then the chats holding a hit, each chat
+    /// once, matched by every address it goes by.
+    fn merged_rows(&self, rows: &[ChatRow], cx: &App) -> Vec<ListRow> {
+        let mut merged: Vec<ListRow> = rows.iter().cloned().map(ListRow::plain).collect();
+        if self.hit_query != self.query {
+            return merged;
+        }
+        for (row, hit) in self.hit_rows(cx) {
+            if merged.iter().any(|shown| same_chat(&shown.row, &hit.chat)) {
+                continue;
+            }
+            merged.push(ListRow {
+                row,
+                hit: Some(hit),
+            });
+        }
+        merged
+    }
+
+    /// The chats holding a hit, as the list shows them, in the order
+    /// their first hit comes: the ones of the folder showing that the chip
+    /// and the label keep. Locked chats hold no hits, so none shows here.
+    fn hit_rows(&self, cx: &App) -> Vec<(ChatRow, ChatHit)> {
+        let list = self.list.read(cx);
+        if self.hit_chats.is_empty() {
+            return Vec::new();
+        }
+        let label = self
+            .active_label
+            .as_deref()
+            .filter(|name| list.labels().get(name).is_some());
+        let wanted: HashSet<&ChatId> = self.hit_chats.iter().map(|hit| &hit.chat).collect();
+        let mut places: HashMap<ChatId, ChatRow> = HashMap::new();
+        for row in self.folder.rows(list).iter() {
+            // Only the chats holding a hit are kept, so a long list is
+            // walked once with a lookup per row and nothing cloned of the
+            // rest.
+            if !wanted.contains(&row.id)
+                && !row.addresses.iter().any(|address| wanted.contains(address))
+            {
+                continue;
+            }
+            if !self.filter.keeps(row) {
+                continue;
+            }
+            if let Some(name) = label
+                && !list.labels().carries(&row.addresses, name)
+                && !list.labels().carries(std::slice::from_ref(&row.id), name)
+            {
+                continue;
+            }
+            for address in row.addresses.iter().chain([&row.id]) {
+                places.insert(address.clone(), row.clone());
+            }
+        }
+        self.hit_chats
+            .iter()
+            .filter_map(|hit| places.get(&hit.chat).map(|row| (row.clone(), hit.clone())))
+            .collect()
+    }
+}
+
+/// Whether `row` is the chat going by `chat`, by any address it goes by.
+fn same_chat(row: &ChatRow, chat: &ChatId) -> bool {
+    row.id == *chat || row.addresses.contains(chat)
+}
+
+/// The row that asks for the chats past the few showing.
+fn more_row(more: usize, theme: Theme, cx: &mut Context<ChatListView>) -> Div {
+    div()
+        .id("search-chats-more")
+        .h(px(ROW_HEIGHT))
+        .w_full()
+        .px_3()
+        .flex()
+        .items_center()
+        .rounded_xl()
+        .cursor_pointer()
+        .text_size(px(13.5))
+        .text_color(rgb(theme.accent))
+        .hover(|style| style.bg(rgb(theme.raised)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.all_hit_chats = true;
+            cx.notify();
+        }))
+        .child(fill(
+            cx.tr("Show {count} more"),
+            &[("count", &more.to_string())],
+        ))
 }
 
 fn heading(label: &'static str, theme: Theme) -> Div {

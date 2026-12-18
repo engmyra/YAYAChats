@@ -40,7 +40,7 @@ impl Filter {
         }
     }
 
-    fn keeps(self, row: &ChatRow) -> bool {
+    pub(crate) fn keeps(self, row: &ChatRow) -> bool {
         match self {
             Self::All => true,
             Self::Unread => row.unread > 0 || row.marked_unread,

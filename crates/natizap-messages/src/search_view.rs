@@ -8,12 +8,13 @@ use std::time::Duration;
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, EventEmitter, FontWeight, HighlightStyle, SharedString, StyledText, Task,
-    UniformListScrollHandle, Window, div, px, rgb, uniform_list,
+    App, Context, Entity, EventEmitter, FontWeight, SharedString, Task, UniformListScrollHandle,
+    Window, div, px, rgb, uniform_list,
 };
+use natizap_chats::{ChatHit, HitChatsChanged};
 use natizap_protocol::{ChatId, ContentKind, Marked};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonVariant, Tr as _, fill, scrollbar};
+use natizap_ui::{Button, ButtonVariant, Tr as _, fill, found_line, scrollbar};
 
 use crate::log::MessageLog;
 use crate::message::Message;
@@ -49,6 +50,9 @@ pub struct MessageSearch {
     /// The kind of message looked among.
     kind: Kind,
     hits: Vec<Message>,
+    /// The chats holding a hit, in the order their first hit comes, for
+    /// the chat list to merge into its Chats section.
+    chat_hits: Vec<ChatHit>,
     searched: bool,
     searching: Task<()>,
     scroll: UniformListScrollHandle,
@@ -64,6 +68,7 @@ impl std::fmt::Debug for MessageSearch {
 }
 
 impl EventEmitter<SearchHitOpened> for MessageSearch {}
+impl EventEmitter<HitChatsChanged> for MessageSearch {}
 
 impl MessageSearch {
     /// Searches the messages `log` keeps.
@@ -77,6 +82,7 @@ impl MessageSearch {
             case: Case::Insensitive,
             kind: Kind::Any,
             hits: Vec::new(),
+            chat_hits: Vec::new(),
             searched: false,
             searching: Task::ready(()),
             scroll: UniformListScrollHandle::new(),
@@ -92,8 +98,30 @@ impl MessageSearch {
     /// Keeps the chats going by `hidden` out of the hits: locked ones,
     /// whose messages show only behind the password.
     pub fn set_hidden(&mut self, hidden: HashSet<ChatId>, cx: &mut Context<Self>) {
+        if hidden == self.hidden {
+            return;
+        }
         self.hidden = hidden;
+        self.refresh_chat_hits(cx);
         cx.notify();
+    }
+
+    /// The chats holding what is typed, in the order their first hit
+    /// comes, each with that hit's line: the chat list merges them into
+    /// its Chats section, so it reads them here rather than the messages.
+    #[must_use]
+    pub fn chat_hits(&self) -> &[ChatHit] {
+        &self.chat_hits
+    }
+
+    /// Rebuilds the chats holding a hit from the hits at hand, and tells
+    /// the chat list they changed.
+    fn refresh_chat_hits(&mut self, cx: &mut Context<Self>) {
+        self.chat_hits = chat_hits(&self.hits, &self.hidden, &self.query, self.case, cx);
+        cx.emit(HitChatsChanged {
+            query: self.query.clone(),
+            chats: self.chat_hits.clone(),
+        });
     }
 
     /// Searches every chat for `query` once typing rests; nothing for an
@@ -111,7 +139,12 @@ impl MessageSearch {
         self.searched = false;
         if self.query.is_empty() {
             self.hits.clear();
+            self.chat_hits.clear();
             self.searching = Task::ready(());
+            cx.emit(HitChatsChanged {
+                query: String::new(),
+                chats: Vec::new(),
+            });
             cx.notify();
             return;
         }
@@ -127,6 +160,7 @@ impl MessageSearch {
             let _ = this.update(cx, |this, cx| {
                 this.hits = found;
                 this.searched = true;
+                this.refresh_chat_hits(cx);
                 this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 cx.notify();
             });
@@ -283,44 +317,7 @@ struct HitRow {
 
 impl HitRow {
     fn of(message: &Message, title: &SharedString, query: &str, case: Case, cx: &App) -> Self {
-        let text = Marked::parse(message.text.as_deref().unwrap_or_default()).text;
-        // A file found by its name shows the name, its text not holding
-        // what was looked for.
-        let name = message
-            .media
-            .as_ref()
-            .and_then(|media| media.file_name.as_deref());
-        let shown = match name {
-            Some(name) if !case.finds(&text, query) => name,
-            _ => text.as_str(),
-        };
-        // A photo found by the words read in it, its caption not holding
-        // them, says so.
-        let flat = if message.kind == ContentKind::Photo && !case.finds(shown, query) {
-            cx.tr("Found in the photo's text").to_owned()
-        } else {
-            shown.replace('\n', " ")
-        };
-        // Starts a little before the first match, so the match shows.
-        let first = occurrences(&flat, query, case)
-            .first()
-            .map_or(0, |range| range.start);
-        let start = flat[..first]
-            .char_indices()
-            .rev()
-            .nth(LEAD)
-            .map_or(0, |(index, _)| index);
-        let line = if start > 0 {
-            format!("…{}", &flat[start..])
-        } else {
-            flat
-        };
-        let found = occurrences(&line, query, case);
-        let by = if message.from_me {
-            Some(cx.tr("You").into())
-        } else {
-            message.author.clone().map(Into::into)
-        };
+        let (line, found) = snippet(message, query, case, cx);
         Self {
             opened: SearchHitOpened {
                 chat: message.chat.clone(),
@@ -329,8 +326,8 @@ impl HitRow {
             },
             title: title.clone(),
             when: when(message.sent_at).into(),
-            by,
-            line: line.into(),
+            by: writer(message, cx),
+            line,
             found,
         }
     }
@@ -338,18 +335,7 @@ impl HitRow {
     fn render(&self, cx: &mut Context<MessageSearch>) -> impl IntoElement + use<> {
         let theme = *cx.theme();
         let opened = self.opened.clone();
-        let highlights = self.found.iter().map(|range| {
-            (
-                range.clone(),
-                HighlightStyle {
-                    color: Some(rgb(theme.text).into()),
-                    font_weight: Some(FontWeight::BOLD),
-                    ..HighlightStyle::default()
-                },
-            )
-        });
-        let line =
-            StyledText::new(self.line.clone()).with_highlights(highlights.collect::<Vec<_>>());
+        let line = found_line(self.line.clone(), &self.found, theme);
         div().w_full().px_2().child(
             div()
                 .id(SharedString::from(format!("hit-{}", self.opened.id)))
@@ -398,6 +384,86 @@ impl HitRow {
                         .child(div().min_w_0().truncate().child(line)),
                 ),
         )
+    }
+}
+
+/// The chats `hits` are in, in the order their first hit comes, each with
+/// that hit's line; the chats hidden from the hits are left out.
+fn chat_hits(
+    hits: &[Message],
+    hidden: &HashSet<ChatId>,
+    query: &str,
+    case: Case,
+    cx: &App,
+) -> Vec<ChatHit> {
+    let mut seen: HashSet<&ChatId> = HashSet::new();
+    hits.iter()
+        .filter(|message| !hidden.contains(&message.chat))
+        .filter(|message| seen.insert(&message.chat))
+        .map(|message| {
+            let (line, found) = snippet(message, query, case, cx);
+            ChatHit {
+                chat: message.chat.clone(),
+                id: (!message.id.is_empty()).then(|| SharedString::from(message.id.clone())),
+                sent_at: message.sent_at,
+                line,
+                found,
+                by: writer(message, cx),
+            }
+        })
+        .collect()
+}
+
+/// The line around the match in `message`, and where the match is in it:
+/// a little of the text before the match, so the match shows.
+fn snippet(
+    message: &Message,
+    query: &str,
+    case: Case,
+    cx: &App,
+) -> (SharedString, Vec<Range<usize>>) {
+    let text = Marked::parse(message.text.as_deref().unwrap_or_default()).text;
+    // A file found by its name shows the name, its text not holding
+    // what was looked for.
+    let name = message
+        .media
+        .as_ref()
+        .and_then(|media| media.file_name.as_deref());
+    let shown = match name {
+        Some(name) if !case.finds(&text, query) => name,
+        _ => text.as_str(),
+    };
+    // A photo found by the words read in it, its caption not holding
+    // them, says so.
+    let flat = if message.kind == ContentKind::Photo && !case.finds(shown, query) {
+        cx.tr("Found in the photo's text").to_owned()
+    } else {
+        shown.replace('\n', " ")
+    };
+    // Starts a little before the first match, so the match shows.
+    let first = occurrences(&flat, query, case)
+        .first()
+        .map_or(0, |range| range.start);
+    let start = flat[..first]
+        .char_indices()
+        .rev()
+        .nth(LEAD)
+        .map_or(0, |(index, _)| index);
+    let line = if start > 0 {
+        format!("…{}", &flat[start..])
+    } else {
+        flat
+    };
+    let found = occurrences(&line, query, case);
+    (line.into(), found)
+}
+
+/// Who wrote `message`, in groups, or "You".
+fn writer(message: &Message, cx: &App) -> Option<SharedString> {
+    if message.from_me {
+        Some(cx.tr("You").into())
+    } else {
+        message.author.clone().map(Into::into)
     }
 }
 

@@ -11,6 +11,8 @@ pub const PT_BR: Catalog = &[
     ("Hide chat list", "Ocultar lista de conversas"),
     ("Show chat list", "Mostrar lista de conversas"),
     ("Mark all as read", "Marcar todas como lidas"),
+    ("Show {count} more", "Mostrar mais {count}"),
+    ("No message to open", "Nenhuma mensagem para abrir"),
     ("Back", "Voltar"),
     ("Archived", "Arquivadas"),
     ("Snoozed", "Adiadas"),

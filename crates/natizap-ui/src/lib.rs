@@ -33,6 +33,7 @@ pub mod motion;
 mod photo_edit;
 mod pictures;
 mod remote_switches;
+mod search_line;
 mod shortcut;
 mod text_boundary;
 pub mod theme;
@@ -94,6 +95,7 @@ pub use remote_switches::{
     football_enabled, prayer_enabled, recording_enabled, start_remote_switches,
     status_download_enabled,
 };
+pub use search_line::found_line;
 pub use shortcut::Shortcut;
 pub use zoom::{Vec2, Zoom};
 
