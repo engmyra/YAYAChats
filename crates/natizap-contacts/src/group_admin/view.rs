@@ -33,10 +33,17 @@ impl ProfilePanel {
         if self.can_edit(cx) {
             section = section.children(edit_rows(theme, cx));
         }
+        if group.own_admin || self.is_member(cx) {
+            section = section.children(self.joining_rows(
+                can_add_members(group.own_admin, group.add_members),
+                can_share_invite(group.own_admin, group.share_invite),
+                group.own_admin,
+                theme,
+                cx,
+            ));
+        }
         if group.own_admin {
-            section = section
-                .children(self.admin_rows(theme, cx))
-                .children(self.requests(theme, cx));
+            section = section.children(self.requests(theme, cx));
         }
         if self.is_member(cx) {
             section = section.child(self.permissions(theme, cx)).child(
@@ -63,24 +70,40 @@ impl ProfilePanel {
         })))
     }
 
-    /// An admin's rows: adding people, and the invite link once shown.
-    fn admin_rows(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![
-            clickable(
-                row(Icon::Plus, cx.tr("Add members"), theme),
-                "add-members",
-                theme,
-            )
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersAddRequested)))
-            .into_any_element(),
-            clickable(
-                row(Icon::Link, cx.tr("Invite via link"), theme),
-                "invite",
-                theme,
-            )
-            .on_click(cx.listener(|panel, _, _, cx| panel.invite_link(false, cx)))
-            .into_any_element(),
-        ];
+    /// The rows bringing people in, as far as this account may use them:
+    /// adding people, and the invite link once shown. Resetting the link
+    /// stays an admin's, even where sharing it is everyone's.
+    fn joining_rows(
+        &self,
+        can_add: bool,
+        can_invite: bool,
+        own_admin: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        if can_add {
+            rows.push(
+                clickable(
+                    row(Icon::Plus, cx.tr("Add members"), theme),
+                    "add-members",
+                    theme,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersAddRequested)))
+                .into_any_element(),
+            );
+        }
+        if can_invite {
+            rows.push(
+                clickable(
+                    row(Icon::Link, cx.tr("Invite via link"), theme),
+                    "invite",
+                    theme,
+                )
+                .on_click(cx.listener(|panel, _, _, cx| panel.invite_link(false, cx)))
+                .into_any_element(),
+            );
+        }
         if let Some(link) = self.admin.invite.clone() {
             rows.push(
                 div()
@@ -99,15 +122,17 @@ impl ProfilePanel {
                             .text_color(rgb(theme.link))
                             .child(link),
                     )
-                    .child(
-                        Button::new("reset-invite")
-                            .label(cx.tr("Reset link"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(|panel, _, _, cx| {
-                                panel.invite_link(true, cx);
-                            })),
-                    )
+                    .when(own_admin, |row| {
+                        row.child(
+                            Button::new("reset-invite")
+                                .label(cx.tr("Reset link"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Small)
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.invite_link(true, cx);
+                                })),
+                        )
+                    })
                     .into_any_element(),
             );
         }
@@ -497,6 +522,22 @@ impl ProfilePanel {
     }
 }
 
+/// Whether this account may add people: an admin always, a member where
+/// the group lets everyone. WhatsApp leaves the mode out of a group's
+/// metadata when it was never changed, and a new group lets everyone add,
+/// so no mode reads as everyone here rather than hiding the row Android
+/// shows.
+fn can_add_members(own_admin: bool, add_members: Option<Who>) -> bool {
+    own_admin || add_members != Some(Who::Admins)
+}
+
+/// Whether this account may share the invite link: an admin always, a
+/// member only where the group lets everyone. A new group keeps its link
+/// to admins, so no mode reads as admins here, unlike adding.
+fn can_share_invite(own_admin: bool, share_invite: Option<Who>) -> bool {
+    own_admin || share_invite == Some(Who::Everyone)
+}
+
 /// A row that answers the pointer.
 fn clickable(row: Div, id: &'static str, theme: Theme) -> gpui::Stateful<Div> {
     row.id(id)
@@ -588,5 +629,33 @@ impl ProfilePanel {
     ) {
         self.admin.member_menu = Some(MemberMenu { at, member, admin });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Who, can_add_members, can_share_invite};
+
+    #[test]
+    fn admins_always_add_and_share() {
+        assert!(can_add_members(true, Some(Who::Admins)));
+        assert!(can_share_invite(true, Some(Who::Admins)));
+        assert!(can_add_members(true, None));
+        assert!(can_share_invite(true, None));
+    }
+
+    #[test]
+    fn members_follow_the_group_permissions() {
+        assert!(can_add_members(false, Some(Who::Everyone)));
+        assert!(!can_add_members(false, Some(Who::Admins)));
+        assert!(can_share_invite(false, Some(Who::Everyone)));
+        assert!(!can_share_invite(false, Some(Who::Admins)));
+    }
+
+    #[test]
+    fn an_unreported_mode_reads_as_a_new_groups_default() {
+        // Everyone may add in a new group; its link is admins' to share.
+        assert!(can_add_members(false, None));
+        assert!(!can_share_invite(false, None));
     }
 }

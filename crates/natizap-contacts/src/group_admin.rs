@@ -274,6 +274,14 @@ impl ProfilePanel {
         if people.is_empty() {
             return;
         }
+        // In a group where new members need an admin's approval, a plain
+        // member's additions wait for that approval instead of landing;
+        // saying so beats blaming their privacy settings.
+        let needs_approval = change == MemberChange::Add
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.approval && !group.own_admin);
         let changing = self
             .protocol
             .read(cx)
@@ -281,14 +289,15 @@ impl ProfilePanel {
         self.run_change(
             changing,
             "Could not change the group's members: {error}",
-            |panel, refused: Vec<ChatId>, cx| {
+            move |panel, refused: Vec<ChatId>, cx| {
                 if !refused.is_empty() {
+                    let note = if needs_approval {
+                        "{count} not added yet: an admin must approve them first"
+                    } else {
+                        "{count} could not be added or changed: their privacy settings may not allow it"
+                    };
                     panel.admin.note = Some(
-                        fill(
-                            cx.tr("{count} could not be added or changed: their privacy settings may not allow it"),
-                            &[("count", &refused.len().to_string())],
-                        )
-                        .into(),
+                        fill(cx.tr(note), &[("count", &refused.len().to_string())]).into(),
                     );
                 }
             },
