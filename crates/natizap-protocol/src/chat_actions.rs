@@ -86,20 +86,7 @@ impl Protocol {
 
     /// Blocks the person at `chat` (`true`) or unblocks them.
     pub fn block(&self, chat: &ChatId, blocked: bool, cx: &App) -> Task<Result<(), ActionError>> {
-        // Pin mutations are indexed by the address the phone knows
-        // the chat under: its phone number when one is known. A pin
-        // sent under the LID alone landed in a different app-state
-        // index than the phone reads, so it never showed there.
-        let pin_target = addresses
-            .iter()
-            .find(|address| address.phone_number().is_some())
-            .unwrap_or(chat);
-        let target = if matches!(action, ChatAction::Pin(_)) {
-            pin_target
-        } else {
-            chat
-        };
-        let jid = match jid(target) {
+        let jid = match jid(chat) {
             Ok(jid) => jid,
             Err(error) => return Task::ready(Err(error)),
         };

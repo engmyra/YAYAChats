@@ -142,7 +142,25 @@ impl TextModels {
         for model in &MODELS {
             let path = self.dir.join(model.name);
             if path.is_file() {
-                continue;
+                // Existence is not enough: a stale or damaged file kept
+                // under the right name would block the real model
+                // forever, with no sign but bad reading. The checksum
+                // is the version marker; a mismatch downloads again.
+                let kept = fs::read(&path).map_err(|source| OcrError::io(&path, source))?;
+                if format!("{:x}", Sha256::digest(&kept)) == model.sum {
+                    tracing::info!(
+                        model = model.name,
+                        bytes = kept.len(),
+                        "ocr model present and verified"
+                    );
+                    continue;
+                }
+                tracing::warn!(
+                    model = model.name,
+                    bytes = kept.len(),
+                    "ocr model on disk is not the expected one; downloading it again"
+                );
+                fs::remove_file(&path).map_err(|source| OcrError::io(&path, source))?;
             }
             let mut bytes = Vec::new();
             ureq::get(model.url)
@@ -154,6 +172,11 @@ impl TextModels {
             if format!("{:x}", Sha256::digest(&bytes)) != model.sum {
                 return Err(OcrError::Checksum(model.name));
             }
+            tracing::info!(
+                model = model.name,
+                bytes = bytes.len(),
+                "ocr model downloaded"
+            );
             // Renamed only once whole, so a half download is never loaded.
             let partial = path.with_extension("part");
             File::create(&partial)
@@ -257,16 +280,15 @@ impl TextReader {
     fn read_tiled(&self, picture: &image::RgbImage) -> Result<Vec<String>, OcrError> {
         let (width, height) = picture.dimensions();
         if height < 1500 {
-            return Ok(self
-                .read_picture(picture)?
-                .into_iter()
-                .map(|(_, line)| line)
-                .collect());
+            let (lines, stats) = self.read_picture(picture)?;
+            stats.log(width, height, 1);
+            return Ok(lines.into_iter().map(|(_, line)| line).collect());
         }
         let bands = (height / 900).clamp(2, 4);
         let band = height / bands;
         let overlap = band / 5;
         let mut placed: Vec<(f32, String)> = Vec::new();
+        let mut stats = ScanStats::default();
         for index in 0..bands {
             let top = (index * band).saturating_sub(if index == 0 { 0 } else { overlap });
             let bottom = if index + 1 == bands {
@@ -275,7 +297,9 @@ impl TextReader {
                 (index + 1) * band + overlap
             };
             let crop = image::imageops::crop_imm(picture, 0, top, width, bottom - top).to_image();
-            for (y, line) in self.read_picture(&crop)? {
+            let (lines, band_stats) = self.read_picture(&crop)?;
+            stats.add(&band_stats);
+            for (y, line) in lines {
                 placed.push((y + top as f32, line));
             }
         }
@@ -292,12 +316,16 @@ impl TextReader {
                 lines.push((y, line));
             }
         }
+        stats.log(width, height, bands);
         Ok(lines.into_iter().map(|(_, line)| line).collect())
     }
 
     /// The lines read from one prepared picture, each with the vertical
     /// centre of its words, for merging band readings in page order.
-    fn read_picture(&self, picture: &image::RgbImage) -> Result<Vec<(f32, String)>, OcrError> {
+    fn read_picture(
+        &self,
+        picture: &image::RgbImage,
+    ) -> Result<(Vec<(f32, String)>, ScanStats), OcrError> {
         let source = ImageSource::from_bytes(picture.as_raw(), picture.dimensions())
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         let input = self
@@ -314,6 +342,7 @@ impl TextReader {
             .recognize_text(&input, &lines)
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         let mut read = Vec::new();
+        let mut stats = ScanStats::default();
         for (line, latin) in lines.iter().zip(latin) {
             let latin = latin.map_or_else(String::new, |line| line.to_string());
             // A failed PaddleOCR reading never loses the Latin one.
@@ -325,14 +354,16 @@ impl TextReader {
                 .read_paddle_line(&self.arabic, ARABIC_ALPHABET, true, picture, line)
                 .ok()
                 .flatten();
-            let chosen = choose_line(&latin, english.as_ref(), arabic.as_ref());
+            stats.note(english.as_ref());
+            let (chosen, source) = choose_line(&latin, english.as_ref(), arabic.as_ref());
+            stats.won(source);
             if !chosen.trim().is_empty() {
                 let y =
                     line.iter().map(|word| word.center().y).sum::<f32>() / line.len().max(1) as f32;
                 read.push((y, chosen.trim().to_owned()));
             }
         }
-        Ok(read)
+        Ok((read, stats))
     }
 
     /// One line read by a PaddleOCR model: its text (reversed into
@@ -357,6 +388,68 @@ impl TextReader {
             .into_shape_vec::<f32, 3>()
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         Ok(decode_ctc(&scores, steps, classes, alphabet, reverse))
+    }
+}
+
+/// What one scan did, for the log: how many lines each recognizer
+/// won and how sure the English model was. A scan that comes out bad
+/// with `english_won` near zero points at the model or its download;
+/// one where it won most lines points at detection or the picture.
+/// Counts only, never the text.
+#[derive(Debug, Default)]
+struct ScanStats {
+    lines: usize,
+    english_won: usize,
+    latin_kept: usize,
+    arabic_won: usize,
+    english_seen: usize,
+    english_confidence: f32,
+}
+
+impl ScanStats {
+    fn note(&mut self, english: Option<&(String, f32)>) {
+        self.lines += 1;
+        if let Some((_, confidence)) = english {
+            self.english_seen += 1;
+            self.english_confidence += confidence;
+        }
+    }
+
+    fn won(&mut self, source: LineSource) {
+        match source {
+            LineSource::Latin => self.latin_kept += 1,
+            LineSource::English => self.english_won += 1,
+            LineSource::Arabic => self.arabic_won += 1,
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.lines += other.lines;
+        self.english_won += other.english_won;
+        self.latin_kept += other.latin_kept;
+        self.arabic_won += other.arabic_won;
+        self.english_seen += other.english_seen;
+        self.english_confidence += other.english_confidence;
+    }
+
+    fn log(&self, width: u32, height: u32, bands: u32) {
+        let mean = if self.english_seen > 0 {
+            self.english_confidence / self.english_seen as f32
+        } else {
+            0.0
+        };
+        tracing::info!(
+            width,
+            height,
+            bands,
+            lines = self.lines,
+            english_won = self.english_won,
+            latin_kept = self.latin_kept,
+            arabic_won = self.arabic_won,
+            english_seen = self.english_seen,
+            english_mean_confidence = format!("{mean:.2}"),
+            "ocr scan read (PP-OCRv5 english model)"
+        );
     }
 }
 
@@ -506,7 +599,7 @@ fn paddle_input(picture: &image::RgbImage, line: &[rten_imageproc::RotatedRect])
         return None;
     }
     let margin = 8usize;
-    let line_width = ((crop_w * ARABIC_LINE_HEIGHT as f32 / crop_h) as usize).clamp(8, 1600);
+    let line_width = ((crop_w * ARABIC_LINE_HEIGHT as f32 / crop_h) as usize).clamp(8, 3200);
     let out_width = line_width + 2 * margin;
     let mut data = vec![1.0; 3 * ARABIC_LINE_HEIGHT * out_width];
     for y in 0..ARABIC_LINE_HEIGHT {
@@ -604,30 +697,45 @@ fn decode_ctc(
 /// as much text: on document scans it reads digits, codes and table
 /// cells the ocrs recognizer garbles, while ocrs keeps lines the
 /// English model is unsure of.
+/// Which recognizer's reading of a line was kept, for the scan log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineSource {
+    Latin,
+    English,
+    Arabic,
+}
+
 fn choose_line(
     latin: &str,
     english: Option<&(String, f32)>,
     arabic: Option<&(String, f32)>,
-) -> String {
+) -> (String, LineSource) {
     let latin_letters = latin.chars().filter(|c| c.is_alphanumeric()).count();
     if let Some((arabic, confidence)) = arabic {
         let arabic_letters = arabic.chars().filter(|c| is_arabic(*c)).count();
         let arabic_line =
             arabic_letters >= 2 && *confidence >= 0.5 && arabic_letters * 2 >= latin_letters;
         if arabic_line || (latin.trim().is_empty() && *confidence >= 0.5) {
-            return arabic.clone();
+            return (arabic.clone(), LineSource::Arabic);
         }
     }
     if let Some((english, confidence)) = english {
         let english_letters = english.chars().filter(|c| c.is_alphanumeric()).count();
-        if *confidence >= 0.6 && english_letters * 5 >= latin_letters * 4 {
-            return english.clone();
+        // 0.5, not higher: on a WhatsApp-shrunk scan the English
+        // model is often right at middling confidence while the ocrs
+        // reading it replaces is garbage at any confidence, and the
+        // length rule only has to stop a truncated reading winning
+        // over a full one (ocrs also pads lines with hallucinated
+        // letters, so demanding near-equal length rejected correct
+        // shorter readings).
+        if *confidence >= 0.5 && english_letters * 5 >= latin_letters * 3 {
+            return (english.clone(), LineSource::English);
         }
-        if latin.trim().is_empty() && *confidence >= 0.5 {
-            return english.clone();
+        if latin.trim().is_empty() && *confidence >= 0.4 {
+            return (english.clone(), LineSource::English);
         }
     }
-    latin.to_owned()
+    (latin.to_owned(), LineSource::Latin)
 }
 
 /// A line's words with case, spacing and punctuation flattened, so the
@@ -713,16 +821,19 @@ mod tests {
     #[test]
     fn arabic_wins_its_line_and_latin_keeps_its_own() {
         let arabic = ("تشكيل المباراة".to_owned(), 0.95);
-        assert_eq!(choose_line("tshky1", None, Some(&arabic)), "تشكيل المباراة");
+        assert_eq!(
+            choose_line("tshky1", None, Some(&arabic)).0,
+            "تشكيل المباراة"
+        );
         let stray = ("اب".to_owned(), 0.9);
         assert_eq!(
-            choose_line("Matchday Al Ahly vs Asyut Petroleum", None, Some(&stray)),
+            choose_line("Matchday Al Ahly vs Asyut Petroleum", None, Some(&stray)).0,
             "Matchday Al Ahly vs Asyut Petroleum"
         );
         let unsure = ("تشكيل المباراة".to_owned(), 0.3);
-        assert_eq!(choose_line("tshky1", None, Some(&unsure)), "tshky1");
-        assert_eq!(choose_line("", None, Some(&arabic)), "تشكيل المباراة");
-        assert_eq!(choose_line("Hello", None, None), "Hello");
+        assert_eq!(choose_line("tshky1", None, Some(&unsure)).0, "tshky1");
+        assert_eq!(choose_line("", None, Some(&arabic)).0, "تشكيل المباراة");
+        assert_eq!(choose_line("Hello", None, None).0, "Hello");
     }
 
     #[test]
@@ -732,17 +843,17 @@ mod tests {
         let english = ("Site ZM-LSK-0142 VSWR 1.18".to_owned(), 0.92);
         assert_eq!(
             choose_line("Site ZM-1SK-O142 VSWR 1.18", Some(&english), None),
-            "Site ZM-LSK-0142 VSWR 1.18"
+            ("Site ZM-LSK-0142 VSWR 1.18".to_owned(), LineSource::English)
         );
         // Unsure, or holding far less text: the ocrs reading stands.
         let unsure = ("Site".to_owned(), 0.4);
         assert_eq!(
-            choose_line("Site survey report", Some(&unsure), None),
+            choose_line("Site survey report", Some(&unsure), None).0,
             "Site survey report"
         );
         let short = ("Site".to_owned(), 0.95);
         assert_eq!(
-            choose_line("Site survey report Lusaka", Some(&short), None),
+            choose_line("Site survey report Lusaka", Some(&short), None).0,
             "Site survey report Lusaka"
         );
         assert_eq!(ENGLISH_ALPHABET.chars().count(), 436);
