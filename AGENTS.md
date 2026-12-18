@@ -164,7 +164,7 @@ keep-view-once-sent setting is on, as it is by default; off keeps
 none, and turning it off removes nothing already kept), forwarded
 media included — fetched into `Sent` after acceptance when it was
 not downloaded here — is kept in the same chat and date's `Sent`
-once WhatsApp accepts it, under the picked file's own name, the
+once WhatsApp accepts it, under the picked file's own name prefixed with the message's local date and time (`YYYY-MM-DD_HH-MM-SS_name.ext`, new `Download` and `Sent` files alike, stickers excepted, applied once and never doubled; files already there keep their plain names, are never renamed, and keep being found under them — plain, prefixed and numbered/`- Copy` twins alike — so nothing downloads or copies twice; the chat still shows the original name), the
 account refreshed before the folder is decided and the exact
 `Sent` path, or any reason there is no copy, noted in
 `yayachats.log` (a press on own media already on disk also keeps

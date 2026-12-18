@@ -6,7 +6,10 @@
 //! looked in, never created again), in it one per chat, in
 //! that one per message date (`YYYY-MM-DD`, local), and in that
 //! `Download` for what arrived and `Sent` for what this account
-//! sent, so their files can be found by who and when and outlive
+//! sent, a new file's name prefixed with its message's local
+//! date and time (`YYYY-MM-DD_HH-MM-SS_`, stickers excepted;
+//! files already there keep their names and keep being found
+//! under them), so their files can be found by who and when and outlive
 //! natizap's own data. That folder is the primary place, not a
 //! copy: the app reads, plays and opens the file from there, and a
 //! file sent from here is written there first, not into natizap's
@@ -239,7 +242,10 @@ impl MessageLog {
             );
             return fetch.path_in(&self.media_dir);
         };
-        let target = free_name(&folder, &fetch.save_name());
+        let target = free_name(
+            &folder,
+            &prefixed_name(&fetch.save_name(), fetch.sent_at, fetch.kind),
+        );
         if fetch.origin.from_me {
             natizap_ui::log_note(&format!(
                 "own media downloading into the Sent folder: {}",
@@ -288,7 +294,8 @@ impl MessageLog {
         self.refresh_own_account(cx);
         let folder = self.sent_folder(chat, sent_at, kind)?;
         std::fs::create_dir_all(&folder).ok()?;
-        let mut target = free_name(&folder, &file_name(name));
+        let name = prefixed_name(&file_name(name), sent_at, kind);
+        let mut target = free_name(&folder, &name);
         // Reserve the name: another file sent under it in the same
         // moment must take the next free name, not overwrite this.
         for _ in 0..100 {
@@ -299,7 +306,7 @@ impl MessageLog {
             {
                 Ok(_) => return Some(target),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    target = free_name(&folder, &file_name(name));
+                    target = free_name(&folder, &name);
                 }
                 Err(_) => return None,
             }
@@ -369,7 +376,14 @@ impl MessageLog {
                     .map(|name| name.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| "file".to_owned());
-        SentCopy::Copy { kept, folder, name }
+        let plain_name = file_name(&name);
+        let name = prefixed_name(&plain_name, sent_at, kind);
+        SentCopy::Copy {
+            kept,
+            folder,
+            name,
+            plain_name,
+        }
     }
 
     /// The folder for one kind of file in one chat on one date:
@@ -945,6 +959,9 @@ pub(super) enum SentCopy {
         kept: PathBuf,
         folder: PathBuf,
         name: String,
+        /// The name without the date-time prefix: a copy kept
+        /// under it before prefixes counts, never duplicated.
+        plain_name: String,
     },
     Skip(&'static str),
 }
@@ -966,7 +983,12 @@ impl SentCopy {
     /// message itself is already sent.
     pub(super) fn keep(&self) {
         match self {
-            Self::Copy { kept, folder, name } => match copy_sent(kept, folder, name) {
+            Self::Copy {
+                kept,
+                folder,
+                name,
+                plain_name,
+            } => match copy_sent(kept, folder, name, plain_name) {
                 Ok(target) => {
                     tracing::info!(path = %target.display(), "sent file kept in the Sent folder");
                     // tracing goes to a console a Windows release
@@ -1006,7 +1028,12 @@ impl SentCopy {
 /// bubble reads, which stays where it is. A file already in that
 /// folder (the same chat's sent media forwarded again) is left
 /// as the one copy, not duplicated beside itself.
-pub(super) fn copy_sent(kept: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
+pub(super) fn copy_sent(
+    kept: &Path,
+    folder: &Path,
+    name: &str,
+    plain_name: &str,
+) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
     if let (Some(parent), Ok(folder_real)) = (kept.parent(), folder.canonicalize())
         && parent
@@ -1019,7 +1046,9 @@ pub(super) fn copy_sent(kept: &Path, folder: &Path, name: &str) -> std::io::Resu
     // the same size is the copy: pressing the message again must
     // not pile up another one beside it.
     if let Ok(kept_size) = std::fs::metadata(kept).map(|meta| meta.len())
-        && let Some(existing) = same_size_twin(folder, &file_name(name), kept_size)
+        && let Some(existing) = [name, plain_name]
+            .into_iter()
+            .find_map(|candidate| same_size_twin(folder, &file_name(candidate), kept_size))
     {
         return Ok(existing);
     }
@@ -1057,14 +1086,59 @@ fn date_folder_name(sent_at: i64) -> Option<String> {
 /// the name, so the exact name alone is proof.
 fn downloaded_in(folder: &Path, fetch: &Fetch) -> Option<PathBuf> {
     let size = fetch.media.size.filter(|size| *size > 0);
-    let exact = folder.join(fetch.save_name());
-    if exact.exists()
-        && (fetch.kind != ContentKind::Document
-            || size.is_some_and(|size| file_size(&exact) == Some(size)))
-    {
-        return Some(exact);
+    // The prefixed name new downloads land under, and the plain
+    // name files downloaded before prefixes keep: either, and a
+    // numbered/`- Copy` twin of either at the same size, counts
+    // as already downloaded, so nothing downloads twice.
+    let plain = fetch.save_name();
+    let prefixed = prefixed_name(&plain, fetch.sent_at, fetch.kind);
+    for name in [&prefixed, &plain] {
+        let exact = folder.join(name);
+        if exact.exists()
+            && (fetch.kind != ContentKind::Document
+                || size.is_some_and(|size| file_size(&exact) == Some(size)))
+        {
+            return Some(exact);
+        }
     }
-    size.and_then(|size| same_size_twin(folder, &fetch.save_name(), size))
+    size.and_then(|size| {
+        [&prefixed, &plain]
+            .into_iter()
+            .find_map(|name| same_size_twin(folder, name, size))
+    })
+}
+
+/// `name` prefixed with its message's local date and time,
+/// `YYYY-MM-DD_HH-MM-SS_name.ext`, so a `Download` or `Sent`
+/// folder sorts by when each file was sent. Applied once: a
+/// name already carrying such a prefix (a sent file forwarded
+/// on, a copy kept again) keeps it as it is, never doubled.
+/// Stickers keep their plain names, and a message time that
+/// cannot be read adds no prefix rather than a 1970 one. The
+/// chat still shows the file's original name; only the name on
+/// disk carries the prefix.
+fn prefixed_name(name: &str, sent_at: i64, kind: ContentKind) -> String {
+    if kind == ContentKind::Sticker || sent_at <= 0 || has_datetime_prefix(name) {
+        return name.to_owned();
+    }
+    match Local.timestamp_opt(sent_at, 0).single() {
+        Some(sent) => format!("{}_{name}", sent.format("%Y-%m-%d_%H-%M-%S")),
+        None => name.to_owned(),
+    }
+}
+
+/// Whether `name` already starts with a `YYYY-MM-DD_HH-MM-SS_`
+/// prefix.
+fn has_datetime_prefix(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 20
+        && [4, 7].iter().all(|at| bytes[*at] == b'-')
+        && bytes[10] == b'_'
+        && [13, 16].iter().all(|at| bytes[*at] == b'-')
+        && bytes[19] == b'_'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .iter()
+            .all(|at| bytes[*at].is_ascii_digit())
 }
 
 /// A file in `folder` named `name`, or a numbered/`- Copy` twin of
@@ -1269,8 +1343,59 @@ mod tests {
         let kept = root.join("kept.xls");
         std::fs::write(&kept, b"12345")?;
         assert_eq!(
-            copy_sent(&kept, &folder, "plan.xls")?,
+            copy_sent(&kept, &folder, "plan.xls", "plan.xls")?,
             folder.join("plan - Copy.xls")
+        );
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn new_files_carry_the_message_date_and_time_once() -> std::io::Result<()> {
+        use chrono::TimeZone as _;
+
+        let sent_at = Local
+            .with_ymd_and_hms(2026, 12, 18, 14, 53, 43)
+            .single()
+            .expect("the test time exists")
+            .timestamp();
+        assert_eq!(
+            prefixed_name("report.pdf", sent_at, ContentKind::Document),
+            "2026-12-18_14-53-43_report.pdf"
+        );
+        // Once only, stickers plain, no readable time no prefix.
+        assert_eq!(
+            prefixed_name(
+                "2026-12-18_14-53-43_report.pdf",
+                sent_at,
+                ContentKind::Document
+            ),
+            "2026-12-18_14-53-43_report.pdf"
+        );
+        assert_eq!(
+            prefixed_name("sticker.webp", sent_at, ContentKind::Sticker),
+            "sticker.webp"
+        );
+        assert_eq!(
+            prefixed_name("report.pdf", 0, ContentKind::Document),
+            "report.pdf"
+        );
+        // Same second, same name: the next free name, never a replace.
+        let root = std::env::temp_dir().join(format!("natizap-prefix-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let name = prefixed_name("report.pdf", sent_at, ContentKind::Document);
+        std::fs::write(root.join(&name), b"first")?;
+        assert_eq!(
+            free_name(&root, &name).file_name(),
+            Some("2026-12-18_14-53-43_report (2).pdf".as_ref())
+        );
+        // A plain-named copy from before prefixes counts as kept:
+        // keeping the prefixed copy makes no second file.
+        let kept = root.join("kept.pdf");
+        std::fs::write(&kept, b"12345")?;
+        std::fs::write(root.join("plan.pdf"), b"12345")?;
+        assert_eq!(
+            copy_sent(&kept, &root, "2026-12-18_14-53-43_plan.pdf", "plan.pdf")?,
+            root.join("plan.pdf")
         );
         std::fs::remove_dir_all(&root)
     }
@@ -1377,8 +1502,8 @@ mod tests {
         std::fs::write(&kept, b"sent bytes")?;
         let folder = root.join("Mahmoud/Family/2026-12-14/Sent");
 
-        let first = copy_sent(&kept, &folder, "photo.jpg")?;
-        let second = copy_sent(&kept, &folder, "photo.jpg")?;
+        let first = copy_sent(&kept, &folder, "photo.jpg", "photo.jpg")?;
+        let second = copy_sent(&kept, &folder, "photo.jpg", "photo.jpg")?;
 
         assert_eq!(first, folder.join("photo.jpg"));
         assert_eq!(second, folder.join("photo (2).jpg"));
@@ -1387,7 +1512,7 @@ mod tests {
         assert_eq!(std::fs::read(&kept)?, b"sent bytes");
         // Forwarding the kept copy to the same chat again keeps
         // the one file, not a numbered duplicate beside it.
-        assert_eq!(copy_sent(&first, &folder, "photo.jpg")?, first);
+        assert_eq!(copy_sent(&first, &folder, "photo.jpg", "photo.jpg")?, first);
         assert_eq!(std::fs::read_dir(&folder)?.count(), 2);
         std::fs::remove_dir_all(&root)
     }
