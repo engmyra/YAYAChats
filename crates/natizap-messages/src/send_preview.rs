@@ -183,6 +183,9 @@ impl SendPreview {
         self.keep_caption(cx);
         let editor = cx.new(|cx| ImageEditor::new(path, cx));
         cx.subscribe_in(&editor, window, |this, _, done: &EditDone, window, cx| {
+            // An edited photo goes as a photo, even if the preview
+            // was flipped to documents while the editor was open.
+            this.set_as_document(false, cx);
             if let Some(file) = this.files.get_mut(this.selected) {
                 // The edited copy is what shows and what sends: name,
                 // kind and picture all follow the new file, nothing of

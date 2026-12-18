@@ -168,7 +168,19 @@ pub(crate) fn posters_on_sight(messages: &[Message]) -> Vec<PosterJob> {
     messages
         .iter()
         .filter(|message| message.view_once.is_none())
-        .filter(|message| on_disk(message.media_poster.as_deref()).is_none())
+        .filter(|message| {
+            on_disk(message.media_poster.as_deref()).is_none()
+                // Stills drawn before picture documents showed whole
+                // are cut to their top half; draw those again under
+                // the new name, once.
+                || (message.kind == ContentKind::Document
+                    && message
+                        .media_poster
+                        .as_deref()
+                        .and_then(|poster| poster.file_name())
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with("-poster.jpg")))
+        })
         .filter_map(|message| {
             let fetch = Fetch::of(message)?;
             if message.kind == ContentKind::Document {

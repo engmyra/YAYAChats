@@ -134,7 +134,7 @@ fn first_page(media: &MediaView, theme: Theme) -> Option<AnyElement> {
             .child(
                 pictures(PictureSize::Inline)
                     .size_full()
-                    .child(img(page).size_full().object_fit(ObjectFit::Cover)),
+                    .child(img(page).size_full().object_fit(ObjectFit::Contain)),
             )
             .into_any_element(),
     )

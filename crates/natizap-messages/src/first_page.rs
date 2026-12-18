@@ -59,8 +59,8 @@ pub(crate) enum StillError {
     Image(#[from] image::ImageError),
 }
 
-/// Writes the top of `document`'s first page to `still`, as a JPEG the
-/// card's width. Blocks while it reads and draws; run it off the UI
+/// Writes `document`'s still to `still` as a JPEG the card's
+/// width: a PDF's first-page top, a picture whole. Blocks while it reads and draws; run it off the UI
 /// thread.
 ///
 /// # Errors
@@ -70,10 +70,12 @@ pub(crate) enum StillError {
 /// at `still`.
 pub(crate) fn save_still(document: &Path, still: &Path) -> Result<(), StillError> {
     let page = match Shown::of(document).ok_or(StillError::Unsupported)? {
-        Shown::Pdf => first_page(&std::fs::read(document)?)?,
-        Shown::Picture => image::open(document)?,
+        Shown::Pdf => window_onto(&first_page(&std::fs::read(document)?)?),
+        // A picture sent as a document shows whole, never cut to
+        // its top half: the card is its only preview.
+        Shown::Picture => image::open(document)?.thumbnail(WIDTH, HEIGHT),
     };
-    let top = window_onto(&page).to_rgb8();
+    let top = page.to_rgb8();
     if let Some(dir) = still.parent() {
         std::fs::create_dir_all(dir)?;
     }

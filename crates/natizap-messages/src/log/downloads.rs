@@ -912,6 +912,16 @@ impl MessageLog {
             return;
         }
         let poster = job.fetch.poster_path_in(&self.media_dir);
+        let poster = if matches!(job.source, PosterSource::Document(_)) {
+            poster.with_file_name(
+                poster
+                    .file_name()
+                    .map(|name| name.to_string_lossy().replace("-poster.jpg", "-still.jpg"))
+                    .unwrap_or_default(),
+            )
+        } else {
+            poster
+        };
         let file = poster.clone();
         let making: Task<Result<(), String>> = match job.source {
             PosterSource::Video(video) => cx.background_spawn(async move {

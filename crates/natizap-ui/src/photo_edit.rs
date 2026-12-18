@@ -344,10 +344,14 @@ impl Render for PhotoEdit {
                             .child(
                                 div()
                                     .relative()
-                                    .w_full()
-                                    .h_full()
-                                    .max_w(px(PREVIEW_MAX_W))
-                                    .max_h(px(PREVIEW_MAX_H))
+                                    // The box takes the photo's own
+                                    // aspect inside the cap, so the
+                                    // whole frame shows, never cut
+                                    // to a fixed shape.
+                                    .w(px(preview_size(done).0))
+                                    .h(px(preview_size(done).1))
+                                    .max_w_full()
+                                    .max_h_full()
                                     .overflow_hidden()
                                     .child(
                                         pictures(PictureSize::Full).absolute().inset_0().child(
@@ -395,6 +399,21 @@ impl Render for PhotoEdit {
                     .child(inner),
             )
     }
+}
+
+/// The Done preview's box: the photo's own aspect fitted inside
+/// the cap, the full cap when its size cannot be read.
+fn preview_size(done: &std::path::Path) -> (f32, f32) {
+    let Ok((width, height)) = image::image_dimensions(done) else {
+        return (PREVIEW_MAX_W, PREVIEW_MAX_H);
+    };
+    if width == 0 || height == 0 {
+        return (PREVIEW_MAX_W, PREVIEW_MAX_H);
+    }
+    #[expect(clippy::cast_precision_loss, reason = "photo sides fit in f32")]
+    let scale = (PREVIEW_MAX_W / width as f32).min(PREVIEW_MAX_H / height as f32);
+    #[expect(clippy::cast_precision_loss, reason = "photo sides fit in f32")]
+    (width as f32 * scale, height as f32 * scale)
 }
 
 #[cfg(test)]
