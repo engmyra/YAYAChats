@@ -375,6 +375,10 @@ pub(crate) struct A11yNodeBuilder {
     /// `HashMap<NodeId, Node>` to remove the need for `seen_ids`
     all_nodes: Vec<(NodeId, accesskit::Node)>,
     seen_ids: FxHashSet<NodeId>,
+    /// natizap: duplicate ids already warned about, kept across
+    /// frames so a duplicate that renders every frame logs once
+    /// instead of crashing the debug build or spamming the log.
+    warned_duplicate_ids: FxHashSet<NodeId>,
     /// The node that GPUI considers focused. Note that this may be different to
     /// what is reported to accesskit - see [`Self::active_descendant`]
     focus: Option<NodeId>,
@@ -394,6 +398,7 @@ impl A11yNodeBuilder {
             nodes_stack: SmallVec::new(),
             all_nodes: Vec::new(),
             seen_ids: FxHashSet::default(),
+            warned_duplicate_ids: FxHashSet::default(),
             focus: None,
             active_descendant: None,
             #[cfg(debug_assertions)]
@@ -412,10 +417,28 @@ impl A11yNodeBuilder {
         debug_assert!(!self.ids_stack.is_empty(), "node pushed before push_root");
 
         if !self.seen_ids.insert(id) {
-            debug_assert!(
-                false,
-                "Duplicate a11y node id: {id:?}. In a release build, this node would be silently discarded from the a11y tree."
-            );
+            // natizap: a duplicate id is an element-id bug in the
+            // app (the same keyed element rendered twice in one
+            // frame), not a reason to crash a debug build the
+            // user is testing with. Discard the duplicate, as a
+            // release build does, and warn once per id with the
+            // first node's provenance so the element can be found.
+            if self.warned_duplicate_ids.insert(id) {
+                #[cfg(debug_assertions)]
+                match self.node_info.get(&id) {
+                    Some(info) => log::warn!(
+                        "a11y: duplicate node id {id:?} discarded; first node \
+                         element_id={:?} view={:?} synthetic={} at {:?}",
+                        info.element_id,
+                        info.view,
+                        info.synthetic,
+                        info.source_location
+                    ),
+                    None => log::warn!("a11y: duplicate node id {id:?} discarded"),
+                }
+                #[cfg(not(debug_assertions))]
+                log::warn!("a11y: duplicate node id {id:?} discarded");
+            }
             return false;
         }
 

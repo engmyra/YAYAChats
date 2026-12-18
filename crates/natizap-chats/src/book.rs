@@ -427,11 +427,28 @@ impl ChatBook {
         match change {
             ChatChange::SameChat(a, b) => self.link(&a, &b),
             ChatChange::Deleted(id) => {
-                let id = self.resolve(&id).clone();
-                if self.chats.remove(&id).is_some() {
-                    natizap_ui::log_note(&format!("chat deleted from the list: {}", id.as_str()));
+                let resolved = self.resolve(&id).clone();
+                // A delete addressed to an alias is a stub for
+                // the address the chat moved away from, replayed
+                // at connect beside the live conversation under
+                // its kept address: resolving it deleted the
+                // live row while its messages stayed in the
+                // store, so search found the chat and the list
+                // did not. Only a delete addressed to the row's
+                // own address deletes it.
+                if resolved != id {
+                    natizap_ui::log_note(&format!(
+                        "chat delete for alias {} ignored, chat lives at {}",
+                        id.as_str(),
+                        resolved.as_str()
+                    ));
+                } else if self.chats.remove(&resolved).is_some() {
+                    natizap_ui::log_note(&format!(
+                        "chat deleted from the list: {}",
+                        resolved.as_str()
+                    ));
+                    self.dirty.chats.insert(resolved);
                 }
-                self.dirty.chats.insert(id);
             }
             ChatChange::History(id, history) => self.update(&id, |chat| {
                 chat.subject = chat.subject.take().or(history.name);
@@ -547,13 +564,37 @@ impl ChatBook {
                 self.update(&id, |chat| chat.disappearing = seconds);
             }
             ChatChange::Archived(id, archived) => {
-                if archived {
+                let resolved = self.resolve(&id).clone();
+                if archived && resolved != id {
+                    // As with a delete: an archive addressed to
+                    // an alias is the moved-away stub replayed
+                    // at connect, and resolving it archived the
+                    // live row out of the list. Unarchiving
+                    // through an alias still restores the chat.
                     natizap_ui::log_note(&format!(
-                        "chat archived out of the list: {}",
-                        self.resolve(&id).as_str()
+                        "chat archive for alias {} ignored, chat lives at {}",
+                        id.as_str(),
+                        resolved.as_str()
                     ));
+                } else if archived && !self.chats.contains_key(&resolved) {
+                    // An archive for an address with no chat
+                    // here must not create the empty Unknown
+                    // stub rows the connect replay left in the
+                    // archive. A chat first seen later settles
+                    // its archive from its history snapshot.
+                    natizap_ui::log_note(&format!(
+                        "chat archive for unknown {} ignored, no chat row",
+                        id.as_str()
+                    ));
+                } else {
+                    if archived {
+                        natizap_ui::log_note(&format!(
+                            "chat archived out of the list: {}",
+                            resolved.as_str()
+                        ));
+                    }
+                    self.update(&id, |chat| chat.archived = archived);
                 }
-                self.update(&id, |chat| chat.archived = archived);
             }
             ChatChange::Favorites(ids) => self.set_favorites(&ids),
             ChatChange::Locked(id, locked) => self.update(&id, |chat| chat.locked = locked),
@@ -1233,6 +1274,35 @@ mod tests {
         assert_eq!(book.archived().len(), 1);
         book.apply(ChatChange::Archived(chat, true));
         assert_eq!(book.listed(0).len(), 0);
+    }
+
+    #[test]
+    fn alias_delete_and_archive_do_not_hide_the_kept_chat() {
+        let mut book = ChatBook::default();
+        let phone = id("5511999@s.whatsapp.net");
+        let lid = id("123456@lid");
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("live", 50, false),
+        ));
+        book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
+
+        // The connect replay for the moved-away address.
+        book.apply(ChatChange::Archived(lid.clone(), true));
+        assert_eq!(book.listed(0).len(), 1);
+        book.apply(ChatChange::Deleted(lid));
+        assert_eq!(book.listed(0).len(), 1);
+
+        // An archive for an address with no chat creates no
+        // empty Unknown stub in the archive.
+        book.apply(ChatChange::Archived(id("999@lid"), true));
+        assert_eq!(book.archived().len(), 0);
+
+        // Addressed to the row itself, both still work.
+        book.apply(ChatChange::Archived(phone.clone(), true));
+        assert_eq!(book.archived().len(), 1);
+        book.apply(ChatChange::Deleted(phone));
+        assert_eq!(book.archived().len(), 0);
     }
 
     #[test]

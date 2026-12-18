@@ -38,6 +38,10 @@ the examples, benches and tests are left out. Every change is marked
   maps the mouse to a character and back, and maps it to the nearest
   caret boundary (`TextLayout::closest_index_for_position`) for
   selecting message text.
+- `src/window/a11y.rs` discards a duplicate accessibility node id with
+  a once-per-id warning naming the first node's element, instead of
+  panicking in debug builds when the same keyed element renders twice
+  in one frame.
 
 GPUI shapes a whole paragraph once, with its bidirectional reordering, and
 then wraps it in the order the glyphs are drawn. Arabic and Hebrew are
