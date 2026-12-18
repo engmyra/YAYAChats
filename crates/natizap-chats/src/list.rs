@@ -903,12 +903,24 @@ impl ChatList {
                 list.lid_asking = false;
                 match answer {
                     Ok(pairs) => {
-                        // Disclosed addresses are done: their name
-                        // and chat meet through SameChat. The rest
-                        // were answered without a pair, which fix86
-                        // took as final for the session; they stay
-                        // paced in `lid_asked` and are asked again
-                        // when due, up to the cap.
+                        // Disclosed addresses are done for the
+                        // run: their name and chat meet through
+                        // SameChat below, and the pairing itself
+                        // is learned, so asking again can only
+                        // repeat the same answer. They stay in
+                        // `lid_asked` at the cap rather than being
+                        // removed: a saved contact with no chat
+                        // row still qualifies on every snapshot
+                        // and every minute tick (no row carries
+                        // either address), and removal made it
+                        // due again at once, so the same thirty
+                        // or forty disclosed pairings were asked
+                        // again every minute for the whole run,
+                        // riding along with the undisclosed ones
+                        // and keeping the log line coming. The
+                        // rest were answered without a pair; they
+                        // stay paced in `lid_asked` and are asked
+                        // again when due, up to the cap.
                         let undisclosed = batch
                             .iter()
                             .filter(|address| {
@@ -921,8 +933,9 @@ impl ChatList {
                             if pairs
                                 .iter()
                                 .any(|(lid, phone)| address == lid || address == phone)
+                                && let Some(ask) = list.lid_asked.get_mut(address)
                             {
-                                list.lid_asked.remove(address);
+                                ask.asks = LID_ASK_CAP;
                             }
                         }
                         if undisclosed > 0 {
