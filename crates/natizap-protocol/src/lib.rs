@@ -56,7 +56,7 @@ pub use communities::{Community, CommunityGroup};
 pub use content::{CallDetails, Card, Content, ContentKind, Extra, Forwarding, Poll, Quote};
 pub use edit::EDITABLE_FOR_SECONDS;
 pub use encryption::SecurityCode;
-pub use group::{GroupInfo, Member, Role};
+pub use group::{GroupInfo, Member, Role, Who};
 pub use group_admin::{GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, MemberChange};
 pub use group_notice::{GroupNotice, NoticeKind, NoticePerson};
 pub use i18n::PT_BR;

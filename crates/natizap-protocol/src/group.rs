@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::Client;
-use whatsapp_rust::wacore::iq::groups::ParticipantType;
+use whatsapp_rust::wacore::iq::groups::{
+    MemberAddMode, MemberLinkMode, MemberShareHistoryMode, ParticipantType,
+};
 
 use crate::actions;
 use crate::{ActionError, ChatId};
@@ -26,6 +28,12 @@ pub struct GroupInfo {
     pub locked: bool,
     /// New members wait for an admin to let them in.
     pub approval: bool,
+    /// Who may add new members, as the group reports it.
+    pub add_members: Option<Who>,
+    /// Who may share the group's invite link.
+    pub share_invite: Option<Who>,
+    /// Who may share message history with new members.
+    pub share_history: Option<Who>,
     /// The announcements group of a community, where community admins post
     /// to every member.
     pub community_announcements: bool,
@@ -57,6 +65,15 @@ pub struct Member {
     pub phone: Option<ChatId>,
     /// What they may do there.
     pub role: Role,
+}
+
+/// Who in a group may do something, as WhatsApp reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    /// Everyone in the group.
+    Everyone,
+    /// Only its admins.
+    Admins,
 }
 
 /// What a member may do in a group.
@@ -133,6 +150,18 @@ pub(crate) async fn info(client: Arc<Client>, group: Jid) -> Result<GroupInfo, A
         admins_only: metadata.is_announcement,
         locked: metadata.is_locked,
         approval: metadata.membership_approval,
+        add_members: metadata.member_add_mode.map(|mode| match mode {
+            MemberAddMode::AdminAdd => Who::Admins,
+            MemberAddMode::AllMemberAdd => Who::Everyone,
+        }),
+        share_invite: metadata.member_link_mode.map(|mode| match mode {
+            MemberLinkMode::AdminLink => Who::Admins,
+            MemberLinkMode::AllMemberLink => Who::Everyone,
+        }),
+        share_history: metadata.member_share_history_mode.map(|mode| match mode {
+            MemberShareHistoryMode::AdminShare => Who::Admins,
+            MemberShareHistoryMode::AllMemberShare => Who::Everyone,
+        }),
         community_announcements: metadata.is_default_sub_group,
         phones,
         subject: metadata.subject.unwrap_or_default(),

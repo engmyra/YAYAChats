@@ -4,8 +4,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Window, div, px, rgb,
+    svg,
 };
-use natizap_protocol::{ChatId, GroupRule, MemberChange};
+use natizap_protocol::{ChatId, GroupRule, MemberChange, Who};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{
     AlertDialog, Button, ButtonSize, ButtonVariant, Icon, Menu, Switch, Tr as _, separator,
@@ -35,24 +36,10 @@ impl ProfilePanel {
         if group.own_admin {
             section = section
                 .children(self.admin_rows(theme, cx))
-                .child(Self::rule_row(
-                    GroupRule::AdminsOnlySend,
-                    group.admins_only,
-                    Icon::Chats,
-                    "Only admins can send messages",
-                    cx,
-                ))
-                .child(Self::rule_row(
-                    GroupRule::AdminsOnlyEdit,
-                    group.locked,
-                    Icon::Lock,
-                    "Only admins can edit group info",
-                    cx,
-                ))
                 .children(self.requests(theme, cx));
         }
         if self.is_member(cx) {
-            section = section.child(
+            section = section.child(self.permissions(theme, cx)).child(
                 clickable(
                     row(Icon::Leave, cx.tr("Leave group"), theme),
                     "leave-group",
@@ -127,18 +114,189 @@ impl ProfilePanel {
         rows
     }
 
-    fn rule_row(
+    /// The group's permissions: who may add people, share its invite,
+    /// write, share history and change its settings, and whether new
+    /// members need an admin's approval. An admin's to change; everyone
+    /// else reads them.
+    fn permissions(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let Some(group) = self.group.as_ref() else {
+            return div();
+        };
+        let can_change = group.own_admin;
+        let open = self.admin.permissions;
+        let who = |admins: bool| Some(if admins { Who::Admins } else { Who::Everyone });
+        let (add, invite, send, history, edit) = (
+            group.add_members,
+            group.share_invite,
+            who(group.admins_only),
+            group.share_history,
+            who(group.locked),
+        );
+        let approval = group.approval;
+        let mut section = div().w_full().flex().flex_col().child(
+            clickable(
+                row(Icon::Settings, cx.tr("Group permissions"), theme).child(
+                    div().flex_none().text_color(rgb(theme.muted)).child(
+                        svg()
+                            .path(if open {
+                                Icon::ChevronUp.path()
+                            } else {
+                                Icon::ChevronRight.path()
+                            })
+                            .size(px(16.0)),
+                    ),
+                ),
+                "group-permissions",
+                theme,
+            )
+            .on_click(cx.listener(|panel, _, _, cx| panel.toggle_permissions(cx))),
+        );
+        if !open {
+            return section;
+        }
+        section = section
+            .child(Self::heading("Joining", theme, cx))
+            .child(Self::permission_row(
+                GroupRule::AdminsOnlyAdd,
+                "Add new members",
+                Icon::Plus,
+                add,
+                can_change,
+                cx,
+            ))
+            .child(Self::permission_row(
+                GroupRule::AdminsOnlyInvite,
+                "Share group invite",
+                Icon::Link,
+                invite,
+                can_change,
+                cx,
+            ))
+            .child(Self::approval_row(approval, can_change, cx))
+            .child(Self::heading("Messaging", theme, cx))
+            .child(Self::permission_row(
+                GroupRule::AdminsOnlySend,
+                "Send new messages",
+                Icon::Chats,
+                send,
+                can_change,
+                cx,
+            ))
+            .child(Self::permission_row(
+                GroupRule::AdminsOnlyHistory,
+                "Send message history",
+                Icon::Forward,
+                history,
+                can_change,
+                cx,
+            ))
+            .child(Self::heading("Managing", theme, cx))
+            .child(Self::permission_row(
+                GroupRule::AdminsOnlyEdit,
+                "Edit group settings",
+                Icon::Lock,
+                edit,
+                can_change,
+                cx,
+            ));
+        if !can_change {
+            section = section.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .pb_2()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Only admins can change group permissions.")),
+            );
+        }
+        section
+    }
+
+    /// A group of permissions: who may join, write, and run the group.
+    fn heading(title: &'static str, theme: Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .w_full()
+            .px_2()
+            .pt_3()
+            .pb_1()
+            .text_size(px(12.0))
+            .text_color(rgb(theme.muted))
+            .child(cx.tr(title))
+    }
+
+    /// One permission, as the two choices WhatsApp offers for it.
+    fn permission_row(
         rule: GroupRule,
-        on: bool,
-        icon: Icon,
         label: &'static str,
+        icon: Icon,
+        current: Option<Who>,
+        can_change: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = *cx.theme();
+        if !can_change {
+            let value = match current {
+                Some(Who::Admins) => "Only admins",
+                Some(Who::Everyone) => "Everyone",
+                None => "Not set",
+            };
+            return row(icon, cx.tr(label), theme).child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(value)),
+            );
+        }
         let panel = cx.weak_entity();
-        row(icon, cx.tr(label), theme).child(Switch::new(label, on).on_toggle(move |on, _, cx| {
-            let _ = panel.update(cx, |panel, cx| panel.set_rule(rule, on, cx));
-        }))
+        let mut choices = div().flex().flex_none().items_center().gap_1();
+        for (index, (who, name)) in [(Who::Everyone, "Everyone"), (Who::Admins, "Only admins")]
+            .into_iter()
+            .enumerate()
+        {
+            let chosen = current == Some(who);
+            let mut button = Button::new((label, index))
+                .label(cx.tr(name))
+                .size(ButtonSize::Small)
+                .variant(if chosen {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Ghost
+                });
+            if !chosen {
+                let panel = panel.clone();
+                button = button.on_click(move |_, _, cx| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.set_rule(rule, who == Who::Admins, cx);
+                    });
+                });
+            }
+            choices = choices.child(button);
+        }
+        row(icon, cx.tr(label), theme).child(choices)
+    }
+
+    /// Whether new members need an admin's approval to join.
+    fn approval_row(approval: bool, can_change: bool, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        if !can_change {
+            return row(Icon::Admin, cx.tr("Require admin approval"), theme).child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(if approval { "On" } else { "Off" })),
+            );
+        }
+        let panel = cx.weak_entity();
+        row(Icon::Admin, cx.tr("Require admin approval"), theme).child(
+            Switch::new("group-approval", approval).on_toggle(move |on, _, cx| {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.set_rule(GroupRule::AdminApproval, on, cx);
+                });
+            }),
+        )
     }
 
     /// The line being written, with how much of it is left and a way to

@@ -10,7 +10,8 @@ use whatsapp_rust::PreviousDescription;
 use whatsapp_rust::prelude::Client;
 use whatsapp_rust::wacore::iq::groups::{
     GROUP_DESCRIPTION_MAX_LENGTH, GROUP_SUBJECT_MAX_LENGTH, GroupCreateOptions, GroupDescription,
-    GroupParticipantOptions, GroupSubject, ParticipantChangeResponse,
+    GroupParticipantOptions, GroupSubject, MemberAddMode, MemberLinkMode, MemberShareHistoryMode,
+    MembershipApprovalMode, ParticipantChangeResponse,
 };
 
 use crate::actions::jid;
@@ -42,6 +43,14 @@ pub enum GroupRule {
     AdminsOnlySend,
     /// Only admins may change the group's name, picture and description.
     AdminsOnlyEdit,
+    /// Only admins may add new members.
+    AdminsOnlyAdd,
+    /// Only admins may share the group's invite link.
+    AdminsOnlyInvite,
+    /// Only admins may share message history with new members.
+    AdminsOnlyHistory,
+    /// New members need an admin's approval to join.
+    AdminApproval,
 }
 
 fn rejected(error: &dyn std::fmt::Display) -> ActionError {
@@ -205,6 +214,38 @@ impl Protocol {
             match rule {
                 GroupRule::AdminsOnlySend => groups.set_announce(group, on).await,
                 GroupRule::AdminsOnlyEdit => groups.set_locked(group, on).await,
+                GroupRule::AdminsOnlyAdd => {
+                    let mode = if on {
+                        MemberAddMode::AdminAdd
+                    } else {
+                        MemberAddMode::AllMemberAdd
+                    };
+                    groups.set_member_add_mode(group, mode).await
+                }
+                GroupRule::AdminsOnlyInvite => {
+                    let mode = if on {
+                        MemberLinkMode::AdminLink
+                    } else {
+                        MemberLinkMode::AllMemberLink
+                    };
+                    groups.set_member_link_mode(&group, mode).await
+                }
+                GroupRule::AdminsOnlyHistory => {
+                    let mode = if on {
+                        MemberShareHistoryMode::AdminShare
+                    } else {
+                        MemberShareHistoryMode::AllMemberShare
+                    };
+                    groups.set_member_share_history_mode(&group, mode).await
+                }
+                GroupRule::AdminApproval => {
+                    let mode = if on {
+                        MembershipApprovalMode::On
+                    } else {
+                        MembershipApprovalMode::Off
+                    };
+                    groups.set_membership_approval(group, mode).await
+                }
             }
             .map_err(|error| rejected(&error))
         })

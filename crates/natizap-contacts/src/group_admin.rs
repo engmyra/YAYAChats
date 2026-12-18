@@ -12,7 +12,7 @@ use gpui::{
     Point, SharedString, Task, Window,
 };
 use natizap_protocol::{
-    ActionError, ChatId, GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, MemberChange,
+    ActionError, ChatId, GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, MemberChange, Who,
 };
 use natizap_ui::{Submitted, TextInput, Tr as _, fill};
 
@@ -76,6 +76,8 @@ pub(crate) struct Admin {
     pub(crate) requests: Vec<ChatId>,
     /// Leaving is being confirmed.
     pub(crate) confirm_leave: bool,
+    /// The group's permissions are open in its profile.
+    pub(crate) permissions: bool,
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
@@ -294,11 +296,22 @@ impl ProfilePanel {
         );
     }
 
+    /// Opens or closes the group's permissions in its profile.
+    pub(crate) fn toggle_permissions(&mut self, cx: &mut Context<Self>) {
+        self.admin.permissions = !self.admin.permissions;
+        cx.notify();
+    }
+
     pub(crate) fn set_rule(&mut self, rule: GroupRule, on: bool, cx: &mut Context<Self>) {
         if let Some(group) = &mut self.group {
+            let who = Some(if on { Who::Admins } else { Who::Everyone });
             match rule {
                 GroupRule::AdminsOnlySend => group.admins_only = on,
                 GroupRule::AdminsOnlyEdit => group.locked = on,
+                GroupRule::AdminsOnlyAdd => group.add_members = who,
+                GroupRule::AdminsOnlyInvite => group.share_invite = who,
+                GroupRule::AdminsOnlyHistory => group.share_history = who,
+                GroupRule::AdminApproval => group.approval = on,
             }
         }
         let setting = self
