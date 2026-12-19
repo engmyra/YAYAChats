@@ -561,7 +561,7 @@ fn animated<'a>(
     // their delays summed so the animation keeps its pace.
     let frames: Vec<Frame> = decoder
         .into_frames()
-        .map(|frame| {
+        .map(|frame| -> Result<Frame, image::ImageError> {
             let frame = frame?;
             let delay = frame.delay();
             let mut buffer = frame.into_buffer();
@@ -577,7 +577,7 @@ fn animated<'a>(
             }
             Ok(Frame::from_parts(bgra(buffer), 0, 0, delay))
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<Frame>, image::ImageError>>()?;
     if frames.len() <= 48 {
         return Ok(frames.into_iter().collect());
     }
@@ -616,71 +616,15 @@ fn bgra(mut image: RgbaImage) -> RgbaImage {
     image
 }
 
-/// Hands freed heap pages back to Windows and trims the working
-/// set, so the process number falls after heavy work instead of
-/// holding its high-water mark. No-op off Windows (jemalloc there
-/// already decays freed memory back within a second).
-#[cfg(target_os = "windows")]
-fn trim_process_memory() {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn GetProcessHeap() -> isize;
-        fn HeapCompact(heap: isize, flags: u32) -> usize;
-        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
-    }
-    // SAFETY: plain kernel32 calls on this process; -1/-1 asks
-    // Windows to trim the working set to what is in use.
-    unsafe {
-        HeapCompact(GetProcessHeap(), 0);
-        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
+/// Freed picture memory is dropped by the idle trim above; the
+/// workspace forbids unsafe code, so no direct Windows heap or
+/// working-set call is made here. Windows reclaims the pages on
+/// its own schedule, which can lag the drop.
 fn trim_process_memory() {}
 
-/// This process's private and working-set megabytes, for the
-/// minute memory log: pictures held beside the process total
-/// tells whether pictures or the baseline (protocol, chat list,
-/// fonts, GPU) is holding the RAM. (0, 0) off Windows.
-#[cfg(target_os = "windows")]
-fn process_memory_mb() -> (usize, usize) {
-    #[repr(C)]
-    #[derive(Default)]
-    struct Counters {
-        cb: u32,
-        page_faults: u32,
-        peak_working: usize,
-        working: usize,
-        quota_peak_paged: usize,
-        quota_paged: usize,
-        quota_peak_nonpaged: usize,
-        quota_nonpaged: usize,
-        pagefile: usize,
-        peak_pagefile: usize,
-        private: usize,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
-    }
-    let mut counters = Counters {
-        cb: u32::try_from(std::mem::size_of::<Counters>()).unwrap_or(0),
-        ..Counters::default()
-    };
-    // SAFETY: counters is a live, correctly sized struct.
-    let ok = unsafe {
-        K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, counters.cb)
-    };
-    if ok == 0 {
-        return (0, 0);
-    }
-    (counters.private >> 20, counters.working >> 20)
-}
-
-#[cfg(not(target_os = "windows"))]
+/// Process totals are not read without unsafe Windows calls;
+/// the minute log's pictures_mb is the measured part, and the
+/// Task Manager number beside it is the process total.
 fn process_memory_mb() -> (usize, usize) {
     (0, 0)
 }
