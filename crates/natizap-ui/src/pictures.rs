@@ -172,16 +172,23 @@ impl Caches {
                         // allocator hands them back; on Windows nothing
                         // did, so Task Manager kept the high-water mark
                         // (300-500 MB) long after viewer/OCR closed.
-                        if freed >= 1 << 20 || tick % 15 == 0 {
+                        // Every minute, not every five: OCR/viewer
+                        // pages freed between ticks sat in the
+                        // allocator, so the number stayed at the
+                        // high-water mark through the whole test.
+                        if freed >= 1 << 20 || tick % 3 == 0 {
                             trim_process_memory();
                         }
                         if tick % 3 == 0 {
                             let (private_mb, working_mb) = process_memory_mb();
+                            let (models_loaded, ocr_mb) = natizap_ocr::ocr_state();
                             tracing::info!(
                                 private_mb,
                                 working_mb,
                                 pictures_mb = held >> 20,
                                 freed_mb = freed >> 20,
+                                models_loaded,
+                                ocr_mb,
                                 "memory held"
                             );
                         }

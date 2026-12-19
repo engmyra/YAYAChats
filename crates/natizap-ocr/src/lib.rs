@@ -12,6 +12,7 @@
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ocrs::{DecodeMethod, ImageSource, OcrEngine, OcrEngineParams};
@@ -20,6 +21,23 @@ use sha2::{Digest as _, Sha256};
 
 /// About how much the models weigh, to tell the user before downloading.
 pub const MODELS_MEGABYTES: u32 = 29;
+
+/// Readers alive right now, and one reader's model bytes: the
+/// memory log's `models_loaded`/`ocr_mb`, so a RAM number beside
+/// `models_loaded=false` proves the models are not the holder.
+static READERS_ALIVE: AtomicUsize = AtomicUsize::new(0);
+static READER_MODEL_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether any OCR reader's models are loaded, and about how many
+/// megabytes those model files weigh per reader alive. Activations
+/// and the prepared picture are transient on top of this; when this
+/// reads `(false, 0)` the models hold nothing.
+#[must_use]
+pub fn ocr_state() -> (bool, usize) {
+    let alive = READERS_ALIVE.load(Ordering::Relaxed);
+    let bytes = READER_MODEL_BYTES.load(Ordering::Relaxed);
+    (alive > 0, (alive * bytes) >> 20)
+}
 
 /// One model file: where it is kept, where it comes from, and its SHA-256.
 /// The checksum makes sure a moved or replaced file is not taken for it.
@@ -215,12 +233,26 @@ impl TextModels {
             ..OcrEngineParams::default()
         })
         .map_err(|error| OcrError::Model(error.to_string()))?;
-        Ok(TextReader {
+        let model_bytes = MODELS
+            .iter()
+            .filter_map(|model| fs::metadata(self.dir.join(model.name)).ok())
+            .map(|meta| usize::try_from(meta.len()).unwrap_or(0))
+            .sum();
+        let reader = TextReader {
             engine,
             english: load(MODELS[2].name)?,
             arabic: load(MODELS[3].name)?,
             reading: Mutex::new(()),
-        })
+            model_bytes,
+        };
+        READER_MODEL_BYTES.store(model_bytes, Ordering::Relaxed);
+        let alive = READERS_ALIVE.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::info!(
+            readers = alive,
+            ocr_mb = (alive * model_bytes) >> 20,
+            "ocr models loaded"
+        );
+        Ok(reader)
     }
 
     /// The shared reader, loaded once for every caller.
@@ -255,6 +287,19 @@ pub struct TextReader {
     /// photo reading running together each held a prepared picture,
     /// band crops and model activations at once.
     reading: Mutex<()>,
+    /// The four model files' bytes, for the memory diagnostic.
+    model_bytes: usize,
+}
+
+impl Drop for TextReader {
+    fn drop(&mut self) {
+        let alive = READERS_ALIVE.fetch_sub(1, Ordering::Relaxed) - 1;
+        tracing::info!(
+            readers = alive,
+            ocr_mb = (alive * self.model_bytes) >> 20,
+            "ocr models unloaded"
+        );
+    }
 }
 
 impl std::fmt::Debug for TextReader {
@@ -405,10 +450,19 @@ impl TextReader {
                 .read_paddle_line(&self.english, ENGLISH_ALPHABET, false, picture, line)
                 .ok()
                 .flatten();
-            let arabic = self
-                .read_paddle_line(&self.arabic, ARABIC_ALPHABET, true, picture, line)
-                .ok()
-                .flatten();
+            // The Arabic model is skipped only when the line is
+            // settled as Latin: the English model read it at 0.95 or
+            // better and the ocrs Latin pass holds no Arabic-range
+            // character. A mixed Arabic/English line, or a merely
+            // confident English reading of one, still runs Arabic —
+            // the earlier 0.9 gate could drop its Arabic part.
+            let arabic = if english_settles_line(&latin, english.as_ref()) {
+                None
+            } else {
+                self.read_paddle_line(&self.arabic, ARABIC_ALPHABET, true, picture, line)
+                    .ok()
+                    .flatten()
+            };
             stats.note(english.as_ref());
             let (chosen, source) = choose_line(&latin, english.as_ref(), arabic.as_ref());
             stats.won(source);
@@ -546,12 +600,15 @@ fn prepared(path: &Path) -> Result<image::RgbImage, OcrError> {
     // One working size, never past it: the old upscale multiplied a
     // 1999px picture by two, so the models were fed a ~4000px copy
     // (and its sharpen/invert/rotate copies) for no better reading.
-    // 2200 on the long side is what the detection squeeze and the
-    // line crops actually use.
-    const WORKING: u32 = 2200;
+    // 1920 on the long side is what the detection squeeze and the
+    // line crops actually use; 2200 held a quarter more pixels in
+    // every copy for no better reading.
+    const WORKING: u32 = 1920;
     let longest = picture.width().max(picture.height());
     if longest > WORKING {
-        picture = picture.resize(WORKING, WORKING, image::imageops::FilterType::Triangle);
+        // thumbnail, not resize: it allocates the small output
+        // only, where resize holds filter rows of the full picture.
+        picture = picture.thumbnail(WORKING, WORKING);
     } else if longest < 1400 {
         let scale = f64::from(WORKING) / f64::from(longest.max(1));
         let width = (f64::from(picture.width()) * scale).round() as u32;
@@ -891,6 +948,19 @@ fn decode_ctc(
     Some((text.trim().to_owned(), mean))
 }
 
+/// Whether the Arabic model can be skipped for a line: the English
+/// reading is near-certain (0.95, at least three bytes) AND the ocrs
+/// Latin pass over the same line holds no Arabic-range character.
+/// Both, never either alone: English confidence alone can be high on
+/// the Latin part of a mixed line, and a Latin pass with no Arabic
+/// in it can still be a misread Arabic line the English model was
+/// unsure of. The pure-Latin check runs on the Latin pass, not the
+/// English output, whose alphabet holds no Arabic to find.
+fn english_settles_line(latin: &str, english: Option<&(String, f32)>) -> bool {
+    english.is_some_and(|(text, confidence)| *confidence >= 0.95 && text.len() >= 3)
+        && !latin.chars().any(is_arabic)
+}
+
 /// Which reading of a line to keep. The Arabic reading wins when it
 /// actually holds Arabic letters read with confidence and the Latin
 /// reading is not plainly a longer Latin line; it also fills in when
@@ -1059,6 +1129,31 @@ mod tests {
             "Site survey report Lusaka"
         );
         assert_eq!(ENGLISH_ALPHABET.chars().count(), 436);
+    }
+
+    #[test]
+    fn arabic_skipped_only_for_a_settled_latin_line() {
+        let sure = ("Site survey report".to_owned(), 0.97);
+        // Pure Latin, near-certain English: Arabic skipped.
+        assert!(english_settles_line("Site survey report", Some(&sure)));
+        // Mixed line: the Latin pass holds Arabic, so Arabic runs
+        // however sure the English reading of its Latin part is.
+        assert!(!english_settles_line("Site تقرير survey", Some(&sure)));
+        // Presentation-form Arabic in the Latin pass also keeps it.
+        assert!(!english_settles_line("Site ﷲ", Some(&sure)));
+        // Merely confident (the old 0.9 gate) no longer skips.
+        let confident = ("Site survey report".to_owned(), 0.92);
+        assert!(!english_settles_line(
+            "Site survey report",
+            Some(&confident)
+        ));
+        // No English reading, or a stub of one: Arabic runs.
+        assert!(!english_settles_line("Site survey report", None));
+        let stub = ("OK".to_owned(), 0.99);
+        assert!(!english_settles_line("OK", Some(&stub)));
+        // Nothing in the Latin pass and no English reading: Arabic
+        // runs, it may be the only recognizer that reads the line.
+        assert!(!english_settles_line("", None));
     }
 
     #[test]

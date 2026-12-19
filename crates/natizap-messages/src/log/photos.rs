@@ -17,6 +17,14 @@ use crate::store::MessageStore;
 /// left: each telling redraws every view of the log.
 const TOLD_EVERY: usize = 25;
 
+/// Photos read before the models are let go and reloaded: the queue
+/// is every unread downloaded photo plus each new arrival, so on a
+/// big backlog it may not empty for hours, and the models (and the
+/// allocator pages each reading churned) were held the whole time —
+/// the sustained ~600 MB. Letting go every batch hands the pages
+/// back; reloading 29 MB of models per batch is the price.
+const BATCH: usize = 25;
+
 /// Where reading photos stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoReading {
@@ -90,6 +98,10 @@ impl MessageLog {
             self.photos.reading = None;
             self.photos.arrivals = None;
             self.photos.state = PhotoReading::Off;
+            // Turning it off let go of the task but not the models:
+            // the shared reader stayed loaded for the whole run.
+            self.photos.models.release();
+            gpui::process_memory::trim_process_memory();
             cx.notify();
         }
     }
@@ -157,6 +169,7 @@ impl MessageLog {
             // empties: the four models and their sessions were held
             // for the whole run, idle or not, after the first scan.
             let mut reader: Option<Arc<TextReader>> = None;
+            let mut since_release = 0_usize;
             loop {
                 // Photos just downloaded go first: they are the ones the
                 // user is likeliest to look for.
@@ -176,6 +189,7 @@ impl MessageLog {
                 let Some((message_id, file)) = queue.pop_front() else {
                     reader = None;
                     models.release();
+                    gpui::process_memory::trim_process_memory();
                     match arrived.recv().await {
                         Ok(photo) => queue.push_back(photo),
                         Err(_) => return,
@@ -216,6 +230,13 @@ impl MessageLog {
                     }
                 })
                 .await;
+                since_release += 1;
+                if since_release >= BATCH {
+                    since_release = 0;
+                    reader = None;
+                    models.release();
+                    gpui::process_memory::trim_process_memory();
+                }
             }
         }));
     }

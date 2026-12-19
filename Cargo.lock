@@ -5707,6 +5707,7 @@ dependencies = [
  "gpui",
  "gpui_wgpu",
  "image",
+ "natizap-ocr",
  "resvg",
  "serde_json",
  "smallvec",

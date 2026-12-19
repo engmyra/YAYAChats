@@ -339,6 +339,12 @@ impl ConversationView {
                     let read = reader.read(&file).map_err(|error| error.to_string());
                     drop(reader);
                     models.release();
+                    // The scan's pages sit in the allocator until
+                    // handed back; without this the process kept
+                    // the OCR high-water mark after the viewer
+                    // closed (the pictures trim only ran on its
+                    // own five-minute tick).
+                    gpui::process_memory::trim_process_memory();
                     read
                 })
                 .await;
