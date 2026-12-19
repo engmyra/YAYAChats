@@ -42,6 +42,9 @@ the examples, benches and tests are left out. Every change is marked
   a once-per-id warning naming the first node's element, instead of
   panicking in debug builds when the same keyed element renders twice
   in one frame.
+- `src/process_memory.rs` (new) gives the app safe Windows heap and
+  working-set trimming and process memory readings; the app workspace
+  forbids unsafe code, and this copy builds with its own lints.
 
 GPUI shapes a whole paragraph once, with its bidirectional reordering, and
 then wraps it in the order the glyphs are drawn. Arabic and Hebrew are

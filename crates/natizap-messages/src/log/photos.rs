@@ -175,6 +175,7 @@ impl MessageLog {
                 }
                 let Some((message_id, file)) = queue.pop_front() else {
                     reader = None;
+                    models.release();
                     match arrived.recv().await {
                         Ok(photo) => queue.push_back(photo),
                         Err(_) => return,
@@ -184,15 +185,14 @@ impl MessageLog {
                 if reader.is_none() {
                     let models = models.clone();
                     match cx
-                        .background_spawn(async move { models.load() })
+                        .background_spawn(async move { models.load_shared() })
                         .await
                     {
-                        Ok(loaded) => reader = Some(Arc::new(loaded)),
+                        Ok(loaded) => reader = Some(loaded),
                         Err(error) => {
                             tracing::warn!(%error, "photos are not read");
-                            let _ = this.update(cx, |log, cx| {
-                                log.tell_reading(PhotoReading::Failed, cx)
-                            });
+                            let _ = this
+                                .update(cx, |log, cx| log.tell_reading(PhotoReading::Failed, cx));
                             return;
                         }
                     }

@@ -52,7 +52,7 @@ impl PictureSize {
             Self::Avatar => 128,
             Self::Sticker => 256,
             Self::Inline => 768,
-            Self::Full => 2048,
+            Self::Full => 1600,
         }
     }
 
@@ -68,7 +68,7 @@ impl PictureSize {
             // The photo showing and the one each side of it, preloaded
             // so stepping to a neighbour is instant: three decoded
             // photos at the size they are drawn.
-            Self::Full => 16 * MB,
+            Self::Full => 10 * MB,
         }
     }
 }
@@ -616,17 +616,21 @@ fn bgra(mut image: RgbaImage) -> RgbaImage {
     image
 }
 
-/// Freed picture memory is dropped by the idle trim above; the
-/// workspace forbids unsafe code, so no direct Windows heap or
-/// working-set call is made here. Windows reclaims the pages on
-/// its own schedule, which can lag the drop.
-fn trim_process_memory() {}
+/// Freed picture memory is dropped by the idle trim above; this
+/// hands the freed pages back to Windows so the process number
+/// falls instead of holding its high-water mark. The Windows
+/// calls live in the patched GPUI copy, behind safe functions,
+/// because this workspace forbids unsafe code.
+fn trim_process_memory() {
+    gpui::process_memory::trim_process_memory();
+}
 
-/// Process totals are not read without unsafe Windows calls;
-/// the minute log's pictures_mb is the measured part, and the
-/// Task Manager number beside it is the process total.
+/// This process's private and working-set megabytes, for the
+/// minute memory log: pictures held beside the process total
+/// tells whether pictures or the baseline (protocol, chat list,
+/// fonts, GPU) is holding the RAM. (0, 0) off Windows.
 fn process_memory_mb() -> (usize, usize) {
-    (0, 0)
+    gpui::process_memory::process_memory_mb()
 }
 
 #[cfg(test)]

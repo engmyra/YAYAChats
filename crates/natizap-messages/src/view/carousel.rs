@@ -40,7 +40,9 @@ const SLIDE: f32 = 80.0;
 /// fixed narrow column, while the stage keeps usable room.
 fn scan_panel_width(window: &Window) -> f32 {
     let width = f32::from(window.viewport_size().width);
-    (width * 0.42).clamp(360.0, 640.0).min((width - 360.0).max(280.0))
+    (width * 0.42)
+        .clamp(360.0, 640.0)
+        .min((width - 360.0).max(280.0))
 }
 
 /// The carousel landed on a downloaded video; the app answers with a
@@ -217,9 +219,7 @@ impl ConversationView {
                 self.close_carousel(cx);
                 self.show_media_notice(refusal_message(&error), cx);
             } else {
-                carousel
-                    .failed_shown
-                    .insert(media.fetch.message_id.clone());
+                carousel.failed_shown.insert(media.fetch.message_id.clone());
             }
             return;
         }
@@ -335,8 +335,11 @@ impl ConversationView {
             let read = cx
                 .background_spawn(async move {
                     models.download().map_err(|error| error.to_string())?;
-                    let reader = models.load().map_err(|error| error.to_string())?;
-                    reader.read(&file).map_err(|error| error.to_string())
+                    let reader = models.load_shared().map_err(|error| error.to_string())?;
+                    let read = reader.read(&file).map_err(|error| error.to_string());
+                    drop(reader);
+                    models.release();
+                    read
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

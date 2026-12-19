@@ -12,6 +12,7 @@
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ocrs::{DecodeMethod, ImageSource, OcrEngine, OcrEngineParams};
 use rten::{Model, Value, ValueOrView};
@@ -112,6 +113,12 @@ impl OcrError {
 #[derive(Debug, Clone)]
 pub struct TextModels {
     dir: PathBuf,
+    /// The one loaded reader, shared by a scan in the viewer and the
+    /// background photo reading: each used to load its own four
+    /// models, so viewer + OCR held the sessions twice. Cleared by
+    /// `release` when a queue empties or a scan ends; a reading
+    /// under way keeps its copy alive through the `Arc`.
+    reader: Arc<Mutex<Option<Arc<TextReader>>>>,
 }
 
 impl TextModels {
@@ -120,6 +127,7 @@ impl TextModels {
     pub fn in_dir(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
+            reader: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -211,7 +219,30 @@ impl TextModels {
             engine,
             english: load(MODELS[2].name)?,
             arabic: load(MODELS[3].name)?,
+            reading: Mutex::new(()),
         })
+    }
+
+    /// The shared reader, loaded once for every caller.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a model is missing or does not load.
+    pub fn load_shared(&self) -> Result<Arc<TextReader>, OcrError> {
+        let mut kept = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reader) = &*kept {
+            return Ok(Arc::clone(reader));
+        }
+        let reader = Arc::new(self.load()?);
+        *kept = Some(Arc::clone(&reader));
+        Ok(reader)
+    }
+
+    /// Lets the shared reader go, so its models leave memory when
+    /// nothing is being read. A reading under way finishes on its
+    /// own copy.
+    pub fn release(&self) {
+        *self.reader.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -220,6 +251,10 @@ pub struct TextReader {
     engine: OcrEngine,
     english: Model,
     arabic: Model,
+    /// One picture read at a time: a viewer scan and the background
+    /// photo reading running together each held a prepared picture,
+    /// band crops and model activations at once.
+    reading: Mutex<()>,
 }
 
 impl std::fmt::Debug for TextReader {
@@ -249,16 +284,19 @@ impl TextReader {
     ///
     /// Fails when the picture cannot be read or decoded.
     pub fn read(&self, path: &Path) -> Result<String, OcrError> {
-        let picture = prepared(path)?;
+        let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut picture = prepared(path)?;
         let mut best = self.read_tiled(&picture)?;
         // A dark screenshot's white-on-black text is hard for models
         // trained on dark-on-light: even when some lines read, many are
         // missed, so a mostly-dark picture is also read inverted and
         // the richer reading wins.
         if mean_luminance(&picture) < 110 {
-            let mut inverted = picture.clone();
-            image::imageops::invert(&mut inverted);
-            let lines = self.read_tiled(&inverted)?;
+            // In place, not a clone: the upright reading is already
+            // kept, and the picture is only needed again for the
+            // quarter turns when nothing read either way.
+            image::imageops::invert(&mut picture);
+            let lines = self.read_tiled(&picture)?;
             if score(&lines) > score(&best) {
                 best = lines;
             }
@@ -268,11 +306,16 @@ impl TextReader {
             // EXIF orientation reads as garbage upright, so try both
             // quarter turns before giving up. Only on empty, so the
             // extra passes never slow a picture that already read.
-            for turned in [
-                image::imageops::rotate90(&picture),
-                image::imageops::rotate270(&picture),
-            ] {
+            // One turn at a time, dropped before the next: the array
+            // held both rotated copies at once.
+            for turned in [90, 270] {
+                let turned = if turned == 90 {
+                    image::imageops::rotate90(&picture)
+                } else {
+                    image::imageops::rotate270(&picture)
+                };
                 let lines = self.read_tiled(&turned)?;
+                drop(turned);
                 if score(&lines) > score(&best) {
                     best = lines;
                 }
@@ -295,7 +338,7 @@ impl TextReader {
             stats.log(width, height, 1);
             return Ok(organize(lines));
         }
-        let bands = (height / 900).clamp(2, 4);
+        let bands = (height / 900).clamp(2, 3);
         let band = height / bands;
         let overlap = band / 5;
         let mut placed: Vec<PlacedLine> = Vec::new();
@@ -375,7 +418,10 @@ impl TextReader {
                     line.iter().map(|word| word.center().y).sum::<f32>() / line.len().max(1) as f32;
                 let height = line
                     .iter()
-                    .map(|word| { let r = word.bounding_rect(); r.bottom() - r.top() })
+                    .map(|word| {
+                        let r = word.bounding_rect();
+                        r.bottom() - r.top()
+                    })
                     .fold(0.0f32, f32::max);
                 let confidence = match source {
                     LineSource::English => english.as_ref().map_or(0.5, |(_, c)| *c),
@@ -497,30 +543,31 @@ fn prepared(path: &Path) -> Result<image::RgbImage, OcrError> {
     let orientation = decoder.orientation()?;
     let mut picture = image::DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
+    // One working size, never past it: the old upscale multiplied a
+    // 1999px picture by two, so the models were fed a ~4000px copy
+    // (and its sharpen/invert/rotate copies) for no better reading.
+    // 2200 on the long side is what the detection squeeze and the
+    // line crops actually use.
+    const WORKING: u32 = 2200;
     let longest = picture.width().max(picture.height());
-    if longest > 3000 {
-        // Cap the working picture: a full-size photo decoded whole,
-        // copied for sharpen/invert/rotate and fed to the models,
-        // held hundreds of megabytes for no better reading.
-        picture = picture.resize(3000, 3000, image::imageops::FilterType::Lanczos3);
-    } else if longest < 2000 {
-        // Up to about 3000 on the long side: a 1600-wide screenshot's
-        // small text needs the same help a shrunk photo does.
-        let scale = (3000 / longest.max(1)).clamp(2, 3);
-        picture = picture.resize(
-            picture.width() * scale,
-            picture.height() * scale,
-            image::imageops::FilterType::Lanczos3,
-        );
+    if longest > WORKING {
+        picture = picture.resize(WORKING, WORKING, image::imageops::FilterType::Triangle);
+    } else if longest < 1400 {
+        let scale = f64::from(WORKING) / f64::from(longest.max(1));
+        let width = (f64::from(picture.width()) * scale).round() as u32;
+        let height = (f64::from(picture.height()) * scale).round() as u32;
+        picture = picture.resize_exact(width, height, image::imageops::FilterType::Triangle);
     }
-    // Sharpen every size, not only enlarged ones: a full-size scan is
-    // often soft, and soft strokes are where letters merge.
-    picture = picture.unsharpen(0.8, 2);
+    // Sharpen small pictures only: unsharpen holds a blurred copy of
+    // the whole picture beside it, and a large scan's strokes are
+    // already wide enough for the models.
+    if picture.width().max(picture.height()) <= 1600 {
+        picture = picture.unsharpen(0.8, 2);
+    }
     let mut rgb = picture.into_rgb8();
     stretch_contrast(&mut rgb);
     Ok(rgb)
 }
-
 
 /// Organizes placed lines into copyable text: cleaned spacing,
 /// merged CamelCase words split, icon/map fragments dropped, and a
@@ -754,7 +801,7 @@ fn paddle_input(picture: &image::RgbImage, line: &[rten_imageproc::RotatedRect])
         return None;
     }
     let margin = 8usize;
-    let line_width = ((crop_w * ARABIC_LINE_HEIGHT as f32 / crop_h) as usize).clamp(8, 3200);
+    let line_width = ((crop_w * ARABIC_LINE_HEIGHT as f32 / crop_h) as usize).clamp(8, 1600);
     let out_width = line_width + 2 * margin;
     let mut data = vec![1.0; 3 * ARABIC_LINE_HEIGHT * out_width];
     for y in 0..ARABIC_LINE_HEIGHT {
@@ -1045,7 +1092,6 @@ mod tests {
         assert!(score(&["Hello world 123".to_owned()]) > score(&["Hel".to_owned()]));
         assert_eq!(score(&[]), 0);
     }
-
 
     #[test]
     fn organize_drops_map_fragments_and_keeps_real_lines() {
