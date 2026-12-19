@@ -55,7 +55,7 @@ mod header;
 mod info;
 mod list;
 mod marking;
-mod mentions;
+pub(crate) mod mentions;
 mod message_menu;
 mod note_recorder;
 mod notes;
@@ -893,6 +893,8 @@ impl Render for ConversationView {
             self.pinned_index = pinned.len() - 1;
         }
         let banners = log.store_banners();
+        let date_filtered = log.date_filter(self.pane).is_some();
+        drop(log);
         // Each store banner carries the Copy diagnostics button
         // its text asks for, so the report is one press away
         // where the warning shows.
@@ -931,7 +933,7 @@ impl Render for ConversationView {
             self.find.is_some(),
             !pinned.is_empty(),
             self.contact_filter_inset(&chat.title, cx),
-            log.date_filter(self.pane).is_some(),
+            date_filtered,
         );
         let messages = self.message_list(&chat.id, inset, window, cx);
         // The privacy blur's area: hovering it reveals what it hides,
@@ -961,7 +963,7 @@ impl Render for ConversationView {
             self.header_notes.as_ref(),
             buttons,
             self.blur.name_hidden(),
-            self.filtering_by_contact() || log.date_filter(self.pane).is_some(),
+            self.filtering_by_contact() || date_filtered,
             cx,
         );
         let header = self.dragging_pane(header, chat.title.clone());

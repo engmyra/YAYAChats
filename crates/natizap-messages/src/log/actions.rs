@@ -61,7 +61,9 @@ impl MessageLog {
             chat,
             id: message_id,
         }));
-        self.send(pane, text, None, &[], cx);
+        let mention_all = self.mention_all_allowed(pane) == Some(true)
+            && crate::view::mentions::typed_all(&text);
+        self.send(pane, text, None, &[], mention_all, cx);
     }
 
     /// Puts `text` in place of the text of this account's message

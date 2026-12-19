@@ -202,7 +202,7 @@ impl Root {
         self.chat_with(&reply.poster, title, cx);
         let (quoted, pane) = (Some(reply.reply.clone()), self.focused_pane());
         messages.update(cx, |messages, cx| match &reply.body {
-            ReplyBody::Text(text) => messages.send(pane, text.clone(), quoted, &[], cx),
+            ReplyBody::Text(text) => messages.send(pane, text.clone(), quoted, &[], false, cx),
             ReplyBody::Voice(heard) => messages.send_voice(pane, heard.clone(), quoted, cx),
         });
     }

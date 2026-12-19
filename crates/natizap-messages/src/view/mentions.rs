@@ -334,7 +334,7 @@ fn typing_mention(text: &str, caret: usize) -> Option<(usize, String)> {
 
 /// Whether `text` holds `@all` or `@everyone` standing as its own
 /// word, as a mention of the whole group is written.
-pub(super) fn typed_all(text: &str) -> bool {
+pub(crate) fn typed_all(text: &str) -> bool {
     !all_ranges(text).is_empty()
 }
 
