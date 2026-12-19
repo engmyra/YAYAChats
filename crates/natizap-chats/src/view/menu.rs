@@ -277,11 +277,10 @@ impl ChatListView {
         })
     }
 
-    /// Archive, mute, pin and mark read as on the phone, then blocking,
+    /// Archive, mute and pin as on the phone, then blocking,
     /// clearing and deleting, which ask first.
     fn menu(&self, row: &ChatRow, submenu: Option<Submenu>, cx: &mut Context<Self>) -> Menu {
         let can_pin = self.list.read(cx).can_pin();
-        let unread = row.unread > 0 || row.marked_unread;
         let (archived, locked) = (row.archived, row.locked);
         // A locked chat not opened this session offers only its
         // unlocking, which asks for the password: nothing here may
@@ -415,19 +414,6 @@ impl ChatListView {
                 )
             };
         }
-        menu = if unread {
-            menu.action(
-                Icon::Checks,
-                cx.tr("Mark as read"),
-                act(ChatAction::MarkRead(true)),
-            )
-        } else {
-            menu.action(
-                Icon::Unread,
-                cx.tr("Mark as unread"),
-                act(ChatAction::MarkRead(false)),
-            )
-        };
         // Blurring this chat alone, whatever the privacy setting says.
         menu = menu.action(
             Icon::Blur,
