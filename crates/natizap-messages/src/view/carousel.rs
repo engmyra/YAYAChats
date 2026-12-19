@@ -691,10 +691,23 @@ impl ConversationView {
         };
         let photo = media.fetch.kind == ContentKind::Photo && keepable;
         // Reply and Forward act on the message it came in, when that
-        // message is in the open chat.
+        // message is in the open chat. A picture folded into an
+        // album resolves to the album head's bubble; retarget it to
+        // the picture showing, so Reply quotes this picture and
+        // Forward sends this picture, not the album's first.
         let bubble = keepable
             .then(|| self.bubble(&SharedString::from(media.fetch.message_id.clone()), cx))
-            .flatten();
+            .flatten()
+            .map(|mut bubble| {
+                if bubble.id.as_ref() != media.fetch.message_id {
+                    bubble.id = media.fetch.message_id.clone().into();
+                    bubble.reply.id = media.fetch.message_id.clone();
+                    bubble.source_text = media.fetch.caption.clone();
+                    bubble.media = Some(media.clone());
+                    bubble.album.clear();
+                }
+                bubble
+            });
         let going_to = carousel.at().and_then(|at| items.get(at)).map(|item| {
             (
                 SharedString::from(item.media.fetch.message_id.clone()),

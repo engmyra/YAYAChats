@@ -364,6 +364,12 @@ impl Root {
         self.open_settings_showing(None, cx);
     }
 
+    /// Shows the Backups page: a full backup before log out runs
+    /// there, its progress in plain sight.
+    pub(crate) fn open_backup_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_showing(Some("Backups"), cx);
+    }
+
     /// Shows the settings with the category titled `shown` open, when
     /// given: Privacy, for setting the password locked chats need.
     pub(super) fn open_settings_showing(&mut self, shown: Option<&str>, cx: &mut Context<Self>) {
@@ -627,8 +633,10 @@ impl Root {
             root.close_own_profile(cx);
             let accounts = root.shared.accounts.clone();
             let active = accounts.read(cx).active();
-            let delete_downloads = event.delete_downloads;
-            accounts.update(cx, |book, cx| book.log_out(active, delete_downloads, cx));
+            let (delete_downloads, make_backup) = (event.delete_downloads, event.make_backup);
+            accounts.update(cx, |book, cx| {
+                book.log_out(active, delete_downloads, make_backup, cx)
+            });
         })
         .detach();
         self.own_profile = Some(profile);

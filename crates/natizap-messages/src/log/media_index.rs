@@ -197,10 +197,17 @@ pub(super) fn read_verified(root: &Path) -> (Vec<(String, PathBuf)>, usize) {
         {
             continue;
         }
+        // Rebuilt component by component: the index joins with
+        // `/` on every OS, and a path keeping them is one
+        // Explorer's `/select,` refuses (it opens Desktop).
+        let mut path = root.to_path_buf();
+        for part in relative.components() {
+            path.push(part.as_os_str());
+        }
         by_id.insert(
             message_id,
             (
-                root.join(relative),
+                path,
                 fields.get("size").and_then(|size| size.parse().ok()).unwrap_or(0),
                 fields.get("sha256").cloned().unwrap_or_default(),
             ),

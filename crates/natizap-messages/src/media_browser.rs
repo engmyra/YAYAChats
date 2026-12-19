@@ -602,6 +602,13 @@ mod tests {
 /// folder opened when even that fails; elsewhere GPUI's reveal, with
 /// the parent as fallback when the file itself is gone.
 pub(crate) fn reveal(file: &std::path::Path, cx: &mut App) {
+    // Paths recorded by the media index join with `/` on every OS,
+    // and a stored path may keep them: Explorer's `/select,` does
+    // not parse a mixed-separator path and opens Desktop instead
+    // of the file's folder. Rebuild from components so every
+    // separator is the OS one before anything is asked.
+    let normalized = normalized_path(file);
+    let file = normalized.as_path();
     if !file.exists() {
         if let Some(parent) = file.parent() {
             cx.open_with_system(parent);
@@ -633,4 +640,49 @@ pub(crate) fn reveal(file: &std::path::Path, cx: &mut App) {
         }
     }
     cx.reveal_path(file);
+}
+
+/// `file` rebuilt component by component: separators become the
+/// OS ones (a `/` recorded by the media index or a stored path
+/// becomes `\` on Windows), and a `\\?\` verbatim prefix, which
+/// Explorer's `/select,` also refuses, is dropped.
+fn normalized_path(file: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in file.components() {
+        match part {
+            Component::Prefix(prefix) => {
+                let text = prefix.as_os_str().to_string_lossy();
+                let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+                out.push(text);
+            }
+            Component::RootDir => out.push(std::path::MAIN_SEPARATOR.to_string()),
+            Component::CurDir => {}
+            Component::ParentDir => out.push(".."),
+            Component::Normal(name) => out.push(name),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        file.to_path_buf()
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::normalized_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn separators_become_the_os_ones() {
+        let mixed = Path::new("media").join("chat/2026-12-20/Download/photo 1.jpg");
+        let normalized = normalized_path(&mixed);
+        let expected: PathBuf = ["media", "chat", "2026-12-20", "Download", "photo 1.jpg"]
+            .iter()
+            .collect();
+        assert_eq!(normalized, expected);
+        #[cfg(target_os = "windows")]
+        assert!(!normalized.to_string_lossy().contains('/'));
+    }
 }

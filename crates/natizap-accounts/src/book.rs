@@ -55,6 +55,10 @@ pub enum AccountAsked {
         id: AccountId,
         /// Delete its downloaded files too.
         delete_downloads: bool,
+        /// Make a full backup first, into a folder the user
+        /// picks, and log out only once it finished. Off means
+        /// no backup is made at all.
+        make_backup: bool,
     },
 }
 
@@ -120,10 +124,17 @@ impl AccountBook {
 
     /// Asks to log `id` out, deleting its downloaded files too
     /// only when `delete_downloads` holds.
-    pub fn log_out(&mut self, id: AccountId, delete_downloads: bool, cx: &mut Context<Self>) {
+    pub fn log_out(
+        &mut self,
+        id: AccountId,
+        delete_downloads: bool,
+        make_backup: bool,
+        cx: &mut Context<Self>,
+    ) {
         cx.emit(AccountAsked::LoggedOut {
             id,
             delete_downloads,
+            make_backup,
         });
     }
 

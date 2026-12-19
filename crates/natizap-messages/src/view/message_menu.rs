@@ -54,7 +54,11 @@ impl ConversationView {
             .items(self.pane)
             .iter()
             .find_map(|item| match item {
-                Item::Bubble(bubble) if bubble.id == *id => Some(bubble.as_ref().clone()),
+                // A picture folded into an album carries its own
+                // message id; its bubble is the album head's.
+                // Matching only the head id left Reply/Forward off
+                // every folded picture in the viewer.
+                Item::Bubble(bubble) if bubble.holds(id) => Some(bubble.as_ref().clone()),
                 _ => None,
             })
     }

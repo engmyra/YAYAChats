@@ -1415,12 +1415,27 @@ fn settle_owner(
     if owner.fell_back || !linked.ends_with("@s.whatsapp.net") {
         return;
     }
+    // An explicit log out left its marker beside the cache: the
+    // account's data goes whoever links next, with no `.bak`
+    // copy. The done file tells the next start this cache was
+    // already cleared, so the new account's data is not deleted
+    // then; the marker itself stands until both stores are done.
+    let account_dir = cache_path.parent().unwrap_or(cache_path);
+    let explicit_logout = account_dir.join("logged-out").exists();
+    let mark_done = |explicit_logout: bool| {
+        if explicit_logout {
+            let _ = std::fs::write(account_dir.join("logged-out-chats-cleared"), "");
+        }
+    };
     let claim = if pairing {
         true
     } else {
         match (store.owner_jid(), store.blocked_jid()) {
-            (Ok(Some(current)), Ok(marker)) => current != linked || marker.is_some(),
+            (Ok(Some(current)), Ok(marker)) => {
+                explicit_logout || current != linked || marker.is_some()
+            }
             (Ok(None), Ok(Some(_))) => true,
+            (Ok(None), Ok(None)) if explicit_logout => true,
             (Ok(None), Ok(None)) => {
                 match store.seed_owner(linked) {
                     Ok(_) => owner.blocked = false,
@@ -1445,13 +1460,16 @@ fn settle_owner(
         return;
     }
     let backup_path = cache_path.to_path_buf();
-    match store.claim_owner(linked, |store| {
+    match store.claim_owner(linked, explicit_logout, |store| {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
         let backup = backup_path.with_extension(format!("db.bak-{stamp}-{}", std::process::id()));
         store.backup_to(&backup)?;
         Ok(backup)
     }) {
-        Ok(OwnerClaim::Claimed { cleared: None }) => owner.blocked = false,
+        Ok(OwnerClaim::Claimed { cleared: None }) => {
+            mark_done(explicit_logout);
+            owner.blocked = false;
+        }
         Ok(OwnerClaim::Claimed {
             cleared: Some(backup),
         }) => {
@@ -1459,22 +1477,35 @@ fn settle_owner(
             book.set_open(owner.open.as_ref());
             owner.blocked = false;
             owner.reset = true;
-            owner.notice = Some(format!(
-                "A different account is paired, so the previous account's chat list was backed up whole to {} and cleared. Copy diagnostics and send the report if that was not intended.",
-                backup.display()
-            ).into());
-            tracing::warn!(%linked, backup = %backup.display(),
-                "paired as a different account; backed up and cleared the chat cache");
+            match &backup {
+                Some(backup) => {
+                    owner.notice = Some(format!(
+                        "A different account is paired, so the previous account's chat list was backed up whole to {} and cleared. Copy diagnostics and send the report if that was not intended.",
+                        backup.display()
+                    ).into());
+                    tracing::warn!(%linked, backup = %backup.display(),
+                        "paired as a different account; backed up and cleared the chat cache");
+                }
+                None => {
+                    tracing::warn!(%linked,
+                        "previous account logged out explicitly; chat cache cleared with no backup copy");
+                }
+            }
+            mark_done(explicit_logout);
         }
         Ok(OwnerClaim::ClearedUnnamed { backup, error }) => {
             *book = ChatBook::default();
             book.set_open(owner.open.as_ref());
             owner.blocked = false;
             owner.reset = true;
+            let kept = match &backup {
+                Some(backup) => format!("backed up whole to {} and cleared", backup.display()),
+                None => "cleared with no backup copy, as the explicit log out asked".to_owned(),
+            };
             owner.notice = Some(format!(
-                "A different account is paired, so the previous account's chat list was backed up whole to {} and cleared, but naming the new owner failed ({error}); it retries on reconnect.",
-                backup.display()
+                "A different account is paired, so the previous account's chat list was {kept}, but naming the new owner failed ({error}); it retries on reconnect."
             ).into());
+            mark_done(explicit_logout);
         }
         Ok(OwnerClaim::Kept {
             owner: previous,

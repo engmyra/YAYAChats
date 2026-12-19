@@ -216,6 +216,34 @@ fn keeping_downloads_is_the_default_and_spares_them_everywhere() -> Result<(), A
 }
 
 #[test]
+fn relink_cleared_stores_consume_the_marker() -> Result<(), AccountError> {
+    let root = root("logout-relinked");
+    let first = accounts(&root).remove(0);
+    fill_account(&first.path);
+    mark_logged_out(&first, &LogOutChoice::default())?;
+    // Linking again in the same run cleared both stores with no
+    // `.bak` copy and left the done files: the next start must
+    // not delete the new account's data, only marker and done.
+    write(&first.path.join(LOGGED_OUT_MESSAGES_CLEARED), "");
+    write(&first.path.join(LOGGED_OUT_CHATS_CLEARED), "");
+    assert_eq!(accounts(&root).len(), 1);
+    assert!(first.path.join("messages.db").exists());
+    assert!(!first.path.join(LOGGED_OUT).exists());
+    assert!(!first.path.join(LOGGED_OUT_MESSAGES_CLEARED).exists());
+    assert!(!first.path.join(LOGGED_OUT_CHATS_CLEARED).exists());
+    // A fresh log out removes stale done files first, so it is
+    // never excused by the earlier one.
+    write(&first.path.join(LOGGED_OUT_MESSAGES_CLEARED), "");
+    write(&first.path.join(LOGGED_OUT_CHATS_CLEARED), "");
+    mark_logged_out(&first, &LogOutChoice::default())?;
+    assert!(!first.path.join(LOGGED_OUT_MESSAGES_CLEARED).exists());
+    assert_eq!(accounts(&root).len(), 1);
+    assert!(!first.path.join("messages.db").exists());
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn deleting_downloads_takes_only_this_accounts() -> Result<(), AccountError> {
     let root = root("logout-delete");
     let chosen = root.join("chosen-downloads");

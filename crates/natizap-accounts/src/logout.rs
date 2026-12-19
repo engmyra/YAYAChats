@@ -22,13 +22,22 @@ use crate::{AccountDir, AccountError};
 
 /// Left in an account's folder when the user explicitly logs it out:
 /// its data here goes at the next start, as the log-out wording
-/// says, honouring the choice written in the marker. Kept apart
-/// from the removal mark so linking the account again in the same
-/// run can call the deletion off — a relink must never lose the
-/// history — while a removal cannot be called off. A marker with
+/// says, honouring the choice written in the marker — or, when
+/// linking again in the same run, the stores clear on pairing
+/// with no `.bak` copy and the marker is consumed (see the done
+/// files below). A marker with
 /// nothing in it (written before the choice existed) keeps the
 /// downloaded files, as the default does.
 pub(crate) const LOGGED_OUT: &str = "logged-out";
+
+/// Left beside the marker when linking again in the same run has
+/// already cleared that store (messages, chats) with no `.bak`
+/// copy, as the explicit log out asked. When both stand, the
+/// deletion is done: the next start removes marker and done
+/// files only, never the new account's data. Marking a fresh log
+/// out removes them, so they can never excuse a later one.
+pub(crate) const LOGGED_OUT_MESSAGES_CLEARED: &str = "logged-out-messages-cleared";
+pub(crate) const LOGGED_OUT_CHATS_CLEARED: &str = "logged-out-chats-cleared";
 
 /// What an account owns in its folder and logging out always
 /// deletes: its stores, its settings and its avatar cache. The
@@ -64,6 +73,9 @@ const ALWAYS_DELETED: &[&str] = &[
     "avatars",
     // Photo drafts staged to send later, indexed by `messages.db`.
     "drafts",
+    // The done files of an earlier log out cleared in the run.
+    LOGGED_OUT_MESSAGES_CLEARED,
+    LOGGED_OUT_CHATS_CLEARED,
 ];
 
 /// Where an account's downloaded files live in its own folder:
@@ -163,6 +175,11 @@ fn account_folder_name(name: &str) -> bool {
 ///
 /// When the mark cannot be written.
 pub fn mark_logged_out(dir: &AccountDir, choice: &LogOutChoice) -> Result<(), AccountError> {
+    // A fresh log out is never excused by an earlier one's done
+    // files: they go before the marker is written.
+    for done in [LOGGED_OUT_MESSAGES_CLEARED, LOGGED_OUT_CHATS_CLEARED] {
+        let _ = fs::remove_file(dir.path.join(done));
+    }
     let mark = dir.path.join(LOGGED_OUT);
     fs::write(&mark, choice.marker()).map_err(|source| AccountError::Io { path: mark, source })
 }
@@ -213,6 +230,22 @@ fn account_owns(name: &str, delete_downloads: bool) -> bool {
 /// it, as a fresh slot to link again.
 pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
     let mark = dir.join(LOGGED_OUT);
+    // Linking again in the run the user logged out already
+    // cleared both stores with no `.bak` copy: the deletion the
+    // marker asked for is done, and what stands here now is the
+    // new account's. Only the marker and its done files go.
+    let done = [
+        dir.join(LOGGED_OUT_MESSAGES_CLEARED),
+        dir.join(LOGGED_OUT_CHATS_CLEARED),
+    ];
+    if done.iter().all(|done| done.exists()) {
+        let _ = fs::remove_file(&mark);
+        for done in &done {
+            let _ = fs::remove_file(done);
+        }
+        tracing::info!("logged-out stores were cleared on relink; marker consumed");
+        return true;
+    }
     let mut choice = LogOutChoice::parse(&fs::read_to_string(&mark).unwrap_or_default());
     // A marker written before the choice was kept, or one whose
     // folder or number could not be kept, still finds them where

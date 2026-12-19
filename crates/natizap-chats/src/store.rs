@@ -92,9 +92,11 @@ const ACCOUNT_TABLES: &[&str] = &["chats", "aliases", "people"];
 /// How claiming the cache for a paired account went.
 #[derive(Debug)]
 pub(crate) enum OwnerClaim {
-    /// The paired account owns the cache; `cleared` is the backup
-    /// of the previous account's cache, when there was any to clear.
-    Claimed { cleared: Option<PathBuf> },
+    /// The paired account owns the cache; `cleared` is set when
+    /// the previous cache was cleared, holding its backup — or
+    /// `None` inside when an explicit log out asked for the
+    /// deletion, so no `.bak` copy was made at all.
+    Claimed { cleared: Option<Option<PathBuf>> },
     /// Previous chats remain under the old owner: backup or clear
     /// failed, so nothing may show/file as the paired account's.
     Kept {
@@ -104,7 +106,10 @@ pub(crate) enum OwnerClaim {
     },
     /// Previous chats backed up and cleared, but naming the new
     /// owner failed; the empty cache is safe and naming retries.
-    ClearedUnnamed { backup: PathBuf, error: String },
+    ClearedUnnamed {
+        backup: Option<PathBuf>,
+        error: String,
+    },
 }
 
 /// `muted_until` value for [`Mute::Forever`].
@@ -260,10 +265,15 @@ impl ChatStore {
     pub(crate) fn claim_owner(
         &mut self,
         linked: &str,
+        explicit_logout: bool,
         backup: impl FnOnce(&Self) -> rusqlite::Result<PathBuf>,
     ) -> rusqlite::Result<OwnerClaim> {
         let owner = self.owner_jid()?;
-        if owner.as_deref() == Some(linked) {
+        // An explicit log out deletes the account's data whoever
+        // links next — the same account included — and makes no
+        // `.bak` copy: the user was asked about a full backup
+        // before logging out, and no means no backup.
+        if owner.as_deref() == Some(linked) && !explicit_logout {
             self.set_jid("owner_blocked", None)?;
             return Ok(OwnerClaim::Claimed { cleared: None });
         }
@@ -283,22 +293,26 @@ impl ChatStore {
                 }
             });
         }
-        let backup = match backup(self) {
-            Ok(backup) => backup,
-            Err(error) => {
-                let _ = self.set_jid("owner_blocked", Some(linked));
-                return Ok(OwnerClaim::Kept {
-                    owner,
-                    backup: None,
-                    error: error.to_string(),
-                });
+        let backup = if explicit_logout {
+            None
+        } else {
+            match backup(self) {
+                Ok(backup) => Some(backup),
+                Err(error) => {
+                    let _ = self.set_jid("owner_blocked", Some(linked));
+                    return Ok(OwnerClaim::Kept {
+                        owner,
+                        backup: None,
+                        error: error.to_string(),
+                    });
+                }
             }
         };
         if let Err(error) = self.clear() {
             let _ = self.set_jid("owner_blocked", Some(linked));
             return Ok(OwnerClaim::Kept {
                 owner,
-                backup: Some(backup),
+                backup,
                 error: error.to_string(),
             });
         }
@@ -639,9 +653,27 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_log_out_clears_with_no_backup_copy() -> rusqlite::Result<()> {
+        let mut store = cache_with_everything(Some("1@s.whatsapp.net"))?;
+        // Even the same account linking again: the log out asked
+        // for the deletion, and no `.bak` copy is made.
+        let claim = store.claim_owner("1@s.whatsapp.net", true, |_| {
+            panic!("an explicit log out makes no .bak copy")
+        })?;
+        assert!(matches!(
+            claim,
+            OwnerClaim::Claimed {
+                cleared: Some(None)
+            }
+        ));
+        assert!(!store.has_account_data()?);
+        Ok(())
+    }
+
+    #[test]
     fn claiming_for_the_same_account_keeps_everything() -> rusqlite::Result<()> {
         let mut store = cache_with_everything(Some("1@s.whatsapp.net"))?;
-        let claim = store.claim_owner("1@s.whatsapp.net", |_| {
+        let claim = store.claim_owner("1@s.whatsapp.net", false, |_| {
             panic!("the same account is never backed up or cleared")
         })?;
         assert!(matches!(claim, OwnerClaim::Claimed { cleared: None }));
@@ -652,7 +684,7 @@ mod tests {
     #[test]
     fn a_failed_backup_keeps_old_owner_chats_and_blocked_marker() -> rusqlite::Result<()> {
         let mut store = cache_with_everything(Some("1@s.whatsapp.net"))?;
-        let claim = store.claim_owner("2@s.whatsapp.net", |_| {
+        let claim = store.claim_owner("2@s.whatsapp.net", false, |_| {
             Err(rusqlite::Error::InvalidPath("nowhere".into()))
         })?;
         assert!(matches!(
@@ -682,7 +714,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&backup);
-        let claim = store.claim_owner("2@s.whatsapp.net", |store| {
+        let claim = store.claim_owner("2@s.whatsapp.net", false, |store| {
             store.backup_to(&backup)?;
             Ok(backup.clone())
         })?;
@@ -707,7 +739,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&backup);
-        let claim = store.claim_owner("2@s.whatsapp.net", |store| {
+        let claim = store.claim_owner("2@s.whatsapp.net", false, |store| {
             store.backup_to(&backup)?;
             Ok(backup.clone())
         })?;

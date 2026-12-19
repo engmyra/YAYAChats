@@ -389,9 +389,11 @@ fn already_applied(error: &rusqlite::Error) -> bool {
 /// How claiming the store for a paired account went.
 #[derive(Debug)]
 pub(crate) enum OwnerClaim {
-    /// Paired account owns it; `cleared` is the backup of the
-    /// previous history, when there was any to clear.
-    Claimed { cleared: Option<PathBuf> },
+    /// Paired account owns it; `cleared` is set when previous
+    /// history was cleared, holding its backup — or `None`
+    /// inside when an explicit log out asked for the deletion,
+    /// so no `.bak` copy was made at all.
+    Claimed { cleared: Option<Option<PathBuf>> },
     /// Previous rows still in store under old owner: backup/clear
     /// failed, nothing may be shown/filed as the paired account's.
     Kept {
@@ -401,7 +403,10 @@ pub(crate) enum OwnerClaim {
     },
     /// Rows backed up and cleared but naming new owner failed;
     /// store empty/safe, naming retries next claim.
-    ClearedUnnamed { backup: PathBuf, error: String },
+    ClearedUnnamed {
+        backup: Option<PathBuf>,
+        error: String,
+    },
 }
 
 /// One recorded media file and what names its download folder.
@@ -534,10 +539,15 @@ impl MessageStore {
     pub(crate) fn claim_owner(
         &mut self,
         linked: &str,
+        explicit_logout: bool,
         backup: impl FnOnce(&Self) -> rusqlite::Result<PathBuf>,
     ) -> rusqlite::Result<OwnerClaim> {
         let owner = self.owner_jid()?;
-        if owner.as_deref() == Some(linked) {
+        // An explicit log out deletes the account's data whoever
+        // links next — the same account included — and makes no
+        // `.bak` copy: the user was asked about a full backup
+        // before logging out, and no means no backup.
+        if owner.as_deref() == Some(linked) && !explicit_logout {
             self.set_blocked_jid(None)?;
             return Ok(OwnerClaim::Claimed { cleared: None });
         }
@@ -557,22 +567,26 @@ impl MessageStore {
                 }
             };
         }
-        let backup = match backup(self) {
-            Ok(b) => b,
-            Err(error) => {
-                let _ = self.set_blocked_jid(Some(linked));
-                return Ok(OwnerClaim::Kept {
-                    owner,
-                    backup: None,
-                    error: error.to_string(),
-                });
+        let backup = if explicit_logout {
+            None
+        } else {
+            match backup(self) {
+                Ok(b) => Some(b),
+                Err(error) => {
+                    let _ = self.set_blocked_jid(Some(linked));
+                    return Ok(OwnerClaim::Kept {
+                        owner,
+                        backup: None,
+                        error: error.to_string(),
+                    });
+                }
             }
         };
         if let Err(error) = self.clear() {
             let _ = self.set_blocked_jid(Some(linked));
             return Ok(OwnerClaim::Kept {
                 owner,
-                backup: Some(backup),
+                backup,
                 error: error.to_string(),
             });
         }

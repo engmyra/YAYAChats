@@ -36,6 +36,8 @@ pub struct OwnProfileClosed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnProfileLogOut {
     pub delete_downloads: bool,
+    /// Make a full backup first; off means no backup at all.
+    pub make_backup: bool,
 }
 
 /// The user asked to add another account from their profile.
@@ -82,9 +84,12 @@ pub struct OwnProfile {
     picture_menu: Option<Point<Pixels>>,
     /// Logging out waits for a second click to confirm.
     confirming_log_out: bool,
-    /// Whether that logout deletes the downloaded files too;
-    /// keeping them is the default, reset for every logout asked.
-    delete_downloads: bool,
+    /// Whether that logout keeps the downloaded media folder;
+    /// keeping it is the default, reset for every logout asked.
+    keep_downloads: bool,
+    /// Whether a full backup is made first; off by default, and
+    /// off means no backup at all.
+    make_backup: bool,
     focus: FocusHandle,
 }
 
@@ -129,7 +134,8 @@ impl OwnProfile {
             uploading: false,
             picture_menu: None,
             confirming_log_out: false,
-            delete_downloads: false,
+            keep_downloads: true,
+            make_backup: false,
             focus: cx.focus_handle(),
         };
         profile.fetch_picture(cx);

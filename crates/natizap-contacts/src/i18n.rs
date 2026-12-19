@@ -336,6 +336,20 @@ pub const PT_BR: Catalog = &[
         "Could not leave the group: {error}",
         "Não foi possível sair do grupo: {error}",
     ),
+    ("Keep media folder", "Manter a pasta de mídia"),
+    (
+        "Downloaded files stay where they are. Turn off to delete them too.",
+        "Os arquivos baixados ficam onde estão. Desative para apagá-los também.",
+    ),
+    ("Make a full backup first", "Fazer um backup completo antes"),
+    (
+        "Off: no backup. On: pick a folder; log out waits until it finishes.",
+        "Desativado: sem backup. Ativado: escolha uma pasta; a saída espera terminar.",
+    ),
+    (
+        "Account data is deleted; no backup copy is left behind.",
+        "Os dados da conta são apagados; nenhuma cópia de backup fica para trás.",
+    ),
 ];
 
 #[cfg(test)]

@@ -33,4 +33,14 @@ pub const PT_BR: Catalog = &[
         "Downloaded files are kept unless you turn this on.",
         "Os arquivos baixados são mantidos, salvo se você ativar isto.",
     ),
+    ("Keep media folder", "Manter a pasta de mídia"),
+    (
+        "Downloaded files stay where they are. Turn off to delete them too.",
+        "Os arquivos baixados ficam onde estão. Desative para apagá-los também.",
+    ),
+    ("Make a full backup first", "Fazer um backup completo antes"),
+    (
+        "Off: no backup. On: pick a folder; log out waits until it finishes.",
+        "Desativado: sem backup. Ativado: escolha uma pasta; a saída espera terminar.",
+    ),
 ];

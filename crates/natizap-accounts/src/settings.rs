@@ -19,9 +19,12 @@ pub struct AccountSettings {
     confirming: Option<AccountId>,
     /// The account whose logout waits for a second click.
     logging_out: Option<AccountId>,
-    /// Whether that logout deletes the downloaded files too;
-    /// keeping them is the default, reset for every logout asked.
-    delete_downloads: bool,
+    /// Whether that logout keeps the downloaded media folder;
+    /// keeping it is the default, reset for every logout asked.
+    keep_downloads: bool,
+    /// Whether a full backup is made first; off by default, and
+    /// off means no backup at all.
+    make_backup: bool,
 }
 
 impl AccountSettings {
@@ -32,7 +35,8 @@ impl AccountSettings {
             book,
             confirming: None,
             logging_out: None,
-            delete_downloads: false,
+            keep_downloads: true,
+            make_backup: false,
         }
     }
 
@@ -165,13 +169,17 @@ impl AccountSettings {
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.logging_out == Some(id) {
                 this.logging_out = None;
-                let delete_downloads = this.delete_downloads;
-                this.delete_downloads = false;
-                this.book
-                    .update(cx, |book, cx| book.log_out(id, delete_downloads, cx));
+                let delete_downloads = !this.keep_downloads;
+                let make_backup = this.make_backup;
+                this.keep_downloads = true;
+                this.make_backup = false;
+                this.book.update(cx, |book, cx| {
+                    book.log_out(id, delete_downloads, make_backup, cx)
+                });
             } else {
                 this.logging_out = Some(id);
-                this.delete_downloads = false;
+                this.keep_downloads = true;
+                this.make_backup = false;
             }
             cx.notify();
         }))
@@ -179,36 +187,77 @@ impl AccountSettings {
 }
 
 impl AccountSettings {
-    /// The choice shown while a logout waits for its second click:
-    /// delete the downloaded files too, off unless turned on.
+    /// The choices shown while a logout waits for its second
+    /// click: keep the downloaded media folder (on unless turned
+    /// off), and make a full backup first (off unless turned on;
+    /// off means no backup at all).
     fn downloads_choice(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let weak = cx.weak_entity();
+        let weak_backup = cx.weak_entity();
         div()
             .flex()
-            .items_center()
-            .gap_3()
+            .flex_col()
+            .gap_2()
             .px_5()
             .pb_2()
             .child(
-                Switch::new("account-log-out-downloads", self.delete_downloads).on_toggle(
-                    move |on, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.delete_downloads = on;
-                            cx.notify();
-                        });
-                    },
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Switch::new("account-log-out-downloads", self.keep_downloads).on_toggle(
+                            move |on, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.keep_downloads = on;
+                                    cx.notify();
+                                });
+                            },
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(cx.tr("Keep media folder"))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.muted))
+                                    .child(cx.tr(
+                                        "Downloaded files stay where they are. Turn off to delete them too.",
+                                    )),
+                            ),
+                    ),
             )
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .child(cx.tr("Delete downloaded files too"))
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Switch::new("account-log-out-backup", self.make_backup).on_toggle(
+                            move |on, _, cx| {
+                                let _ = weak_backup.update(cx, |this, cx| {
+                                    this.make_backup = on;
+                                    cx.notify();
+                                });
+                            },
+                        ),
+                    )
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(rgb(theme.muted))
-                            .child(cx.tr("Downloaded files are kept unless you turn this on.")),
+                            .flex()
+                            .flex_col()
+                            .child(cx.tr("Make a full backup first"))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.muted))
+                                    .child(cx.tr(
+                                        "Off: no backup. On: pick a folder; log out waits until it finishes.",
+                                    )),
+                            ),
                     ),
             )
     }

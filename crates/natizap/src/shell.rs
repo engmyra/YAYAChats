@@ -13,12 +13,14 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Window, WindowHandle, WindowId};
-use natizap_accounts::{
-    AccountAsked, AccountId, LogOutChoice, add_account, clear_logged_out, forget_account,
-    mark_logged_out,
+use gpui::{
+    App, AppContext as _, Context, Entity, PathPromptOptions, Subscription, Window, WindowHandle,
+    WindowId,
 };
-use natizap_backup::CloudSignedIn;
+use natizap_accounts::{
+    AccountAsked, AccountId, LogOutChoice, add_account, forget_account, mark_logged_out,
+};
+use natizap_backup::{CloudSignedIn, FullBackupDone};
 use natizap_calls::{CallDesk, CallRang, RingMessageRequested};
 use natizap_chats::ChatList;
 use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
@@ -77,6 +79,10 @@ pub(crate) struct Shell {
     /// deleted at the next start) must not be called off by the
     /// still-linked session, only by linking again afterwards.
     logging_out: HashSet<AccountId>,
+    /// A log out waiting for its full backup to finish: the
+    /// account and its downloads choice. Nothing is marked or
+    /// unlinked until the backup is written and checked.
+    pending_logout: Option<(AccountId, bool)>,
     /// Accounts added but not linked yet (this run, or left over
     /// from a cancelled add): no icon or card shows for them
     /// until they connect, and leaving one removes it.
@@ -106,7 +112,8 @@ impl Shell {
                 AccountAsked::LoggedOut {
                     id,
                     delete_downloads,
-                } => shell.log_out(id, delete_downloads, cx),
+                    make_backup,
+                } => shell.log_out(id, delete_downloads, make_backup, cx),
             },
         )
         .detach();
@@ -114,6 +121,18 @@ impl Shell {
         // back to the front (opening it if it was closed).
         cx.subscribe(&shared.backups, |shell, _, _: &CloudSignedIn, cx| {
             shell.show(None, cx);
+        })
+        .detach();
+        // A full backup before log out finished: success lets the
+        // log out go ahead, failure cancels it — nothing deleted.
+        cx.subscribe(&shared.backups, |shell, _, done: &FullBackupDone, cx| {
+            if let Some((id, delete_downloads)) = shell.pending_logout.take() {
+                if done.0 {
+                    shell.log_out_now(id, delete_downloads, cx);
+                } else {
+                    tracing::warn!("full backup failed; log out cancelled, nothing deleted");
+                }
+            }
         })
         .detach();
         let shell = cx.weak_entity();
@@ -149,6 +168,7 @@ impl Shell {
             ring_reply: None,
             ring_dismissed: None,
             logging_out: HashSet::new(),
+            pending_logout: None,
             pending,
         };
         shell.refresh_cards(cx);
@@ -230,19 +250,17 @@ impl Shell {
             cx.observe(&features.chats, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.protocol, |shell, _, cx| shell.refresh_cards(cx)),
             cx.observe(&features.session, {
-                let (dir, session) = (account.dir.clone(), features.session.clone());
+                let session = features.session.clone();
                 move |shell, _, cx| {
-                    // Linking again after an explicit log out calls
-                    // its next-start deletion off, so a relink never
-                    // loses the history. While the log out is still
-                    // unlinking the session is linked, and the mark
-                    // must stand. A phone unlink alone leaves no
-                    // mark to call off.
-                    if session.read(cx).is_linked() {
-                        if !shell.logging_out.contains(&id) {
-                            clear_logged_out(&dir);
-                        }
-                    } else {
+                    // Linking again after an explicit log out does
+                    // not call its deletion off: the user chose it,
+                    // was asked about a full backup first, and the
+                    // stores clear on pairing with no `.bak` copy.
+                    // The marker is consumed once both stores are
+                    // cleared, so the new account survives the
+                    // next start. A phone unlink alone leaves no
+                    // marker, so its history stays.
+                    if !session.read(cx).is_linked() {
                         shell.logging_out.remove(&id);
                     }
                     shell.refresh_cards(cx);
@@ -471,10 +489,80 @@ impl Shell {
     /// roots and the account's folders in them are kept in the mark
     /// as they are now, so the next start deletes only those
     /// folders there and never has to guess. Linking again in this
-    /// run calls the deletion off. A phone unlink on its own never
+    /// run does not call the deletion off: the stores clear on
+    /// pairing with no `.bak` copy, and the marker is consumed
+    /// once both are cleared. A phone unlink on its own never
     /// marks anything, so relinking the same account keeps its
-    /// history.
-    fn log_out(&mut self, id: AccountId, delete_downloads: bool, cx: &mut Context<Self>) {
+    /// history. With `make_backup`, a full backup into a folder
+    /// the user picks runs first and the log out waits for it;
+    /// without it, no backup is made at all.
+    fn log_out(
+        &mut self,
+        id: AccountId,
+        delete_downloads: bool,
+        make_backup: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !make_backup {
+            // No backup asked for: none is made, and no `.bak`
+            // copy is left behind either.
+            self.log_out_now(id, delete_downloads, cx);
+            return;
+        }
+        if self.pending_logout.is_some() {
+            tracing::warn!("a log out already waits for its backup");
+            return;
+        }
+        // Full backup first: the user picks the folder, progress
+        // shows on the Backups page, and the log out waits for
+        // `FullBackupDone`. Cancelling the folder, or a backup
+        // that cannot start (busy, no key/password), cancels the
+        // log out: nothing is marked, unlinked or deleted.
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Full backup folder".into()),
+        });
+        cx.spawn(async move |shell, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                Ok(Ok(_)) | Err(_) => {
+                    tracing::info!("backup folder not picked; log out cancelled");
+                    return;
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not ask for a backup folder; log out cancelled");
+                    return;
+                }
+            };
+            let _ = shell.update(cx, |shell, cx| {
+                let backups = shell.shared.backups.clone();
+                let started = backups.update(cx, |backups, cx| backups.back_up_full_to(folder, cx));
+                if started {
+                    shell.pending_logout = Some((id, delete_downloads));
+                    shell.show_backup_progress(cx);
+                } else {
+                    tracing::warn!(
+                        "full backup could not start; log out cancelled, nothing deleted"
+                    );
+                    shell.show_backup_progress(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the main window on the Backups page, where a running
+    /// backup's progress shows.
+    fn show_backup_progress(&mut self, cx: &mut Context<Self>) {
+        self.show(None, cx);
+        if let Some(window) = self.window {
+            let _ = window.update(cx, |root, _, cx| root.open_backup_settings(cx));
+        }
+    }
+
+    fn log_out_now(&mut self, id: AccountId, delete_downloads: bool, cx: &mut Context<Self>) {
         let Some(account) = self
             .accounts
             .iter()

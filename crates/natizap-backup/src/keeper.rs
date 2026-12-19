@@ -109,7 +109,15 @@ enum Done {
 #[derive(Debug)]
 pub struct CloudSignedIn;
 
+/// A full backup asked for by name — before an explicit log out —
+/// finished: `true` when it was written and checked whole, so
+/// the log out may go ahead; `false` when it failed, so nothing
+/// is deleted.
+#[derive(Debug, Clone, Copy)]
+pub struct FullBackupDone(pub bool);
+
 impl EventEmitter<CloudSignedIn> for Backups {}
+impl EventEmitter<FullBackupDone> for Backups {}
 
 /// Keeps backups of the data folder by the user's schedule; its page in
 /// the settings is [`crate::BackupSettings`].
@@ -129,6 +137,9 @@ pub struct Backups {
     password_set: bool,
     /// An upload left unfinished, waiting to resume.
     pending_upload: Option<Provider>,
+    /// A full backup asked for by name is running: its finish is
+    /// announced with [`FullBackupDone`], success or failure.
+    announce_full_done: bool,
     /// The cloud backups last listed, newest first.
     cloud_list: Vec<CloudBackup>,
 }
@@ -183,6 +194,7 @@ impl Backups {
             onedrive_configured: false,
             password_set: false,
             pending_upload: None,
+            announce_full_done: false,
             cloud_list: Vec::new(),
         };
         backups.refresh_cloud();
@@ -396,6 +408,47 @@ impl Backups {
         });
     }
 
+    /// Writes a full backup into `folder` now, whatever the
+    /// schedule and destination say — the backup an explicit log
+    /// out asks about, into the folder the user just picked.
+    /// Progress shows in [`Activity`] as any backup's does, and
+    /// the finish is announced with [`FullBackupDone`]. Returns
+    /// whether it started: busy, or nothing to seal it with (no
+    /// backup key or password set), and it does not start, so
+    /// the caller must not delete anything.
+    pub fn back_up_full_to(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> bool {
+        if self.activity.busy() {
+            return false;
+        }
+        let Some(sealer) = self.sealer() else {
+            tracing::warn!("no backup key or password set; full backup not started");
+            return false;
+        };
+        let data_dir = self.data_dir.clone();
+        self.announce_full_done = true;
+        self.run(cx, Stage::Packing, move |report| {
+            let name = format!(
+                "{}{}.{EXTENSION}",
+                Kind::Full.prefix(),
+                chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+            );
+            let out = folder.join(&name);
+            let size = archive::pack(&data_dir, &out, &sealer, Kind::Full, &|done, total| {
+                report(Progress {
+                    stage: Stage::Packing,
+                    done,
+                    total,
+                });
+            })?;
+            report(Progress::new(Stage::Verifying));
+            archive::verify(&out, &sealer)?;
+            // No pruning: the folder is the user's pick for this
+            // backup, not the scheduled backup folder.
+            Ok(Done::BackedUp(Kind::Full, size))
+        });
+        true
+    }
+
     /// Continues an upload an interruption left behind.
     pub(crate) fn resume_upload(&mut self, cx: &mut Context<Self>) {
         if self.activity.busy() {
@@ -581,6 +634,8 @@ impl Backups {
                                 _ => None,
                             };
                             let signed_in = matches!(done, Done::Connected(_));
+                            let announce = std::mem::take(&mut backups.announce_full_done)
+                                && matches!(done, Done::BackedUp(Kind::Full, _));
                             backups.activity = match done {
                                 Done::BackedUp(kind, size) => {
                                     tracing::info!(size, ?kind, "backed up");
@@ -603,7 +658,11 @@ impl Backups {
                             if signed_in {
                                 cx.emit(CloudSignedIn);
                             }
+                            if announce {
+                                cx.emit(FullBackupDone(true));
+                            }
                             if let Some(kind) = backed_up
+                                && !announce
                                 && backups.ready()
                                 && backups.preferences.due_kind(kind.other(), now())
                             {
@@ -612,6 +671,9 @@ impl Backups {
                         }
                         Some(Err(error)) => {
                             tracing::warn!(%error, "the backup job failed");
+                            if std::mem::take(&mut backups.announce_full_done) {
+                                cx.emit(FullBackupDone(false));
+                            }
                             backups.refresh_cloud();
                             backups.activity = Activity::Failed(error.to_string().into());
                         }

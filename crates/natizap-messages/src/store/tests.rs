@@ -786,7 +786,7 @@ fn owner_migrations_append_and_claim_guards_history() -> rusqlite::Result<()> {
     let chat = ChatId::new("1@lid");
     store.apply(&[MessageChange::Received(message("1@lid", "a", 10, "hi"))])?;
     // Legacy unnamed non-empty store: pairing claims only via backup+clear.
-    let claim = store.claim_owner("111@s.whatsapp.net", |s| {
+    let claim = store.claim_owner("111@s.whatsapp.net", false, |s| {
         let dir = std::env::temp_dir().join(format!("natizap-p1a-{}", std::process::id()));
         std::fs::create_dir_all(&dir)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -806,7 +806,7 @@ fn owner_migrations_append_and_claim_guards_history() -> rusqlite::Result<()> {
     assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
     // Same-account relink keeps everything, no backup taken.
     store.apply(&[MessageChange::Received(message("1@lid", "b", 20, "again"))])?;
-    let claim = store.claim_owner("111@s.whatsapp.net", |_| {
+    let claim = store.claim_owner("111@s.whatsapp.net", false, |_| {
         panic!("same account must not back up or clear")
     })?;
     assert!(matches!(
@@ -815,13 +815,28 @@ fn owner_migrations_append_and_claim_guards_history() -> rusqlite::Result<()> {
     ));
     assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 1);
     // Failed backup: rows + old owner kept, claim blocked for retry.
-    let claim = store.claim_owner("222@s.whatsapp.net", |_| Err(rusqlite::Error::InvalidQuery))?;
+    let claim = store.claim_owner("222@s.whatsapp.net", false, |_| {
+        Err(rusqlite::Error::InvalidQuery)
+    })?;
     assert!(matches!(claim, super::OwnerClaim::Kept { .. }));
     assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 1);
     assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
     assert_eq!(store.blocked_jid()?.as_deref(), Some("222@s.whatsapp.net"));
     // Seeding never names over a blocked claim.
     assert!(!store.seed_owner("222@s.whatsapp.net")?);
+    // An explicit log out clears whoever links next — even the
+    // same account — and takes no backup copy at all.
+    let claim = store.claim_owner("111@s.whatsapp.net", true, |_| {
+        panic!("an explicit log out makes no .bak copy")
+    })?;
+    assert!(matches!(
+        claim,
+        super::OwnerClaim::Claimed {
+            cleared: Some(None)
+        }
+    ));
+    assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 0);
+    assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
     Ok(())
 }
 

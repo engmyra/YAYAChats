@@ -1019,9 +1019,22 @@ fn settle_owner(
         *blocked = false;
         crate::health::set_exposure_blocked(store_path, false);
     };
+    // An explicit log out left its marker beside the store: the
+    // account's data goes whoever links next, with no `.bak`
+    // copy. The done file tells the next start this store was
+    // already cleared, so the new account's data is not deleted
+    // then; the marker itself stands until both stores are done.
+    let account_dir = store_path.parent().unwrap_or(store_path);
+    let explicit_logout = account_dir.join("logged-out").exists();
+    let mark_done = |explicit_logout: bool| {
+        if explicit_logout {
+            let _ = std::fs::write(account_dir.join("logged-out-messages-cleared"), "");
+        }
+    };
     // Same account relinking before owner was seeded: last-known
     // number proves history is its own; name it, clear nothing.
     if pairing
+        && !explicit_logout
         && matches!(store.owner_jid(), Ok(None))
         && matches!(store.blocked_jid(), Ok(None))
         && known_phone
@@ -1041,8 +1054,11 @@ fn settle_owner(
         true
     } else {
         match (store.owner_jid(), store.blocked_jid()) {
-            (Ok(Some(current)), Ok(marker)) => current != linked || marker.is_some(),
+            (Ok(Some(current)), Ok(marker)) => {
+                explicit_logout || current != linked || marker.is_some()
+            }
             (Ok(None), Ok(Some(_))) => true,
+            (Ok(None), Ok(None)) if explicit_logout => true,
             (Ok(None), Ok(None)) => {
                 match store.seed_owner(linked) {
                     Ok(_) => {
@@ -1072,29 +1088,45 @@ fn settle_owner(
         unblock(blocked);
         return;
     }
-    match store.claim_owner(linked, |s| backup_before_clear(s, store_path)) {
+    match store.claim_owner(linked, explicit_logout, |s| {
+        backup_before_clear(s, store_path)
+    }) {
         Ok(OwnerClaim::Claimed { cleared: None }) => {
             tracing::info!("store owner: {linked}");
+            mark_done(explicit_logout);
             unblock(blocked);
         }
         Ok(OwnerClaim::Claimed {
             cleared: Some(backup),
         }) => {
             tracing::info!("store owner: {linked}");
-            crate::health::set_notice(
-                store_path,
-                format!(
-                    "A different account is paired, so the previous account's messages were backed up whole to {} and cleared from the store. Copy diagnostics and send the report if that was not intended.",
-                    backup.display()
-                ),
-            );
-            crate::health::note(
-                store_path,
-                format!(
-                    "paired as {linked}: backed up to {}, cleared the previous account's messages",
-                    backup.display()
-                ),
-            );
+            match &backup {
+                Some(backup) => {
+                    crate::health::set_notice(
+                        store_path,
+                        format!(
+                            "A different account is paired, so the previous account's messages were backed up whole to {} and cleared from the store. Copy diagnostics and send the report if that was not intended.",
+                            backup.display()
+                        ),
+                    );
+                    crate::health::note(
+                        store_path,
+                        format!(
+                            "paired as {linked}: backed up to {}, cleared the previous account's messages",
+                            backup.display()
+                        ),
+                    );
+                }
+                None => {
+                    crate::health::note(
+                        store_path,
+                        format!(
+                            "paired as {linked}: previous account logged out explicitly, its messages cleared with no backup copy"
+                        ),
+                    );
+                }
+            }
+            mark_done(explicit_logout);
             // Photo-draft files go with their cleared index, only now.
             let drafts = crate::photo_drafts::drafts_dir(store_path);
             if let Err(error) = std::fs::remove_dir_all(&drafts)
@@ -1105,13 +1137,17 @@ fn settle_owner(
             unblock(blocked);
         }
         Ok(OwnerClaim::ClearedUnnamed { backup, error }) => {
+            let kept = match &backup {
+                Some(backup) => format!("backed up whole to {} and cleared", backup.display()),
+                None => "cleared with no backup copy, as the explicit log out asked".to_owned(),
+            };
             crate::health::set_notice(
                 store_path,
                 format!(
-                    "A different account is paired, so the previous account's messages were backed up whole to {} and cleared from the store, but naming the new owner failed ({error}); it retries on reconnect. Copy diagnostics and send the report.",
-                    backup.display()
+                    "A different account is paired, so the previous account's messages were {kept} from the store, but naming the new owner failed ({error}); it retries on reconnect. Copy diagnostics and send the report."
                 ),
             );
+            mark_done(explicit_logout);
             unblock(blocked);
         }
         Ok(OwnerClaim::Kept {

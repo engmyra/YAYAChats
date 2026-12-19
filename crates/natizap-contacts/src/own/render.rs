@@ -142,18 +142,25 @@ impl OwnProfile {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.confirming_log_out {
                             this.confirming_log_out = false;
-                            let delete_downloads = this.delete_downloads;
-                            this.delete_downloads = false;
-                            cx.emit(OwnProfileLogOut { delete_downloads });
+                            let delete_downloads = !this.keep_downloads;
+                            let make_backup = this.make_backup;
+                            this.keep_downloads = true;
+                            this.make_backup = false;
+                            cx.emit(OwnProfileLogOut {
+                                delete_downloads,
+                                make_backup,
+                            });
                         } else {
                             this.confirming_log_out = true;
-                            this.delete_downloads = false;
+                            this.keep_downloads = true;
+                            this.make_backup = false;
                         }
                         cx.notify();
                     })),
             )
             .when(confirming, |slot| {
                 let weak = cx.weak_entity();
+                let weak_backup = cx.weak_entity();
                 slot.child(
                     div()
                         .text_size(px(12.5))
@@ -165,7 +172,7 @@ impl OwnProfile {
                     div()
                         .text_size(px(12.5))
                         .text_color(rgb(theme.muted))
-                        .child(cx.tr("Delete account data at next start")),
+                        .child(cx.tr("Account data is deleted; no backup copy is left behind.")),
                 )
                 .child(
                     div()
@@ -173,10 +180,10 @@ impl OwnProfile {
                         .items_center()
                         .gap_3()
                         .child(
-                            Switch::new("own-profile-log-out-downloads", self.delete_downloads)
+                            Switch::new("own-profile-log-out-downloads", self.keep_downloads)
                                 .on_toggle(move |on, _, cx| {
                                     let _ = weak.update(cx, |this, cx| {
-                                        this.delete_downloads = on;
+                                        this.keep_downloads = on;
                                         cx.notify();
                                     });
                                 }),
@@ -185,13 +192,43 @@ impl OwnProfile {
                             div()
                                 .flex()
                                 .flex_col()
-                                .child(cx.tr("Delete downloaded files too"))
+                                .child(cx.tr("Keep media folder"))
                                 .child(
                                     div()
                                         .text_size(px(12.5))
                                         .text_color(rgb(theme.muted))
                                         .child(cx.tr(
-                                            "Downloaded files are kept unless you turn this on.",
+                                            "Downloaded files stay where they are. Turn off to delete them too.",
+                                        )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            Switch::new("own-profile-log-out-backup", self.make_backup).on_toggle(
+                                move |on, _, cx| {
+                                    let _ = weak_backup.update(cx, |this, cx| {
+                                        this.make_backup = on;
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(cx.tr("Make a full backup first"))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.muted))
+                                        .child(cx.tr(
+                                            "Off: no backup. On: pick a folder; log out waits until it finishes.",
                                         )),
                                 ),
                         ),
