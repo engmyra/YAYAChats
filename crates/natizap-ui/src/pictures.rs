@@ -95,6 +95,17 @@ pub fn preload_picture(size: PictureSize, path: std::path::PathBuf, cx: &mut App
     });
 }
 
+/// Lets go of every picture of `size` now, decoded or decoding: the
+/// viewer closing calls this, so its full-size photos do not sit in
+/// the cache (and on the GPU) until the budget trim happens to run.
+pub fn release_pictures(size: PictureSize, cx: &mut App) {
+    if !cx.has_global::<Caches>() {
+        return;
+    }
+    let cache = cx.global::<Caches>().of(size);
+    cache.update(cx, |pictures, cx| pictures.release(cx));
+}
+
 struct Provider(PictureSize);
 
 impl ImageCacheProvider for Provider {
@@ -319,6 +330,15 @@ impl Pictures {
             self.bytes += bytes_of(image);
         }
         held.state = State::Done(decoded);
+    }
+
+    fn release(&mut self, cx: &mut App) {
+        for (_, held) in self.held.drain() {
+            if let State::Done(Ok(image)) = held.state {
+                cx.drop_image(image, None);
+            }
+        }
+        self.bytes = 0;
     }
 
     /// Lets go of the pictures off screen, the longest unseen first, while

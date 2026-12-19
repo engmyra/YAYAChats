@@ -45,8 +45,18 @@ impl ConversationView {
         {
             return false;
         }
-        let Some(error) = log.download_failure(&media.fetch.message_id) else {
-            return false;
+        // The failed set is in memory only: after a restart, or a
+        // reconnect clearing it, a refused file reads as never
+        // tried and the viewer opened over its preview again. An
+        // expired link with no file here is that same dead end at
+        // click time — recovery stays with the download button /
+        // Downloads page, which ask the phone to upload it again.
+        let error = match log.download_failure(&media.fetch.message_id) {
+            Some(error) => error,
+            None if media.fetch.media.link_expired() => {
+                "WhatsApp refused this file".to_owned()
+            }
+            None => return false,
         };
         self.show_media_notice(super::carousel::refusal_message(&error), cx);
         true

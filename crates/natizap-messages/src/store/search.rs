@@ -116,6 +116,35 @@ impl MessageStore {
         Ok(found)
     }
 
+    /// Stored messages in `chats` sent in `[from, until)`, oldest
+    /// first, by id and send time: the search calendar's days. Only
+    /// what this computer already holds; nothing is fetched.
+    pub(crate) fn messages_between(
+        &self,
+        chats: &[ChatId],
+        from: i64,
+        until: i64,
+    ) -> rusqlite::Result<Vec<(String, i64)>> {
+        if chats.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut values = Vec::new();
+        let scope = scope(Some(chats), &mut values);
+        values.push(Value::from(from));
+        values.push(Value::from(until));
+        self.connection
+            .prepare(&format!(
+                "SELECT messages.id, messages.sent_at FROM messages
+                 WHERE {scope} AND messages.deleted = 0
+                   AND messages.sent_at >= ? AND messages.sent_at < ?
+                 ORDER BY messages.sent_at ASC, messages.rowid ASC"
+            ))?
+            .query_map(params_from_iter(values), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect()
+    }
+
     /// The photos whose text, as read, holds `query`, newest first. Read
     /// text has no reliable capitals nor accents, so neither counts.
     fn photo_matches(

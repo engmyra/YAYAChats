@@ -9,7 +9,7 @@ use natizap_protocol::{
 };
 use natizap_ui::Tr as _;
 
-use super::{Input, MessageLog, OpenChat, Pinned};
+use super::{DateFilter, Input, MessageLog, OpenChat, Pinned};
 use crate::items::{Item, Members};
 use crate::message::{NoteKind, SystemNote};
 use crate::presence::Presence;
@@ -59,6 +59,9 @@ pub(super) struct Thread {
     pub(super) auto_asked: u8,
     /// Word on the last history ask, shown over a blank chat.
     pub(super) ask_diag: Option<gpui::SharedString>,
+    /// The date filter applied to this chat, kept per chat until
+    /// reset: only its days are read and shown.
+    pub(super) date_filter: Option<DateFilter>,
 }
 
 impl MessageLog {
@@ -304,7 +307,17 @@ impl MessageLog {
         // replaces them when it answers, so a reopened chat is
         // never a blank loading pane. A chat never shown this
         // run starts empty, as before.
-        let cached = self.recent.get(&chat.id);
+        let filter = self
+            .prefs
+            .date_filters
+            .get(chat.id.as_str())
+            .and_then(|rule| DateFilter::parse(rule));
+        // Kept rows are the whole chat's newest window; under a
+        // filter they would paint days the filter excludes.
+        let cached = filter
+            .is_none()
+            .then(|| self.recent.get(&chat.id))
+            .flatten();
         self.threads.insert(
             pane,
             Thread {
@@ -318,9 +331,10 @@ impl MessageLog {
                 going_back: None,
                 auto_asked: 0,
                 ask_diag: None,
+                date_filter: filter,
             },
         );
-        self.send_input(Input::Open(pane, chat));
+        self.send_input(Input::Open(pane, chat, filter));
         cx.notify();
     }
 
@@ -360,6 +374,47 @@ impl MessageLog {
     /// sent then can be gone to.
     pub(crate) fn reach(&self, pane: Pane, sent_at: i64) {
         self.send_input(Input::Reach(pane, sent_at));
+    }
+
+    /// The date filter applied to `pane`'s chat, if any: the
+    /// sign over its messages and its quick reset read this.
+    pub(crate) fn date_filter(&self, pane: Pane) -> Option<DateFilter> {
+        self.thread(pane).and_then(|thread| thread.date_filter)
+    }
+
+    /// Applies `filter` to `pane`'s chat (`None` resets it to
+    /// the whole chat), kept per chat in the settings file until
+    /// reset. A quick filter is kept as its rule, so "Today"
+    /// still means today tomorrow.
+    pub(crate) fn set_date_filter(
+        &mut self,
+        pane: Pane,
+        filter: Option<DateFilter>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.open_chat(pane).map(|chat| chat.id.clone()) else {
+            return;
+        };
+        match filter {
+            Some(filter) => {
+                self.prefs
+                    .date_filters
+                    .insert(chat.as_str().to_owned(), filter.key());
+            }
+            None => {
+                self.prefs.date_filters.remove(chat.as_str());
+            }
+        }
+        for thread in self.threads_of(&chat) {
+            thread.date_filter = filter;
+            thread.loaded = false;
+            thread.items = Arc::from([]);
+            thread.going_back = None;
+        }
+        self.recent.remove(&chat);
+        self.recent_order.retain(|kept| kept != &chat);
+        self.send_input(Input::DateFilter(pane, filter));
+        self.keep_prefs(cx);
     }
 
     /// The panes showing `chat`.

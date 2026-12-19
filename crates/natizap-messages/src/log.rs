@@ -24,6 +24,7 @@ mod actions;
 mod backlog;
 pub(crate) use backlog::{Reactor, Seen};
 pub(crate) mod calls;
+pub(crate) mod date_filter;
 mod downloads;
 mod folder;
 mod gifs;
@@ -63,6 +64,7 @@ mod view_once;
 mod worker;
 
 pub use backlog::StoredStatus;
+pub(crate) use date_filter::DateFilter;
 pub(crate) use downloads::Download;
 use downloads::{Background, Failed, Running, Then};
 pub(crate) use folder::{MoveProgress, MoveReport, MoveState};
@@ -164,7 +166,10 @@ pub struct SendFailed {
 
 enum Input {
     Event(Arc<Event>),
-    Open(Pane, OpenChat),
+    Open(Pane, OpenChat, Option<DateFilter>),
+    /// A pane's chat shows only this date filter's days from now
+    /// on (`None` resets it to the whole chat).
+    DateFilter(Pane, Option<DateFilter>),
     Close(Pane),
     /// Read the open chat again, to fetch what it shows anew.
     Refresh,
@@ -744,8 +749,7 @@ impl MessageLog {
         for chat in addresses {
             self.recent.remove(chat);
         }
-        self.recent_order
-            .retain(|kept| !addresses.contains(kept));
+        self.recent_order.retain(|kept| !addresses.contains(kept));
         for chat in addresses {
             self.send_input(Input::from(MessageChange::Forgotten {
                 chat: chat.clone(),
@@ -832,6 +836,27 @@ impl MessageLog {
         })
     }
 
+    /// Stored messages in `chats` sent in `[from, until)`, oldest
+    /// first: the search calendar's marked days. Read off the UI
+    /// thread; nothing beyond the store is fetched.
+    pub(crate) fn messages_between(
+        &self,
+        chats: Vec<ChatId>,
+        from: i64,
+        until: i64,
+        cx: &App,
+    ) -> Task<Vec<(String, i64)>> {
+        let path = self.store_path.clone();
+        cx.background_spawn(async move {
+            MessageStore::open_reading(&path)
+                .and_then(|store| store.messages_between(&chats, from, until))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not read the calendar days");
+                    Vec::new()
+                })
+        })
+    }
+
     /// Names people by `names`, by address, where their messages do not:
     /// the address book's names, and those people chose that older
     /// messages lack.
@@ -911,22 +936,31 @@ impl MessageLog {
                 older,
             } => {
                 // Keep these rows ready for the next opening of
-                // this chat, newest shown first, capped.
-                self.recent_order.retain(|kept| kept != &chat);
-                self.recent_order.push_front(chat.clone());
-                while self.recent_order.len() > CACHED_CHATS {
-                    if let Some(oldest) = self.recent_order.pop_back() {
-                        self.recent.remove(&oldest);
+                // this chat, newest shown first, capped. A
+                // date-filtered showing is not kept: reopening
+                // must never paint the filtered span as the chat,
+                // nor the whole chat over an applied filter.
+                let filtered = self
+                    .threads
+                    .values()
+                    .any(|thread| thread.open.id == chat && thread.date_filter.is_some());
+                if !filtered {
+                    self.recent_order.retain(|kept| kept != &chat);
+                    self.recent_order.push_front(chat.clone());
+                    while self.recent_order.len() > CACHED_CHATS {
+                        if let Some(oldest) = self.recent_order.pop_back() {
+                            self.recent.remove(&oldest);
+                        }
                     }
+                    self.recent.insert(
+                        chat.clone(),
+                        CachedThread {
+                            items: Arc::clone(&items),
+                            pinned: pinned.clone(),
+                            older,
+                        },
+                    );
                 }
-                self.recent.insert(
-                    chat.clone(),
-                    CachedThread {
-                        items: Arc::clone(&items),
-                        pinned: pinned.clone(),
-                        older,
-                    },
-                );
                 let mut shown = false;
                 for thread in self.threads_of(&chat) {
                     thread.loaded = true;
@@ -978,7 +1012,8 @@ impl MessageLog {
                             // Preview id wins as the exact anchor;
                             // without it fall back to `last_at + 1`
                             // with an empty id, never both anchors.
-                            if thread.auto_asked == 0
+                            if thread.date_filter.is_none()
+                                && thread.auto_asked == 0
                                 && thread.open.last_at.is_some_and(|at| at > newest)
                             {
                                 thread.auto_asked = 1;

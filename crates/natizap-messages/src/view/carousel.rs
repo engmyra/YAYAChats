@@ -18,7 +18,7 @@ use natizap_ui::i18n::month_name;
 use natizap_ui::motion::{fade_in, slide_in};
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, TextInput, fill};
-use natizap_ui::{PictureSize, Zoom, pictures, preload_picture};
+use natizap_ui::{PictureSize, Zoom, pictures, preload_picture, release_pictures};
 
 use super::ConversationView;
 use crate::carousel::{Carousel, Moved, Scan, ScanState, Toward};
@@ -147,7 +147,12 @@ impl ConversationView {
             return;
         };
         let mut items = vec![carousel.current().clone()];
-        items.extend(carousel.neighbours());
+        // Only the next photo is preloaded, not both neighbours:
+        // three full-size decodes held at once was the viewer's RAM
+        // jump; stepping back decodes on demand.
+        if let Some(next) = carousel.neighbours().pop() {
+            items.push(next);
+        }
         for media in items {
             if media.fetch.kind == ContentKind::Photo
                 && let Some(file) = on_disk(&media)
@@ -206,10 +211,9 @@ impl ConversationView {
         if file.is_none()
             && let Some(error) = log.download_failure(&media.fetch.message_id)
         {
-            if !carousel.view_once
-                && carousel.download_asked.contains(&media.fetch.message_id)
-                && !carousel.failed_shown.contains(&media.fetch.message_id)
-            {
+            if !carousel.view_once {
+                // Any failed item the carousel lands on closes it:
+                // stepped-to items kept a dead banner before.
                 self.close_carousel(cx);
                 self.show_media_notice(refusal_message(&error), cx);
             } else {
@@ -259,6 +263,7 @@ impl ConversationView {
 
     pub(super) fn close_carousel(&mut self, cx: &mut Context<Self>) {
         if let Some(carousel) = self.carousel.take() {
+            release_pictures(PictureSize::Full, cx);
             if carousel.view_once {
                 let fetch = carousel.current().fetch.clone();
                 self.log.update(cx, |log, cx| log.opened_once(fetch, cx));

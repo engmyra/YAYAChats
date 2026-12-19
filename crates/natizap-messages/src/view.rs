@@ -931,6 +931,7 @@ impl Render for ConversationView {
             self.find.is_some(),
             !pinned.is_empty(),
             self.contact_filter_inset(&chat.title, cx),
+            log.date_filter(self.pane).is_some(),
         );
         let messages = self.message_list(&chat.id, inset, window, cx);
         // The privacy blur's area: hovering it reveals what it hides,

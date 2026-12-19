@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{AppContext as _, Context, Task};
-use natizap_ocr::TextModels;
+use natizap_ocr::{TextModels, TextReader};
 use natizap_protocol::ContentKind;
 
 use super::MessageLog;
@@ -139,13 +139,12 @@ impl MessageLog {
             let prepared = cx
                 .background_spawn(async move {
                     models.download().map_err(|error| error.to_string())?;
-                    let reader = models.load().map_err(|error| error.to_string())?;
                     let store = MessageStore::open(&path).map_err(|error| error.to_string())?;
                     let waiting = store.unread_photos().map_err(|error| error.to_string())?;
-                    Ok::<_, String>((Arc::new(reader), Arc::new(Mutex::new(store)), waiting))
+                    Ok::<_, String>((models, Arc::new(Mutex::new(store)), waiting))
                 })
                 .await;
-            let (reader, store, waiting) = match prepared {
+            let (models, store, waiting) = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     tracing::warn!(%error, "photos are not read");
@@ -154,6 +153,10 @@ impl MessageLog {
                 }
             };
             let mut queue = VecDeque::from(waiting);
+            // Loaded only while photos wait, dropped when the queue
+            // empties: the four models and their sessions were held
+            // for the whole run, idle or not, after the first scan.
+            let mut reader: Option<Arc<TextReader>> = None;
             loop {
                 // Photos just downloaded go first: they are the ones the
                 // user is likeliest to look for.
@@ -171,13 +174,33 @@ impl MessageLog {
                     return;
                 }
                 let Some((message_id, file)) = queue.pop_front() else {
+                    reader = None;
                     match arrived.recv().await {
                         Ok(photo) => queue.push_back(photo),
                         Err(_) => return,
                     }
                     continue;
                 };
-                let (reader, store) = (Arc::clone(&reader), Arc::clone(&store));
+                if reader.is_none() {
+                    let models = models.clone();
+                    match cx
+                        .background_spawn(async move { models.load() })
+                        .await
+                    {
+                        Ok(loaded) => reader = Some(Arc::new(loaded)),
+                        Err(error) => {
+                            tracing::warn!(%error, "photos are not read");
+                            let _ = this.update(cx, |log, cx| {
+                                log.tell_reading(PhotoReading::Failed, cx)
+                            });
+                            return;
+                        }
+                    }
+                }
+                let Some(reader) = reader.clone() else {
+                    continue;
+                };
+                let store = Arc::clone(&store);
                 cx.background_spawn(async move {
                     // Gone from disk: read when it is downloaded again.
                     if !file.is_file() {

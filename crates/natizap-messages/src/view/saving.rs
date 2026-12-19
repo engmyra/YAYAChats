@@ -50,6 +50,9 @@ impl ConversationView {
 
     /// Opens `media` with the system's app for it, downloading it first.
     pub(crate) fn open_media_external(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        if self.media_refused(media, cx) {
+            return;
+        }
         let (fetch, file) = (media.fetch.clone(), media.file.clone());
         self.log
             .update(cx, |log, cx| log.open_external(fetch, file.as_deref(), cx));

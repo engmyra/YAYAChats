@@ -2,7 +2,7 @@
 //! file as `key=value` lines, so a key this version does not know stays
 //! harmless.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use natizap_protocol::ContentKind;
@@ -342,6 +342,10 @@ pub(super) struct ChatPrefs {
     /// The templates are the user's own, not the defaults: only then
     /// are they written, so better defaults reach everyone else.
     pub(super) smart_templates_custom: bool,
+    /// Each chat's date filter rule, by chat address: kept until
+    /// the user resets it in that chat. Quick filters are rules
+    /// ("today"), not dates, so they roll over midnight.
+    pub(super) date_filters: HashMap<String, String>,
 }
 
 impl Default for ChatPrefs {
@@ -365,6 +369,7 @@ impl Default for ChatPrefs {
             smart_replies_off: HashSet::new(),
             smart_templates: default_smart_templates(),
             smart_templates_custom: false,
+            date_filters: HashMap::new(),
         }
     }
 }
@@ -461,6 +466,15 @@ impl ChatPrefs {
             } else {
                 default_smart_templates()
             },
+            // One line per filtered chat: `date_filter=<chat><TAB><rule>`.
+            date_filters: text
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .filter(|(key, _)| key.trim() == "date_filter")
+                .filter_map(|(_, kept)| kept.split_once('\t'))
+                .map(|(chat, rule)| (chat.trim().to_owned(), rule.trim().to_owned()))
+                .filter(|(chat, rule)| !chat.is_empty() && !rule.is_empty())
+                .collect(),
         }
     }
 
@@ -501,6 +515,11 @@ impl ChatPrefs {
             if self.smart_replies { "on" } else { "off" },
             chats(&self.smart_replies_off),
         );
+        let mut filtered: Vec<(&String, &String)> = self.date_filters.iter().collect();
+        filtered.sort();
+        for (chat, rule) in filtered {
+            text.push_str(&format!("date_filter={chat}\t{rule}\n"));
+        }
         if self.smart_templates_custom {
             text.push_str("smart_templates=custom\n");
         }
@@ -557,6 +576,7 @@ mod tests {
                 reply: "It is R$ 10, = final".to_owned(),
             }],
             smart_templates_custom: true,
+            date_filters: [("5511@s.whatsapp.net".to_owned(), "today".to_owned())].into(),
         };
         assert_eq!(ChatPrefs::parse(&prefs.format()), prefs);
         // Agreeing to Microsoft, the old provider, does not agree
@@ -584,6 +604,7 @@ mod tests {
                 smart_replies_off: HashSet::new(),
                 smart_templates: default_smart_templates(),
                 smart_templates_custom: false,
+                date_filters: HashMap::new(),
             }
         );
         // Until written, every kind downloads on its own, documents

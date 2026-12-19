@@ -694,7 +694,11 @@ impl MessageStore {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(statement);
             let mut orphaned: Vec<PathBuf> = Vec::new();
-            for path in rows.into_iter().flat_map(|(file, poster)| [file, poster]).flatten() {
+            for path in rows
+                .into_iter()
+                .flat_map(|(file, poster)| [file, poster])
+                .flatten()
+            {
                 let live: i64 = connection.query_row(
                     "SELECT COUNT(*) FROM messages WHERE deleted = 0 \
                      AND (media_file = ?1 OR media_poster = ?1)",
@@ -895,6 +899,38 @@ impl MessageStore {
                         .iter()
                         .map(|chat| Value::from(chat.as_str().to_owned()))
                         .chain([Value::from(before)]),
+                ),
+                message_from_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// The newest `limit` messages filed under any of `chats` and
+    /// sent in `[from, until)` (Unix seconds), oldest first: a
+    /// date-filtered chat reads only its span, however long the
+    /// whole chat is.
+    pub(crate) fn history_between(
+        &self,
+        chats: &[ChatId],
+        from: i64,
+        until: i64,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Message>> {
+        let placeholders = vec!["?"; chats.len()].join(", ");
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT * FROM messages WHERE chat IN ({placeholders})
+             AND sent_at >= ? AND sent_at < ?
+             ORDER BY sent_at DESC, rowid DESC LIMIT {limit}"
+        ))?;
+        let mut messages = statement
+            .query_map(
+                params_from_iter(
+                    chats
+                        .iter()
+                        .map(|chat| Value::from(chat.as_str().to_owned()))
+                        .chain([Value::from(from), Value::from(until)]),
                 ),
                 message_from_row,
             )?
@@ -1689,7 +1725,9 @@ fn trim_thumbnails(connection: &mut Connection) -> rusqlite::Result<()> {
     const DAY: i64 = 24 * 60 * 60;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        });
     let stamp: Option<(i64, i64)> = connection
         .query_row("SELECT at, vacuum_at FROM thumb_trim LIMIT 1", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -1743,9 +1781,7 @@ fn trim_thumbnails(connection: &mut Connection) -> rusqlite::Result<()> {
                     && now - row.sent_at > 180 * DAY
                     && match row.direct_path.as_deref() {
                         None | Some("") => true,
-                        Some(path) => {
-                            link_expires_at(path).is_some_and(|at| now - at > 30 * DAY)
-                        }
+                        Some(path) => link_expires_at(path).is_some_and(|at| now - at > 30 * DAY),
                     };
                 let reason = if row.deleted {
                     Some(&mut trim.deleted)
@@ -1797,8 +1833,7 @@ fn trim_thumbnails(connection: &mut Connection) -> rusqlite::Result<()> {
     // Freed thumbnail bytes sit in free pages until a vacuum
     // gives them back to the disk.
     let page_size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-    let free_pages: i64 =
-        connection.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    let free_pages: i64 = connection.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
     if free_pages * page_size < 8 * 1024 * 1024 || now - vacuum_at < DAY {
         return Ok(());
     }

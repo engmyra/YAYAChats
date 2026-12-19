@@ -11,8 +11,8 @@ use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::{Account, Anchor, ChatId, ContentKind, PersonName, Ringing, Unread};
 
 use super::{
-    Aside, FIRST_PAINT_MESSAGES, Input, Lane, Lanes, Older, OpenChat, Output, Pane, Pinned,
-    SHOWN_MESSAGES,
+    Aside, DateFilter, FIRST_PAINT_MESSAGES, Input, Lane, Lanes, Older, OpenChat, Output, Pane,
+    Pinned, SHOWN_MESSAGES,
 };
 use crate::items::{Members, Summary, items};
 use crate::media::{fetch_on_sight, posters_on_sight};
@@ -43,11 +43,19 @@ struct Seat {
     /// the chat having nothing kept here: asked once, not on every
     /// refresh.
     asked_recent: bool,
+    /// Only this date filter's days are read and shown, until
+    /// reset. Its span is computed at every read, so a quick
+    /// filter rolls over midnight.
+    filter: Option<DateFilter>,
 }
 
 impl Seat {
     /// `chat`, just opened, its members named as `names` says.
-    fn new(chat: OpenChat, names: &Arc<HashMap<ChatId, PersonName>>) -> Self {
+    fn new(
+        chat: OpenChat,
+        filter: Option<DateFilter>,
+        names: &Arc<HashMap<ChatId, PersonName>>,
+    ) -> Self {
         Self {
             chat,
             reach: None,
@@ -61,6 +69,7 @@ impl Seat {
             opened: true,
             refresh: false,
             asked_recent: false,
+            filter,
         }
     }
 }
@@ -326,8 +335,17 @@ impl Worker {
                     shown.extend(go_back(seat));
                 }
             }
-            Input::Open(pane, chat) => {
-                self.seats.insert(pane, Seat::new(chat, &self.names));
+            Input::Open(pane, chat, filter) => {
+                self.seats
+                    .insert(pane, Seat::new(chat, filter, &self.names));
+            }
+            Input::DateFilter(pane, filter) => {
+                if let Some(seat) = self.seats.get_mut(&pane) {
+                    seat.filter = filter;
+                    seat.reach = None;
+                    seat.extra = 0;
+                    seat.refresh = true;
+                }
             }
             Input::Members(chat, known) => {
                 for seat in self.seats.values_mut().filter(|seat| seat.chat.id == chat) {
@@ -549,6 +567,7 @@ fn show(
             seat.reach,
             seat.extra,
             first_paint.then_some(FIRST_PAINT_MESSAGES),
+            seat.filter,
         );
         if first_paint
             && matches!(&rows, Output::Thread { items, .. } if items.len() >= FIRST_PAINT_MESSAGES)
@@ -566,7 +585,7 @@ fn show(
         // newest messages once, rather than leave the chat blank until
         // someone presses for older ones. `go_back` counts back from
         // just after the chat's latest message then.
-        if blank && seat.older == Older::OnPhone && !seat.asked_recent {
+        if blank && seat.filter.is_none() && seat.older == Older::OnPhone && !seat.asked_recent {
             seat.asked_recent = true;
             shown.extend(go_back(seat));
         }
@@ -668,7 +687,11 @@ fn thread(
     reach: Option<i64>,
     extra: usize,
     first_paint: Option<usize>,
+    filter: Option<DateFilter>,
 ) -> (Output, Option<Output>, Option<(ChatId, Anchor)>) {
+    // The filter's span, computed now: a quick filter chosen
+    // yesterday covers today's days today.
+    let span = filter.and_then(DateFilter::range);
     let reached = reach
         .and_then(|sent_at| {
             store
@@ -678,12 +701,14 @@ fn thread(
         })
         .map_or(0, |count| count + REACH_CONTEXT);
     let limit = first_paint.unwrap_or_else(|| SHOWN_MESSAGES.max(reached) + extra);
-    let messages = store
-        .latest(&chat.addresses, limit)
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read messages");
-            Vec::new()
-        });
+    let messages = match span {
+        Some((from, until)) => store.history_between(&chat.addresses, from, until, limit),
+        None => store.latest(&chat.addresses, limit),
+    }
+    .unwrap_or_else(|error| {
+        tracing::error!(%error, "could not read messages");
+        Vec::new()
+    });
     let reactions = store.reactions(&messages).unwrap_or_else(|error| {
         tracing::error!(%error, "could not read reactions");
         HashMap::new()
@@ -696,17 +721,21 @@ fn thread(
     // the oldest of them on, so one older than the window waits
     // until the chat is shown back to it.
     let since = messages.first().map_or(0, |message| message.sent_at);
-    let pin_notices = store
+    let mut pin_notices = store
         .pin_notices(&chat.addresses, since)
         .unwrap_or_else(|error| {
             tracing::error!(%error, "could not read the pin entries");
             Vec::new()
         });
     // The group changes standing among them, from the same moment.
-    let notes = store.notes(&chat.addresses, since).unwrap_or_else(|error| {
+    let mut notes = store.notes(&chat.addresses, since).unwrap_or_else(|error| {
         tracing::error!(%error, "could not read the group changes");
         Vec::new()
     });
+    if let Some((_, until)) = span {
+        pin_notices.retain(|notice| notice.at < until);
+        notes.retain(|note| note.at < until);
+    }
     let addons = Addons {
         reactions: &reactions,
         votes: &votes,
@@ -750,7 +779,11 @@ fn thread(
     // A full first paint says nothing either way; the full window
     // read behind it settles it, and Stored keeps the way back
     // open meanwhile.
-    let older = if first_paint.is_some() && messages.len() >= limit {
+    let older = if span.is_some() {
+        // Paging back stays inside the span; the phone is never
+        // asked for days the filter excludes.
+        Older::Stored
+    } else if first_paint.is_some() && messages.len() >= limit {
         Older::Stored
     } else if messages.len() < limit {
         Older::OnPhone

@@ -22,6 +22,8 @@ const HEADER_HEIGHT: f32 = 58.0;
 pub(super) const FIND_HEIGHT: f32 = 44.0;
 /// Height of the pinned message's bar, which floats under the header.
 pub(super) const PINNED_HEIGHT: f32 = 40.0;
+/// Height of the applied date filter's sign under the header.
+pub(super) const DATE_FILTER_HEIGHT: f32 = 36.0;
 /// Room above the header, and between the pieces of glass under it.
 const GAP: f32 = 6.0;
 /// Tag chips the header shows before the rest fold into a `+N` chip.
@@ -51,10 +53,18 @@ pub struct HeaderNotes {
 
 /// How far down the messages start, so the first clears the glass over
 /// them: the header, and the find and pinned bars when they show.
-pub(super) fn top_inset(finding: bool, pinned: bool, contact_filter: f32) -> Pixels {
+pub(super) fn top_inset(
+    finding: bool,
+    pinned: bool,
+    contact_filter: f32,
+    date_filter: bool,
+) -> Pixels {
     let mut inset = GAP + HEADER_HEIGHT + GAP + contact_filter;
     if finding {
         inset += FIND_HEIGHT + GAP;
+    }
+    if date_filter {
+        inset += DATE_FILTER_HEIGHT + GAP;
     }
     if pinned {
         inset += PINNED_HEIGHT + GAP;
@@ -79,6 +89,7 @@ impl ConversationView {
             self.contact_filter_panel(title, cx)
                 .map(IntoElement::into_any_element),
             self.find_bar(cx).map(IntoElement::into_any_element),
+            self.date_filter_bar(cx).map(IntoElement::into_any_element),
             self.pinned_bar(pinned, cx)
                 .map(IntoElement::into_any_element),
             self.pinned_list_card(pinned, cx)

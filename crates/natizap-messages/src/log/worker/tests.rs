@@ -52,7 +52,7 @@ fn chat_of(count: usize) -> rusqlite::Result<(MessageStore, Seat)> {
         last_id: None,
         last_from_me: false,
     };
-    Ok((store, Seat::new(chat, &Arc::default())))
+    Ok((store, Seat::new(chat, None, &Arc::default())))
 }
 
 /// Reads `seat`'s rows as `show` does, and how many messages they hold.
@@ -134,8 +134,8 @@ fn a_blank_chat_is_filled_back_from_just_after_its_latest_message() {
 }
 
 #[test]
-fn an_opening_chat_first_paints_a_screenful_then_asks_for_the_full_window()
--> rusqlite::Result<()> {
+fn an_opening_chat_first_paints_a_screenful_then_asks_for_the_full_window() -> rusqlite::Result<()>
+{
     let (store, mut seat) = chat_of(SHOWN_MESSAGES + 10)?;
     assert!(seat.opened);
     let shown = show(&store, &mut seat, &mut Vec::new(), &mut HashSet::new());
@@ -155,5 +155,21 @@ fn an_opening_chat_first_paints_a_screenful_then_asks_for_the_full_window()
     assert!(seat.refresh, "the full window follows behind it");
     assert_eq!(read(&store, &mut seat), SHOWN_MESSAGES);
     assert!(!seat.refresh);
+    Ok(())
+}
+
+#[test]
+fn a_date_filtered_chat_reads_only_its_span() -> rusqlite::Result<()> {
+    // Messages stand at 1000..1009; a custom span far from them
+    // shows none and never asks the phone for excluded days.
+    let (store, mut seat) = chat_of(10)?;
+    seat.filter = Some(DateFilter::Custom {
+        from: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
+        to: chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap(),
+    });
+    assert_eq!(read(&store, &mut seat), 0);
+    assert_eq!(seat.older, Older::Stored);
+    seat.filter = None;
+    assert_eq!(read(&store, &mut seat), 10);
     Ok(())
 }
