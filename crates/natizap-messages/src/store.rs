@@ -994,7 +994,9 @@ impl MessageStore {
                     at: row.get(1)?,
                     pinned: row.get(2)?,
                     by_me: row.get(3)?,
-                    actor: row.get(4)?,
+                    actor: row
+                        .get::<_, Option<String>>(4)?
+                        .map(|actor| note_name(&actor)),
                     target_sent_at: row.get(5)?,
                 })
             })?
@@ -1053,11 +1055,13 @@ impl MessageStore {
                     id: row.get(1)?,
                     at: row.get(2)?,
                     kind: NoteKind::from_name(&kind).unwrap_or(NoteKind::Settings),
-                    actor: row.get(4)?,
+                    actor: row
+                        .get::<_, Option<String>>(4)?
+                        .map(|actor| note_name(&actor)),
                     actor_is_me: row.get(5)?,
                     people: people
                         .filter(|names| !names.is_empty())
-                        .map(|names| names.split('\u{1f}').map(str::to_owned).collect())
+                        .map(|names| names.split('\u{1f}').map(note_name).collect())
                         .unwrap_or_default(),
                     people_are_me: row.get(7)?,
                     old: row.get(8)?,
@@ -1213,6 +1217,22 @@ impl MessageStore {
         }
         tx.commit()?;
         Ok(changed)
+    }
+}
+
+/// A stored note name as it may stand in the timeline: notes
+/// written before people were resolved can hold a raw address,
+/// which is shown as its number, or as an unknown contact when
+/// the address carries no number.
+fn note_name(name: &str) -> String {
+    if name.ends_with("@lid") {
+        "Unknown contact".to_owned()
+    } else if name.ends_with("@s.whatsapp.net") {
+        ChatId::new(name)
+            .phone_number()
+            .unwrap_or_else(|| "Unknown contact".to_owned())
+    } else {
+        name.to_owned()
     }
 }
 

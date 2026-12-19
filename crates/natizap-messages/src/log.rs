@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -84,6 +84,26 @@ use worker::sync;
 /// kept small so opening a chat paints at once; scrolling up pages
 /// in the same count again from the store.
 const SHOWN_MESSAGES: usize = 120;
+
+/// How many of a chat's newest messages the first paint of an
+/// opening chat reads: a screenful and a little above it, so the
+/// rows are on screen before the full window is read behind them.
+const FIRST_PAINT_MESSAGES: usize = 48;
+
+/// How many chats' rows are kept ready to paint the moment the
+/// chat is opened again, most recently shown first.
+const CACHED_CHATS: usize = 12;
+
+/// A chat's rows as last read, kept so reopening it paints at
+/// once instead of over a blank "Loading messages" pane while
+/// the worker reads the store again. The worker still re-reads
+/// on every open and replaces these rows when it answers.
+#[derive(Debug)]
+pub(super) struct CachedThread {
+    pub(super) items: Arc<[Item]>,
+    pub(super) pinned: Vec<Pinned>,
+    pub(super) older: Older,
+}
 
 /// The chat to show, as the chat list knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,6 +328,11 @@ pub struct MessageLog {
     inputs: Inputs,
     /// The chat each pane shows, and what is known of it.
     threads: HashMap<Pane, Thread>,
+    /// Rows of the chats shown most recently, by chat, ready to
+    /// paint instantly on reopen; `recent_order` is their order,
+    /// newest first, capped at [`CACHED_CHATS`].
+    recent: HashMap<ChatId, CachedThread>,
+    recent_order: VecDeque<ChatId>,
     sent_count: u64,
     media_dir: PathBuf,
     /// The account's folders in a download root, the one downloads
@@ -634,6 +659,8 @@ impl MessageLog {
             protocol,
             inputs: inputs_tx,
             threads: HashMap::new(),
+            recent: HashMap::new(),
+            recent_order: VecDeque::new(),
             sent_count: 0,
             maps_dir: media_dir.join("maps").into(),
             media_dir,
@@ -711,7 +738,14 @@ impl MessageLog {
 
     /// Forgets the messages filed under `addresses`, as the user cleared
     /// their chat (starred ones stay) or deleted it.
-    pub fn forget(&self, addresses: &[ChatId], deleted: bool) {
+    pub fn forget(&mut self, addresses: &[ChatId], deleted: bool) {
+        // Cleared or deleted rows never paint again from the
+        // reopen cache.
+        for chat in addresses {
+            self.recent.remove(chat);
+        }
+        self.recent_order
+            .retain(|kept| !addresses.contains(kept));
         for chat in addresses {
             self.send_input(Input::from(MessageChange::Forgotten {
                 chat: chat.clone(),
@@ -876,6 +910,23 @@ impl MessageLog {
                 pinned,
                 older,
             } => {
+                // Keep these rows ready for the next opening of
+                // this chat, newest shown first, capped.
+                self.recent_order.retain(|kept| kept != &chat);
+                self.recent_order.push_front(chat.clone());
+                while self.recent_order.len() > CACHED_CHATS {
+                    if let Some(oldest) = self.recent_order.pop_back() {
+                        self.recent.remove(&oldest);
+                    }
+                }
+                self.recent.insert(
+                    chat.clone(),
+                    CachedThread {
+                        items: Arc::clone(&items),
+                        pinned: pinned.clone(),
+                        older,
+                    },
+                );
                 let mut shown = false;
                 for thread in self.threads_of(&chat) {
                     thread.loaded = true;

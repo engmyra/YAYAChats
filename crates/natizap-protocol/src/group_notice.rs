@@ -43,6 +43,10 @@ pub enum NoticeKind {
 pub struct NoticePerson {
     /// Their address in the group.
     pub address: ChatId,
+    /// Their phone-number address, when the notification shares it:
+    /// groups that go by LID name people by an address no contact
+    /// is saved under, so the number is what finds their name.
+    pub phone: Option<ChatId>,
     /// The name WhatsApp sent for them, when it sent one.
     pub name: Option<String>,
 }
@@ -99,10 +103,12 @@ pub fn notice(event: &Event) -> Option<GroupNotice> {
         return None;
     };
     let chat = ChatId::new(&update.group_jid.to_non_ad().to_string());
+    // The phone number first: a LID is saved under no contact, so
+    // naming the actor from it alone leaves the raw address.
     let actor = update
-        .participant
+        .participant_pn
         .as_ref()
-        .or(update.participant_pn.as_ref())
+        .or(update.participant.as_ref())
         .map(|jid| ChatId::new(&jid.to_non_ad().to_string()));
     let actor_name = update.notify.clone().filter(|name| !name.trim().is_empty());
     let at = update.timestamp.as_secs();
@@ -149,6 +155,7 @@ pub fn notice(event: &Event) -> Option<GroupNotice> {
                 .clone()
                 .map(|address| {
                     vec![NoticePerson {
+                        phone: address.phone_number().is_some().then(|| address.clone()),
                         address,
                         name: actor_name.clone(),
                     }]
@@ -243,6 +250,11 @@ fn people(participants: &[GroupParticipantInfo]) -> Vec<NoticePerson> {
         .iter()
         .map(|participant| NoticePerson {
             address: ChatId::new(&participant.jid.to_non_ad().to_string()),
+            phone: participant
+                .phone_number
+                .as_ref()
+                .map(|jid| ChatId::new(&jid.to_non_ad().to_string()))
+                .filter(|phone| phone.phone_number().is_some()),
             name: participant
                 .display_name
                 .clone()

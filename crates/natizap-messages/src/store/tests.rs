@@ -912,3 +912,10 @@ fn deleting_for_everyone_removes_the_file_unless_a_forward_shares_it() -> rusqli
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn a_stored_note_never_shows_a_raw_address() {
+    assert_eq!(note_name("123456789012345@lid"), "Unknown contact");
+    assert!(note_name("5511999999999@s.whatsapp.net").starts_with('+'));
+    assert_eq!(note_name("Saved Name"), "Saved Name");
+}

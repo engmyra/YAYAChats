@@ -57,6 +57,9 @@ fn chat_of(count: usize) -> rusqlite::Result<(MessageStore, Seat)> {
 
 /// Reads `seat`'s rows as `show` does, and how many messages they hold.
 fn read(store: &MessageStore, seat: &mut Seat) -> usize {
+    // A refresh reads the full window; the first paint of an
+    // opening seat is its own test below.
+    seat.opened = false;
     seat.refresh = true;
     let shown = show(store, seat, &mut Vec::new(), &mut HashSet::new());
     shown
@@ -128,4 +131,29 @@ fn a_blank_chat_is_filled_back_from_just_after_its_latest_message() {
         }
         _ => panic!("the phone should be asked"),
     }
+}
+
+#[test]
+fn an_opening_chat_first_paints_a_screenful_then_asks_for_the_full_window()
+-> rusqlite::Result<()> {
+    let (store, mut seat) = chat_of(SHOWN_MESSAGES + 10)?;
+    assert!(seat.opened);
+    let shown = show(&store, &mut seat, &mut Vec::new(), &mut HashSet::new());
+    let painted = shown
+        .iter()
+        .find_map(|output| match output {
+            Output::Thread { items, .. } => Some(
+                items
+                    .iter()
+                    .filter(|item| matches!(item, crate::items::Item::Bubble(_)))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert_eq!(painted, FIRST_PAINT_MESSAGES);
+    assert!(seat.refresh, "the full window follows behind it");
+    assert_eq!(read(&store, &mut seat), SHOWN_MESSAGES);
+    assert!(!seat.refresh);
+    Ok(())
 }

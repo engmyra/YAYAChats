@@ -166,35 +166,79 @@ impl MessageLog {
             .actor
             .as_ref()
             .is_some_and(|actor| protocol.is_own(actor));
-        let named = |address: &ChatId| -> String {
-            self.names
-                .get(address)
-                .and_then(|known| known.saved.clone().or_else(|| known.chosen.clone()))
-                .or_else(|| self.titles.get(address).map(|title| title.to_string()))
-                .or_else(|| address.phone_number())
-                .unwrap_or_else(|| address.as_str().to_owned())
+        // A name worth showing: never a raw address. Groups that
+        // go by LID name people by an address no contact is saved
+        // under, so every address a person is known by is asked,
+        // the saved name wins, then their number, and a person
+        // nobody can name is an unknown contact, as on the phone.
+        let clean = |name: String| {
+            (!name.trim().is_empty()
+                && !name.ends_with("@lid")
+                && !name.ends_with("@s.whatsapp.net"))
+            .then_some(name)
+        };
+        let named = |addresses: &[Option<&ChatId>]| -> String {
+            let addresses = || addresses.iter().flatten();
+            addresses()
+                .find_map(|address| {
+                    self.names
+                        .get(*address)
+                        .and_then(|known| known.saved.clone())
+                })
+                .and_then(&clean)
+                .or_else(|| {
+                    addresses().find_map(|address| {
+                        self.names
+                            .get(*address)
+                            .and_then(|known| known.chosen.clone())
+                    })
+                })
+                .and_then(&clean)
+                .or_else(|| {
+                    addresses().find_map(|address| {
+                        self.titles.get(*address).map(|title| title.to_string())
+                    })
+                })
+                .and_then(&clean)
+                .or_else(|| addresses().find_map(|address| address.phone_number()))
+                .unwrap_or_else(|| cx.tr("Unknown contact").to_owned())
         };
         let people: Vec<String> = notice
             .people
             .iter()
             .map(|person| {
-                person
-                    .name
-                    .clone()
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| named(&person.address))
+                // The saved name over the one the notification
+                // carried, as the phone shows it.
+                let saved = [Some(&person.address), person.phone.as_ref()]
+                    .iter()
+                    .flatten()
+                    .find_map(|address| {
+                        self.names
+                            .get(*address)
+                            .and_then(|known| known.saved.clone())
+                    })
+                    .and_then(&clean);
+                saved
+                    .or_else(|| person.name.clone().and_then(&clean))
+                    .unwrap_or_else(|| named(&[Some(&person.address), person.phone.as_ref()]))
             })
             .collect();
-        let people_are_me = notice
-            .people
-            .iter()
-            .any(|person| protocol.is_own(&person.address));
+        let people_are_me = notice.people.iter().any(|person| {
+            protocol.is_own(&person.address)
+                || person
+                    .phone
+                    .as_ref()
+                    .is_some_and(|phone| protocol.is_own(phone))
+        });
         let actor = (!actor_is_me).then(|| {
             notice
-                .actor_name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| notice.actor.as_ref().map(&named))
+                .actor
+                .as_ref()
+                .and_then(|actor| self.names.get(actor))
+                .and_then(|known| known.saved.clone())
+                .and_then(&clean)
+                .or_else(|| notice.actor_name.clone().and_then(&clean))
+                .or_else(|| notice.actor.as_ref().map(|actor| named(&[Some(actor)])))
                 .unwrap_or_default()
         });
         SystemNote {
@@ -255,16 +299,22 @@ impl MessageLog {
             })
             .detach();
         }
+        // Rows kept from the last showing paint in this same
+        // frame; the worker re-reads the store behind them and
+        // replaces them when it answers, so a reopened chat is
+        // never a blank loading pane. A chat never shown this
+        // run starts empty, as before.
+        let cached = self.recent.get(&chat.id);
         self.threads.insert(
             pane,
             Thread {
                 open: chat.clone(),
-                loaded: false,
-                items: Arc::from([]),
-                pinned: Vec::new(),
+                loaded: cached.is_some(),
+                items: cached.map_or_else(|| Arc::from([]), |kept| Arc::clone(&kept.items)),
+                pinned: cached.map_or_else(Vec::new, |kept| kept.pinned.clone()),
                 group: None,
                 seen: Presence::default(),
-                older: super::Older::default(),
+                older: cached.map_or_default(|kept| kept.older),
                 going_back: None,
                 auto_asked: 0,
                 ask_diag: None,

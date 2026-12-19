@@ -10,7 +10,10 @@ use futures::FutureExt;
 use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::{Account, Anchor, ChatId, ContentKind, PersonName, Ringing, Unread};
 
-use super::{Aside, Input, Lane, Lanes, Older, OpenChat, Output, Pane, Pinned, SHOWN_MESSAGES};
+use super::{
+    Aside, FIRST_PAINT_MESSAGES, Input, Lane, Lanes, Older, OpenChat, Output, Pane, Pinned,
+    SHOWN_MESSAGES,
+};
 use crate::items::{Members, Summary, items};
 use crate::media::{fetch_on_sight, posters_on_sight};
 use crate::message::{Message, MessageChange};
@@ -531,8 +534,27 @@ fn show(
             explicit: false,
         });
     }
+    let mut full_window_due = false;
     if seat.opened || seat.refresh {
-        let (rows, resend, oldest) = thread(store, chat, &seat.members, seat.reach, seat.extra);
+        // An opening chat first paints its newest screenful, read
+        // with the smaller limit; the full window follows in the
+        // refresh this asks for, behind rows already on screen.
+        // A chat gone to an older message, or already paged back,
+        // reads its whole window at once, as before.
+        let first_paint = seat.opened && seat.reach.is_none() && seat.extra == 0;
+        let (rows, resend, oldest) = thread(
+            store,
+            chat,
+            &seat.members,
+            seat.reach,
+            seat.extra,
+            first_paint.then_some(FIRST_PAINT_MESSAGES),
+        );
+        if first_paint
+            && matches!(&rows, Output::Thread { items, .. } if items.len() >= FIRST_PAINT_MESSAGES)
+        {
+            full_window_due = true;
+        }
         let blank = matches!(&rows, Output::Thread { items, .. } if items.is_empty());
         if let Output::Thread { older, .. } = &rows {
             seat.older = *older;
@@ -550,7 +572,9 @@ fn show(
         }
     }
     seat.opened = false;
-    seat.refresh = false;
+    // A first paint that filled its screenful asks for the full
+    // window behind it; every other showing settles here.
+    seat.refresh = full_window_due;
     shown
 }
 
@@ -643,6 +667,7 @@ fn thread(
     members: &Members,
     reach: Option<i64>,
     extra: usize,
+    first_paint: Option<usize>,
 ) -> (Output, Option<Output>, Option<(ChatId, Anchor)>) {
     let reached = reach
         .and_then(|sent_at| {
@@ -652,7 +677,7 @@ fn thread(
                 .ok()
         })
         .map_or(0, |count| count + REACH_CONTEXT);
-    let limit = SHOWN_MESSAGES.max(reached) + extra;
+    let limit = first_paint.unwrap_or_else(|| SHOWN_MESSAGES.max(reached) + extra);
     let messages = store
         .latest(&chat.addresses, limit)
         .unwrap_or_else(|error| {
@@ -722,7 +747,12 @@ fn thread(
         })
         .collect();
     // Fewer than asked for: the store holds no more of the chat.
-    let older = if messages.len() < limit {
+    // A full first paint says nothing either way; the full window
+    // read behind it settles it, and Stored keeps the way back
+    // open meanwhile.
+    let older = if first_paint.is_some() && messages.len() >= limit {
+        Older::Stored
+    } else if messages.len() < limit {
         Older::OnPhone
     } else {
         Older::Stored

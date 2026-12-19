@@ -33,9 +33,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         cx.subscribe(chat_list, |root, _, forgotten: &ChatForgotten, cx| {
-            root.messages
-                .read(cx)
-                .forget(&forgotten.addresses, forgotten.deleted);
+            root.messages.update(cx, |messages, _| {
+                messages.forget(&forgotten.addresses, forgotten.deleted);
+            });
             if forgotten.deleted {
                 root.close_chats(
                     |open| {
