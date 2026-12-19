@@ -50,7 +50,7 @@ impl Root {
         clippy::too_many_arguments,
         reason = "the profile's whole face, handed over in one place"
     )]
-    fn show_profile(
+    pub(super) fn show_profile(
         &mut self,
         chat: &ChatId,
         seen_as: &ChatId,
