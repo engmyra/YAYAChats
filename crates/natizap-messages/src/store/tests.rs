@@ -919,3 +919,53 @@ fn a_stored_note_never_shows_a_raw_address() {
     assert!(note_name("5511999999999@s.whatsapp.net").starts_with('+'));
     assert_eq!(note_name("Saved Name"), "Saved Name");
 }
+
+#[test]
+fn thumbnail_cleanup_keeps_recent_previews_and_clears_dead_ones() -> rusqlite::Result<()> {
+    let mut store = MessageStore::in_memory()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+    let day = 24 * 60 * 60;
+    let expired_link = format!("/v/t62/x.enc?oe={:x}", now - 60 * day);
+    let live_link = format!("/v/t62/x.enc?oe={:x}", now + 60 * day);
+    // A downloaded photo whose file is here: preview remade.
+    let file = std::env::temp_dir().join(format!("yaya-thumb-{}", std::process::id()));
+    std::fs::write(&file, [0]).unwrap();
+    let rows: [(&str, &str, i64, i64, Option<String>, Option<String>); 5] = [
+        // Downloaded photo, file here.
+        ("a", "Photo", now - day, 0, Some(file.to_string_lossy().into_owned()), None),
+        // Old, never downloaded, link long expired.
+        ("b", "Photo", now - 200 * day, 0, None, Some(expired_link)),
+        // Recent, never downloaded, link still live: preview kept.
+        ("c", "Photo", now - day, 0, None, Some(live_link)),
+        // Old but link still live: preview kept.
+        ("d", "Video", now - 200 * day, 0, None, Some(format!("/v/t62/x.enc?oe={:x}", now + day))),
+        // Deleted for everyone.
+        ("e", "Photo", now - day, 1, None, None),
+    ];
+    for (id, kind, sent_at, deleted, media_file, direct_path) in rows {
+        store.connection.execute(
+            "INSERT INTO messages (chat, id, from_me, sent_at, kind, edited, \
+             deleted, delivery, media_file, media_direct_path, media_thumbnail) \
+             VALUES ('1@lid', ?1, 0, ?2, ?3, 0, ?4, 'sent', ?5, ?6, x'010203')",
+            params![id, sent_at, kind, deleted, media_file, direct_path],
+        )?;
+    }
+    store
+        .connection
+        .execute_batch("DELETE FROM thumb_trim;")?;
+    trim_thumbnails(&mut store.connection)?;
+    let kept: Vec<String> = {
+        let mut statement = store.connection.prepare(
+            "SELECT id FROM messages WHERE media_thumbnail IS NOT NULL ORDER BY id",
+        )?;
+        let kept = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        kept
+    };
+    assert_eq!(kept, ["c", "d"]);
+    let _ = std::fs::remove_file(&file);
+    Ok(())
+}

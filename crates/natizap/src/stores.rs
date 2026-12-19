@@ -217,15 +217,19 @@ fn post(stored: StoredStatus) -> Post {
     }
 }
 
-/// Maps tiles and the channels' own media folder are caches, not
-/// the user's downloads: each is kept to 5 MB and five days, oldest
-/// first, at startup and hourly. The chosen download folder and
-/// saved copies are never touched — only `media/maps` and
-/// `media/channels` inside the account folder.
+/// Maps tiles, the channels' own media folder and the media
+/// browser's small copies are caches, not the user's downloads:
+/// each is kept to 5 MB and five days, oldest first, at startup
+/// and hourly. A trimmed small copy is made again from the
+/// downloaded original next time the grid opens. The chosen
+/// download folder and saved copies are never touched — only
+/// `media/maps`, `media/channels` and `media/thumbs` inside the
+/// account folder.
 fn trim_cache_folders(data_dir: &Path, cx: &mut App) {
     let folders = [
         ("maps", data_dir.join("media").join("maps")),
         ("channels", data_dir.join("media").join("channels")),
+        ("thumbs", data_dir.join("media").join("thumbs")),
     ];
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {

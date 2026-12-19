@@ -648,7 +648,11 @@ impl MessageStore {
                 PRIMARY KEY (message_id, into_lang)
              );
              CREATE TABLE IF NOT EXISTS owner (jid TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS thumb_trim (
+                at INTEGER NOT NULL,
+                vacuum_at INTEGER NOT NULL
+             );",
         )?;
         // The same skew, one column on: a store whose version ran past
         // the photo drafts' updated_at without the column gets it here,
@@ -711,6 +715,12 @@ impl MessageStore {
             orphaned
         };
         remove_deleted_files(&orphaned);
+        // Database thumbnails that no longer earn their bytes go
+        // weekly (see `trim_thumbnails`); a failure here never
+        // keeps the store from opening.
+        if let Err(error) = trim_thumbnails(&mut connection) {
+            tracing::warn!(%error, "thumbnail cleanup failed, store opens anyway");
+        }
         Ok(Self { connection })
     }
 
@@ -1611,6 +1621,206 @@ fn save_media(
     )?
     .execute(params![message_id, file.to_string_lossy(), direct_path])
     .map(drop)
+}
+
+/// When a media link stops working, from the `oe=` expiry WhatsApp
+/// stamps in the direct path (hex Unix seconds), as the protocol
+/// crate reads it. No stamp, no known expiry.
+fn link_expires_at(direct_path: &str) -> Option<i64> {
+    let (_, query) = direct_path.split_once('?')?;
+    let hex = query.split('&').find_map(|pair| pair.strip_prefix("oe="))?;
+    i64::from_str_radix(hex, 16).ok()
+}
+
+/// One row the thumbnail cleanup judges.
+struct ThumbRow {
+    rowid: i64,
+    kind: String,
+    sent_at: i64,
+    deleted: bool,
+    view_once: bool,
+    file: Option<String>,
+    poster: Option<String>,
+    direct_path: Option<String>,
+    media_bytes: i64,
+    link_bytes: i64,
+}
+
+/// Why a database thumbnail may go, counted for the log.
+#[derive(Default)]
+struct ThumbTrim {
+    downloaded: usize,
+    expired: usize,
+    deleted: usize,
+    link: usize,
+    bytes: i64,
+}
+
+/// Clears database thumbnails that no longer earn their bytes, at
+/// most weekly, and vacuums when that freed enough to matter.
+///
+/// A media thumbnail goes only when its preview survives without
+/// it or the file is beyond fetching:
+///
+/// - the message is deleted for everyone (placeholder only);
+/// - the preview is remade from what is on this computer: a
+///   photo/sticker whose file is here, or any kind whose poster
+///   still is here (a downloaded video or document without a
+///   poster still shows the thumbnail, so it stays);
+/// - the file was never downloaded (or its recorded file is
+///   gone), the message is over 180 days old, and its link
+///   expired over 30 days ago — or it never carried a link to
+///   download from. WhatsApp's hosts refuse such files; only a
+///   sender re-upload could revive one, and the placeholder
+///   still offers that tap, just without a preview.
+///
+/// A recent not-downloaded file keeps its preview, as does every
+/// view-once message. A link preview picture goes when its
+/// message is deleted or over a year old; its title and
+/// description stay.
+///
+/// Vacuum runs only when at least 8 MiB sits in free pages and a
+/// day has passed since the last try, and only after
+/// `quick_check` passes. SQLite builds the vacuumed copy beside
+/// the store and swaps it in whole, so a failure or a power cut
+/// leaves the original store untouched; no separate backup copy
+/// is kept, which would double the folder it is shrinking.
+fn trim_thumbnails(connection: &mut Connection) -> rusqlite::Result<()> {
+    const DAY: i64 = 24 * 60 * 60;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+    let stamp: Option<(i64, i64)> = connection
+        .query_row("SELECT at, vacuum_at FROM thumb_trim LIMIT 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            error => Err(error),
+        })?;
+    let (last, vacuum_at) = stamp.unwrap_or((0, 0));
+    let mut at = last;
+    if now - last >= 7 * DAY {
+        at = now;
+        let rows = {
+            let mut statement = connection.prepare(
+                "SELECT rowid, kind, sent_at, deleted, view_once, \
+                 media_file, media_poster, media_direct_path, \
+                 COALESCE(length(media_thumbnail), 0), \
+                 COALESCE(length(link_thumbnail), 0) \
+                 FROM messages \
+                 WHERE media_thumbnail IS NOT NULL OR link_thumbnail IS NOT NULL",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok(ThumbRow {
+                        rowid: row.get(0)?,
+                        kind: row.get(1)?,
+                        sent_at: row.get(2)?,
+                        deleted: row.get::<_, i64>(3)? != 0,
+                        view_once: row.get::<_, Option<i64>>(4)?.is_some(),
+                        file: row.get(5)?,
+                        poster: row.get(6)?,
+                        direct_path: row.get(7)?,
+                        media_bytes: row.get(8)?,
+                        link_bytes: row.get(9)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut trim = ThumbTrim::default();
+        let (mut clear_media, mut clear_link) = (Vec::new(), Vec::new());
+        for row in rows {
+            if row.media_bytes > 0 && !row.view_once {
+                let here = |path: &Option<String>| {
+                    path.as_deref().is_some_and(|path| Path::new(path).exists())
+                };
+                let remade = here(&row.poster)
+                    || matches!(row.kind.as_str(), "Photo" | "Sticker") && here(&row.file);
+                let beyond_fetching = !here(&row.file)
+                    && now - row.sent_at > 180 * DAY
+                    && match row.direct_path.as_deref() {
+                        None | Some("") => true,
+                        Some(path) => {
+                            link_expires_at(path).is_some_and(|at| now - at > 30 * DAY)
+                        }
+                    };
+                let reason = if row.deleted {
+                    Some(&mut trim.deleted)
+                } else if remade {
+                    Some(&mut trim.downloaded)
+                } else if beyond_fetching {
+                    Some(&mut trim.expired)
+                } else {
+                    None
+                };
+                if let Some(count) = reason {
+                    *count += 1;
+                    trim.bytes += row.media_bytes;
+                    clear_media.push(row.rowid);
+                }
+            }
+            if row.link_bytes > 0 && (row.deleted || now - row.sent_at > 365 * DAY) {
+                trim.link += 1;
+                trim.bytes += row.link_bytes;
+                clear_link.push(row.rowid);
+            }
+        }
+        let tx = connection.transaction()?;
+        for rowid in &clear_media {
+            tx.prepare_cached("UPDATE messages SET media_thumbnail = NULL WHERE rowid = ?1")?
+                .execute(params![rowid])?;
+        }
+        for rowid in &clear_link {
+            tx.prepare_cached("UPDATE messages SET link_thumbnail = NULL WHERE rowid = ?1")?
+                .execute(params![rowid])?;
+        }
+        tx.execute_batch("DELETE FROM thumb_trim;")?;
+        tx.execute(
+            "INSERT INTO thumb_trim (at, vacuum_at) VALUES (?1, ?2)",
+            params![now, vacuum_at],
+        )?;
+        tx.commit()?;
+        if trim.bytes > 0 {
+            tracing::info!(
+                downloaded = trim.downloaded,
+                expired = trim.expired,
+                deleted = trim.deleted,
+                link = trim.link,
+                bytes = trim.bytes,
+                "database thumbnails trimmed"
+            );
+        }
+    }
+    // Freed thumbnail bytes sit in free pages until a vacuum
+    // gives them back to the disk.
+    let page_size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    let free_pages: i64 =
+        connection.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    if free_pages * page_size < 8 * 1024 * 1024 || now - vacuum_at < DAY {
+        return Ok(());
+    }
+    // Stamp the try first: a vacuum that keeps failing (another
+    // copy holding the store, a full disk) is retried tomorrow,
+    // not on every open today.
+    connection.execute_batch("DELETE FROM thumb_trim;")?;
+    connection.execute(
+        "INSERT INTO thumb_trim (at, vacuum_at) VALUES (?1, ?2)",
+        params![at, now],
+    )?;
+    let check: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if check != "ok" {
+        tracing::warn!(check, "store quick_check failed, vacuum skipped");
+        return Ok(());
+    }
+    connection.execute_batch("VACUUM")?;
+    tracing::info!(
+        freed_bytes = free_pages * page_size,
+        "message store vacuumed after thumbnail cleanup"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
