@@ -344,11 +344,15 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX system_notes_by_chat ON system_notes (chat, at);",
     // Opening a chat reads its newest rows ordered by sent_at
-    // then rowid; the old (chat, sent_at) index left SQLite
-    // sorting every row of the chat to settle ties, on a store
-    // of hundreds of MB. This index answers the order whole.
-    "CREATE INDEX IF NOT EXISTS messages_by_time_rowid
-        ON messages (chat, sent_at DESC, rowid DESC);",
+    // then id (the primary key's second column); SQLite refuses
+    // an index on rowid itself, and the old (chat, sent_at)
+    // index left it sorting ties. This index answers the order
+    // whole. A store that failed the rowid form never created
+    // that index and its version never advanced, so replacing
+    // the step here lets it open untouched.
+    "DROP INDEX IF EXISTS messages_by_time_rowid;
+     CREATE INDEX IF NOT EXISTS messages_by_time_id
+        ON messages (chat, sent_at DESC, id DESC);",
 ];
 
 /// Every table holding one account's data: what a different
@@ -895,7 +899,7 @@ impl MessageStore {
         let placeholders = vec!["?"; chats.len()].join(", ");
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT * FROM messages WHERE chat IN ({placeholders}) AND sent_at < ?
-             ORDER BY sent_at DESC, rowid DESC LIMIT {limit}"
+             ORDER BY sent_at DESC, id DESC LIMIT {limit}"
         ))?;
         let before = before.unwrap_or(i64::MAX);
         let mut messages = statement
@@ -928,7 +932,7 @@ impl MessageStore {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT * FROM messages WHERE chat IN ({placeholders})
              AND sent_at >= ? AND sent_at < ?
-             ORDER BY sent_at DESC, rowid DESC LIMIT {limit}"
+             ORDER BY sent_at DESC, id DESC LIMIT {limit}"
         ))?;
         let mut messages = statement
             .query_map(
