@@ -96,6 +96,14 @@ const FIRST_PAINT_MESSAGES: usize = 48;
 /// chat is opened again, most recently shown first.
 const CACHED_CHATS: usize = 3;
 
+/// How many more chats keep only their newest rows ready, previews
+/// stripped, so opening beyond the full cache still paints at once
+/// without holding twelve full windows in RAM (fix169's lesson).
+const LIGHT_CACHED_CHATS: usize = 12;
+
+/// Rows a light-kept chat holds: a screenful and a little above it.
+const LIGHT_ROWS: usize = 32;
+
 /// A chat's rows as last read, kept so reopening it paints at
 /// once instead of over a blank "Loading messages" pane while
 /// the worker reads the store again. The worker still re-reads
@@ -167,6 +175,9 @@ pub struct SendFailed {
 enum Input {
     Event(Arc<Event>),
     Open(Pane, OpenChat, Option<DateFilter>),
+    /// Read a hovered chat's newest rows into the light cache, so
+    /// clicking it paints at once. Bulk lane: never delays an open.
+    Prefetch(OpenChat),
     /// A pane's chat shows only this date filter's days from now
     /// on (`None` resets it to the whole chat).
     DateFilter(Pane, Option<DateFilter>),
@@ -227,6 +238,7 @@ pub(super) enum Lane {
 impl Input {
     fn lane(&self) -> Lane {
         match self {
+            Input::Prefetch(_) => Lane::Bulk,
             Input::Event(event) => match &**event {
                 Event::HistorySync(_) => Lane::History,
                 Event::Messages(_)
@@ -297,6 +309,14 @@ impl From<MessageChange> for Input {
 }
 
 enum Output {
+    /// A hovered chat's newest rows, for the light cache only:
+    /// nothing is shown, downloaded or acknowledged from these.
+    Prefetched {
+        chat: ChatId,
+        items: Arc<[Item]>,
+        pinned: Vec<Pinned>,
+        older: Older,
+    },
     Thread {
         chat: ChatId,
         items: Arc<[Item]>,
@@ -322,6 +342,33 @@ enum Output {
     },
 }
 
+/// The newest [`LIGHT_ROWS`] rows with every inline preview
+/// dropped: text and file paths only, so the light cache stays
+/// small however many photos the chats hold. The worker's real
+/// rows replace these moments after opening.
+fn light_items(items: &[Item]) -> Arc<[Item]> {
+    let start = items.len().saturating_sub(LIGHT_ROWS);
+    items[start..]
+        .iter()
+        .map(|item| match item {
+            Item::Bubble(bubble) => {
+                let mut bubble = (**bubble).clone();
+                if let Some(media) = &mut bubble.media {
+                    media.preview = None;
+                }
+                for media in &mut bubble.album {
+                    media.preview = None;
+                }
+                if let Some(sealed) = &mut bubble.sealed {
+                    sealed.preview = None;
+                }
+                Item::Bubble(Box::new(bubble))
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
 /// Every message natizap has, and the one conversation on screen.
 ///
 /// Stores history and live messages off the UI thread, keeps the open chat's
@@ -338,6 +385,12 @@ pub struct MessageLog {
     /// newest first, capped at [`CACHED_CHATS`].
     recent: HashMap<ChatId, CachedThread>,
     recent_order: VecDeque<ChatId>,
+    /// Newest rows only, previews stripped, for chats beyond the
+    /// full cache and chats prefetched on hover.
+    light: HashMap<ChatId, CachedThread>,
+    light_order: VecDeque<ChatId>,
+    /// Hover prefetches asked for and not answered yet.
+    prefetching: HashSet<ChatId>,
     sent_count: u64,
     media_dir: PathBuf,
     /// The account's folders in a download root, the one downloads
@@ -666,6 +719,9 @@ impl MessageLog {
             threads: HashMap::new(),
             recent: HashMap::new(),
             recent_order: VecDeque::new(),
+            light: HashMap::new(),
+            light_order: VecDeque::new(),
+            prefetching: HashSet::new(),
             sent_count: 0,
             maps_dir: media_dir.join("maps").into(),
             media_dir,
@@ -748,8 +804,11 @@ impl MessageLog {
         // reopen cache.
         for chat in addresses {
             self.recent.remove(chat);
+            self.light.remove(chat);
+            self.prefetching.remove(chat);
         }
         self.recent_order.retain(|kept| !addresses.contains(kept));
+        self.light_order.retain(|kept| !addresses.contains(kept));
         for chat in addresses {
             self.send_input(Input::from(MessageChange::Forgotten {
                 chat: chat.clone(),
@@ -919,6 +978,44 @@ impl MessageLog {
         }
     }
 
+    /// Asks the worker to read `chat`'s newest rows into the light
+    /// cache (the pointer is resting on its row). Skipped when the
+    /// chat is open, already kept, already asked for, locked, or
+    /// date-filtered (kept rows would paint excluded days).
+    pub fn prefetch(&mut self, chat: OpenChat) {
+        if chat.locked
+            || self.recent.contains_key(&chat.id)
+            || self.light.contains_key(&chat.id)
+            || self.prefetching.contains(&chat.id)
+            || self.threads.values().any(|thread| thread.open.id == chat.id)
+            || self.prefs.date_filters.contains_key(chat.id.as_str())
+        {
+            return;
+        }
+        self.prefetching.insert(chat.id.clone());
+        self.send_input(Input::Prefetch(chat));
+    }
+
+    /// Keeps `items`' newest rows in the light cache, previews
+    /// stripped so twelve chats cost text, not pictures.
+    fn keep_light(&mut self, chat: ChatId, items: &[Item], pinned: Vec<Pinned>, older: Older) {
+        self.light_order.retain(|kept| kept != &chat);
+        self.light_order.push_front(chat.clone());
+        while self.light_order.len() > LIGHT_CACHED_CHATS {
+            if let Some(oldest) = self.light_order.pop_back() {
+                self.light.remove(&oldest);
+            }
+        }
+        self.light.insert(
+            chat,
+            CachedThread {
+                items: light_items(items),
+                pinned,
+                older,
+            },
+        );
+    }
+
     fn send_input(&self, input: Input) {
         // Local inputs are control lane, unbounded, and the worker
         // lives as long as `self`.
@@ -927,6 +1024,18 @@ impl MessageLog {
 
     fn receive(&mut self, output: Output, cx: &mut Context<Self>) {
         match output {
+            Output::Prefetched {
+                chat,
+                items,
+                pinned,
+                older,
+            } => {
+                self.prefetching.remove(&chat);
+                // Opened meanwhile: its real rows are on their way.
+                if !self.threads.values().any(|thread| thread.open.id == chat) {
+                    self.keep_light(chat, &items, pinned, older);
+                }
+            }
             Output::Thread {
                 chat,
                 items,
@@ -960,6 +1069,7 @@ impl MessageLog {
                             older,
                         },
                     );
+                    self.keep_light(chat.clone(), &items, pinned.clone(), older);
                 }
                 let mut shown = false;
                 for thread in self.threads_of(&chat) {

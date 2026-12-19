@@ -130,7 +130,6 @@ impl ConversationView {
         let unread = self.unread.clone();
         let earlier = log.earlier(self.pane);
         let ask_diag = log.ask_diag(self.pane);
-        let loading = items.is_empty() && !log.loaded(self.pane);
         // Downloads move on between draws; their bars follow.
         if !shown.downloads.is_empty() {
             window.request_animation_frame();
@@ -170,19 +169,6 @@ impl ConversationView {
                 this.clear_stale_link(event.position, cx);
             }))
             .when(dotted, |pane| pane.child(dot_grid(theme)))
-            .children(loading.then(|| {
-                // Centered in the pane, so the wait reads as loading
-                // at once instead of a blank area under the header.
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(rgb(theme.muted))
-                    .child(cx.tr("Loading messages\u{2026}"))
-            }))
             .children(
                 ask_diag
                     .clone()

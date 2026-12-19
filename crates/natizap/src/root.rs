@@ -12,9 +12,9 @@ use natizap_calendar::Calendar;
 use natizap_calls::{CallDesk, CallLog, CallWindow};
 use natizap_channels::ChannelBook;
 use natizap_chats::{
-    AllMediaRequested, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
+    AllMediaRequested, ChatHovered, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
     ChatOpenedInWindow, ChatPicker, ChatRow, ChatSelected, ChatSwitcher, ChatsPicked,
-    EarlierRequested, FilesDroppedOnChat, HideChatsRequested, NewChatRequested, PickerDismissed,
+    ContactAddRequested, EarlierRequested, FilesDroppedOnChat, HideChatsRequested, NewChatRequested, PickerDismissed,
 };
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
@@ -316,6 +316,16 @@ impl Root {
         )
         .detach();
         Self::open_from_list(&chat_list, cx);
+        // The pointer resting on a row reads that chat's newest
+        // rows ahead into the light cache, so the click paints at
+        // once. Locked chats are never read ahead.
+        cx.subscribe(&chat_list, |root, _, ChatHovered(row), cx| {
+            if !row.locked {
+                let chat = open_chat(row);
+                root.messages.update(cx, |log, _| log.prefetch(chat));
+            }
+        })
+        .detach();
         // Files dropped on a chat's row: open that chat and stage them
         // in its composer preview; nothing sends until the user sends.
         cx.subscribe_in(
@@ -329,6 +339,31 @@ impl Root {
                 root.focused_view().update(cx, |conversation, cx| {
                     conversation.stage_dropped(&chat, paths, window, cx);
                 });
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &chat_list,
+            window,
+            |root, _, ContactAddRequested(row), window, cx| {
+                let seen_as = row
+                    .addresses
+                    .iter()
+                    .find(|address| *address != &row.id)
+                    .cloned()
+                    .unwrap_or_else(|| row.id.clone());
+                root.show_profile(
+                    &row.id,
+                    &seen_as,
+                    row.title.clone(),
+                    false,
+                    false,
+                    window,
+                    cx,
+                );
+                if let Some(panel) = root.profile.clone() {
+                    panel.update(cx, |panel, cx| panel.open_add_contact(window, cx));
+                }
             },
         )
         .detach();

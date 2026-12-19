@@ -11,8 +11,8 @@ use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::{Account, Anchor, ChatId, ContentKind, PersonName, Ringing, Unread};
 
 use super::{
-    Aside, DateFilter, FIRST_PAINT_MESSAGES, Input, Lane, Lanes, Older, OpenChat, Output, Pane,
-    Pinned, SHOWN_MESSAGES,
+    Aside, DateFilter, FIRST_PAINT_MESSAGES, Input, LIGHT_ROWS, Lane, Lanes, Older, OpenChat,
+    Output, Pane, Pinned, SHOWN_MESSAGES,
 };
 use crate::items::{Members, Summary, items};
 use crate::media::{fetch_on_sight, posters_on_sight};
@@ -338,6 +338,40 @@ impl Worker {
             Input::Open(pane, chat, filter) => {
                 self.seats
                     .insert(pane, Seat::new(chat, filter, &self.names));
+            }
+            Input::Prefetch(chat) => {
+                // Hover only: read the newest rows for the light
+                // cache. Nothing is acknowledged, downloaded or
+                // asked of the phone from a hover.
+                if !self.blocked && !self.seats.values().any(|seat| seat.chat.id == chat.id) {
+                    let members = Members {
+                        names: Arc::clone(&self.names),
+                        ..Members::default()
+                    };
+                    let (rows, _, _) = thread(
+                        &self.store,
+                        &chat,
+                        &members,
+                        None,
+                        0,
+                        Some(LIGHT_ROWS),
+                        None,
+                    );
+                    if let Output::Thread {
+                        items,
+                        pinned,
+                        older,
+                        ..
+                    } = rows
+                    {
+                        shown.push(Output::Prefetched {
+                            chat: chat.id,
+                            items,
+                            pinned,
+                            older,
+                        });
+                    }
+                }
             }
             Input::DateFilter(pane, filter) => {
                 if let Some(seat) = self.seats.get_mut(&pane) {

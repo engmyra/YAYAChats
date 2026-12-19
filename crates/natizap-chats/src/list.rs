@@ -741,6 +741,37 @@ impl ChatList {
         std::mem::take(&mut *self.read_receipts.borrow_mut())
     }
 
+    /// Saves `name` as the contact name for the person going by
+    /// `addresses`, on this computer: the same book entry a saved
+    /// contact arriving from the phone fills, persisted with the
+    /// cache, so the name shows everywhere at once and survives a
+    /// restart even when the phone sync cannot go through. The
+    /// addresses are linked as one person, as a contact update
+    /// from the phone links them.
+    pub fn save_contact_name(&self, addresses: &[ChatId], name: String) {
+        let mut addresses: Vec<ChatId> = addresses
+            .iter()
+            .filter(|address| address.is_conversation() && !address.is_group())
+            .cloned()
+            .collect();
+        addresses.sort();
+        addresses.dedup();
+        if let Some((first, rest)) = addresses.split_first() {
+            for other in rest {
+                self.send(Input::Change(ChatChange::SameChat(
+                    first.clone(),
+                    other.clone(),
+                )));
+            }
+        }
+        for address in addresses {
+            self.send(Input::Change(ChatChange::ContactName(
+                address,
+                name.clone(),
+            )));
+        }
+    }
+
     /// Renames group `chat` in the list as it is now named on the phone
     /// or here, without moving it: a rename is not news, and a chat
     /// must not jump to the top because its name changed.

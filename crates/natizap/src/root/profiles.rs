@@ -7,12 +7,13 @@ use gpui::{Context, Entity, SharedString, Window};
 use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
     ChatSettings, ChatSummary, ChatWanted, ContactNotes, ContactNotesChanged,
-    ContactNotesExportRequested, ContactTag, DisappearingChosen, FavouriteToggled, GroupRenamed,
-    MediaRequested, MuteToggled, PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile,
-    TileOpened,
+    ContactNotesExportRequested, ContactSaveRequested, ContactTag, DisappearingChosen,
+    FavouriteToggled, GroupRenamed, MediaRequested, MuteToggled, PersonOpened, ProfileClosed,
+    ProfilePanel, StarredRequested, Tile, TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
-use natizap_protocol::ChatId;
+use natizap_protocol::{ActionError, ChatId};
+use natizap_ui::Tr as _;
 
 use super::Root;
 
@@ -355,6 +356,55 @@ impl Root {
             .detach();
             cx.subscribe(panel, |root, _, _: &ContactNotesExportRequested, cx| {
                 root.chats.update(cx, |chats, cx| chats.export_crm_csv(cx));
+            })
+            .detach();
+        }
+        // Add to contacts: the name is kept here at once, then
+        // WhatsApp is asked to put them in the phone's address
+        // book. How the sync went is said in the profile plainly;
+        // the log carries no name or number.
+        {
+            let shown = panel.clone();
+            cx.subscribe(panel, move |root, _, request: &ContactSaveRequested, cx| {
+                let (addresses, name) = (request.addresses.clone(), request.name.clone());
+                root.chats
+                    .read(cx)
+                    .save_contact_name(&addresses, name.clone());
+                let syncing = root.protocol.read(cx).save_contact(&addresses, name.clone(), cx);
+                let shown = shown.clone();
+                cx.spawn(async move |_, cx| {
+                    let result = match syncing.await {
+                        Ok(()) => {
+                            natizap_ui::log_note(
+                                "contact save: local=true phone_sync=ok",
+                            );
+                            cx.update(|cx| {
+                                cx.tr("Saved to contacts and synced to your phone.")
+                                    .to_owned()
+                            })
+                        }
+                        Err(error) => {
+                            natizap_ui::log_note(
+                                "contact save: local=true phone_sync=failed",
+                            );
+                            let text = match &error {
+                                ActionError::Rejected(said)
+                                    if said.contains("has not shared") =>
+                                {
+                                    "Saved here. WhatsApp has not shared their phone number, so it could not be synced to your phone yet."
+                                }
+                                _ => {
+                                    "Saved here, but not synced to your phone: check the connection and save again."
+                                }
+                            };
+                            cx.update(|cx| cx.tr(text).to_owned())
+                        }
+                    };
+                    let _ = shown.update(cx, |panel, cx| {
+                        panel.set_contact_save_result(name, result.into(), cx);
+                    });
+                })
+                .detach();
             })
             .detach();
         }

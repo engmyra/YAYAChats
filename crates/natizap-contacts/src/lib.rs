@@ -6,6 +6,7 @@
 //! group's runs the group for an admin.
 //! [`OwnProfile`] shows yours and changes your name, about and picture.
 
+mod add_contact;
 mod business_view;
 mod crm;
 mod encryption;
@@ -19,6 +20,7 @@ mod panel;
 mod sections;
 mod upcoming;
 
+pub use add_contact::ContactSaveRequested;
 pub use crm::{ContactNotes, ContactNotesChanged, ContactNotesExportRequested, ContactTag};
 pub use group_admin::{GroupRenamed, MembersAddRequested};
 pub use i18n::PT_BR;

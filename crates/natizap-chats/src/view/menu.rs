@@ -73,6 +73,11 @@ pub struct ChatForgotten {
 #[derive(Debug, Clone)]
 pub struct EarlierRequested(pub ChatRow);
 
+/// The user asked to add this chat's person to contacts from its
+/// menu: the app opens their profile on the Add to contacts form.
+#[derive(Debug, Clone)]
+pub struct ContactAddRequested(pub ChatRow);
+
 /// The user asked to lock a chat while natizap has no password yet:
 /// the app opens the settings where one is set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +362,26 @@ impl ChatListView {
                     });
                 }
             });
+        // Add to contacts, for a person not saved yet: opens their
+        // profile on the form. A saved person edits the name there.
+        if !row.id.is_group() {
+            let saved = row.addresses.iter().chain([&row.id]).any(|address| {
+                self.list
+                    .read(cx)
+                    .names()
+                    .get(address)
+                    .is_some_and(|name| name.saved.is_some())
+            });
+            if !saved {
+                let (view, row) = (view.clone(), row.clone());
+                menu = menu.action(Icon::Plus, cx.tr("Add to contacts"), move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        cx.emit(ContactAddRequested(row.clone()));
+                    });
+                });
+            }
+        }
         let lock = |locking: bool| {
             let (view, row) = (view.clone(), row.clone());
             move |_: &mut Window, cx: &mut App| {

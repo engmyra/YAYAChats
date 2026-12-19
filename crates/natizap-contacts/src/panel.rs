@@ -52,7 +52,7 @@ pub struct ProfileClosed;
 pub struct ProfilePanel {
     pub(crate) chat: ChatId,
     /// The address their small picture is kept under.
-    seen_as: ChatId,
+    pub(crate) seen_as: ChatId,
     pub(crate) title: SharedString,
     verified: bool,
     /// The chat is this account's own.
@@ -90,6 +90,8 @@ pub struct ProfilePanel {
     /// What was last copied from the identity, said under the copy
     /// buttons so the press is seen to have landed.
     copied: Option<SharedString>,
+    /// Add to contacts: the form and how the last save went.
+    pub(crate) add_contact: crate::add_contact::AddContactState,
 }
 
 impl EventEmitter<ProfileClosed> for ProfilePanel {}
@@ -167,6 +169,7 @@ impl ProfilePanel {
             crm: crate::crm::CrmState::default(),
             tools: crate::group_tools::ToolsState::default(),
             copied: None,
+            add_contact: crate::add_contact::AddContactState::default(),
         };
         if panel.chat.is_group() {
             panel.reload_group(cx);
@@ -254,6 +257,7 @@ impl Render for ProfilePanel {
                             .child(self.identity(theme, cx))
                             .children(self.copy_actions(theme, cx))
                             .children(self.message_button(cx))
+                            .children(self.add_contact_section(cx))
                             .children(self.crm.at_top.then(|| self.crm_section(cx)).flatten())
                             .child(div().w_full().py_4().child(separator(theme)))
                             // Without details, a separator under them would

@@ -31,7 +31,7 @@ pub use picker::{ChatPicker, ChatsPicked, PickerDismissed};
 pub use switcher::{ChatSwitcher, NewChat, PersonChosen, SwitchChat};
 pub use view::{
     AllMediaRequested, ChatAt, ChatForgotten, ChatHit, ChatListView, ChatOpenedBeside,
-    ChatOpenedInTab, ChatOpenedInWindow, ChatSelected, ChatStep, DraggedChat, EarlierRequested,
+    ChatHovered, ChatOpenedInTab, ChatOpenedInWindow, ChatSelected, ChatStep, ContactAddRequested, DraggedChat, EarlierRequested,
     FilesDroppedOnChat, HideChatsRequested, HitChatsChanged, LetThroughToggled,
     LockPasswordRequested, LockedChatRequested, NewChatRequested, NextChat, NextUnreadChat,
     PreviewHiddenToggled, PreviousChat, QueryChanged, SearchChatOpened, StatusRequested,

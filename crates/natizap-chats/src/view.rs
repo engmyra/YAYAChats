@@ -40,7 +40,8 @@ pub use labels::AllMediaRequested;
 use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
 pub use menu::{
-    ChatForgotten, EarlierRequested, LetThroughToggled, LockPasswordRequested, PreviewHiddenToggled,
+    ChatForgotten, ContactAddRequested, EarlierRequested, LetThroughToggled, LockPasswordRequested,
+    PreviewHiddenToggled,
 };
 use row::{Line, chat_row, folded_row};
 pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
@@ -147,6 +148,13 @@ pub struct ChatListView {
 #[derive(Debug, Clone)]
 pub struct ChatSelected(pub ChatRow);
 
+/// The pointer is resting on a chat's row: its newest rows may be
+/// read ahead, so clicking it paints at once.
+#[derive(Debug, Clone)]
+pub struct ChatHovered(pub ChatRow);
+
+impl EventEmitter<ChatHovered> for ChatListView {}
+
 impl EventEmitter<ChatSelected> for ChatListView {}
 
 /// The user asked to read a chat beside the one on screen: Ctrl+click on
@@ -184,6 +192,7 @@ impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
 impl EventEmitter<PreviewHiddenToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
+impl EventEmitter<ContactAddRequested> for ChatListView {}
 impl EventEmitter<LockPasswordRequested> for ChatListView {}
 
 /// The user clicked the ringed avatar of someone with a status.
@@ -683,9 +692,13 @@ impl ChatListView {
                         let tracks_hover =
                             this.panic_blur || this.blur_mode != BlurMode::Off || row.blurred;
                         let hovered_id = row.id.clone();
+                        let hovered_row = row.clone();
                         div().w_full().px_2().child(
                             shown
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    if *hovered {
+                                        cx.emit(ChatHovered(hovered_row.clone()));
+                                    }
                                     if !tracks_hover {
                                         return;
                                     }

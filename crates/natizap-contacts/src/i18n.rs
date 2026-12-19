@@ -24,6 +24,27 @@ pub const PT_BR: Catalog = &[
     ("Contact info", "Dados do contato"),
     ("Close", "Fechar"),
     ("Message", "Mensagem"),
+    ("Add to contacts", "Adicionar aos contatos"),
+    ("Edit contact name", "Editar nome do contato"),
+    ("Contact name", "Nome do contato"),
+    ("Save contact", "Salvar contato"),
+    ("Saving contact…", "Salvando contato…"),
+    (
+        "Saved to contacts and synced to your phone.",
+        "Salvo nos contatos e sincronizado com seu celular.",
+    ),
+    (
+        "Saved here. WhatsApp has not shared their phone number, so it could not be synced to your phone yet.",
+        "Salvo aqui. O WhatsApp ainda não compartilhou o número, então ainda não pôde sincronizar com seu celular.",
+    ),
+    (
+        "Saved here, but not synced to your phone: check the connection and save again.",
+        "Salvo aqui, mas não sincronizado com seu celular: verifique a conexão e salve de novo.",
+    ),
+    (
+        "WhatsApp has not shared their phone number yet.",
+        "O WhatsApp ainda não compartilhou o número de telefone.",
+    ),
     ("Copy name", "Copiar nome"),
     ("Copy number", "Copiar número"),
     ("Copy both", "Copiar ambos"),

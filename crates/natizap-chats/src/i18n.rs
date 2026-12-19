@@ -80,6 +80,7 @@ pub const PT_BR: Catalog = &[
     ("Open in new tab", "Abrir em nova guia"),
     ("Open in new window", "Abrir em nova janela"),
     ("Load earlier messages", "Carregar mensagens anteriores"),
+    ("Add to contacts", "Adicionar aos contatos"),
     ("Add a caption", "Adicionar uma legenda"),
     ("Add a message", "Adicionar uma mensagem"),
     ("Labels", "Etiquetas"),

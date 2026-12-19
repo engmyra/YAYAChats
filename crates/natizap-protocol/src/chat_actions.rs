@@ -84,6 +84,65 @@ impl Protocol {
         })
     }
 
+    /// Saves `name` for the person going by `addresses`, asking
+    /// WhatsApp to put them in the phone's address book too
+    /// (`save_on_primary_addressbook`). The contact mutation is
+    /// keyed by phone number only: a LID-only person is resolved
+    /// through the pairing store first, and when WhatsApp has not
+    /// shared their number the save is refused plainly instead of
+    /// pretending it synced.
+    pub fn save_contact(
+        &self,
+        addresses: &[ChatId],
+        name: String,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        let phone = addresses
+            .iter()
+            .find(|address| address.phone_number().is_some())
+            .map(|address| jid(address));
+        let lid = addresses
+            .iter()
+            .find(|address| {
+                address.phone_number().is_none() && address.is_conversation() && !address.is_group()
+            })
+            .map(|address| jid(address));
+        let (phone, lid) = match (phone, lid) {
+            (Some(Err(error)), _) | (None, Some(Err(error))) => {
+                return Task::ready(Err(error));
+            }
+            (phone, lid) => (phone.and_then(Result::ok), lid.and_then(Result::ok)),
+        };
+        let first_name = name.split_whitespace().next().map(str::to_owned);
+        self.connection.run(cx, move |client| async move {
+            let jid = match phone {
+                Some(jid) => jid,
+                None => {
+                    let Some(lid) = lid else {
+                        return Err(ActionError::Rejected(
+                            "WhatsApp has not shared this person's phone number, so the contact cannot be synced to the phone yet"
+                                .to_owned(),
+                        ));
+                    };
+                    match client.get_lid_pn_entry(&lid.to_non_ad()).await {
+                        Ok(Some(mapping)) => Jid::pn(&*mapping.phone_number),
+                        _ => {
+                            return Err(ActionError::Rejected(
+                                "WhatsApp has not shared this person's phone number, so the contact cannot be synced to the phone yet"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                }
+            };
+            client
+                .chat_actions()
+                .save_contact(&jid, Some(name), first_name, true)
+                .await
+                .map_err(|error| ActionError::refused(&error))
+        })
+    }
+
     /// Blocks the person at `chat` (`true`) or unblocks them.
     pub fn block(&self, chat: &ChatId, blocked: bool, cx: &App) -> Task<Result<(), ActionError>> {
         let jid = match jid(chat) {

@@ -85,11 +85,6 @@ impl MessageLog {
         lines
     }
 
-    /// Whether `pane`'s rows have been read yet.
-    pub(crate) fn loaded(&self, pane: Pane) -> bool {
-        self.thread(pane).is_some_and(|thread| thread.loaded)
-    }
-
     pub fn open_chat(&self, pane: Pane) -> Option<&OpenChat> {
         self.thread(pane).map(|thread| &thread.open)
     }
@@ -316,7 +311,7 @@ impl MessageLog {
         // filter they would paint days the filter excludes.
         let cached = filter
             .is_none()
-            .then(|| self.recent.get(&chat.id))
+            .then(|| self.recent.get(&chat.id).or_else(|| self.light.get(&chat.id)))
             .flatten();
         self.threads.insert(
             pane,
@@ -413,6 +408,8 @@ impl MessageLog {
         }
         self.recent.remove(&chat);
         self.recent_order.retain(|kept| kept != &chat);
+        self.light.remove(&chat);
+        self.light_order.retain(|kept| kept != &chat);
         self.send_input(Input::DateFilter(pane, filter));
         self.keep_prefs(cx);
     }
