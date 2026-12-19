@@ -586,7 +586,7 @@ impl ConversationView {
     /// has one: WhatsApp answers profile questions about a LID with less,
     /// and a LID shows no number. With `notes`, the profile opens on the
     /// notes and tags kept about them.
-    pub(super) fn request_profile(&mut self, notes: bool, cx: &mut Context<Self>) {
+    pub(crate) fn request_profile(&mut self, notes: bool, cx: &mut Context<Self>) {
         let Some(chat) = self.log.read(cx).open_chat(self.pane) else {
             return;
         };

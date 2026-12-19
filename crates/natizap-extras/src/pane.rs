@@ -16,7 +16,9 @@ use gpui::{
 };
 use natizap_notifications::Notifier;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT};
-use natizap_ui::{Button, ButtonVariant, TextInput, football_enabled, prayer_enabled};
+use natizap_ui::{
+    Button, ButtonVariant, TextInput, football_enabled, prayer_enabled, remote_azkar,
+};
 
 use crate::football::{LEAGUES, Match, fetch, fetch_logo, source};
 use crate::prayer::{CITIES, Method, NAMES, hhmm, times};
@@ -43,8 +45,10 @@ const SWEEP_QUIET: Duration = Duration::from_secs(300);
 /// How many club names the picker draws at once, so a long list stays light.
 const PICKER_ROWS: usize = 40;
 
-/// The azkar shown in turn in the pill at the window's top: short,
-/// well-known remembrances, kept on this computer — no download.
+/// The azkar built into the app, shown in turn in the pill at
+/// the window's top while the owner's `azkar.txt` on GitHub (or
+/// its kept copy) has not answered: short, well-known
+/// remembrances, so the pill works offline from first start.
 const AZKAR: [&str; 12] = [
     "سُبْحَانَ اللهِ وَبِحَمْدِهِ",
     "سُبْحَانَ اللهِ الْعَظِيمِ",
@@ -64,6 +68,10 @@ const AZKAR: [&str; 12] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AzkarWhen {
     Startup,
+    Every5,
+    Every10,
+    Every30,
+    Every40,
     Hourly,
     AfterPrayer,
 }
@@ -72,13 +80,21 @@ impl AzkarWhen {
     fn label(self) -> &'static str {
         match self {
             AzkarWhen::Startup => "at startup",
+            AzkarWhen::Every5 => "every 5 minutes",
+            AzkarWhen::Every10 => "every 10 minutes",
+            AzkarWhen::Every30 => "every 30 minutes",
+            AzkarWhen::Every40 => "every 40 minutes",
             AzkarWhen::Hourly => "every hour",
             AzkarWhen::AfterPrayer => "after prayer",
         }
     }
     fn next(self) -> Self {
         match self {
-            AzkarWhen::Startup => AzkarWhen::Hourly,
+            AzkarWhen::Startup => AzkarWhen::Every5,
+            AzkarWhen::Every5 => AzkarWhen::Every10,
+            AzkarWhen::Every10 => AzkarWhen::Every30,
+            AzkarWhen::Every30 => AzkarWhen::Every40,
+            AzkarWhen::Every40 => AzkarWhen::Hourly,
             AzkarWhen::Hourly => AzkarWhen::AfterPrayer,
             AzkarWhen::AfterPrayer => AzkarWhen::Startup,
         }
@@ -88,6 +104,20 @@ impl AzkarWhen {
             AzkarWhen::Startup => 0,
             AzkarWhen::Hourly => 1,
             AzkarWhen::AfterPrayer => 2,
+            AzkarWhen::Every5 => 3,
+            AzkarWhen::Every10 => 4,
+            AzkarWhen::Every30 => 5,
+            AzkarWhen::Every40 => 6,
+        }
+    }
+    /// The repeating beat, for the every-N-minutes choices.
+    fn interval(self) -> Option<Duration> {
+        match self {
+            AzkarWhen::Every5 => Some(Duration::from_secs(5 * 60)),
+            AzkarWhen::Every10 => Some(Duration::from_secs(10 * 60)),
+            AzkarWhen::Every30 => Some(Duration::from_secs(30 * 60)),
+            AzkarWhen::Every40 => Some(Duration::from_secs(40 * 60)),
+            _ => None,
         }
     }
 }
@@ -199,6 +229,9 @@ pub struct ExtrasPane {
     /// The hour / prayer an azkar last showed for, so each shows once.
     azkar_hour: Option<String>,
     azkar_prayer: Option<String>,
+    /// When the next every-N-minutes azkar is due, counted from
+    /// startup or from the setting last changing.
+    azkar_next: Option<Instant>,
 }
 
 /// The azan ringing now, as the window's incoming-call-like card
@@ -314,6 +347,10 @@ impl ExtrasPane {
             azkar_when: match get("azkar_when").as_deref() {
                 Some("1") => AzkarWhen::Hourly,
                 Some("2") => AzkarWhen::AfterPrayer,
+                Some("3") => AzkarWhen::Every5,
+                Some("4") => AzkarWhen::Every10,
+                Some("5") => AzkarWhen::Every30,
+                Some("6") => AzkarWhen::Every40,
                 _ => AzkarWhen::Startup,
             },
             azkar_at: get("azkar_at").and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -321,7 +358,10 @@ impl ExtrasPane {
             azkar_seq: 0,
             azkar_hour: None,
             azkar_prayer: None,
+            azkar_next: None,
         };
+        // The every-N-minutes beat counts from startup.
+        pane.azkar_next = pane.azkar_when.interval().map(|beat| Instant::now() + beat);
         if mode == ExtrasMode::Football {
             pane.tick(cx);
             cx.spawn(async move |this, cx| {
@@ -917,7 +957,12 @@ impl ExtrasPane {
         if !self.azkar_on || !prayer_enabled() {
             return;
         }
-        let text = AZKAR[self.azkar_at % AZKAR.len()].to_owned();
+        let remote = remote_azkar();
+        let text = if remote.is_empty() {
+            AZKAR[self.azkar_at % AZKAR.len()].to_owned()
+        } else {
+            remote[self.azkar_at % remote.len()].clone()
+        };
         self.azkar_at = self.azkar_at.wrapping_add(1);
         self.azkar_seq = self.azkar_seq.wrapping_add(1);
         let seq = self.azkar_seq;
@@ -1022,6 +1067,7 @@ impl ExtrasPane {
             if self.azan_call.is_some() || self.azan_sounding() || self.azkar_shown.is_some() {
                 self.dismiss_azan();
                 self.azkar_shown = None;
+                self.azkar_next = None;
                 cx.notify();
             }
             return;
@@ -1073,6 +1119,22 @@ impl ExtrasPane {
                     }
                 }
                 AzkarWhen::Startup => {}
+                beat @ (AzkarWhen::Every5
+                | AzkarWhen::Every10
+                | AzkarWhen::Every30
+                | AzkarWhen::Every40) => {
+                    let interval = beat.interval().expect("a beat has an interval");
+                    match self.azkar_next {
+                        // Armed again after the remote switch hid
+                        // prayer: count from now, never fire at once.
+                        None => self.azkar_next = Some(Instant::now() + interval),
+                        Some(due) if Instant::now() >= due => {
+                            self.azkar_next = Some(Instant::now() + interval);
+                            self.show_azkar(cx);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         if self.reminder_min < 0 {
@@ -2006,6 +2068,11 @@ impl Render for ExtrasPane {
                             pane.azkar_on = !pane.azkar_on;
                             if !pane.azkar_on {
                                 pane.azkar_shown = None;
+                            } else {
+                                pane.azkar_next = pane
+                                    .azkar_when
+                                    .interval()
+                                    .map(|beat| Instant::now() + beat);
                             }
                             pane.save();
                             cx.notify();
@@ -2018,6 +2085,10 @@ impl Render for ExtrasPane {
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.azkar_when = pane.azkar_when.next();
                             pane.azkar_hour = None;
+                            pane.azkar_next = pane
+                                .azkar_when
+                                .interval()
+                                .map(|beat| Instant::now() + beat);
                             pane.save();
                             cx.notify();
                         })),

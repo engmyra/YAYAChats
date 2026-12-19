@@ -1,0 +1,18 @@
+# Azkar shown in turn in the pill at the top of the YAYAChats window.
+# One azkar per line. Blank lines and lines starting with # are ignored.
+# Edit this file on GitHub (branch batch5-base): every copy of the app
+# reads it at startup and every thirty minutes, no new build needed.
+# Keep each line short enough to read in five seconds.
+
+سُبْحَانَ اللهِ وَبِحَمْدِهِ
+سُبْحَانَ اللهِ الْعَظِيمِ
+الْحَمْدُ لِلَّهِ
+اللهُ أَكْبَرُ
+لَا إِلَهَ إِلَّا اللهُ
+أَسْتَغْفِرُ اللهَ الْعَظِيمَ وَأَتُوبُ إِلَيْهِ
+لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللهِ
+اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ
+سُبْحَانَ اللهِ، وَالْحَمْدُ لِلَّهِ، وَلَا إِلَهَ إِلَّا اللهُ، وَاللهُ أَكْبَرُ
+رَضِيتُ بِاللهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ ﷺ نَبِيًّا
+بِسْمِ اللهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ
+اللَّهُمَّ إِنِّي أَسْأَلُكَ الْعَفْوَ وَالْعَافِيَةَ فِي الدُّنْيَا وَالْآخِرَةِ

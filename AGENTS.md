@@ -68,6 +68,19 @@ Never rename the file, its keys, or the branch in its URL without
 shipping that change first, or the signal stops reaching copies
 already out.
 
+## Remote azkar
+
+`azkar.txt` at the repository top is the owner's azkar list for
+every YAYAChats copy: one azkar per line, blank lines and `#`
+comment lines ignored. The app reads it from GitHub at startup
+and every thirty minutes (`remote_azkar` in `natizap-ui`), keeps
+the last good list in the data folder, notes only the count in
+`yayachats.log`, and shows the list in turn in the pill at the
+window's top; with no good list yet, or GitHub unreachable, the
+twelve azkar built into the app show instead. Never rename the
+file or the branch in its URL without shipping that change
+first, or the list stops reaching copies already out.
+
 ## Language
 
 English only, everywhere: code identifiers, comments, doc comments,

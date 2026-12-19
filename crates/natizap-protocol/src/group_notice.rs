@@ -71,8 +71,13 @@ pub struct GroupNotice {
     /// What it set: the new name, the new description.
     pub new: Option<String>,
     /// Which setting changed, for [`NoticeKind::Settings`]: `locked`,
-    /// `unlocked`, `announce`, `not_announce`, `ephemeral` or
-    /// `not_ephemeral`.
+    /// `unlocked`, `announce`, `not_announce`, `ephemeral`,
+    /// `not_ephemeral`, `approval_on`, `approval_off`, `add_admins`,
+    /// `add_everyone`, `history_admins`, `history_everyone`,
+    /// `invite_admins`, `invite_everyone`, or the unresolved
+    /// `history_unknown` / `invite_unknown`, whose direction the
+    /// notification tag alone does not carry and whoever hears it
+    /// settles from the group's live settings.
     pub setting: Option<&'static str>,
 }
 
@@ -164,6 +169,38 @@ pub fn notice(event: &Event) -> Option<GroupNotice> {
         }
         GroupNotificationAction::NotAnnounce => {
             (NoticeKind::Settings, Vec::new(), None, Some("not_announce"))
+        }
+        GroupNotificationAction::MembershipApprovalMode { enabled } => (
+            NoticeKind::Settings,
+            Vec::new(),
+            None,
+            Some(if *enabled {
+                "approval_on"
+            } else {
+                "approval_off"
+            }),
+        ),
+        GroupNotificationAction::MemberAddMode { mode } => (
+            NoticeKind::Settings,
+            Vec::new(),
+            None,
+            Some(if mode == "admin_add" {
+                "add_admins"
+            } else {
+                "add_everyone"
+            }),
+        ),
+        // These two arrive as a tag whose text (`admin_share` /
+        // `all_member_share`, `admin_link` / `all_member_link`) the
+        // parser drops, keeping only the tag: the direction is
+        // settled from the group's live settings by whoever hears it.
+        GroupNotificationAction::Unknown { tag }
+            if tag == "member_share_group_history_mode" =>
+        {
+            (NoticeKind::Settings, Vec::new(), None, Some("history_unknown"))
+        }
+        GroupNotificationAction::Unknown { tag } if tag == "member_link_mode" => {
+            (NoticeKind::Settings, Vec::new(), None, Some("invite_unknown"))
         }
         // `<not_ephemeral/>` arrives as an expiration of zero.
         GroupNotificationAction::Ephemeral { expiration, .. } => (

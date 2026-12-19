@@ -140,7 +140,7 @@ pub(crate) fn render_item(
             .child(day_pill(*day, cx))
             .into_any_element(),
         Item::PinnedNotice(notice) => pinned_notice(notice, view, shown.theme, cx),
-        Item::Note(note) => group_note(note, shown.theme, cx),
+        Item::Note(note) => group_note(note, view, shown.theme, cx),
         Item::Bubble(bubble) => render_bubble(
             bubble,
             view,
@@ -197,10 +197,19 @@ fn note_label(note: &SystemNote, cx: &App) -> SharedString {
             } else {
                 cx.tr("cleared the group description")
             };
-            if me {
+            let said = if me {
                 format!("{} {done}", cx.tr("You"))
+            } else if who.is_empty() {
+                done.to_owned()
             } else {
                 natizap_ui::fill(cx.tr("{actor} {done}"), &[("actor", &who), ("done", done)])
+            };
+            // As on the phone, the line offers the description
+            // itself; pressing it opens the group's profile.
+            if note.new.is_some() {
+                format!("{said}. {}", cx.tr("View description"))
+            } else {
+                said
             }
         }
         NoteKind::Settings => {
@@ -211,10 +220,38 @@ fn note_label(note: &SystemNote, cx: &App) -> SharedString {
                 Some("not_announce") => cx.tr("let any member send messages"),
                 Some("ephemeral") => cx.tr("turned on disappearing messages"),
                 Some("not_ephemeral") => cx.tr("turned off disappearing messages"),
+                Some("approval_on") => {
+                    cx.tr("turned on admin approval to join this group")
+                }
+                Some("approval_off") => {
+                    cx.tr("turned off admin approval to join this group")
+                }
+                Some("add_admins") => cx.tr("allowed only admins to add new members"),
+                Some("add_everyone") => cx.tr("let any member add new members"),
+                Some("history_admins") => cx.tr(
+                    "changed the settings to allow only admins to send message history to new members",
+                ),
+                Some("history_everyone") => cx.tr(
+                    "changed the settings to allow all members to send message history to new members",
+                ),
+                Some("invite_admins") => {
+                    cx.tr("allowed only admins to share the group invite link")
+                }
+                Some("invite_everyone") => {
+                    cx.tr("let any member share the group invite link")
+                }
+                Some("history_unknown") => {
+                    cx.tr("changed who may send message history to new members")
+                }
+                Some("invite_unknown") => {
+                    cx.tr("changed who may share the group invite link")
+                }
                 _ => cx.tr("changed a group setting"),
             };
             if me {
                 format!("{} {done}", cx.tr("You"))
+            } else if who.is_empty() {
+                done.to_owned()
             } else {
                 natizap_ui::fill(cx.tr("{actor} {done}"), &[("actor", &who), ("done", done)])
             }
@@ -287,7 +324,17 @@ fn note_label(note: &SystemNote, cx: &App) -> SharedString {
 
 /// A group change standing in the timeline: one muted line, centred,
 /// where it happened, as WhatsApp shows them.
-fn group_note(note: &SystemNote, theme: Theme, cx: &App) -> AnyElement {
+fn group_note(
+    note: &SystemNote,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    // A description change offers View description, as on the
+    // phone: pressing the line opens the group's profile, where
+    // the description stands.
+    let viewable = note.kind == crate::message::NoteKind::Description && note.new.is_some();
+    let view = view.clone();
     div()
         .w_full()
         .flex()
@@ -308,6 +355,12 @@ fn group_note(note: &SystemNote, theme: Theme, cx: &App) -> AnyElement {
                 .bg(rgb(theme.panel))
                 .text_size(px(12.0))
                 .text_color(rgb(theme.muted))
+                .when(viewable, |pill| {
+                    pill.cursor_pointer().on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |view, cx| view.request_profile(false, cx));
+                    })
+                })
                 .child(note_label(note, cx)),
         )
         .into_any_element()

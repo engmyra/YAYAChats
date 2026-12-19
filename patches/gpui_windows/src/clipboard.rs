@@ -12,7 +12,7 @@ use windows::Win32::{
             SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
@@ -78,7 +78,7 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
             match entry {
                 ClipboardEntry::String(string) => write_string(string)?,
                 ClipboardEntry::Image(image) => write_image(image)?,
-                ClipboardEntry::ExternalPaths(_) => {}
+                ClipboardEntry::ExternalPaths(paths) => write_files(paths)?,
             }
         }
         Ok(())
@@ -198,6 +198,22 @@ fn write_string(item: &ClipboardString) -> Result<()> {
 }
 
 fn write_image(item: &Image) -> Result<()> {
+    // Windows clipboard history (Win+V), Paint and Word look for a
+    // device-independent bitmap; the registered PNG/JFIF formats
+    // alone left a copied picture out of the history list and
+    // unpasteable there, where the official WhatsApp shows. Offer
+    // CF_DIBV5 (alpha kept) and CF_DIB (alpha flattened on white)
+    // first, then the encoded formats below. SVG cannot be
+    // rasterized by the image crate, so it keeps only its own format.
+    if item.format != ImageFormat::Svg {
+        if let Some(dib) = convert_to_dib(item.bytes(), item.format, true) {
+            set_clipboard_bytes(&dib, CF_DIBV5.0 as u32)?;
+        }
+        if let Some(dib) = convert_to_dib(item.bytes(), item.format, false) {
+            set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+        }
+    }
+
     let native_format = match item.format {
         ImageFormat::Svg => Some(*CLIPBOARD_SVG_FORMAT),
         ImageFormat::Gif => Some(*CLIPBOARD_GIF_FORMAT),
@@ -210,13 +226,84 @@ fn write_image(item: &Image) -> Result<()> {
     }
 
     // Also provide a PNG copy for broad compatibility.
-    // SVG can't be rasterized by the image crate, so skip it.
     if item.format != ImageFormat::Svg && native_format != Some(*CLIPBOARD_PNG_FORMAT) {
         if let Some(png_bytes) = convert_to_png(item.bytes(), item.format) {
             set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
     }
     Ok(())
+}
+
+/// The picture as a 32-bit bottom-up DIB: a BITMAPV5HEADER with
+/// alpha masks when `v5`, else a plain BITMAPINFOHEADER with the
+/// alpha flattened onto white (CF_DIB readers ignore the fourth
+/// byte, so a transparent pixel would otherwise show its raw color).
+fn convert_to_dib(bytes: &[u8], format: ImageFormat, v5: bool) -> Option<Vec<u8>> {
+    let img_format = gpui_to_image_format(format)?;
+    let image = image::load_from_memory_with_format(bytes, img_format)
+        .map_err(|e| log::warn!("Failed to decode image for DIB conversion: {e}"))
+        .ok()?
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    let pixel_bytes = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let header_size: u32 = if v5 { 124 } else { 40 };
+    let mut dib = Vec::with_capacity(header_size as usize + pixel_bytes);
+    dib.extend_from_slice(&header_size.to_le_bytes());
+    dib.extend_from_slice(&(width as i32).to_le_bytes());
+    // Positive height: rows run bottom-up.
+    dib.extend_from_slice(&(height as i32).to_le_bytes());
+    dib.extend_from_slice(&1u16.to_le_bytes()); // planes
+    dib.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+    // BI_BITFIELDS for V5 (masks follow in the header), BI_RGB else.
+    dib.extend_from_slice(&(if v5 { 3u32 } else { 0 }).to_le_bytes());
+    dib.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    dib.extend_from_slice(&2835i32.to_le_bytes()); // ~72 dpi, x
+    dib.extend_from_slice(&2835i32.to_le_bytes()); // ~72 dpi, y
+    dib.extend_from_slice(&0u32.to_le_bytes()); // colors used
+    dib.extend_from_slice(&0u32.to_le_bytes()); // colors important
+    if v5 {
+        dib.extend_from_slice(&0x00FF_0000u32.to_le_bytes()); // red mask
+        dib.extend_from_slice(&0x0000_FF00u32.to_le_bytes()); // green mask
+        dib.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // blue mask
+        dib.extend_from_slice(&0xFF00_0000u32.to_le_bytes()); // alpha mask
+        dib.extend_from_slice(&0x7352_4742u32.to_le_bytes()); // LCS_sRGB
+        dib.resize(header_size as usize, 0); // endpoints, gamma, profile
+    }
+    for row in (0..height).rev() {
+        for column in 0..width {
+            let [red, green, blue, alpha] = image.get_pixel(column, row).0;
+            let (red, green, blue, alpha) = if v5 {
+                (red, green, blue, alpha)
+            } else {
+                let blend = |channel: u8| {
+                    let channel = u32::from(channel);
+                    let alpha = u32::from(alpha);
+                    ((channel * alpha + 255 * (255 - alpha)) / 255) as u8
+                };
+                (blend(red), blend(green), blend(blue), 255)
+            };
+            dib.extend_from_slice(&[blue, green, red, alpha]);
+        }
+    }
+    Some(dib)
+}
+
+/// File paths as CF_HDROP, so a copied file pastes into Explorer
+/// and apps that take a file where a picture format is refused.
+fn write_files(paths: &ExternalPaths) -> Result<()> {
+    // DROPFILES: offset of the names, point, non-client, wide names.
+    let mut data: Vec<u8> = Vec::new();
+    data.extend_from_slice(&20u32.to_le_bytes());
+    data.extend_from_slice(&[0u8; 12]);
+    data.extend_from_slice(&1u32.to_le_bytes());
+    for path in paths.paths() {
+        for unit in path.to_string_lossy().encode_utf16() {
+            data.extend_from_slice(&unit.to_le_bytes());
+        }
+        data.extend_from_slice(&0u16.to_le_bytes());
+    }
+    data.extend_from_slice(&0u16.to_le_bytes());
+    set_clipboard_bytes(&data, CF_HDROP.0 as u32)
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {

@@ -32,6 +32,7 @@ mod log_file;
 pub mod motion;
 mod photo_edit;
 mod pictures;
+mod remote_azkar;
 mod remote_switches;
 mod search_line;
 mod shortcut;
@@ -91,6 +92,7 @@ pub use log_file::{
 };
 pub use photo_edit::{EditClosed, EditForward, EditSend, PhotoEdit};
 pub use pictures::{PictureSize, pictures, preload_picture};
+pub use remote_azkar::{remote_azkar, start_remote_azkar};
 pub use remote_switches::{
     football_enabled, prayer_enabled, recording_enabled, start_remote_switches,
     status_download_enabled,
