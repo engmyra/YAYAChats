@@ -1,9 +1,17 @@
 //! Opening photos, videos and stickers large, and the window of a chat's
 //! media, links and docs they can be opened from.
 
+use std::time::Duration;
+
 use gpui::prelude::*;
-use gpui::{AnyElement, AppContext as _, Context, SharedString, Window};
+use gpui::{
+    Anchor, AnyElement, AppContext as _, Context, SharedString, Window, anchored, deferred, div,
+    point, px, rgb,
+};
 use natizap_protocol::{ChatId, ContentKind};
+use natizap_ui::Tr as _;
+use natizap_ui::motion::fade_in;
+use natizap_ui::theme::ActiveTheme as _;
 
 use super::ConversationView;
 use crate::carousel::Carousel;
@@ -19,7 +27,97 @@ use crate::overview::MediaTile;
 /// no chat was open, nor over the channels place.
 pub struct MediaBrowserChanged;
 
+/// How long the floating message for a file that would not open
+/// stays shown.
+const MEDIA_NOTICE_SHOWN: Duration = Duration::from_secs(4);
+
 impl ConversationView {
+    /// Whether `media` cannot open because its download already
+    /// failed and no file is here: the reason floats over the chat
+    /// for a few seconds and no viewer opens over a preview that
+    /// would do nothing. A file on disk, or one never tried (or
+    /// trying again), opens as before; retrying stays with the
+    /// bubble's download button and the Downloads page.
+    pub(super) fn media_refused(&mut self, media: &MediaView, cx: &mut Context<Self>) -> bool {
+        let log = self.log.read(cx);
+        if media.file.as_deref().is_some_and(std::path::Path::exists)
+            || log.saved_file(&media.fetch).is_some()
+        {
+            return false;
+        }
+        let Some(error) = log.download_failure(&media.fetch.message_id) else {
+            return false;
+        };
+        self.show_media_notice(super::carousel::refusal_message(&error), cx);
+        true
+    }
+
+    /// Floats `text` over the conversation for a few seconds, then
+    /// it goes by itself; a click takes it down sooner.
+    pub(super) fn show_media_notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        let seq = self.media_notice.as_ref().map_or(1, |(seq, _)| seq + 1);
+        self.media_notice = Some((seq, cx.tr(text).into()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MEDIA_NOTICE_SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .media_notice
+                    .as_ref()
+                    .is_some_and(|(shown, _)| *shown == seq)
+                {
+                    this.media_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The floating message, while it shows: bottom centre of the
+    /// window, over the conversation and any window over it.
+    pub(super) fn media_notice_pill(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (seq, text) = self.media_notice.clone()?;
+        let theme = *cx.theme();
+        let viewport = window.viewport_size();
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomCenter)
+                    .position(point(viewport.width / 2.0, viewport.height - px(24.0)))
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(fade_in(
+                        SharedString::from(format!("media-notice-{seq}")),
+                        theme
+                            .glass(div())
+                            .id("media-notice")
+                            .max_w(px(520.0))
+                            .px_4()
+                            .py_2()
+                            .rounded_full()
+                            .bg(rgb(theme.raised))
+                            .text_size(px(13.5))
+                            .text_center()
+                            .text_color(rgb(theme.text))
+                            .child(text)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.media_notice = None;
+                                cx.notify();
+                            })),
+                    )),
+            )
+            // Over the viewer (3), its menu (4) and a question
+            // over a dialog (5): it answers the click that just
+            // happened, wherever that click was.
+            .with_priority(6)
+            .into_any_element(),
+        )
+    }
+
     /// The media, links and docs window now open, for the shell to
     /// draw over the window.
     pub fn media_browser(&self) -> Option<AnyElement> {
@@ -85,6 +183,9 @@ impl ConversationView {
     /// Shows a photo in the carousel, or a sticker large, downloading it
     /// if only its preview is here.
     pub(crate) fn view_picture(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        if self.media_refused(media, cx) {
+            return;
+        }
         if media.fetch.kind != ContentKind::Sticker {
             self.view_media(media, cx);
             return;
@@ -100,6 +201,9 @@ impl ConversationView {
     /// Opens a photo or video that opens only once, alone in the carousel;
     /// closing it is the last of it.
     pub(crate) fn open_sealed(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        if self.media_refused(media, cx) {
+            return;
+        }
         self.carousel = Some(Carousel::sealed(media.clone(), cx.focus_handle()));
         self.preload_carousel(cx);
         self.settle_carousel(cx);

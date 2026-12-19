@@ -83,6 +83,11 @@ pub(crate) struct Carousel {
     /// the view loading and pressed WhatsApp without pause.
     /// Closing and reopening asks again, as a press does.
     pub(crate) download_asked: HashSet<String>,
+    /// Items already failed when stepped to in this opening: the
+    /// viewer keeps showing their refusal banner instead of
+    /// closing with a floating message, as it does for a download
+    /// this opening asked for that then failed.
+    pub(crate) failed_shown: HashSet<String>,
     /// The strip of small pictures under the stage.
     pub(crate) strip: ScrollHandle,
     pub(crate) focus: FocusHandle,
@@ -133,6 +138,7 @@ impl Carousel {
             player: None,
             asked: None,
             download_asked: HashSet::new(),
+            failed_shown: HashSet::new(),
             strip: ScrollHandle::new(),
             focus,
             menu: None,

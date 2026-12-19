@@ -255,6 +255,10 @@ pub struct ConversationView {
     mic_problem: Option<SharedString>,
     /// A bubble's text was just copied, shown for a while.
     copied: bool,
+    /// A floating message over the conversation for a few seconds:
+    /// why a clicked file would not open. Its number tells a later
+    /// message's timer from an earlier one's.
+    media_notice: Option<(u64, SharedString)>,
     dictation: Dictation,
     /// The favorite stickers to pick from, as the app hands them over.
     sticker_picker: Option<AnyView>,
@@ -517,6 +521,7 @@ impl ConversationView {
             recorder: None,
             mic_problem: None,
             copied: false,
+            media_notice: None,
             dictation: Dictation::default(),
             sticker_picker: None,
             favorite_stickers: HashSet::new(),
@@ -674,6 +679,11 @@ impl ConversationView {
     /// Opens an attachment, downloading it first: videos in the carousel,
     /// anything else as the system or its bubble plays it.
     pub(crate) fn open_media(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        // A file whose download already failed has nothing to open:
+        // say why, floating, instead of a viewer that does nothing.
+        if self.media_refused(media, cx) {
+            return;
+        }
         if media.fetch.kind == ContentKind::Video {
             self.view_media(media, cx);
             return;
@@ -872,6 +882,7 @@ impl Render for ConversationView {
                 .children(self.carousel_view(window, cx))
                 .children(self.pdf_viewer(window, cx))
                 .children(self.photo_editor_view(window, cx))
+                .children(self.media_notice_pill(window, cx))
                 .into_any_element();
         };
         let pinned = log.pinned(self.pane).to_vec();
@@ -1111,6 +1122,7 @@ impl Render for ConversationView {
             .children(self.thread_panel(cx))
             .children(self.chat_menu(cx))
             .children(self.export_dialog(cx))
+            .children(self.media_notice_pill(window, cx))
             .into_any_element()
     }
 }

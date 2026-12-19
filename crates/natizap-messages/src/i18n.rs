@@ -670,8 +670,8 @@ pub const PT_BR: Catalog = &[
         "O WhatsApp recusou este arquivo. Peça para quem enviou mandar de novo.",
     ),
     (
-        "This file could not be downloaded.",
-        "Não foi possível baixar este arquivo.",
+        "This file could not be downloaded. Retry from Downloads.",
+        "Não foi possível baixar este arquivo. Tente de novo em Downloads.",
     ),
     ("Media, links and docs", "Mídia, links e docs"),
     ("Downloaded", "Baixado"),

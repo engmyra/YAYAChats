@@ -86,6 +86,9 @@ impl ConversationView {
         chats: Vec<ChatId>,
         cx: &mut Context<Self>,
     ) {
+        if self.media_refused(media, cx) {
+            return;
+        }
         let library = self.log.read(cx).library(chats.clone(), cx);
         let reading = cx.spawn(async move |this, cx| {
             let library = library.await;
@@ -194,6 +197,28 @@ impl ConversationView {
         let media = carousel.current().clone();
         let log = self.log.read(cx);
         let file = on_disk(&media).or_else(|| log.saved_file(&media.fetch));
+        // A download this opening asked for has just failed: the
+        // viewer would only sit over the preview saying so, so it
+        // closes and the reason floats over the chat instead. An
+        // item stepped to that was already failed before this
+        // opening keeps its banner in the viewer: it was not the
+        // click that opened it.
+        if file.is_none()
+            && let Some(error) = log.download_failure(&media.fetch.message_id)
+        {
+            if !carousel.view_once
+                && carousel.download_asked.contains(&media.fetch.message_id)
+                && !carousel.failed_shown.contains(&media.fetch.message_id)
+            {
+                self.close_carousel(cx);
+                self.show_media_notice(refusal_message(&error), cx);
+            } else {
+                carousel
+                    .failed_shown
+                    .insert(media.fetch.message_id.clone());
+            }
+            return;
+        }
         match file {
             None => {
                 // Asked once per opening: this runs on every
@@ -1044,7 +1069,7 @@ impl ConversationView {
 /// What the carousel says when `error` stopped a download:
 /// WhatsApp refusing the file is named as such, with the way
 /// out; any other failure is said plainly.
-fn refusal_message(error: &str) -> &'static str {
+pub(super) fn refusal_message(error: &str) -> &'static str {
     let lower = error.to_lowercase();
     if lower.contains("refused")
         || lower.contains("every media host")
@@ -1054,7 +1079,7 @@ fn refusal_message(error: &str) -> &'static str {
     {
         "WhatsApp refused this file. Ask the sender to send it again."
     } else {
-        "This file could not be downloaded."
+        "This file could not be downloaded. Retry from Downloads."
     }
 }
 
@@ -1138,7 +1163,7 @@ mod tests {
         assert!(refusal_message("the link expired").starts_with("WhatsApp refused"));
         assert_eq!(
             refusal_message("the download stalled"),
-            "This file could not be downloaded."
+            "This file could not be downloaded. Retry from Downloads."
         );
     }
 }
