@@ -867,3 +867,48 @@ fn owner_table_already_exists_opens_and_keeps_rows() -> rusqlite::Result<()> {
     assert_eq!(store.owner_jid()?.as_deref(), Some("111@s.whatsapp.net"));
     Ok(())
 }
+
+#[test]
+fn deleting_for_everyone_removes_the_file_unless_a_forward_shares_it() -> rusqlite::Result<()> {
+    let dir = std::env::temp_dir().join(format!("natizap-delete-everyone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let shared = dir.join("shared.jpg");
+    let own = dir.join("own.jpg");
+    std::fs::write(&shared, b"shared").expect("shared file");
+    std::fs::write(&own, b"own").expect("own file");
+
+    let mut store = MessageStore::in_memory()?;
+    let chat = ChatId::new("1@lid");
+    let mut first = message("1@lid", "a", 10, "photo");
+    first.kind = ContentKind::Photo;
+    first.media_file = Some(shared.clone());
+    let mut forward = message("1@lid", "b", 20, "photo");
+    forward.kind = ContentKind::Photo;
+    forward.media_file = Some(shared.clone());
+    let mut second = message("1@lid", "c", 30, "photo");
+    second.kind = ContentKind::Photo;
+    second.media_file = Some(own.clone());
+    store.apply(&[
+        MessageChange::Received(first),
+        MessageChange::Received(forward),
+        MessageChange::Received(second),
+    ])?;
+
+    store.apply(&[MessageChange::Deleted {
+        chat: chat.clone(),
+        id: "a".into(),
+    }])?;
+    assert!(shared.exists(), "the forward still names the file");
+
+    store.apply(&[MessageChange::Deleted {
+        chat: chat.clone(),
+        id: "c".into(),
+    }])?;
+    assert!(!own.exists(), "no live message names the file");
+
+    let messages = store.latest(&[chat], 10)?;
+    assert!(messages[0].deleted && messages[0].media_file.is_none());
+    assert!(!messages[1].deleted && messages[1].media_file.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -21,6 +21,14 @@ impl MessageLog {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
             return;
         };
+        // Its file goes with it: a download still running or queued
+        // must not put the file back after the store removes it.
+        self.stop_download(&message_id, cx);
+        self.stopped.insert(message_id.clone());
+        self.background
+            .waiting
+            .retain(|waiting| waiting.message_id != message_id);
+        self.saved_files.remove(&message_id);
         let deleting = self
             .protocol
             .read(cx)

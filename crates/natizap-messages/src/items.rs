@@ -471,6 +471,10 @@ const MEDIA_BOX: (f32, f32) = (300.0, 340.0);
 const STICKER_SIZE: f32 = 150.0;
 
 pub(crate) fn media_view(message: &Message) -> Option<MediaView> {
+    // Deleted for everyone shows only its placeholder, never the file.
+    if message.deleted {
+        return None;
+    }
     // What opens only once never shows inline: see [`Bubble::sealed`].
     if message.view_once.is_some() {
         return None;

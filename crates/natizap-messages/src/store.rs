@@ -10,6 +10,24 @@ use crate::message::{
     Delivery, Message, MessageChange, NoteKind, PinNotice, Reaction, SystemNote, ViewOnce,
 };
 
+/// Deletes files a deleted-for-everyone message left behind, once
+/// the store no longer names them. A file already gone is fine; one
+/// that refuses is logged, and its recorded path is already cleared
+/// so it is not downloaded again.
+fn remove_deleted_files(files: &[PathBuf]) {
+    for file in files {
+        match std::fs::remove_file(file) {
+            Ok(()) => {
+                tracing::info!("deleted message file removed from this computer");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, file = %file.display(), "could not delete a deleted message file");
+            }
+        }
+    }
+}
+
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
 /// `n + 1`. Stores are migrated, never rebuilt: WhatsApp sends the history
 /// only once, right after linking, so a dropped store cannot be refilled.
@@ -653,11 +671,52 @@ impl MessageStore {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         // WAL + NORMAL: a sync flood does not fsync every slice.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
+        // Deleted-for-everyone messages from before their files were
+        // removed with them: clear the recorded paths and delete a
+        // file no live message still names.
+        let orphaned = {
+            let mut statement = connection.prepare(
+                "SELECT media_file, media_poster FROM messages \
+                 WHERE deleted = 1 \
+                   AND (media_file IS NOT NULL OR media_poster IS NOT NULL)",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(statement);
+            let mut orphaned: Vec<PathBuf> = Vec::new();
+            for path in rows.into_iter().flat_map(|(file, poster)| [file, poster]).flatten() {
+                let live: i64 = connection.query_row(
+                    "SELECT COUNT(*) FROM messages WHERE deleted = 0 \
+                     AND (media_file = ?1 OR media_poster = ?1)",
+                    params![path],
+                    |row| row.get(0),
+                )?;
+                let path = PathBuf::from(path);
+                if live == 0 && !orphaned.contains(&path) {
+                    orphaned.push(path);
+                }
+            }
+            connection.execute(
+                "UPDATE messages SET media_file = NULL, media_poster = NULL, \
+                 media_forgotten = 1 WHERE deleted = 1 \
+                   AND (media_file IS NOT NULL OR media_poster IS NOT NULL)",
+                [],
+            )?;
+            orphaned
+        };
+        remove_deleted_files(&orphaned);
         Ok(Self { connection })
     }
 
     /// Applies a batch of changes in one transaction.
     pub(crate) fn apply(&mut self, changes: &[MessageChange]) -> rusqlite::Result<()> {
+        let mut orphaned: Vec<PathBuf> = Vec::new();
         let tx = self.connection.transaction()?;
         for change in changes {
             match change {
@@ -675,8 +734,42 @@ impl MessageStore {
                         .execute(params![id, text])?;
                 }
                 MessageChange::Deleted { id, .. } => {
+                    // The file goes with the message, as on the phone:
+                    // collect its recorded paths first, unless another
+                    // live message (a forward) names the same file.
+                    let paths = {
+                        let mut statement = tx.prepare_cached(
+                            "SELECT media_file, media_poster FROM messages WHERE id = ?1",
+                        )?;
+                        let rows = statement
+                            .query_map(params![id], |row| {
+                                Ok((
+                                    row.get::<_, Option<String>>(0)?,
+                                    row.get::<_, Option<String>>(1)?,
+                                ))
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        rows.into_iter()
+                            .flat_map(|(file, poster)| [file, poster])
+                            .flatten()
+                            .collect::<Vec<_>>()
+                    };
+                    for path in paths {
+                        let live: i64 = tx.query_row(
+                            "SELECT COUNT(*) FROM messages WHERE id <> ?1 AND deleted = 0 \
+                             AND (media_file = ?2 OR media_poster = ?2)",
+                            params![id, path],
+                            |row| row.get(0),
+                        )?;
+                        let path = PathBuf::from(path);
+                        if live == 0 && !orphaned.contains(&path) {
+                            orphaned.push(path);
+                        }
+                    }
                     tx.prepare_cached(
-                        "UPDATE messages SET text = NULL, deleted = 1 WHERE id = ?1",
+                        "UPDATE messages SET text = NULL, deleted = 1, \
+                         media_file = NULL, media_poster = NULL, \
+                         media_forgotten = 1 WHERE id = ?1",
                     )?
                     .execute(params![id])?;
                 }
@@ -761,7 +854,9 @@ impl MessageStore {
                 }
             }
         }
-        tx.commit()
+        tx.commit()?;
+        remove_deleted_files(&orphaned);
+        Ok(())
     }
 
     /// The newest `limit` messages filed under any of `chats`, oldest first.
@@ -1477,7 +1572,7 @@ fn save_poster(
     message_id: &str,
     file: &Path,
 ) -> rusqlite::Result<()> {
-    tx.prepare_cached("UPDATE messages SET media_poster = ?2 WHERE id = ?1")?
+    tx.prepare_cached("UPDATE messages SET media_poster = ?2 WHERE id = ?1 AND deleted = 0")?
         .execute(params![message_id, file.to_string_lossy()])
         .map(drop)
 }
@@ -1492,7 +1587,7 @@ fn save_media(
 ) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE messages SET media_file = ?2, media_forgotten = NULL, \
-         media_direct_path = COALESCE(?3, media_direct_path) WHERE id = ?1",
+         media_direct_path = COALESCE(?3, media_direct_path) WHERE id = ?1 AND deleted = 0",
     )?
     .execute(params![message_id, file.to_string_lossy(), direct_path])
     .map(drop)
