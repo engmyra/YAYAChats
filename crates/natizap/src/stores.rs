@@ -118,6 +118,7 @@ impl Stores {
         };
         stores.connect(cx);
         stores.hand_over_backlog(cx);
+        trim_cache_folders(data_dir, cx);
         stores
     }
 
@@ -213,5 +214,114 @@ fn post(stored: StoredStatus) -> Post {
         seen: stored.mine,
         mine: stored.mine,
         link: None,
+    }
+}
+
+/// Maps tiles and the channels' own media folder are caches, not
+/// the user's downloads: each is kept to 5 MB and five days, oldest
+/// first, at startup and hourly. The chosen download folder and
+/// saved copies are never touched — only `media/maps` and
+/// `media/channels` inside the account folder.
+fn trim_cache_folders(data_dir: &Path, cx: &mut App) {
+    let folders = [
+        ("maps", data_dir.join("media").join("maps")),
+        ("channels", data_dir.join("media").join("channels")),
+    ];
+    let executor = cx.background_executor().clone();
+    cx.background_spawn(async move {
+        loop {
+            for (name, folder) in &folders {
+                let (removed, bytes) = trim_folder(folder, std::time::SystemTime::now());
+                if removed > 0 {
+                    tracing::info!(
+                        folder = name,
+                        removed,
+                        bytes,
+                        "cache folder trimmed to 5 MB and five days"
+                    );
+                }
+            }
+            executor
+                .timer(std::time::Duration::from_secs(60 * 60))
+                .await;
+        }
+    })
+    .detach();
+}
+
+/// Deletes files under `folder` older than five days, then oldest
+/// first until the rest fits 5 MB. A file touched in the last hour
+/// is left alone — it may be on screen. Returns files and bytes
+/// removed.
+fn trim_folder(folder: &Path, now: std::time::SystemTime) -> (usize, u64) {
+    const MAX_BYTES: u64 = 5 * 1024 * 1024;
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 24 * 60 * 60);
+    const RECENT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                let modified = meta.modified().unwrap_or(now);
+                files.push((modified, meta.len(), path));
+            }
+        }
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
+    let (mut removed, mut bytes) = (0usize, 0u64);
+    for (modified, len, path) in files {
+        let age = now.duration_since(modified).unwrap_or_default();
+        if age < RECENT {
+            continue;
+        }
+        if age <= MAX_AGE && total <= MAX_BYTES {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            bytes += len;
+            total = total.saturating_sub(len);
+        }
+    }
+    (removed, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_trim_removes_old_and_over_size_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("yaya-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let now = std::time::SystemTime::now();
+        let write = |path: PathBuf, len: usize| {
+            std::fs::write(&path, vec![0u8; len]).unwrap();
+            path
+        };
+        // Three 3 MB files: the two older go (over 5 MB), newest stays.
+        let a = write(dir.join("a.bin"), 3 * 1024 * 1024);
+        let b = write(dir.join("sub").join("b.bin"), 3 * 1024 * 1024);
+        let c = write(dir.join("c.bin"), 3 * 1024 * 1024);
+        // Judge them two hours from now so none is "recent": 9 MB
+        // trims to at most 5 MB, so at least two files go.
+        let later = now + std::time::Duration::from_secs(2 * 60 * 60);
+        let (removed, bytes) = trim_folder(&dir, later);
+        assert_eq!(removed, 2);
+        assert_eq!(bytes, 6 * 1024 * 1024);
+        // Six days on, everything left is older than five days.
+        let much_later = now + std::time::Duration::from_secs(6 * 24 * 60 * 60);
+        trim_folder(&dir, much_later);
+        assert!(!a.exists() && !b.exists() && !c.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
