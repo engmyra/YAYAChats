@@ -330,7 +330,6 @@ impl MessageLog {
             },
         );
         self.send_input(Input::Open(pane, chat, filter));
-        self.prune_closed_background();
         cx.notify();
     }
 
@@ -339,7 +338,6 @@ impl MessageLog {
         if self.threads.remove(&pane).is_none() {
             return;
         }
-        self.prune_closed_background();
         self.send_input(Input::Close(pane));
         cx.notify();
     }

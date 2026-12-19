@@ -509,7 +509,29 @@ impl Worker {
                     return;
                 }
                 let history = matches!(*event, Event::HistorySync(_));
+                let live = matches!(*event, Event::Messages(_));
                 let changes = self.translating.changes(&event);
+                if live {
+                    // A message arriving now carries its attachment
+                    // to the automatic-download decision at once,
+                    // whether its chat is open or not. History sync
+                    // is not live arrival: filing thousands of old
+                    // messages must not flood the download queue;
+                    // those still start when their chat is shown.
+                    let arrived: Vec<_> = changes
+                        .iter()
+                        .filter_map(|change| match change {
+                            MessageChange::Received(message) if !message.deleted => {
+                                Some(message.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let fetch = fetch_on_sight(&arrived);
+                    if !fetch.is_empty() {
+                        shown.push(Output::ArrivedMedia(fetch));
+                    }
+                }
                 let changes = self.store.open_votes(changes, || self.account.addresses());
                 for seat in self.seats.values_mut() {
                     seat.refresh |= touches(&seat.chat, &changes);

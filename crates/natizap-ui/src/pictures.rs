@@ -49,8 +49,8 @@ impl PictureSize {
     /// drawn at, for sharp pictures on a high-density screen.
     fn side(self) -> u32 {
         match self {
-            Self::Avatar => 192,
-            Self::Sticker => 384,
+            Self::Avatar => 128,
+            Self::Sticker => 256,
             Self::Inline => 768,
             Self::Full => 2048,
         }
@@ -62,9 +62,9 @@ impl PictureSize {
     fn budget(self) -> usize {
         const MB: usize = 1 << 20;
         match self {
-            Self::Avatar => 2 * MB,
-            Self::Sticker => 3 * MB,
-            Self::Inline => 4 * MB,
+            Self::Avatar => MB,
+            Self::Sticker => 2 * MB,
+            Self::Inline => 3 * MB,
             // The photo showing and the one each side of it, preloaded
             // so stepping to a neighbour is instant: three decoded
             // photos at the size they are drawn.
@@ -152,15 +152,38 @@ impl Caches {
         // no frames, so the after-frame trim alone never runs then.
         let idle_frames = frames.downgrade();
         cx.spawn(async move |cx| {
+            let mut tick = 0_u64;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_secs(60))
+                    .timer(Duration::from_secs(20))
                     .await;
+                tick += 1;
                 let alive = idle_frames
                     .update(cx, |frames, cx| {
+                        let mut held = 0_usize;
+                        let mut freed = 0_usize;
                         for cache in &frames.caches {
-                            let _ = cache
-                                .update(cx, |pictures, cx| pictures.trim_idle(&frames.drawn, cx));
+                            let _ = cache.update(cx, |pictures, cx| {
+                                freed += pictures.trim_idle(&frames.drawn, cx);
+                                held += pictures.bytes;
+                            });
+                        }
+                        // Freed heap pages sit in the process until the
+                        // allocator hands them back; on Windows nothing
+                        // did, so Task Manager kept the high-water mark
+                        // (300-500 MB) long after viewer/OCR closed.
+                        if freed >= 1 << 20 || tick % 15 == 0 {
+                            trim_process_memory();
+                        }
+                        if tick % 3 == 0 {
+                            let (private_mb, working_mb) = process_memory_mb();
+                            tracing::info!(
+                                private_mb,
+                                working_mb,
+                                pictures_mb = held >> 20,
+                                freed_mb = freed >> 20,
+                                "memory held"
+                            );
                         }
                     })
                     .is_ok();
@@ -366,7 +389,7 @@ impl Pictures {
     /// Lets go of the pictures off screen, the longest unseen first, while
     /// the cache holds more than its budget.
     fn trim(&mut self, drawn: &HashMap<WindowId, Drawing>, window: &mut Window, cx: &mut App) {
-        self.trim_idle(drawn, cx);
+        let _ = self.trim_idle(drawn, cx);
         if self.bytes <= self.size.budget() {
             return;
         }
@@ -396,14 +419,14 @@ impl Pictures {
 
     /// Lets go of pictures off screen and unused for a while, even
     /// under budget, so idle RAM falls back instead of holding every
-    /// budget full. Run after frames and once a minute by the
+    /// budget full. Run after frames and every 20 seconds by the
     /// caches' own task, since an idle window draws no frames.
-    fn trim_idle(&mut self, drawn: &HashMap<WindowId, Drawing>, cx: &mut App) {
+    fn trim_idle(&mut self, drawn: &HashMap<WindowId, Drawing>, cx: &mut App) -> usize {
         // Idle pictures go even under budget: budgets alone kept the
         // full 40 MB decoded (as much again on the GPU) sitting in RAM
         // long after the viewer or chat was left. Off screen and
         // unused for a while is enough; re-decoding is cheap.
-        let idle_before = Instant::now() - Duration::from_secs(45);
+        let idle_before = Instant::now() - Duration::from_secs(10);
         let before = self.bytes;
         let stale: Vec<u64> = self
             .held
@@ -425,14 +448,16 @@ impl Pictures {
                 cx.drop_image(image, None);
             }
         }
-        if before.saturating_sub(self.bytes) >= 1 << 20 {
+        let freed = before.saturating_sub(self.bytes);
+        if freed >= 1 << 20 {
             tracing::info!(
                 size = ?self.size,
                 held_mb = self.bytes >> 20,
-                freed_mb = before.saturating_sub(self.bytes) >> 20,
+                freed_mb = freed >> 20,
                 "picture cache idle trim"
             );
         }
+        freed
     }
 }
 
@@ -530,7 +555,11 @@ fn animated<'a>(
     decoder: impl AnimationDecoder<'a>,
     side: u32,
 ) -> Result<SmallVec<[Frame; 1]>, ImageCacheError> {
-    decoder
+    // Every frame is held decoded: a long animated sticker at 256px
+    // is 256 KB a frame, so 100 frames alone were 25 MB on screen,
+    // exempt from the budget trim. Keep at most 48, evenly spaced,
+    // their delays summed so the animation keeps its pace.
+    let frames: Vec<Frame> = decoder
         .into_frames()
         .map(|frame| {
             let frame = frame?;
@@ -548,7 +577,26 @@ fn animated<'a>(
             }
             Ok(Frame::from_parts(bgra(buffer), 0, 0, delay))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    if frames.len() <= 48 {
+        return Ok(frames.into_iter().collect());
+    }
+    let step = frames.len().div_ceil(48);
+    let mut kept: SmallVec<[Frame; 1]> = SmallVec::new();
+    let mut delay = Duration::ZERO;
+    for (index, frame) in frames.into_iter().enumerate() {
+        delay += Duration::from(frame.delay());
+        if index % step == 0 {
+            kept.push(Frame::from_parts(
+                frame.into_buffer(),
+                0,
+                0,
+                image::Delay::from_saturating_duration(delay),
+            ));
+            delay = Duration::ZERO;
+        }
+    }
+    Ok(kept)
 }
 
 #[expect(
@@ -566,6 +614,75 @@ fn bgra(mut image: RgbaImage) -> RgbaImage {
         pixel.swap(0, 2);
     }
     image
+}
+
+/// Hands freed heap pages back to Windows and trims the working
+/// set, so the process number falls after heavy work instead of
+/// holding its high-water mark. No-op off Windows (jemalloc there
+/// already decays freed memory back within a second).
+#[cfg(target_os = "windows")]
+fn trim_process_memory() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessHeap() -> isize;
+        fn HeapCompact(heap: isize, flags: u32) -> usize;
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    // SAFETY: plain kernel32 calls on this process; -1/-1 asks
+    // Windows to trim the working set to what is in use.
+    unsafe {
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_process_memory() {}
+
+/// This process's private and working-set megabytes, for the
+/// minute memory log: pictures held beside the process total
+/// tells whether pictures or the baseline (protocol, chat list,
+/// fonts, GPU) is holding the RAM. (0, 0) off Windows.
+#[cfg(target_os = "windows")]
+fn process_memory_mb() -> (usize, usize) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_faults: u32,
+        peak_working: usize,
+        working: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+        private: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut counters = Counters {
+        cb: u32::try_from(std::mem::size_of::<Counters>()).unwrap_or(0),
+        ..Counters::default()
+    };
+    // SAFETY: counters is a live, correctly sized struct.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, counters.cb)
+    };
+    if ok == 0 {
+        return (0, 0);
+    }
+    (counters.private >> 20, counters.working >> 20)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_memory_mb() -> (usize, usize) {
+    (0, 0)
 }
 
 #[cfg(test)]

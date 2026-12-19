@@ -95,15 +95,15 @@ const FIRST_PAINT_MESSAGES: usize = 24;
 
 /// How many chats' rows are kept ready to paint the moment the
 /// chat is opened again, most recently shown first.
-const CACHED_CHATS: usize = 3;
+const CACHED_CHATS: usize = 2;
 
 /// How many more chats keep only their newest rows ready, previews
 /// stripped, so opening beyond the full cache still paints at once
 /// without holding twelve full windows in RAM (fix169's lesson).
-const LIGHT_CACHED_CHATS: usize = 8;
+const LIGHT_CACHED_CHATS: usize = 6;
 
 /// Rows a light-kept chat holds: a screenful and a little above it.
-const LIGHT_ROWS: usize = 24;
+const LIGHT_ROWS: usize = 16;
 
 /// A chat's rows as last read, kept so reopening it paints at
 /// once instead of over a blank pane while
@@ -318,6 +318,10 @@ enum Output {
         pinned: Vec<Pinned>,
         older: Older,
     },
+    /// Attachments in messages that just arrived live, in any chat,
+    /// open or not: the automatic-download rules decide whether
+    /// each starts now in the background or waits for a press.
+    ArrivedMedia(Vec<Fetch>),
     Thread {
         chat: ChatId,
         items: Arc<[Item]>,
@@ -1040,6 +1044,24 @@ impl MessageLog {
                 // Opened meanwhile: its real rows are on their way.
                 if !self.threads.values().any(|thread| thread.open.id == chat) {
                     self.keep_light(chat, &items, pinned, older);
+                }
+            }
+            Output::ArrivedMedia(fetch) => {
+                // Auto-download follows the settings, not the
+                // opening of the chat: an enabled kind/chat starts
+                // in the background as the message arrives; a
+                // disabled one waits for a press in the chat.
+                let mut starting: Vec<Fetch> = Vec::new();
+                for fetch in fetch {
+                    if self.reconcile_saved(&fetch, cx) {
+                        continue;
+                    }
+                    if self.starts_on_its_own(&fetch.origin.chat.clone(), &fetch, cx) {
+                        starting.push(fetch);
+                    }
+                }
+                for fetch in starting {
+                    self.fetch(fetch, Then::Keep, cx);
                 }
             }
             Output::Thread {
