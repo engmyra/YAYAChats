@@ -211,7 +211,7 @@ impl MessageLog {
                         }
                     }
                 }
-                let Some(reader) = reader.clone() else {
+                let Some(reading) = reader.clone() else {
                     continue;
                 };
                 let store = Arc::clone(&store);
@@ -220,7 +220,7 @@ impl MessageLog {
                     if !file.is_file() {
                         return;
                     }
-                    let text = reader.read(&file).unwrap_or_else(|error| {
+                    let text = reading.read(&file).unwrap_or_else(|error| {
                         tracing::warn!(%error, "a photo could not be read");
                         String::new()
                     });
