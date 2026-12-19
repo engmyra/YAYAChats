@@ -716,6 +716,20 @@ impl Shell {
     /// shows and the warning answers first; otherwise natizap quits
     /// at once, as before.
     pub(crate) fn quit_asked(&mut self, cx: &mut Context<Self>) {
+        // Deferred to the end of the effect cycle, always: the close
+        // button's click and the should-close answer both arrive
+        // inside the main window's own update, where gpui has taken
+        // that window out of its map, so asking its root nested
+        // fails "window not found" — and that failure used to read
+        // as "no warning", quitting direct however many chats were
+        // open. Deferred, the window is back and the root answers.
+        let shell = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.quit_asked_now(cx));
+        });
+    }
+
+    fn quit_asked_now(&mut self, cx: &mut Context<Self>) {
         let Some(main) = self.window else {
             cx.quit();
             return;
@@ -733,9 +747,17 @@ impl Shell {
                     .ok()
             })
             .sum();
-        let asked = main
-            .update(cx, |root, _, cx| root.quit_asked_extra(extra, cx))
-            .unwrap_or(false);
+        // A failed ask is never a "no warning": the window is gone
+        // or still leased, and quitting on that guess is what closed
+        // direct over open chats. A gone window quits through
+        // `window_closed`; a leased one asks again next close.
+        let asked = match main.update(cx, |root, _, cx| root.quit_asked_extra(extra, cx)) {
+            Ok(asked) => asked,
+            Err(error) => {
+                tracing::warn!(%error, "close asked: main window did not answer, not quitting");
+                return;
+            }
+        };
         if asked {
             self.show(None, cx);
         } else {
