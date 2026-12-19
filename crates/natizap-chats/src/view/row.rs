@@ -155,11 +155,22 @@ pub(super) fn chat_row(
                                 row.preview_delivery
                                     .map(|delivery| delivery_ticks(delivery, theme)),
                             )
-                            .children(
-                                row.preview_kind
-                                    .and_then(kind_icon)
-                                    .map(|icon| status_icon(icon, theme)),
-                            )
+                            .children(row.preview_kind.and_then(kind_icon).map(|icon| {
+                                // A missed call's icon is red, as on
+                                // the phone; every other preview icon
+                                // keeps the messages' muted colour.
+                                let missed = matches!(
+                                    row.preview_kind,
+                                    Some(
+                                        ContentKind::MissedVoiceCall
+                                            | ContentKind::MissedVideoCall
+                                    )
+                                );
+                                status_icon_colored(
+                                    icon,
+                                    if missed { theme.alert } else { theme.muted },
+                                )
+                            }))
                         })
                         .child(if locked_shut {
                             div()
@@ -341,8 +352,16 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
             // drawn line: "You: " or an author's name prefixes it in
             // Latin, which would read an Arabic message left to right.
             let rtl = row.said.as_ref().is_some_and(Said::is_rtl);
+            // "Missed voice call" reads red under the name, as on
+            // the phone; a plain voice or video call keeps the
+            // messages' muted colour.
+            let missed = matches!(
+                row.preview_kind,
+                Some(ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall)
+            );
             shown.child(
                 text.when(rtl, Styled::text_right)
+                    .when(missed, |text| text.text_color(rgb(theme.alert)))
                     .children(row.said.as_ref().map(|said| said.read(cx))),
             )
         }
@@ -460,11 +479,15 @@ fn delivery_ticks(delivery: PreviewDelivery, theme: Theme) -> impl IntoElement {
 }
 
 fn status_icon(icon: Icon, theme: Theme) -> impl IntoElement {
+    status_icon_colored(icon, theme.muted)
+}
+
+fn status_icon_colored(icon: Icon, color: u32) -> impl IntoElement {
     svg()
         .path(icon.path())
         .size(px(15.0))
         .flex_none()
-        .text_color(rgb(theme.muted))
+        .text_color(rgb(color))
 }
 
 /// When a message was sent, as the chat list shows it: the time today,

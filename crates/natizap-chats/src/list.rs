@@ -8,7 +8,10 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString, Task};
 use natizap_protocol::Protocol;
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 
-use natizap_protocol::{Account, ChatId, ContentKind, Disappearing, Marked, PersonName, Typing};
+use natizap_protocol::{
+    Account, CallOutcome, CallRecord, ChatId, ContentKind, Disappearing, Marked, PersonName,
+    Typing,
+};
 use natizap_ui::{Tr as _, fill, is_right_to_left};
 
 use crate::book::{Chat, ChatBook, ChatChange, Mute, Preview, PreviewDelivery};
@@ -147,7 +150,9 @@ impl ChatRow {
         now: i64,
     ) -> Self {
         let said = chat.preview.as_ref().map(|preview| Said {
+            // A call reads as what it was, never "You: Voice call".
             by: match (&preview.author, preview.from_me) {
+                _ if is_call(preview.kind) => None,
                 (_, true) => Some(By::Me),
                 (Some(author), false) => Some(By::Author(author.clone().into())),
                 (None, false) => None,
@@ -181,7 +186,7 @@ impl ChatRow {
             preview_delivery: chat
                 .preview
                 .as_ref()
-                .filter(|p| p.from_me)
+                .filter(|p| p.from_me && !is_call(p.kind))
                 .map(|p| p.delivery.unwrap_or(PreviewDelivery::Sent)),
             unread: chat.unread,
             marked_unread: chat.marked_unread,
@@ -260,6 +265,17 @@ fn named_preview(text: &str, names: &HashMap<ChatId, PersonName>) -> String {
             .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
     });
     marked.text
+}
+
+/// Whether a preview is a call, missed or not.
+fn is_call(kind: ContentKind) -> bool {
+    matches!(
+        kind,
+        ContentKind::VoiceCall
+            | ContentKind::VideoCall
+            | ContentKind::MissedVoiceCall
+            | ContentKind::MissedVideoCall
+    )
 }
 
 fn first_line(text: &str) -> &str {
@@ -750,6 +766,36 @@ impl ChatList {
             delivery: Some(PreviewDelivery::Sending),
         };
         self.send(Input::Change(ChatChange::Message(chat, preview)));
+    }
+
+    /// Reflects calls that ended in their chats, oldest first so
+    /// each missed one counts and the newest heads the row: a
+    /// missed voice or video call previews as missed and counts
+    /// unread until the chat is opened, as on the phone; every
+    /// other call previews as a plain voice or video call.
+    pub fn record_calls(&self, calls: &[CallRecord]) {
+        let mut calls: Vec<&CallRecord> = calls.iter().collect();
+        calls.sort_by_key(|call| call.at);
+        for call in calls {
+            let missed = call.incoming && call.outcome == CallOutcome::Missed;
+            let kind = match (missed, call.video) {
+                (true, true) => ContentKind::MissedVideoCall,
+                (true, false) => ContentKind::MissedVoiceCall,
+                (false, true) => ContentKind::VideoCall,
+                (false, false) => ContentKind::VoiceCall,
+            };
+            let chat = call.group.clone().unwrap_or_else(|| call.peer.clone());
+            let preview = Preview {
+                kind,
+                text: String::new(),
+                sent_at: call.at,
+                from_me: !call.incoming,
+                author: None,
+                id: Some(call.id.clone()),
+                delivery: None,
+            };
+            self.send(Input::Change(ChatChange::Call(chat, preview)));
+        }
     }
 
     /// Mutes `chat` until unmuted, or unmutes it, here and on the account's

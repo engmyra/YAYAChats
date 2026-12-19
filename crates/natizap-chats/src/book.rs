@@ -305,6 +305,11 @@ pub(crate) enum ChatChange {
     History(ChatId, HistoryChat),
     /// A new message arrived or was sent.
     Message(ChatId, Preview),
+    /// A call ended in this chat, as its preview: a missed one
+    /// counts unread, as on the phone, until the chat is opened.
+    /// The call history re-files every kept call at startup, so
+    /// the same call (its id) and older ones never count again.
+    Call(ChatId, Preview),
     /// Two JIDs address the same chat: WhatsApp moves 1:1 chats from phone
     /// numbers to LIDs and still uses both.
     SameChat(ChatId, ChatId),
@@ -756,6 +761,35 @@ impl ChatBook {
                         chat.read_up_to(preview.sent_at);
                     } else if !preview.from_me && !on_screen {
                         chat.unread = chat.unread.saturating_add(1);
+                    }
+                    chat.show(preview);
+                });
+            }
+            ChatChange::Call(id, preview) => {
+                let on_screen = self.open.as_ref() == Some(self.resolve(&id));
+                self.update(&id, |chat| {
+                    let current = chat.preview.as_ref();
+                    let same_call = current.is_some_and(|current| {
+                        current.id.is_some() && current.id == preview.id
+                    });
+                    let latest = current
+                        .is_none_or(|current| preview.sent_at >= current.sent_at);
+                    if !same_call && latest {
+                        let missed = matches!(
+                            preview.kind,
+                            ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall
+                        );
+                        if missed
+                            && !on_screen
+                            && chat
+                                .read_until
+                                .is_none_or(|until| preview.sent_at > until)
+                        {
+                            chat.unread = chat.unread.saturating_add(1);
+                        }
+                        if on_screen {
+                            chat.read_up_to(preview.sent_at);
+                        }
                     }
                     chat.show(preview);
                 });
@@ -1725,6 +1759,45 @@ mod tests {
 
         book.apply(ChatChange::Message(chat.clone(), message("reply", 3, true)));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn a_missed_call_counts_unread_once_until_the_chat_is_opened() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        let missed = |call: &str, at: i64| Preview {
+            kind: ContentKind::MissedVoiceCall,
+            text: String::new(),
+            sent_at: at,
+            from_me: false,
+            author: None,
+            id: Some(call.into()),
+            delivery: None,
+        };
+        book.apply(ChatChange::Call(chat.clone(), missed("C1", 10)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // The call history re-files kept calls at startup: the
+        // same call, and an older one, count nothing again.
+        book.apply(ChatChange::Call(chat.clone(), missed("C1", 10)));
+        book.apply(ChatChange::Call(chat.clone(), missed("C0", 5)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // A second missed call counts too; opening the chat
+        // clears the badge, and the replay stays cleared.
+        book.apply(ChatChange::Call(chat.clone(), missed("C2", 20)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
+        book.apply(ChatChange::Read(chat.clone(), true, None));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        book.apply(ChatChange::Call(chat.clone(), missed("C2", 20)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // An answered or outgoing call is news, not unread.
+        let mut answered = missed("C3", 30);
+        answered.kind = ContentKind::VoiceCall;
+        book.apply(ChatChange::Call(chat.clone(), answered));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(
+            book.get(&chat).and_then(|c| c.preview.as_ref().map(|p| p.kind)),
+            Some(ContentKind::VoiceCall)
+        );
     }
 
     #[test]
