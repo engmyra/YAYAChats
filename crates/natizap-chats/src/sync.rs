@@ -5,7 +5,7 @@ use natizap_protocol::whatsapp_rust::types::events::{InboundMessage, LazyHistory
 use natizap_protocol::whatsapp_rust::types::presence::ReceiptType;
 use natizap_protocol::{ChatId, Content, ContentKind};
 
-use crate::book::{ChatChange, HistoryChat, Mute, Preview, PreviewDelivery};
+use crate::book::{ChatChange, HistoryChat, Mute, PinChange, Preview, PreviewDelivery};
 
 /// Protocol events the chat list learns from.
 pub(crate) const CHAT_EVENTS: &[EventKind] = &[
@@ -60,13 +60,19 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
                 "pin sync received from WhatsApp: pinned={pinned} full_sync={}",
                 pin.from_full_sync
             ));
-            let at = pinned.then(|| {
-                pin.action_timestamp
-                    .unwrap_or(pin.timestamp)
-                    .as_secs()
-                    .max(1)
-            });
-            vec![ChatChange::Pinned(id(&pin.jid), at)]
+            let action_at = pin
+                .action_timestamp
+                .unwrap_or(pin.timestamp)
+                .as_secs()
+                .max(1);
+            vec![ChatChange::Pinned(
+                id(&pin.jid),
+                PinChange {
+                    pinned_at: pinned.then_some(action_at),
+                    action_at,
+                    full_sync: pin.from_full_sync,
+                },
+            )]
         }
         Event::FavoritesUpdate(update) => vec![ChatChange::Favorites(
             update

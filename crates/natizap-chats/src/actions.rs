@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
-use natizap_protocol::{ChatAction, Protocol};
+use natizap_protocol::{ChatAction, ChatId, Protocol};
 
-use crate::book::ChatChange;
+use crate::book::{ChatChange, PinChange};
 use crate::list::{ChatList, ChatRow, Input, unix_now};
 
 /// How many chats WhatsApp lets stay pinned at once.
@@ -21,7 +21,10 @@ impl ChatList {
     pub fn act(&self, row: &ChatRow, action: ChatAction, cx: &App) {
         let id = row.id.clone();
         let change = match action {
-            ChatAction::Pin(pinned) => ChatChange::Pinned(id, pinned.then(unix_now)),
+            ChatAction::Pin(pinned) => {
+                let now = unix_now();
+                ChatChange::Pinned(id, PinChange::local(pinned.then_some(now), now))
+            }
             ChatAction::Archive(archived) => ChatChange::Archived(id, archived),
             ChatAction::MarkRead(read) => ChatChange::Read(id, read, None),
             ChatAction::Clear => ChatChange::Cleared(id),
@@ -70,7 +73,25 @@ impl ChatList {
     /// [`MAX_PINNED`].
     #[must_use]
     pub fn can_pin(&self) -> bool {
-        self.rows().iter().filter(|row| row.pinned).count() < MAX_PINNED
+        // Every pinned chat counts against WhatsApp's limit,
+        // not only the listed ones: a pinned chat archived,
+        // locked or snoozed here still holds its pin on the
+        // phone, and pinning past it here was refused there.
+        // The folders overlap (a locked snoozed chat is in
+        // both), so count each chat once.
+        let mut pinned: HashSet<&ChatId> = HashSet::new();
+        for row in self
+            .rows()
+            .iter()
+            .chain(self.archived().iter())
+            .chain(self.snoozed().iter())
+            .chain(self.locked().iter())
+        {
+            if row.pinned {
+                pinned.insert(&row.id);
+            }
+        }
+        pinned.len() < MAX_PINNED
     }
 
     /// Whether `row` is a person who can be blocked: not a group, a

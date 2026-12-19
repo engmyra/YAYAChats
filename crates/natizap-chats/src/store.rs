@@ -504,7 +504,7 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::ChatChange;
+    use crate::book::{ChatChange, PinChange};
 
     #[test]
     fn upgrades_a_version_1_cache_keeping_chats_and_names() -> rusqlite::Result<()> {
@@ -565,7 +565,10 @@ mod tests {
         book.apply(ChatChange::Message(lid.clone(), preview.clone()));
         book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
         book.apply(ChatChange::Muted(lid.clone(), Some(Mute::Forever)));
-        book.apply(ChatChange::Pinned(lid.clone(), Some(3)));
+        book.apply(ChatChange::Pinned(
+            lid.clone(),
+            PinChange::local(Some(3), 3),
+        ));
         book.apply(ChatChange::Message(ChatId::new("2@g.us"), preview));
         book.apply(ChatChange::Deleted(ChatId::new("2@g.us")));
         let dirty = book.take_dirty();

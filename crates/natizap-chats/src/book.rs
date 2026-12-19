@@ -268,6 +268,36 @@ pub(crate) struct HistoryChat {
     pub(crate) disappearing: Option<u32>,
 }
 
+/// A pin or unpin, with when WhatsApp says it happened and
+/// whether it is the connect-time full-sync replay: the replay
+/// carries every `pin_v1` index the account holds, including a
+/// stale one under the address a chat moved away from (the LID
+/// beside its phone number, say), in no promised order. Without
+/// the time and the provenance an old alias unpin replayed after
+/// the live pin unpinned the chat here while the phone kept it
+/// pinned, so fewer pins showed than the phone holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PinChange {
+    /// When the chat was pinned, or `None` for an unpin.
+    pub(crate) pinned_at: Option<i64>,
+    /// When the pin/unpin action was made, Unix seconds; 0 when
+    /// the source does not say.
+    pub(crate) action_at: i64,
+    /// The connect-time app-state replay, not a live action.
+    pub(crate) full_sync: bool,
+}
+
+impl PinChange {
+    /// A pin/unpin made here and now, from the list menu.
+    pub(crate) fn local(pinned_at: Option<i64>, now: i64) -> Self {
+        Self {
+            pinned_at,
+            action_at: now,
+            full_sync: false,
+        }
+    }
+}
+
 /// One fact learned about the chats, from history or live updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChatChange {
@@ -295,8 +325,8 @@ pub(crate) enum ChatChange {
     BusinessName(ChatId, String, Option<bool>),
     /// WhatsApp answered whether the chat is a business.
     LookedUp(ChatId),
-    /// Pinned at the given time, or unpinned.
-    Pinned(ChatId, Option<i64>),
+    /// Pinned, or unpinned, as [`PinChange`] says.
+    Pinned(ChatId, PinChange),
     /// Muted, or unmuted.
     Muted(ChatId, Option<Mute>),
     /// New messages disappear after this many seconds, or stay.
@@ -362,6 +392,14 @@ pub(crate) struct ChatBook {
     people: HashMap<ChatId, Person>,
     /// The chat on screen: what arrives there is read as it arrives.
     open: Option<ChatId>,
+    /// Newest pin/unpin action time applied per chat this run:
+    /// the full-sync replay can carry an older duplicate index
+    /// after a newer one, and the older must not win. Memory
+    /// only; the replay it guards against is per connect.
+    pin_action_at: HashMap<ChatId, i64>,
+    /// Pin changes received/applied/skipped this run, for the
+    /// diagnostic log line: counts only, never which chat.
+    pin_counts: (u32, u32, u32),
     dirty: Dirty,
 }
 
@@ -388,6 +426,8 @@ impl ChatBook {
                 .collect(),
             people: people.into_iter().collect(),
             open: None,
+            pin_action_at: HashMap::new(),
+            pin_counts: (0, 0, 0),
             dirty: Dirty::default(),
         }
     }
@@ -566,6 +606,8 @@ impl ChatBook {
             }
             ChatChange::History(id, history) => {
                 let own_address = self.resolve(&id) == &id;
+                let pin_before = self.get(&id).and_then(|chat| chat.pinned_at);
+                let history_pin = (history.pinned_known, history.pinned_at);
                 self.update(&id, |chat| {
                     chat.subject = chat.subject.take().or(history.name);
                     // A snapshot older than the latest message already
@@ -661,8 +703,35 @@ impl ChatBook {
                     if first_seen {
                         chat.archived = history.archived;
                     }
+                    // Pinned on the phone means in its main list:
+                    // a snapshot (or the row it folds into) saying
+                    // archived as well is the stale half, and
+                    // `listed` would hide the pin in the archive.
+                    if chat.pinned_at.is_some() {
+                        chat.archived = false;
+                    }
                     chat.disappearing = chat.disappearing.or(history.disappearing);
-                })
+                });
+                // Only a snapshot that pins, or unpins a chat
+                // pinned here, is news worth a log line: every
+                // other conversation carries `pinned=0` too.
+                if history_pin.0 && (history_pin.1.is_some() || pin_before.is_some()) {
+                    let pin_after = self.get(&id).and_then(|chat| chat.pinned_at);
+                    let applied = pin_after == history_pin.1 && pin_before != pin_after
+                        || pin_after.is_some() && history_pin.1.is_some();
+                    self.log_pin(
+                        history_pin.1.is_some(),
+                        "history",
+                        applied,
+                        if applied {
+                            "applied"
+                        } else if !own_address {
+                            "alias_snapshot_kept_pin"
+                        } else {
+                            "old_snapshot_kept_pin"
+                        },
+                    );
+                }
             }
             ChatChange::Message(id, preview) => {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
@@ -721,7 +790,7 @@ impl ChatBook {
                 }
             }
             ChatChange::LookedUp(id) => self.person(id).looked_up = true,
-            ChatChange::Pinned(id, at) => self.update(&id, |chat| chat.pinned_at = at),
+            ChatChange::Pinned(id, pin) => self.apply_pin(&id, pin),
             ChatChange::Muted(id, mute) => self.update(&id, |chat| chat.mute = mute),
             ChatChange::Disappearing(id, seconds) => {
                 self.update(&id, |chat| chat.disappearing = seconds);
@@ -880,6 +949,98 @@ impl ChatBook {
                 }
             }
         }
+    }
+
+    /// Folds a pin/unpin in, guarding the full-sync replay the
+    /// way archive/delete already guard theirs: an unpin
+    /// addressed to an alias is the stale duplicate index for
+    /// the address the chat moved away from, and resolving it
+    /// unpinned the live row while the phone kept it pinned.
+    /// A replayed action older than the newest one applied for
+    /// the chat this run likewise loses, whichever address it
+    /// came under. A live action, and any pin, still lands: a
+    /// pin for a chat with no row makes its row, and a pinned
+    /// chat leaves the archive, as on the phone. An unpin for
+    /// a chat with no row makes no empty stub.
+    fn apply_pin(&mut self, id: &ChatId, pin: PinChange) {
+        let resolved = self.resolve(id).clone();
+        let source = if pin.full_sync { "full_sync" } else { "live" };
+        if !resolved.is_conversation() {
+            self.log_pin(pin.pinned_at.is_some(), source, false, "not_a_conversation");
+            return;
+        }
+        if pin.pinned_at.is_none() && resolved != *id {
+            self.log_pin(false, source, false, "alias_unpin");
+            return;
+        }
+        if pin.full_sync
+            && pin.action_at > 0
+            && self
+                .pin_action_at
+                .get(&resolved)
+                .is_some_and(|&newest| pin.action_at < newest)
+        {
+            self.log_pin(pin.pinned_at.is_some(), source, false, "stale_replay");
+            return;
+        }
+        if pin.pinned_at.is_none() && !self.chats.contains_key(&resolved) {
+            self.log_pin(false, source, false, "unknown_unpin");
+            return;
+        }
+        let was_archived = self.chats.get(&resolved).is_some_and(|chat| chat.archived);
+        let is_new = !self.chats.contains_key(&resolved);
+        self.update(id, |chat| {
+            chat.pinned_at = pin.pinned_at;
+            if pin.pinned_at.is_some() {
+                chat.archived = false;
+            }
+        });
+        if pin.action_at > 0 {
+            let newest = self.pin_action_at.entry(resolved).or_insert(0);
+            *newest = (*newest).max(pin.action_at);
+        }
+        let reason = if is_new {
+            "applied_new_row"
+        } else if was_archived && pin.pinned_at.is_some() {
+            "applied_unarchived"
+        } else {
+            "applied"
+        };
+        self.log_pin(pin.pinned_at.is_some(), source, true, reason);
+    }
+
+    /// One diagnostic line per pin change, counts only: how
+    /// many were received/applied/skipped this run, why this
+    /// one landed or not, and where the pinned chats stand
+    /// (total, and how many the main list cannot show because
+    /// they are archived, locked or snoozed here).
+    fn log_pin(&mut self, pinned: bool, source: &str, applied: bool, reason: &str) {
+        self.pin_counts.0 = self.pin_counts.0.saturating_add(1);
+        if applied {
+            self.pin_counts.1 = self.pin_counts.1.saturating_add(1);
+        } else {
+            self.pin_counts.2 = self.pin_counts.2.saturating_add(1);
+        }
+        let (received, applied_count, skipped) = self.pin_counts;
+        let pinned_chats: Vec<&Chat> = self
+            .chats
+            .values()
+            .filter(|chat| chat.pinned_at.is_some())
+            .collect();
+        let total = pinned_chats.len();
+        let archived = pinned_chats.iter().filter(|chat| chat.archived).count();
+        let locked = pinned_chats.iter().filter(|chat| chat.locked).count();
+        let snoozed = pinned_chats
+            .iter()
+            .filter(|chat| chat.snoozed_until.is_some())
+            .count();
+        natizap_ui::log_note(&format!(
+            "pin sync {}: pinned={pinned} source={source} reason={reason} \
+             received={received} applied={applied_count} skipped={skipped} \
+             pinned_total={total} pinned_archived={archived} \
+             pinned_locked={locked} pinned_snoozed={snoozed}",
+            if applied { "applied" } else { "skipped" }
+        ));
     }
 
     /// The chat list as shown at Unix time `now`: pinned chats first,
@@ -1344,7 +1505,10 @@ mod tests {
             id("c@s.whatsapp.net"),
             message("older", 5, false),
         ));
-        book.apply(ChatChange::Pinned(id("c@s.whatsapp.net"), Some(100)));
+        book.apply(ChatChange::Pinned(
+            id("c@s.whatsapp.net"),
+            PinChange::local(Some(100), 100),
+        ));
 
         assert_eq!(
             order(&book),
@@ -1358,7 +1522,10 @@ mod tests {
         let mut book = ChatBook::default();
         let chat = id("1@s.whatsapp.net");
         book.apply(ChatChange::Message(chat.clone(), message("hi", 10, false)));
-        book.apply(ChatChange::Pinned(chat.clone(), Some(5)));
+        book.apply(ChatChange::Pinned(
+            chat.clone(),
+            PinChange::local(Some(5), 5),
+        ));
         // Alias stub saying unpinned must not clear the live pin.
         book.apply(ChatChange::SameChat(chat.clone(), id("9@lid")));
         book.apply(ChatChange::History(
@@ -1384,10 +1551,81 @@ mod tests {
         assert_eq!(book.get(&chat).and_then(|c| c.pinned_at), None);
     }
 
+    #[test]
+    fn alias_unpin_replay_does_not_unpin_the_live_chat() {
+        let mut book = ChatBook::default();
+        let chat = id("1@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 10, false)));
+        book.apply(ChatChange::SameChat(chat.clone(), id("9@lid")));
+        // The phone's pin, then the stale duplicate index under
+        // the LID replayed after it at connect.
+        book.apply(ChatChange::Pinned(
+            chat.clone(),
+            PinChange {
+                pinned_at: Some(100),
+                action_at: 100,
+                full_sync: true,
+            },
+        ));
+        book.apply(ChatChange::Pinned(
+            id("9@lid"),
+            PinChange {
+                pinned_at: None,
+                action_at: 90,
+                full_sync: true,
+            },
+        ));
+        assert_eq!(book.get(&chat).and_then(|c| c.pinned_at), Some(100));
+        // A genuine unpin under the chat's own address lands.
+        book.apply(ChatChange::Pinned(
+            chat.clone(),
+            PinChange {
+                pinned_at: None,
+                action_at: 110,
+                full_sync: false,
+            },
+        ));
+        assert_eq!(book.get(&chat).and_then(|c| c.pinned_at), None);
+        // And the older pin replayed after it does not resurrect.
+        book.apply(ChatChange::Pinned(
+            chat.clone(),
+            PinChange {
+                pinned_at: Some(100),
+                action_at: 100,
+                full_sync: true,
+            },
+        ));
+        assert_eq!(book.get(&chat).and_then(|c| c.pinned_at), None);
+    }
+
+    #[test]
+    fn pin_makes_a_row_and_unarchives_but_unknown_unpin_makes_none() {
+        let mut book = ChatBook::default();
+        let chat = id("1@s.whatsapp.net");
+        book.apply(ChatChange::Pinned(chat.clone(), PinChange::local(None, 10)));
+        assert!(book.get(&chat).is_none());
+        book.apply(ChatChange::Pinned(
+            chat.clone(),
+            PinChange::local(Some(10), 10),
+        ));
+        assert_eq!(order(&book), ["1@s.whatsapp.net"]);
+        book.apply(ChatChange::Archived(chat.clone(), true));
+        assert!(book.listed(0).is_empty());
+        book.apply(ChatChange::Pinned(
+            chat.clone(),
+            PinChange::local(Some(20), 20),
+        ));
+        assert_eq!(order(&book), ["1@s.whatsapp.net"]);
+        assert!(!book.get(&chat).is_some_and(|c| c.archived));
+    }
+
     fn pinned_chats_keep_their_places_when_messages_arrive() {
         let mut book = ChatBook::default();
         for chat in ["a@s.whatsapp.net", "b@s.whatsapp.net"] {
-            book.apply(ChatChange::Pinned(id(chat), Some(100)));
+            book.apply(ChatChange::Pinned(
+                id(chat),
+                PinChange::local(Some(100), 100),
+            ));
         }
         book.apply(ChatChange::Message(
             id("a@s.whatsapp.net"),
