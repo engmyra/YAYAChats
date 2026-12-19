@@ -35,8 +35,18 @@ impl ConversationView {
             return;
         }
         let reply = self.replying.take().map(|replying| replying.reply);
+        // WhatsApp keeps `@all` for admins in groups over 32: say so
+        // plainly and keep the message, instead of sending dead text.
+        let mention_all_allowed = self.log.read(cx).mention_all_allowed(self.pane);
+        if mention_all_allowed == Some(false) && super::mentions::typed_all(&text) {
+            self.show_media_notice(
+                "@all is for admins in groups with more than 32 members.",
+                cx,
+            );
+            return;
+        }
         self.learn_sent_words(&text, cx);
-        let (text, mentions) = self.take_mentions(&text);
+        let (text, mentions, mention_all) = self.take_mentions(&text, mention_all_allowed);
         self.unread.caught_up();
         let open = self
             .log
@@ -44,11 +54,11 @@ impl ConversationView {
             .open_chat(self.pane)
             .map(|chat| chat.id.clone());
         match open.filter(|_| self.log.read(cx).undo_send()) {
-            Some(chat) => self
-                .log
-                .update(cx, |log, cx| log.hold(chat, text, reply, mentions, cx)),
+            Some(chat) => self.log.update(cx, |log, cx| {
+                log.hold(chat, text, reply, mentions, mention_all, cx)
+            }),
             None => self.log.update(cx, |log, cx| {
-                log.send(self.pane, text, reply, &mentions, cx);
+                log.send(self.pane, text, reply, &mentions, mention_all, cx);
             }),
         }
         // What was just sent shows, as on the phone.

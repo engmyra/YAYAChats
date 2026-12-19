@@ -19,6 +19,7 @@ pub(super) struct Held {
     text: String,
     reply: Option<Reply>,
     mentions: Vec<ChatId>,
+    mention_all: bool,
     _timer: Task<()>,
 }
 
@@ -31,6 +32,7 @@ impl MessageLog {
         text: String,
         reply: Option<Reply>,
         mentions: Vec<ChatId>,
+        mention_all: bool,
         cx: &mut Context<Self>,
     ) {
         self.send_held(cx);
@@ -43,6 +45,7 @@ impl MessageLog {
             text,
             reply,
             mentions,
+            mention_all,
             _timer: timer,
         });
         cx.notify();
@@ -53,8 +56,15 @@ impl MessageLog {
         let Some(held) = self.held.take() else {
             return;
         };
-        self.send_text(held.chat, held.text, held.reply, &held.mentions, cx)
-            .detach();
+        self.send_text(
+            held.chat,
+            held.text,
+            held.reply,
+            &held.mentions,
+            held.mention_all,
+            cx,
+        )
+        .detach();
         cx.notify();
     }
 

@@ -18,6 +18,8 @@ pub(crate) struct Mentionable {
     pub(crate) name: String,
     /// Their number, beside a name that is not it.
     pub(crate) phone: Option<String>,
+    /// The whole group at once: WhatsApp's `@all`, offered first.
+    pub(crate) all: bool,
 }
 
 impl MessageLog {
@@ -46,11 +48,33 @@ impl MessageLog {
         Some(format!("{counted} · {}", line.join(", ")))
     }
 
-    /// Whom the open group lets this account mention: everyone else in
-    /// it, in the header's order. Empty outside groups.
+    /// Whom the open group lets this account mention: `@all` first when
+    /// WhatsApp allows it here, then everyone else in the header's
+    /// order. Empty outside groups.
     pub(crate) fn mentionable(&self, pane: Pane, cx: &App) -> Vec<Mentionable> {
-        self.members(pane, cx)
-            .map_or_else(Vec::new, |(members, _)| members)
+        let mut members = self
+            .members(pane, cx)
+            .map_or_else(Vec::new, |(members, _)| members);
+        if self.mention_all_allowed(pane) == Some(true) {
+            members.insert(
+                0,
+                Mentionable {
+                    address: ChatId::new("all"),
+                    name: "@all".to_owned(),
+                    phone: Some(cx.tr("Notify everyone").to_owned()),
+                    all: true,
+                },
+            );
+        }
+        members
+    }
+
+    /// Whether WhatsApp lets this account mention the whole open group
+    /// with `@all`: anyone in a group of 32 or fewer, admins only in a
+    /// larger one. `None` outside a group.
+    pub(crate) fn mention_all_allowed(&self, pane: Pane) -> Option<bool> {
+        let group = self.group(pane)?;
+        Some(group.members.len() <= 32 || group.own_admin)
     }
 
     /// The open group's other members, in order, and whether this account
@@ -89,6 +113,7 @@ impl MessageLog {
                     address: member.address.clone(),
                     name,
                     phone,
+                    all: false,
                 },
             ));
         }

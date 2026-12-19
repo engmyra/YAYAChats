@@ -170,6 +170,7 @@ impl Protocol {
         text: String,
         reply: Option<Reply>,
         mentions: &[ChatId],
+        mention_all: bool,
         cx: &App,
     ) -> Task<Result<Sent, ActionError>> {
         let to = match actions::jid(chat) {
@@ -181,7 +182,7 @@ impl Protocol {
             .map(|chat| chat.as_str().to_owned())
             .collect();
         self.connection.run(cx, move |client| {
-            actions::send_text(client, to, text, reply, mentions)
+            actions::send_text(client, to, text, reply, mentions, mention_all)
         })
     }
 

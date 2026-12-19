@@ -83,6 +83,11 @@ pub const PT_BR: Catalog = &[
     ("{first} and {count} others", "{first} e mais {count}"),
     // Bubbles.
     ("You", "Você"),
+    ("Notify everyone", "Notificar todos"),
+    (
+        "@all is for admins in groups with more than 32 members.",
+        "@all é só para admins em grupos com mais de 32 membros.",
+    ),
     ("Someone", "Alguém"),
     ("Message", "Mensagem"),
     ("edited", "editada"),

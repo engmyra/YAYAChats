@@ -27,12 +27,14 @@ impl MessageLog {
         text: String,
         reply: Option<Reply>,
         mentions: &[ChatId],
+        mention_all: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
             return;
         };
-        self.send_text(chat, text, reply, mentions, cx).detach();
+        self.send_text(chat, text, reply, mentions, mention_all, cx)
+            .detach();
     }
 
     /// Sends `text` to `chat`, whether it is on screen or not, as
@@ -48,7 +50,7 @@ impl MessageLog {
         text: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<String, ActionError>> {
-        self.send_text(chat, text, None, &[], cx)
+        self.send_text(chat, text, None, &[], false, cx)
     }
 
     pub(super) fn send_text(
@@ -57,6 +59,7 @@ impl MessageLog {
         text: String,
         reply: Option<Reply>,
         mentions: &[ChatId],
+        mention_all: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<String, ActionError>> {
         let (local_id, sent_at) = (self.next_local_id(), Local::now().timestamp());
@@ -70,10 +73,10 @@ impl MessageLog {
             sent_at,
         });
 
-        let sending = self
-            .protocol
-            .read(cx)
-            .send_text(&chat, text, reply, mentions, cx);
+        let sending =
+            self.protocol
+                .read(cx)
+                .send_text(&chat, text, reply, mentions, mention_all, cx);
         self.settle(chat, local_id, sending, cx)
     }
 
@@ -362,6 +365,7 @@ impl MessageLog {
                                 forward.text.clone().unwrap_or_default(),
                                 None,
                                 &[],
+                                false,
                                 cx,
                             )
                         } else {

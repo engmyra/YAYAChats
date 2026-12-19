@@ -37,6 +37,8 @@ pub(super) struct Mentions {
     dismissed: Option<usize>,
     /// Names picked so far, as written, and whom each names.
     picked: Vec<(String, ChatId)>,
+    /// `@all` was picked from the list, naming the whole group.
+    all_picked: bool,
     /// How far the list is scrolled.
     scroll: UniformListScrollHandle,
 }
@@ -59,8 +61,16 @@ impl ConversationView {
         mentions
             .picked
             .retain(|(name, _)| text.contains(name.as_str()));
+        if !typed_all(text) {
+            mentions.all_picked = false;
+        }
         mentions.typing = typing;
-        let highlights = mentioned_ranges(text, &mentions.picked);
+        let mut highlights = mentioned_ranges(text, &mentions.picked);
+        if mentions.all_picked {
+            highlights.extend(all_ranges(text));
+            highlights.sort_by_key(|range| range.start);
+            highlights.dedup();
+        }
         // Only redraws when they changed, so this observer is not woken
         // again by its own update.
         self.composer
@@ -82,15 +92,22 @@ impl ConversationView {
             .mentionable(self.pane, cx)
             .into_iter()
             .filter(|member| {
-                member.name.to_lowercase().contains(&query)
-                    || !digits.is_empty()
-                        && member.phone.as_ref().is_some_and(|phone| {
-                            phone
-                                .chars()
-                                .filter(char::is_ascii_digit)
-                                .collect::<String>()
-                                .contains(&digits)
-                        })
+                // `@all` answers to its own name and to `@everyone`,
+                // which is what people type for it elsewhere.
+                member.all
+                    && (query.is_empty()
+                        || "all".starts_with(&query)
+                        || "everyone".starts_with(&query))
+                    || !member.all
+                        && (member.name.to_lowercase().contains(&query)
+                            || !digits.is_empty()
+                                && member.phone.as_ref().is_some_and(|phone| {
+                                    phone
+                                        .chars()
+                                        .filter(char::is_ascii_digit)
+                                        .collect::<String>()
+                                        .contains(&digits)
+                                }))
             })
             .collect()
     }
@@ -151,6 +168,15 @@ impl ConversationView {
         let Some((at, _)) = self.mentions.typing.take() else {
             return;
         };
+        if member.all {
+            self.composer.update(cx, |composer, cx| {
+                let caret = composer.cursor();
+                composer.replace(at..caret, "@all ", window, cx);
+            });
+            self.mentions.all_picked = true;
+            cx.notify();
+            return;
+        }
         let name = format!("@{}", member.name.trim_start_matches("~ "));
         self.composer.update(cx, |composer, cx| {
             let caret = composer.cursor();
@@ -162,9 +188,24 @@ impl ConversationView {
 
     /// `text` to send, each name picked written as WhatsApp reads it, and
     /// whom it mentions; forgets the names picked.
-    pub(super) fn take_mentions(&mut self, text: &str) -> (String, Vec<ChatId>) {
-        let picked = std::mem::take(&mut self.mentions).picked;
-        written_mentions(text, picked)
+    pub(super) fn take_mentions(
+        &mut self,
+        text: &str,
+        mention_all_allowed: Option<bool>,
+    ) -> (String, Vec<ChatId>, bool) {
+        let mentions = std::mem::take(&mut self.mentions);
+        let (text, mentioned) = written_mentions(text, mentions.picked);
+        // Picked from the list, or simply typed: `@all` (or
+        // `@everyone`, written as WhatsApp reads it) names the whole
+        // group where WhatsApp allows it here.
+        let mention_all =
+            mention_all_allowed == Some(true) && (mentions.all_picked || typed_all(&text));
+        let text = if mention_all {
+            written_all(&text)
+        } else {
+            text
+        };
+        (text, mentioned, mention_all)
     }
 
     /// The members to mention, over the composer, while an `@` is typed:
@@ -291,6 +332,45 @@ fn typing_mention(text: &str, caret: usize) -> Option<(usize, String)> {
     (word_start && !query.contains(char::is_whitespace)).then(|| (at, query.to_owned()))
 }
 
+/// Whether `text` holds `@all` or `@everyone` standing as its own
+/// word, as a mention of the whole group is written.
+pub(super) fn typed_all(text: &str) -> bool {
+    !all_ranges(text).is_empty()
+}
+
+/// Where `@all` and `@everyone` stand in `text` as their own word.
+fn all_ranges(text: &str) -> Vec<Range<usize>> {
+    let lower = text.to_lowercase();
+    let mut ranges = Vec::new();
+    for word in ["@everyone", "@all"] {
+        for (at, found) in lower.match_indices(word) {
+            let before_ok = lower[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let after_ok = lower[at + found.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            if before_ok && after_ok {
+                ranges.push(at..at + found.len());
+            }
+        }
+    }
+    ranges.sort_by_key(|range| range.start);
+    ranges
+}
+
+/// `text` with each whole-group mention written as WhatsApp reads it:
+/// `@all`, whatever case or `@everyone` it was typed as.
+fn written_all(text: &str) -> String {
+    let mut text = text.to_owned();
+    for range in all_ranges(&text).into_iter().rev() {
+        text.replace_range(range, "@all");
+    }
+    text
+}
+
 /// Where the names `picked` stand in `text`, each time it holds them.
 fn mentioned_ranges(text: &str, picked: &[(String, ChatId)]) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = picked
@@ -340,6 +420,16 @@ mod tests {
         let picked = [("@Ana".to_owned(), ana)];
         assert_eq!(mentioned_ranges("hi @Ana, @Ana!", &picked), [3..7, 9..13]);
         assert_eq!(mentioned_ranges("hi @An", &picked).len(), 0);
+    }
+
+    #[test]
+    fn all_stands_as_its_own_word_or_not_at_all() {
+        assert!(typed_all("@all meeting"));
+        assert!(typed_all("hi @everyone!"));
+        assert!(typed_all("(@ALL)"));
+        assert!(!typed_all("mail@all.com"));
+        assert!(!typed_all("@alloy"));
+        assert_eq!(written_all("@everyone and @ALL"), "@all and @all");
     }
 
     #[test]

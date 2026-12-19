@@ -159,14 +159,18 @@ pub(crate) async fn send_text(
     text: String,
     reply: Option<Reply>,
     mentions: Vec<String>,
+    mention_all: bool,
 ) -> Result<Sent, ActionError> {
     let mut message = wa::Message::text(text);
     let context = match reply {
         Some(reply) => Some(reply_context(&client, reply)?),
-        None => (!mentions.is_empty()).then(wa::ContextInfo::default),
+        None => (!mentions.is_empty() || mention_all).then(wa::ContextInfo::default),
     };
     if let Some(mut context) = context {
         context.mentioned_jid = mentions;
+        // WhatsApp's `@all`: no JID names the whole group, this flag
+        // does, and the text carries the `@all` itself.
+        context.non_jid_mentions = mention_all.then_some(1);
         message.set_context_info(context);
     }
     let sent = client
