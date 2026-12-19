@@ -92,7 +92,7 @@ const FIRST_PAINT_MESSAGES: usize = 48;
 
 /// How many chats' rows are kept ready to paint the moment the
 /// chat is opened again, most recently shown first.
-const CACHED_CHATS: usize = 12;
+const CACHED_CHATS: usize = 3;
 
 /// A chat's rows as last read, kept so reopening it paints at
 /// once instead of over a blank "Loading messages" pane while

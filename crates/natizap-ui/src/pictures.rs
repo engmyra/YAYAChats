@@ -52,7 +52,7 @@ impl PictureSize {
             Self::Avatar => 192,
             Self::Sticker => 384,
             Self::Inline => 768,
-            Self::Full => 3072,
+            Self::Full => 2048,
         }
     }
 
@@ -64,11 +64,11 @@ impl PictureSize {
         match self {
             Self::Avatar => 4 * MB,
             Self::Sticker => 6 * MB,
-            Self::Inline => 10 * MB,
+            Self::Inline => 6 * MB,
             // The photo showing and the one each side of it, preloaded
             // so stepping to a neighbour is instant: three decoded
             // photos at the size they are drawn.
-            Self::Full => 48 * MB,
+            Self::Full => 24 * MB,
         }
     }
 }

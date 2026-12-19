@@ -498,7 +498,12 @@ fn prepared(path: &Path) -> Result<image::RgbImage, OcrError> {
     let mut picture = image::DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
     let longest = picture.width().max(picture.height());
-    if longest < 2000 {
+    if longest > 3000 {
+        // Cap the working picture: a full-size photo decoded whole,
+        // copied for sharpen/invert/rotate and fed to the models,
+        // held hundreds of megabytes for no better reading.
+        picture = picture.resize(3000, 3000, image::imageops::FilterType::Lanczos3);
+    } else if longest < 2000 {
         // Up to about 3000 on the long side: a 1600-wide screenshot's
         // small text needs the same help a shrunk photo does.
         let scale = (3000 / longest.max(1)).clamp(2, 3);

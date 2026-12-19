@@ -802,6 +802,9 @@ impl MessageLog {
     ) {
         self.failed.recover_next.remove(message_id);
         self.failed.gone.remove(message_id);
+        if self.saved_files.len() > 512 {
+            self.saved_files.clear();
+        }
         self.saved_files
             .insert(message_id.to_owned(), path.to_owned());
         let waiting = self.fetching.remove(message_id).unwrap_or_default();
