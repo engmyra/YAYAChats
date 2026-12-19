@@ -228,6 +228,17 @@ impl std::fmt::Debug for TextReader {
     }
 }
 
+/// One read line with where it stood, so the result can be
+/// organized (noise dropped, paragraphs spaced) instead of joined
+/// raw in detection order.
+#[derive(Debug, Clone)]
+struct PlacedLine {
+    y: f32,
+    height: f32,
+    text: String,
+    confidence: f32,
+}
+
 impl TextReader {
     /// The text in the picture at `path`, a line of it per line, empty
     /// when it holds none. Each line is read by both recognizers and the
@@ -282,12 +293,12 @@ impl TextReader {
         if height < 1500 {
             let (lines, stats) = self.read_picture(picture)?;
             stats.log(width, height, 1);
-            return Ok(lines.into_iter().map(|(_, line)| line).collect());
+            return Ok(organize(lines));
         }
         let bands = (height / 900).clamp(2, 4);
         let band = height / bands;
         let overlap = band / 5;
-        let mut placed: Vec<(f32, String)> = Vec::new();
+        let mut placed: Vec<PlacedLine> = Vec::new();
         let mut stats = ScanStats::default();
         for index in 0..bands {
             let top = (index * band).saturating_sub(if index == 0 { 0 } else { overlap });
@@ -299,25 +310,26 @@ impl TextReader {
             let crop = image::imageops::crop_imm(picture, 0, top, width, bottom - top).to_image();
             let (lines, band_stats) = self.read_picture(&crop)?;
             stats.add(&band_stats);
-            for (y, line) in lines {
-                placed.push((y + top as f32, line));
+            for mut line in lines {
+                line.y += top as f32;
+                placed.push(line);
             }
         }
-        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut lines: Vec<(f32, String)> = Vec::new();
-        for (y, line) in placed {
+        placed.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let mut lines: Vec<PlacedLine> = Vec::new();
+        for line in placed {
             // The same line read in two bands: same words at nearly the
             // same place. A repeated line elsewhere on the page (a table
             // row twice) stands far enough away to keep both.
-            let duplicate = lines.iter().any(|(kept_y, kept)| {
-                (kept_y - y).abs() < overlap as f32 / 2.0 && alike(kept, &line)
+            let duplicate = lines.iter().any(|kept| {
+                (kept.y - line.y).abs() < overlap as f32 / 2.0 && alike(&kept.text, &line.text)
             });
             if !duplicate {
-                lines.push((y, line));
+                lines.push(line);
             }
         }
         stats.log(width, height, bands);
-        Ok(lines.into_iter().map(|(_, line)| line).collect())
+        Ok(organize(lines))
     }
 
     /// The lines read from one prepared picture, each with the vertical
@@ -325,7 +337,7 @@ impl TextReader {
     fn read_picture(
         &self,
         picture: &image::RgbImage,
-    ) -> Result<(Vec<(f32, String)>, ScanStats), OcrError> {
+    ) -> Result<(Vec<PlacedLine>, ScanStats), OcrError> {
         let source = ImageSource::from_bytes(picture.as_raw(), picture.dimensions())
             .map_err(|error| OcrError::Reading(error.to_string()))?;
         let input = self
@@ -358,9 +370,24 @@ impl TextReader {
             let (chosen, source) = choose_line(&latin, english.as_ref(), arabic.as_ref());
             stats.won(source);
             if !chosen.trim().is_empty() {
+                use rten_imageproc::BoundingRect as _;
                 let y =
                     line.iter().map(|word| word.center().y).sum::<f32>() / line.len().max(1) as f32;
-                read.push((y, chosen.trim().to_owned()));
+                let height = line
+                    .iter()
+                    .map(|word| { let r = word.bounding_rect(); r.bottom() - r.top() })
+                    .fold(0.0f32, f32::max);
+                let confidence = match source {
+                    LineSource::English => english.as_ref().map_or(0.5, |(_, c)| *c),
+                    LineSource::Arabic => arabic.as_ref().map_or(0.5, |(_, c)| *c),
+                    LineSource::Latin => english.as_ref().map_or(0.5, |(_, c)| *c),
+                };
+                read.push(PlacedLine {
+                    y,
+                    height,
+                    text: chosen.trim().to_owned(),
+                    confidence,
+                });
             }
         }
         Ok((read, stats))
@@ -487,6 +514,129 @@ fn prepared(path: &Path) -> Result<image::RgbImage, OcrError> {
     let mut rgb = picture.into_rgb8();
     stretch_contrast(&mut rgb);
     Ok(rgb)
+}
+
+
+/// Organizes placed lines into copyable text: cleaned spacing,
+/// merged CamelCase words split, icon/map fragments dropped, and a
+/// blank line where the vertical gap says a new paragraph. Real
+/// short lines (a number, a code with digits, a confident word)
+/// stand; runs of tiny fragments are the noise a map or photo
+/// background reads as.
+fn organize(mut placed: Vec<PlacedLine>) -> Vec<String> {
+    placed.sort_by(|a, b| a.y.total_cmp(&b.y));
+    for line in &mut placed {
+        line.text = clean_line(&line.text);
+    }
+    placed.retain(|line| !line.text.is_empty());
+    let mut heights: Vec<f32> = placed
+        .iter()
+        .filter(|line| alnum(&line.text) >= 3 && line.height > 0.0)
+        .map(|line| line.height)
+        .collect();
+    heights.sort_by(f32::total_cmp);
+    let median = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
+    // Runs of short lines: two or more in a row is background
+    // fragments, not text, however confident each alone looks.
+    let short: Vec<bool> = placed.iter().map(|line| alnum(&line.text) <= 2).collect();
+    let mut in_run = vec![false; placed.len()];
+    let mut start = 0;
+    while start < placed.len() {
+        if !short[start] {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < placed.len() && short[end] {
+            end += 1;
+        }
+        if end - start >= 2 {
+            in_run[start..end].fill(true);
+        }
+        start = end;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut last_y: Option<f32> = None;
+    for (index, line) in placed.iter().enumerate() {
+        if is_noise(line, median, in_run[index]) {
+            continue;
+        }
+        if let Some(previous) = last_y
+            && median > 0.0
+            && line.y - previous > median * 2.2
+            && !out.is_empty()
+        {
+            out.push(String::new());
+        }
+        out.push(line.text.clone());
+        last_y = Some(line.y);
+    }
+    out
+}
+
+fn alnum(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// Whether a line is a fragment to drop. Digits and codes stand
+/// ("10", "RD367", "16:50:34"); a lone letter, symbol scraps, and
+/// short vowel-less scraps at low confidence or small height go.
+fn is_noise(line: &PlacedLine, median: f32, in_run: bool) -> bool {
+    let text = &line.text;
+    let count = alnum(text);
+    if count == 0 {
+        return true;
+    }
+    let has_digit = text.chars().any(|c| c.is_ascii_digit());
+    if in_run && !has_digit {
+        return true;
+    }
+    if count == 1 && !has_digit {
+        // A lone letter is an icon or map pin far more often than
+        // text; keep only a big, confident one (a grade, a label).
+        let big = median <= 0.0 || line.height >= median * 1.4;
+        return !(big && line.confidence >= 0.9);
+    }
+    let symbols = text
+        .chars()
+        .filter(|c| !c.is_alphanumeric() && !c.is_whitespace())
+        .count();
+    if count <= 2 && symbols > count {
+        return true;
+    }
+    // Short scrap with no vowel ("vcvT", "MNNTA" style fragments
+    // aside, codes carry digits and stand above).
+    let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
+    if !has_digit
+        && (3..=6).contains(&letters.len())
+        && letters.len() == count
+        && !letters.iter().any(|c| "aeiouAEIOU".contains(*c))
+        && (line.confidence < 0.8 || (median > 0.0 && line.height < median * 0.75))
+    {
+        return true;
+    }
+    false
+}
+
+/// One line cleaned: spaces collapsed, a merged CamelCase pair
+/// split ("GoogleNamwala" -> "Google Namwala"), stray edge
+/// punctuation trimmed. Codes and numbers are left alone.
+fn clean_line(text: &str) -> String {
+    let mut split = String::with_capacity(text.len() + 4);
+    let mut previous: Option<char> = None;
+    for c in text.chars() {
+        if c.is_uppercase() && previous.is_some_and(|p| p.is_lowercase()) && !split.ends_with(' ') {
+            split.push(' ');
+        }
+        split.push(c);
+        previous = Some(c);
+    }
+    split
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '|' | '\\' | '/' | '_' | '~' | '^'))
+        .to_owned()
 }
 
 /// How much real text a reading holds: letters and digits, so a pass
@@ -889,6 +1039,73 @@ mod tests {
     fn richer_reading_scores_higher() {
         assert!(score(&["Hello world 123".to_owned()]) > score(&["Hel".to_owned()]));
         assert_eq!(score(&[]), 0);
+    }
+
+
+    #[test]
+    fn organize_drops_map_fragments_and_keeps_real_lines() {
+        let placed = |y: f32, text: &str| PlacedLine {
+            y,
+            height: 20.0,
+            text: text.to_owned(),
+            confidence: 0.6,
+        };
+        let lines = organize(vec![
+            placed(0.0, "vcvT"),
+            placed(24.0, "D"),
+            placed(48.0, "P("),
+            placed(72.0, "Secondary Sch"),
+            placed(96.0, "18 Dec 2026 16:50:34"),
+            placed(200.0, "Namwala"),
+            placed(224.0, "T"),
+            placed(248.0, "Filling Stationset"),
+            placed(272.0, "G"),
+            placed(296.0, "10"),
+            placed(320.0, "Index number: 1537"),
+            placed(344.0, "GoogleNamwala"),
+            placed(368.0, "RD367"),
+            placed(392.0, "Altitude:1077.0msnm"),
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                "Secondary Sch",
+                "18 Dec 2026 16:50:34",
+                "",
+                "Namwala",
+                "Filling Stationset",
+                "10",
+                "Index number: 1537",
+                "Google Namwala",
+                "RD367",
+                "Altitude:1077.0msnm",
+            ]
+        );
+    }
+
+    #[test]
+    fn organize_keeps_a_big_confident_lone_letter() {
+        let lines = organize(vec![
+            PlacedLine {
+                y: 0.0,
+                height: 20.0,
+                text: "Grade".into(),
+                confidence: 0.9,
+            },
+            PlacedLine {
+                y: 24.0,
+                height: 34.0,
+                text: "A".into(),
+                confidence: 0.95,
+            },
+            PlacedLine {
+                y: 48.0,
+                height: 20.0,
+                text: "Passed".into(),
+                confidence: 0.9,
+            },
+        ]);
+        assert_eq!(lines, vec!["Grade", "A", "Passed"]);
     }
 
     /// Reads a real picture with the real models. Point

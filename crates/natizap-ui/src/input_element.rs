@@ -57,6 +57,12 @@ impl Element for TextElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
+        if self.input.read(cx).fills {
+            // The owner gives the height (flex_1 panel body); the
+            // text scrolls inside it instead of stopping at MOST_ROWS.
+            style.size.height = gpui::relative(1.).into();
+            return (window.request_layout(style, [], cx), ());
+        }
         let input = self.input.clone();
         let layout_id = window.request_measured_layout(
             style,

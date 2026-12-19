@@ -35,8 +35,13 @@ const TOP_BAR: f32 = 56.0;
 const SIDE: f32 = 72.0;
 /// How far an item slides in from the side it comes from.
 const SLIDE: f32 = 80.0;
-/// Width of the scanned-text panel beside the stage.
-const SCAN_PANEL: f32 = 360.0;
+/// Scanned-text panel width: a share of the window, so a wide
+/// window shows long lines whole instead of wrapping them in a
+/// fixed narrow column, while the stage keeps usable room.
+fn scan_panel_width(window: &Window) -> f32 {
+    let width = f32::from(window.viewport_size().width);
+    (width * 0.42).clamp(360.0, 640.0).min((width - 360.0).max(280.0))
+}
 
 /// The carousel landed on a downloaded video; the app answers with a
 /// player through [`ConversationView::show_player`].
@@ -56,7 +61,7 @@ impl EventEmitter<PlayRequested> for ConversationView {}
 fn stage_viewport(carousel: &Carousel, window: &Window) -> gpui::Size<gpui::Pixels> {
     let mut viewport = window.viewport_size();
     if carousel.scan.is_some() {
-        viewport.width = (viewport.width - px(SCAN_PANEL)).max(px(0.0));
+        viewport.width = (viewport.width - px(scan_panel_width(window))).max(px(0.0));
     }
     viewport
 }
@@ -321,8 +326,9 @@ impl ConversationView {
                     Ok(text) => {
                         carousel.scan_input = Some(cx.new(|cx| {
                             TextInput::new("Scanned text", cx)
-                                .wrapping()
+                                .filling()
                                 .starting_with(text.trim())
+                                .caret_at_start()
                         }));
                         ScanState::Text
                     }
@@ -345,7 +351,12 @@ impl ConversationView {
     /// The scanned-text panel beside the stage, while a scan shows for
     /// the photo on it: the words selectable in a field, Copy all over
     /// them, and the way out of every other state.
-    fn scan_panel(&self, carousel: &Carousel, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn scan_panel(
+        &self,
+        carousel: &Carousel,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let theme = *cx.theme();
         let scan = carousel.scan.as_ref()?;
         if scan.message_id != carousel.current().fetch.message_id {
@@ -413,7 +424,14 @@ impl ConversationView {
                     .gap_3()
                     .flex_1()
                     .min_h_0()
-                    .children(input)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .children(input),
+                    )
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -451,7 +469,7 @@ impl ConversationView {
             div()
                 .id("carousel-scan-panel")
                 .flex_none()
-                .w(px(SCAN_PANEL))
+                .w(px(scan_panel_width(window)))
                 .min_h_0()
                 .flex()
                 .flex_col()
@@ -486,7 +504,7 @@ impl ConversationView {
                             ),
                         ),
                 )
-                .child(body),
+                .child(div().flex_1().min_h_0().flex().flex_col().child(body)),
         )
     }
 
@@ -570,7 +588,7 @@ impl ConversationView {
                     .min_h_0()
                     .flex()
                     .child(self.carousel_stage(carousel, window, cx))
-                    .children(self.scan_panel(carousel, cx)),
+                    .children(self.scan_panel(carousel, window, cx)),
             )
             .when(!carousel.view_once, |layer| {
                 layer

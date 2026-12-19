@@ -46,6 +46,9 @@ pub struct TextInput {
     pub(crate) selection_reversed: bool,
     pub(crate) marked_range: Option<Range<usize>>,
     pub(crate) wraps: bool,
+    /// Fills the height its owner gives it (scan panel), instead of
+    /// growing only a few rows.
+    pub(crate) fills: bool,
     /// Stretches of the text shown in the link color, as byte ranges.
     pub(crate) highlights: Vec<Range<usize>>,
     /// Misspelled words, underlined, as byte ranges.
@@ -96,6 +99,7 @@ impl TextInput {
             selection_reversed: false,
             marked_range: None,
             wraps: false,
+            fills: false,
             highlights: Vec::new(),
             misspelled: Vec::new(),
             layout: None,
@@ -120,6 +124,24 @@ impl TextInput {
     #[must_use]
     pub fn wrapping(mut self) -> Self {
         self.wraps = true;
+        self
+    }
+
+    /// Wrapping, and fills the available height, scrolling inside it:
+    /// for a result panel with room to show many lines at once.
+    #[must_use]
+    pub fn filling(mut self) -> Self {
+        self.wraps = true;
+        self.fills = true;
+        self
+    }
+
+    /// Caret at the start, so a tall field opens at the first line
+    /// instead of scrolled to the end of a long result.
+    #[must_use]
+    pub fn caret_at_start(mut self) -> Self {
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
         self
     }
 
@@ -725,6 +747,7 @@ impl Render for TextInput {
         div()
             .flex()
             .w_full()
+            .when(self.fills, |div| div.h_full().min_h_0())
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
