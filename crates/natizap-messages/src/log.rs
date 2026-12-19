@@ -99,10 +99,10 @@ const CACHED_CHATS: usize = 3;
 /// How many more chats keep only their newest rows ready, previews
 /// stripped, so opening beyond the full cache still paints at once
 /// without holding twelve full windows in RAM (fix169's lesson).
-const LIGHT_CACHED_CHATS: usize = 12;
+const LIGHT_CACHED_CHATS: usize = 8;
 
 /// Rows a light-kept chat holds: a screenful and a little above it.
-const LIGHT_ROWS: usize = 32;
+const LIGHT_ROWS: usize = 24;
 
 /// A chat's rows as last read, kept so reopening it paints at
 /// once instead of over a blank "Loading messages" pane while

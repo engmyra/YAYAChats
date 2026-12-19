@@ -637,6 +637,8 @@ pub const PT_BR: Catalog = &[
     ("Search in this chat", "Pesquisar nesta conversa"),
     // Filtering a chat by who wrote.
     ("Filter by contact", "Filtrar por contato"),
+    ("Filters", "Filtros"),
+    ("Dates", "Datas"),
     ("Contacts", "Contatos"),
     ("Search contacts", "Pesquisar contatos"),
     ("All contacts", "Todos os contatos"),

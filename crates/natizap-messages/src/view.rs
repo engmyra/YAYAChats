@@ -961,7 +961,7 @@ impl Render for ConversationView {
             self.header_notes.as_ref(),
             buttons,
             self.blur.name_hidden(),
-            self.filtering_by_contact(),
+            self.filtering_by_contact() || log.date_filter(self.pane).is_some(),
             cx,
         );
         let header = self.dragging_pane(header, chat.title.clone());

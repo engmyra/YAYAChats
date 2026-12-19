@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyImageCache, App, AppContext as _, Entity, EntityId, Global, ImageCache, ImageCacheError,
@@ -62,13 +62,13 @@ impl PictureSize {
     fn budget(self) -> usize {
         const MB: usize = 1 << 20;
         match self {
-            Self::Avatar => 4 * MB,
-            Self::Sticker => 6 * MB,
-            Self::Inline => 6 * MB,
+            Self::Avatar => 2 * MB,
+            Self::Sticker => 3 * MB,
+            Self::Inline => 4 * MB,
             // The photo showing and the one each side of it, preloaded
             // so stepping to a neighbour is instant: three decoded
             // photos at the size they are drawn.
-            Self::Full => 24 * MB,
+            Self::Full => 16 * MB,
         }
     }
 }
@@ -148,6 +148,28 @@ impl Caches {
             .collect();
         let weak = caches.values().map(Entity::downgrade).collect();
         frames.update(cx, |frames, _| frames.caches = weak);
+        // Once a minute, let idle pictures go: an idle window draws
+        // no frames, so the after-frame trim alone never runs then.
+        let idle_frames = frames.downgrade();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                let alive = idle_frames
+                    .update(cx, |frames, cx| {
+                        for cache in &frames.caches {
+                            let _ = cache
+                                .update(cx, |pictures, cx| pictures.trim_idle(&frames.drawn, cx));
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self(caches)
     }
 
@@ -344,6 +366,7 @@ impl Pictures {
     /// Lets go of the pictures off screen, the longest unseen first, while
     /// the cache holds more than its budget.
     fn trim(&mut self, drawn: &HashMap<WindowId, Drawing>, window: &mut Window, cx: &mut App) {
+        self.trim_idle(drawn, cx);
         if self.bytes <= self.size.budget() {
             return;
         }
@@ -368,6 +391,47 @@ impl Pictures {
                 self.bytes = self.bytes.saturating_sub(bytes_of(&image));
                 cx.drop_image(image, Some(window));
             }
+        }
+    }
+
+    /// Lets go of pictures off screen and unused for a while, even
+    /// under budget, so idle RAM falls back instead of holding every
+    /// budget full. Run after frames and once a minute by the
+    /// caches' own task, since an idle window draws no frames.
+    fn trim_idle(&mut self, drawn: &HashMap<WindowId, Drawing>, cx: &mut App) {
+        // Idle pictures go even under budget: budgets alone kept the
+        // full 40 MB decoded (as much again on the GPU) sitting in RAM
+        // long after the viewer or chat was left. Off screen and
+        // unused for a while is enough; re-decoding is cheap.
+        let idle_before = Instant::now() - Duration::from_secs(45);
+        let before = self.bytes;
+        let stale: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, held)| {
+                matches!(held.state, State::Done(_))
+                    && !Self::on_screen(held, drawn)
+                    && held.used < idle_before
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            if let Some(Held {
+                state: State::Done(Ok(image)),
+                ..
+            }) = self.held.remove(&key)
+            {
+                self.bytes = self.bytes.saturating_sub(bytes_of(&image));
+                cx.drop_image(image, None);
+            }
+        }
+        if before.saturating_sub(self.bytes) >= 1 << 20 {
+            tracing::info!(
+                size = ?self.size,
+                held_mb = self.bytes >> 20,
+                freed_mb = before.saturating_sub(self.bytes) >> 20,
+                "picture cache idle trim"
+            );
         }
     }
 }

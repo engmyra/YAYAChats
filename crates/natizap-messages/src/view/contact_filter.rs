@@ -1,14 +1,20 @@
-//! Showing only some people's messages in the open chat: the header's
-//! filter button opens a bar under it, its Contacts picker lists
+//! Filtering the open chat: the header's filter button opens a bar
+//! under it with Contacts and Dates. Contacts lists
 //! everyone who wrote in the messages loaded so far with how many
 //! each wrote (one person under both a LID and a phone-number
 //! address is one entry, their counts added), and ticking people
-//! narrows the conversation to their messages alone. Nothing ticked shows everyone, as before. A press
-//! anywhere outside the bar and its picker collapses the picker list
-//! (the bar and whoever is ticked stay), as Escape does first.
+//! narrows the conversation to their messages alone; nothing ticked
+//! shows everyone, as before. Dates holds the date filter's quick
+//! spans and custom from/to, kept per chat until reset (see
+//! `log::date_filter`); closing this panel never resets it. One
+//! section shows at a time. A press anywhere outside the bar and
+//! its open section collapses the section (the bar, whoever is
+//! ticked and any date filter stay), as Escape does first.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use chrono::Local;
 
 use gpui::prelude::*;
 use gpui::{
@@ -21,6 +27,7 @@ use natizap_ui::{Button, ButtonVariant, Icon, TextInput, fill};
 use super::ConversationView;
 use super::header::FIND_HEIGHT;
 use crate::items::{Bubble, Item};
+use crate::log::DateFilter;
 
 mod picker;
 
@@ -30,6 +37,8 @@ const PICKER_ROWS: usize = 8;
 const ROW_HEIGHT: f32 = 36.0;
 /// How tall the picker's search row and footer together are.
 const PICKER_CHROME: f32 = 96.0;
+/// How tall the Dates section is, so the first message clears it.
+const DATES_HEIGHT: f32 = 176.0;
 
 /// The contact filter over the open chat, while its bar shows.
 pub(super) struct ContactFilter {
@@ -42,6 +51,15 @@ pub(super) struct ContactFilter {
     /// How many people are ticked: one person may hold several
     /// addresses in `chosen`, so this is not its length.
     people: usize,
+    /// The Dates section is open under the bar (the Contacts
+    /// picker is then closed, and the other way round).
+    dates: bool,
+    /// The custom date filter's first day, typed `YYYY-MM-DD`.
+    pub(super) filter_from: Entity<TextInput>,
+    /// The custom date filter's last day, typed `YYYY-MM-DD`.
+    pub(super) filter_to: Entity<TextInput>,
+    /// The typed custom span did not read as two dates.
+    pub(super) filter_bad: bool,
 }
 
 impl std::fmt::Debug for ContactFilter {
@@ -252,12 +270,19 @@ impl ConversationView {
         }
         let search = cx.new(|cx| TextInput::new("Search contacts", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let stamp = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let filter_from = cx.new(|cx| TextInput::new("From YYYY-MM-DD", cx).starting_with(&stamp));
+        let filter_to = cx.new(|cx| TextInput::new("To YYYY-MM-DD", cx).starting_with(&stamp));
         window.focus(&search.focus_handle(cx), cx);
         self.contact_filter = Some(ContactFilter {
             search,
             picker: true,
             chosen: HashSet::new(),
             people: 0,
+            dates: false,
+            filter_from,
+            filter_to,
+            filter_bad: false,
         });
         cx.notify();
     }
@@ -270,14 +295,16 @@ impl ConversationView {
         }
     }
 
-    /// Collapses the picker list alone, keeping the bar and whoever
-    /// is ticked: a press anywhere outside the pair does this. The
-    /// press keeps its own click and focus, so nothing refocuses.
+    /// Collapses the open section alone, keeping the bar, whoever
+    /// is ticked and any date filter: a press anywhere outside the
+    /// pair does this. The press keeps its own click and focus, so
+    /// nothing refocuses.
     fn collapse_contact_picker(&mut self, cx: &mut Context<Self>) {
         if let Some(filter) = self.contact_filter.as_mut()
-            && filter.picker
+            && (filter.picker || filter.dates)
         {
             filter.picker = false;
+            filter.dates = false;
             cx.notify();
         }
     }
@@ -286,8 +313,9 @@ impl ConversationView {
     /// filter itself. Says whether either was open.
     pub(super) fn contact_filter_back(&mut self, cx: &mut Context<Self>) -> bool {
         match self.contact_filter.as_mut() {
-            Some(filter) if filter.picker => {
+            Some(filter) if filter.picker || filter.dates => {
                 filter.picker = false;
+                filter.dates = false;
                 self.refocus = true;
                 cx.notify();
                 true
@@ -411,6 +439,12 @@ impl ConversationView {
             let rows = self.shown_senders(title, cx).len().min(PICKER_ROWS);
             inset += PICKER_CHROME + rows as f32 * ROW_HEIGHT + 6.0;
         }
+        if filter.dates {
+            inset += DATES_HEIGHT + 6.0;
+            if filter.filter_bad {
+                inset += 20.0;
+            }
+        }
         inset
     }
 
@@ -444,22 +478,130 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let bar = self.contact_filter_bar(title, cx)?;
-        let picker_open = self
+        let section_open = self
             .contact_filter
             .as_ref()
-            .is_some_and(|filter| filter.picker);
+            .is_some_and(|filter| filter.picker || filter.dates);
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .when(picker_open, |panel| {
+                .when(section_open, |panel| {
                     panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.collapse_contact_picker(cx);
                     }))
                 })
                 .child(bar)
-                .children(self.contact_picker(title, cx)),
+                .children(self.contact_picker(title, cx))
+                .children(self.date_filter_section(cx)),
+        )
+    }
+
+    /// The Dates section under the bar: quick spans, a custom
+    /// from/to, and All to reset. The chosen filter is kept for
+    /// this chat until reset; a quick span is a rule, so Today
+    /// means the new day tomorrow too. It lives here with the
+    /// other filters, not under the search bar.
+    fn date_filter_section(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = *cx.theme();
+        let filter = self.contact_filter.as_ref()?;
+        if !filter.dates {
+            return None;
+        }
+        let applied = self.log.read(cx).date_filter(self.pane);
+        let mut quick: Vec<Div> = DateFilter::QUICK
+            .into_iter()
+            .enumerate()
+            .map(|(index, span)| {
+                div().child(
+                    Button::new(("date-filter-quick", index))
+                        .label(cx.tr_text(&span.label()))
+                        .variant(ButtonVariant::Ghost)
+                        .selected(applied == Some(span))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_date_filter(Some(span), cx)
+                        })),
+                )
+            })
+            .collect();
+        quick.push(
+            div().child(
+                Button::new("date-filter-all")
+                    .label(cx.tr("All"))
+                    .variant(ButtonVariant::Ghost)
+                    .selected(applied.is_none())
+                    .tooltip(cx.tr("Show the whole chat again"))
+                    .on_click(cx.listener(|this, _, _, cx| this.apply_date_filter(None, cx))),
+            ),
+        );
+        Some(
+            div()
+                .flex_none()
+                .mx_3()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded(px(16.0))
+                .bg(theme.glass_fill())
+                .map(|card: Div| theme.glass(card))
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.contact_filter_back(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Show messages from")),
+                )
+                .child(div().flex().flex_wrap().gap_1().children(quick))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(118.0))
+                                .flex_none()
+                                .text_size(px(13.0))
+                                .child(filter.filter_from.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr("to")),
+                        )
+                        .child(
+                            div()
+                                .w(px(118.0))
+                                .flex_none()
+                                .text_size(px(13.0))
+                                .child(filter.filter_to.clone()),
+                        )
+                        .child(
+                            Button::new("date-filter-custom")
+                                .label(cx.tr("Apply"))
+                                .variant(ButtonVariant::Ghost)
+                                .selected(matches!(applied, Some(DateFilter::Custom { .. })))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.apply_custom_filter(cx)),
+                                ),
+                        ),
+                )
+                .when(filter.filter_bad, |card| {
+                    card.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.alert))
+                            .child(cx.tr("Dates as YYYY-MM-DD")),
+                    )
+                }),
         )
     }
 
@@ -529,7 +671,37 @@ impl ConversationView {
                             if let Some(filter) = this.contact_filter.as_mut() {
                                 filter.picker = !filter.picker;
                                 if filter.picker {
+                                    filter.dates = false;
                                     window.focus(&filter.search.focus_handle(cx), cx);
+                                } else {
+                                    this.refocus = true;
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("contact-filter-dates")
+                        .label(match self.log.read(cx).date_filter(self.pane) {
+                            Some(applied) => {
+                                format!("{} · {}", cx.tr("Dates"), applied.label())
+                            }
+                            None => cx.tr("Dates").to_owned(),
+                        })
+                        .icon(if filter.dates {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        })
+                        .variant(ButtonVariant::Ghost)
+                        .selected(filter.dates)
+                        .tooltip(cx.tr("Show messages from"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(filter) = this.contact_filter.as_mut() {
+                                filter.dates = !filter.dates;
+                                if filter.dates {
+                                    filter.picker = false;
+                                    window.focus(&filter.filter_from.focus_handle(cx), cx);
                                 } else {
                                     this.refocus = true;
                                 }

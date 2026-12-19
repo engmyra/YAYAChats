@@ -15,7 +15,7 @@ use gpui::{
 };
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonVariant, Icon, Submitted, TextInput, fill};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, fill};
 
 use super::ConversationView;
 use super::header::FIND_HEIGHT;
@@ -43,12 +43,6 @@ pub(super) struct Find {
     searching: Task<()>,
     /// The jump-to-date calendar, while it shows under the bar.
     calendar: Option<Calendar>,
-    /// The custom date filter's first day, typed `YYYY-MM-DD`.
-    filter_from: Entity<TextInput>,
-    /// The custom date filter's last day, typed `YYYY-MM-DD`.
-    filter_to: Entity<TextInput>,
-    /// The typed custom span did not read as two dates.
-    filter_bad: bool,
 }
 
 /// One month of the jump-to-date calendar: the days holding stored
@@ -79,10 +73,6 @@ impl ConversationView {
             return;
         }
         let input = cx.new(|cx| TextInput::new("Search in this chat", cx));
-        let today = Local::now().date_naive();
-        let stamp = today.format("%Y-%m-%d").to_string();
-        let filter_from = cx.new(|cx| TextInput::new("From YYYY-MM-DD", cx).starting_with(&stamp));
-        let filter_to = cx.new(|cx| TextInput::new("To YYYY-MM-DD", cx).starting_with(&stamp));
         cx.observe(&input, |this, _, cx| this.search_again(cx))
             .detach();
         cx.subscribe(&input, |this, _, _: &Submitted, cx| {
@@ -99,9 +89,6 @@ impl ConversationView {
             searched: false,
             searching: Task::ready(()),
             calendar: None,
-            filter_from,
-            filter_to,
-            filter_bad: false,
         });
         cx.notify();
     }
@@ -223,6 +210,11 @@ impl ConversationView {
     fn find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
+            // Escape takes the calendar away first; the search
+            // bar itself only on the next press.
+            "escape" if self.find.as_ref().is_some_and(|find| find.calendar.is_some()) => {
+                self.hide_calendar(cx)
+            }
             "escape" => self.close_find(cx),
             "enter" if keystroke.modifiers.shift => self.step_find(false, cx),
             "up" => self.step_find(true, cx),
@@ -249,6 +241,16 @@ impl ConversationView {
             task: Task::ready(()),
         });
         self.load_calendar(cx);
+    }
+
+    /// Hides the calendar alone, keeping the search bar and its
+    /// text: a press anywhere away from the pair, or Escape.
+    fn hide_calendar(&mut self, cx: &mut Context<Self>) {
+        if let Some(find) = self.find.as_mut()
+            && find.calendar.take().is_some()
+        {
+            cx.notify();
+        }
     }
 
     fn step_month(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -348,34 +350,36 @@ impl ConversationView {
                 self.apply_date_filter(None, cx);
             }
             self.go_to(id, sent_at, chats, cx);
+            self.hide_calendar(cx);
         }
         cx.notify();
     }
 
     /// Applies `filter` to this chat (`None` resets it), kept
     /// per chat until reset, and searches again inside it.
-    fn apply_date_filter(&mut self, filter: Option<DateFilter>, cx: &mut Context<Self>) {
+    pub(super) fn apply_date_filter(&mut self, filter: Option<DateFilter>, cx: &mut Context<Self>) {
         self.log
             .update(cx, |log, cx| log.set_date_filter(self.pane, filter, cx));
-        if let Some(find) = self.find.as_mut() {
-            find.filter_bad = false;
+        if let Some(filter) = self.contact_filter.as_mut() {
+            filter.filter_bad = false;
         }
         self.run_find(cx);
         cx.notify();
     }
 
-    /// Applies the typed custom from/to span.
-    fn apply_custom_filter(&mut self, cx: &mut Context<Self>) {
-        let Some(find) = self.find.as_ref() else {
+    /// Applies the typed custom from/to span, from the filters
+    /// panel where those fields now live.
+    pub(super) fn apply_custom_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(filter) = self.contact_filter.as_ref() else {
             return;
         };
-        let from = find.filter_from.read(cx).text().trim().parse::<NaiveDate>();
-        let to = find.filter_to.read(cx).text().trim().parse::<NaiveDate>();
+        let from = filter.filter_from.read(cx).text().trim().parse::<NaiveDate>();
+        let to = filter.filter_to.read(cx).text().trim().parse::<NaiveDate>();
         match (from, to) {
             (Ok(from), Ok(to)) => self.apply_date_filter(Some(DateFilter::Custom { from, to }), cx),
             _ => {
-                if let Some(find) = self.find.as_mut() {
-                    find.filter_bad = true;
+                if let Some(filter) = self.contact_filter.as_mut() {
+                    filter.filter_bad = true;
                 }
                 cx.notify();
             }
@@ -443,14 +447,15 @@ impl ConversationView {
         let lead = month.weekday().num_days_from_monday();
         let mut cells: Vec<Div> = Vec::new();
         for _ in 0..lead {
-            cells.push(div().w(px(36.0)).h(px(32.0)).flex_none());
+            cells.push(div().w(px(32.0)).h(px(28.0)).flex_none());
         }
         for day in 1..=month_days {
             let has = calendar.days.contains_key(&day);
             cells.push(if has {
-                div().w(px(36.0)).h(px(32.0)).flex_none().child(
+                div().w(px(32.0)).h(px(28.0)).flex_none().child(
                     Button::new(("find-day", day as usize))
                         .label(day.to_string())
+                        .size(ButtonSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .highlighted(true)
                         .tooltip(cx.tr("Jump to date"))
@@ -458,8 +463,8 @@ impl ConversationView {
                 )
             } else {
                 div()
-                    .w(px(36.0))
-                    .h(px(32.0))
+                    .w(px(32.0))
+                    .h(px(28.0))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -480,8 +485,9 @@ impl ConversationView {
         }
         Some(
             div()
-                .mx_3()
-                .p_3()
+                .w(px(248.0))
+                .flex_none()
+                .p_2()
                 .rounded(px(16.0))
                 .bg(theme.glass_fill())
                 .map(|card| theme.glass(card))
@@ -496,6 +502,7 @@ impl ConversationView {
                         .child(
                             Button::new("find-prev-month")
                                 .icon(Icon::ChevronLeft)
+                                .size(ButtonSize::Small)
                                 .variant(ButtonVariant::Ghost)
                                 .round()
                                 .tooltip(cx.tr("Previous month"))
@@ -512,6 +519,7 @@ impl ConversationView {
                         .child(
                             Button::new("find-next-month")
                                 .icon(Icon::ChevronRight)
+                                .size(ButtonSize::Small)
                                 .variant(ButtonVariant::Ghost)
                                 .round()
                                 .tooltip(cx.tr("Next month"))
@@ -524,7 +532,7 @@ impl ConversationView {
                             .into_iter()
                             .map(|day| {
                                 div()
-                                    .w(px(36.0))
+                                    .w(px(32.0))
                                     .flex_none()
                                     .text_center()
                                     .text_size(px(11.0))
@@ -544,96 +552,7 @@ impl ConversationView {
                             cx.tr("Days with messages in this chat").to_owned()
                         }),
                 )
-                .child(self.date_filter_controls(cx)),
         )
-    }
-
-    /// The date filter's controls under the calendar: quick
-    /// spans, a custom from/to, and All to reset. The chosen
-    /// filter is kept for this chat until reset; a quick span is
-    /// a rule, so Today means the new day tomorrow too.
-    fn date_filter_controls(&self, cx: &mut Context<Self>) -> Div {
-        let theme = *cx.theme();
-        let find = self.find.as_ref().expect("controls under the find bar");
-        let applied = self.log.read(cx).date_filter(self.pane);
-        let mut quick: Vec<Div> = DateFilter::QUICK
-            .into_iter()
-            .enumerate()
-            .map(|(index, filter)| {
-                div().child(
-                    Button::new(("date-filter-quick", index))
-                        .label(cx.tr_text(&filter.label()))
-                        .variant(ButtonVariant::Ghost)
-                        .selected(applied == Some(filter))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.apply_date_filter(Some(filter), cx)
-                        })),
-                )
-            })
-            .collect();
-        quick.push(
-            div().child(
-                Button::new("date-filter-all")
-                    .label(cx.tr("All"))
-                    .variant(ButtonVariant::Ghost)
-                    .selected(applied.is_none())
-                    .tooltip(cx.tr("Show the whole chat again"))
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_date_filter(None, cx))),
-            ),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pt_2()
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.muted))
-                    .child(cx.tr("Show messages from")),
-            )
-            .child(div().flex().flex_wrap().gap_1().children(quick))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(118.0))
-                            .flex_none()
-                            .text_size(px(13.0))
-                            .child(find.filter_from.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(theme.muted))
-                            .child(cx.tr("to")),
-                    )
-                    .child(
-                        div()
-                            .w(px(118.0))
-                            .flex_none()
-                            .text_size(px(13.0))
-                            .child(find.filter_to.clone()),
-                    )
-                    .child(
-                        Button::new("date-filter-custom")
-                            .label(cx.tr("Apply"))
-                            .variant(ButtonVariant::Ghost)
-                            .selected(matches!(applied, Some(DateFilter::Custom { .. })))
-                            .on_click(cx.listener(|this, _, _, cx| this.apply_custom_filter(cx))),
-                    ),
-            )
-            .when(find.filter_bad, |controls| {
-                controls.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.alert))
-                        .child(cx.tr("Dates as YYYY-MM-DD")),
-                )
-            })
     }
 
     /// The bar under the header, while a search is open.
@@ -724,13 +643,31 @@ impl ConversationView {
                     .tooltip(cx.tr("Close (Esc)"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
             );
+        let calendar_open = find.calendar.is_some();
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
+                // A press anywhere away from the bar and its
+                // calendar hides the calendar alone; the search
+                // and its text stay.
+                .when(calendar_open, |pair| {
+                    pair.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.hide_calendar(cx);
+                    }))
+                })
                 .child(bar)
-                .children(self.calendar_card(cx)),
+                // The small calendar sits at the bar's right end,
+                // under the calendar button beside the search
+                // controls, not across the whole pane.
+                .children(self.calendar_card(cx).map(|card| {
+                    div()
+                        .flex()
+                        .justify_end()
+                        .pr(px(44.0))
+                        .child(card)
+                })),
         )
     }
 }

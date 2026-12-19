@@ -201,7 +201,7 @@ pub(super) fn header(
                         .variant(ButtonVariant::Ghost)
                         .round()
                         .selected(filtering)
-                        .tooltip(cx.tr("Filter by contact"))
+                        .tooltip(cx.tr("Filters"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_contact_filter(window, cx);
                         })),
