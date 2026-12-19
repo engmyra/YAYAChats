@@ -30,6 +30,7 @@ mod folder;
 mod gifs;
 mod held;
 mod jobs;
+mod media_index;
 mod members;
 mod older;
 use held::Held;
@@ -409,6 +410,10 @@ pub struct MessageLog {
     /// path still empty) finds the file here instead of fetching a
     /// second copy beside it.
     saved_files: HashMap<String, PathBuf>,
+    /// Files the media folder's index relinked to their messages,
+    /// by message id: found even before history sync files the
+    /// row, and after it, whatever the recorded path says.
+    indexed_files: HashMap<String, PathBuf>,
     /// Videos whose still is being taken, by message id.
     posters: HashSet<String>,
     /// Downloads and stills that failed, by message id: kept out of the
@@ -729,6 +734,7 @@ impl MessageLog {
             store_path,
             fetching: HashMap::new(),
             saved_files: HashMap::new(),
+            indexed_files: HashMap::new(),
             posters: HashSet::new(),
             failed: Failed::default(),
             background: Background::default(),

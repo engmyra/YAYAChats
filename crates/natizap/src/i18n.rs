@@ -36,6 +36,13 @@ const CATALOGS: &[Catalog] = &[
 /// with no chat open and the shortcuts it declares.
 const PT_BR: Catalog = &[
     ("Restore a backup first", "Restaurar um backup primeiro"),
+    ("Use existing media folder", "Usar pasta de mídia existente"),
+    ("Use this media folder", "Usar esta pasta de mídia"),
+    ("Choose data folder", "Escolher pasta de dados"),
+    (
+        "Keep YAYAChats data in this folder",
+        "Manter os dados do YAYAChats nesta pasta",
+    ),
     ("Back to linking", "Voltar para conectar"),
     (
         "Restoring a backup? Do it before linking: after the restart, link again with the QR code — the link is never in a backup.",

@@ -336,6 +336,12 @@ impl MessageLog {
             .get(&fetch.message_id)
             .cloned()
             .filter(|path| path.exists())
+            .or_else(|| {
+                self.indexed_files
+                    .get(&fetch.message_id)
+                    .cloned()
+                    .filter(|path| path.exists())
+            })
             .or_else(|| fetch.saved.clone().filter(|path| path.exists()))
             .or_else(|| Some(fetch.path_in(&self.media_dir)).filter(|path| path.exists()))
             .or_else(|| self.in_download_folder(fetch))
@@ -354,6 +360,7 @@ impl MessageLog {
             return false;
         };
         let sound = self.sticker_sound_path(fetch);
+        self.index_media(fetch, &file, cx);
         self.saved(fetch.kind, &fetch.message_id, &file, sound, None, cx);
         true
     }
@@ -458,6 +465,7 @@ impl MessageLog {
                     .detach();
             }
             self.fetching.insert(fetch.message_id.clone(), vec![then]);
+            self.index_media(&fetch, &file, cx);
             self.saved(fetch.kind, &fetch.message_id, &file, sound, None, cx);
             return;
         }
@@ -588,6 +596,7 @@ impl MessageLog {
         // watchdog gives a recovery its own, longer wait.
         let recovering = fetch.media.link_expired() || refused_before;
         let retry_fetch = (!background && !refused_before).then(|| fetch.clone());
+        let index_fetch = fetch.clone();
         let downloading: Task<Result<Downloaded, ActionError>> = if recovering {
             let recovering = protocol.recover(fetch.kind, fetch.media, fetch.origin, cx);
             cx.background_spawn(async move {
@@ -657,6 +666,7 @@ impl MessageLog {
                 }
                 match saved {
                     Ok(direct_path) => {
+                        log.index_media(&index_fetch, &path, cx);
                         log.saved(kind, &message_id, &path, sound_path, direct_path, cx)
                     }
                     // Stays in `fetching` so a failing file is not retried on
@@ -803,6 +813,96 @@ impl MessageLog {
             self.next_manual(cx);
         }
         cx.notify();
+    }
+
+    /// Writes `fetch`'s landed file into the media folder's index
+    /// (background: hashing must not hold the window), so the file
+    /// can be relinked to this exact bubble on another device with
+    /// no backup. View-once is never indexed; a file outside the
+    /// download root (the app's media folder) has no relative path
+    /// there and is skipped.
+    pub(super) fn index_media(&mut self, fetch: &Fetch, path: &Path, cx: &mut Context<Self>) {
+        if fetch.view_once
+            || self.indexed_files.get(&fetch.message_id).is_some_and(|known| known == path)
+        {
+            return;
+        }
+        self.indexed_files
+            .insert(fetch.message_id.clone(), path.to_owned());
+        let Some(root) = self.download_root() else {
+            return;
+        };
+        let Ok(relative) = path.strip_prefix(&root) else {
+            return;
+        };
+        let entry = super::media_index::Entry {
+            message_id: fetch.message_id.clone(),
+            chat: fetch.origin.chat.as_str().to_owned(),
+            chat_title: self.chat_title(&fetch.origin.chat),
+            sender: fetch
+                .origin
+                .sender
+                .as_ref()
+                .or(fetch.sender_phone.as_ref())
+                .map(|sender| sender.as_str().to_owned())
+                .unwrap_or_default(),
+            sent_at: fetch.sent_at,
+            path: relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/"),
+            name: fetch.save_name(),
+            size: 0,
+            sha256: String::new(),
+            kind: fetch.kind.label().to_owned(),
+            caption: fetch.caption.clone().unwrap_or_default(),
+        };
+        let path = path.to_owned();
+        cx.background_spawn(async move {
+            let mut entry = entry;
+            entry.size = path.metadata().map_or(0, |meta| meta.len());
+            entry.sha256 = super::media_index::hash_file(&path).unwrap_or_default();
+            super::media_index::append(&root, &entry);
+        })
+        .detach();
+    }
+
+    /// Relinks the media folder's indexed files to their messages:
+    /// read and verified in the background (size and SHA-256), then
+    /// each stands as its message's file — recorded in the store
+    /// for rows history already filed, and kept here for rows it
+    /// files later this run. Nothing is downloaded and nothing in
+    /// the folder is moved or overwritten. Runs at startup and
+    /// whenever the folder is chosen, pairing included.
+    pub(super) fn restore_media_index(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.download_root() else {
+            return;
+        };
+        let reading =
+            cx.background_spawn(async move { super::media_index::read_verified(&root) });
+        cx.spawn(async move |this, cx| {
+            let (kept, skipped) = reading.await;
+            if kept.is_empty() && skipped == 0 {
+                return;
+            }
+            let _ = this.update(cx, |log, cx| {
+                let count = kept.len();
+                for (message_id, file) in kept {
+                    log.indexed_files.insert(message_id.clone(), file.clone());
+                    log.send_input(Input::from(MessageChange::MediaSaved {
+                        message_id,
+                        file,
+                        direct_path: None,
+                    }));
+                }
+                natizap_ui::log_note(&format!(
+                    "media index: {count} files relinked to their messages, {skipped} skipped (missing or changed)"
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Files message `message_id`'s attachment, downloaded to `path`,

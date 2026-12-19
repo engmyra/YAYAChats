@@ -95,6 +95,7 @@ impl MessageLog {
                 "download folder in use: none could be named, downloads stay in the media folder",
             ),
         }
+            self.restore_media_index(cx);
     }
 
     /// Where downloads go: the chosen folder, else `YAYAChats` in the
@@ -138,7 +139,7 @@ impl MessageLog {
     /// download-folder move runs or waits to resume, the choice is
     /// the move's to make: changing it by hand would leave the
     /// moved files under a root nothing looks in.
-    pub(crate) fn set_download_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+    pub fn set_download_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.move_blocks_setting() {
             natizap_ui::log_note(
                 "download folder not changed: a move is running or waiting to resume",
@@ -202,6 +203,9 @@ impl MessageLog {
             ));
         }
         self.note_download_folder(cx);
+        // A folder chosen for its files (pairing on a new device,
+        // no backup) relinks them to their bubbles at once.
+        self.restore_media_index(cx);
         cx.notify();
     }
 

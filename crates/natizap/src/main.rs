@@ -334,6 +334,22 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 /// [`data_dir`] with the per-user folder named, so the rename can be
 /// tested on folders of its own.
 fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
+    // A data folder chosen at pairing (fix184) wins over the
+    // default: the pointer beside the default folder names where
+    // this install's data — and a backup restore — actually goes.
+    // No pointer, or one naming a folder that cannot be made,
+    // keeps the default exactly as before. Nothing is moved or
+    // overwritten either way.
+    if let Ok(chosen) = std::fs::read_to_string(base.join("YAYAChats/data-folder.txt")) {
+        let chosen = PathBuf::from(chosen.trim());
+        if chosen.is_absolute() && std::fs::create_dir_all(&chosen).is_ok() {
+            return Ok(chosen);
+        }
+        tracing::warn!(
+            "chosen data folder {} cannot be used; keeping the default",
+            chosen.display()
+        );
+    }
     let new = base.join("YAYAChats");
     let old = base.join("natizap");
     if holds_data(&new) {

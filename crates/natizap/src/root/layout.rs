@@ -2,7 +2,9 @@
 //! and a profile beside or over it, and what floats above them.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Pixels, SharedString, div, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, PathPromptOptions, Pixels, SharedString, div, px, rgb,
+};
 use natizap_calls::CallLayout;
 use natizap_session::SessionState;
 use natizap_ui::Tr as _;
@@ -78,6 +80,64 @@ impl Root {
         }
     }
 
+    /// Pairing with no backup but an existing media folder: pick
+    /// it before linking and its index relinks the files to their
+    /// bubbles as history arrives, expired WhatsApp links or not.
+    /// The choice is kept as the download folder, as in Settings.
+    fn choose_pairing_media_folder(&mut self, cx: &mut Context<Self>) {
+        let messages = self.messages.downgrade();
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Use this media folder").into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let _ = messages.update(cx, |log, cx| {
+                log.set_download_folder(Some(folder), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Chooses where this install's data lives — a backup restore
+    /// lands there too — instead of the default AppData folder.
+    /// The pointer is written beside the default folder and the
+    /// app restarts into the chosen one (`YAYAChats` inside it, so
+    /// nothing of the user's is mixed in or overwritten); with no
+    /// choice the default stands.
+    fn choose_pairing_data_folder(&mut self, cx: &mut Context<Self>) {
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Keep YAYAChats data in this folder").into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let chosen = folder.join("YAYAChats");
+            let pointer = dirs::data_dir().map(|base| base.join("YAYAChats/data-folder.txt"));
+            let written = pointer.is_some_and(|pointer| {
+                pointer
+                    .parent()
+                    .is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
+                    && std::fs::create_dir_all(&chosen).is_ok()
+                    && std::fs::write(&pointer, chosen.display().to_string()).is_ok()
+            });
+            if written {
+                cx.update(|cx| cx.restart());
+            }
+        })
+        .detach();
+    }
+
     /// The pairing screen, or the backups page over it while restoring
     /// before linking, with the way between them at the top.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -99,6 +159,18 @@ impl Root {
                         "Restoring a backup? Do it before linking: after the restart, \
                          link again with the QR code — the link is never in a backup.",
                     )),
+            )
+            .child(
+                Button::new("pairing-media-folder")
+                    .label(cx.tr("Use existing media folder"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|root, _, _, cx| root.choose_pairing_media_folder(cx))),
+            )
+            .child(
+                Button::new("pairing-data-folder")
+                    .label(cx.tr("Choose data folder"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|root, _, _, cx| root.choose_pairing_data_folder(cx))),
             )
             .child(
                 Button::new("pairing-restore-first")
