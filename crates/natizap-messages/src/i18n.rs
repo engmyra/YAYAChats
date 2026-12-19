@@ -742,7 +742,6 @@ pub const PT_BR: Catalog = &[
     ("Asked for", "Pedido"),
     ("Automatic", "Automático"),
     ("Nothing is downloading.", "Nada está baixando."),
-    ("Loading messages\u{2026}", "Carregando mensagens\u{2026}"),
     (
         "Pausing stops a download; resuming starts the file again from the beginning.",
         "Pausar para um download; retomar começa o arquivo de novo, do início.",

@@ -603,9 +603,10 @@ fn show(
             first_paint.then_some(FIRST_PAINT_MESSAGES),
             seat.filter,
         );
-        if first_paint
-            && matches!(&rows, Output::Thread { items, .. } if items.len() >= FIRST_PAINT_MESSAGES)
-        {
+        // Always: the first paint skips reactions, votes, pins,
+        // notes and download jobs (see `thread`), and this full
+        // read behind it brings them, however short the chat is.
+        if first_paint {
             full_window_due = true;
         }
         let blank = matches!(&rows, Output::Thread { items, .. } if items.is_empty());
@@ -743,29 +744,51 @@ fn thread(
         tracing::error!(%error, "could not read messages");
         Vec::new()
     });
-    let reactions = store.reactions(&messages).unwrap_or_else(|error| {
-        tracing::error!(%error, "could not read reactions");
+    // First paint is rows only: reactions, votes, pin entries,
+    // group notes, pinned bar and download jobs are six more
+    // store reads, and none of them is the message text the user
+    // is waiting for. The full-window read queued behind every
+    // first paint brings them a moment later.
+    let quick = first_paint.is_some();
+    let reactions = if quick {
         HashMap::new()
-    });
-    let votes = store.votes(&messages).unwrap_or_else(|error| {
-        tracing::error!(%error, "could not read votes");
+    } else {
+        store.reactions(&messages).unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read reactions");
+            HashMap::new()
+        })
+    };
+    let votes = if quick {
         HashMap::new()
-    });
+    } else {
+        store.votes(&messages).unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read votes");
+            HashMap::new()
+        })
+    };
     // The pin entries standing among the messages shown: from
     // the oldest of them on, so one older than the window waits
     // until the chat is shown back to it.
     let since = messages.first().map_or(0, |message| message.sent_at);
-    let mut pin_notices = store
-        .pin_notices(&chat.addresses, since)
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read the pin entries");
-            Vec::new()
-        });
-    // The group changes standing among them, from the same moment.
-    let mut notes = store.notes(&chat.addresses, since).unwrap_or_else(|error| {
-        tracing::error!(%error, "could not read the group changes");
+    let mut pin_notices = if quick {
         Vec::new()
-    });
+    } else {
+        store
+            .pin_notices(&chat.addresses, since)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "could not read the pin entries");
+                Vec::new()
+            })
+    };
+    // The group changes standing among them, from the same moment.
+    let mut notes = if quick {
+        Vec::new()
+    } else {
+        store.notes(&chat.addresses, since).unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read the group changes");
+            Vec::new()
+        })
+    };
     if let Some((_, until)) = span {
         pin_notices.retain(|notice| notice.at < until);
         notes.retain(|note| note.at < until);
@@ -782,33 +805,52 @@ fn thread(
     // is not fetched (nor its still downloaded) on sight again,
     // however the automatic-download rules stand. A press in the
     // chat still fetches it.
-    let forgotten = store.forgotten_ids(&messages).unwrap_or_else(|error| {
-        tracing::error!(%error, "could not read the forgotten attachments");
+    let forgotten = if quick {
         HashSet::new()
-    });
-    let fetch: Vec<_> = fetch_on_sight(&messages)
-        .into_iter()
-        .filter(|fetch| !forgotten.contains(&fetch.message_id))
-        .collect();
-    let posters: Vec<_> = posters_on_sight(&messages)
-        .into_iter()
-        .filter(|job| !forgotten.contains(&job.fetch.message_id))
-        .collect();
-    let pinned = store
-        .pinned_messages(&chat.addresses, Local::now().timestamp())
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read the pinned messages");
-            Vec::new()
+    } else {
+        store.forgotten_ids(&messages).unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read the forgotten attachments");
+            HashSet::new()
         })
-        .iter()
-        .map(|message| Pinned {
-            id: message.id.clone().into(),
-            text: Summary::of(message),
-            sent_at: message.sent_at,
-            from_me: message.from_me,
-            participant: message.sender.clone().filter(|_| !message.from_me),
-        })
-        .collect();
+    };
+    // No download or poster jobs from the quick paint either:
+    // the full read behind it asks for the same files, and a
+    // forgotten attachment must never be fetched on sight.
+    let fetch: Vec<_> = if quick {
+        Vec::new()
+    } else {
+        fetch_on_sight(&messages)
+            .into_iter()
+            .filter(|fetch| !forgotten.contains(&fetch.message_id))
+            .collect()
+    };
+    let posters: Vec<_> = if quick {
+        Vec::new()
+    } else {
+        posters_on_sight(&messages)
+            .into_iter()
+            .filter(|job| !forgotten.contains(&job.fetch.message_id))
+            .collect()
+    };
+    let pinned = if quick {
+        Vec::new()
+    } else {
+        store
+            .pinned_messages(&chat.addresses, Local::now().timestamp())
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "could not read the pinned messages");
+                Vec::new()
+            })
+            .iter()
+            .map(|message| Pinned {
+                id: message.id.clone().into(),
+                text: Summary::of(message),
+                sent_at: message.sent_at,
+                from_me: message.from_me,
+                participant: message.sender.clone().filter(|_| !message.from_me),
+            })
+            .collect()
+    };
     // Fewer than asked for: the store holds no more of the chat.
     // A full first paint says nothing either way; the full window
     // read behind it settles it, and Stored keeps the way back

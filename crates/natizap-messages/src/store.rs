@@ -343,6 +343,12 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (chat, id)
      );
      CREATE INDEX system_notes_by_chat ON system_notes (chat, at);",
+    // Opening a chat reads its newest rows ordered by sent_at
+    // then rowid; the old (chat, sent_at) index left SQLite
+    // sorting every row of the chat to settle ties, on a store
+    // of hundreds of MB. This index answers the order whole.
+    "CREATE INDEX IF NOT EXISTS messages_by_time_rowid
+        ON messages (chat, sent_at DESC, rowid DESC);",
 ];
 
 /// Every table holding one account's data: what a different
@@ -887,7 +893,7 @@ impl MessageStore {
         limit: usize,
     ) -> rusqlite::Result<Vec<Message>> {
         let placeholders = vec!["?"; chats.len()].join(", ");
-        let mut statement = self.connection.prepare(&format!(
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT * FROM messages WHERE chat IN ({placeholders}) AND sent_at < ?
              ORDER BY sent_at DESC, rowid DESC LIMIT {limit}"
         ))?;
@@ -919,7 +925,7 @@ impl MessageStore {
         limit: usize,
     ) -> rusqlite::Result<Vec<Message>> {
         let placeholders = vec!["?"; chats.len()].join(", ");
-        let mut statement = self.connection.prepare(&format!(
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT * FROM messages WHERE chat IN ({placeholders})
              AND sent_at >= ? AND sent_at < ?
              ORDER BY sent_at DESC, rowid DESC LIMIT {limit}"

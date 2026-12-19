@@ -850,7 +850,24 @@ impl Root {
             }
             let rules = Arc::new(rules);
             shared = Some(Arc::clone(&rules));
-            messages.update(cx, |log, cx| log.set_chat_rules(rules, cx));
+            // The chats at the top of the list are the ones opened
+            // first: read their newest rows ahead into the light
+            // cache now, not only on hover, so the first click
+            // after startup paints at once. Prefetch itself skips
+            // locked, open and already-kept chats.
+            let top: Vec<_> = list
+                .rows()
+                .iter()
+                .take(8)
+                .filter(|row| !row.locked)
+                .map(open_chat)
+                .collect();
+            messages.update(cx, |log, cx| {
+                log.set_chat_rules(rules, cx);
+                for chat in top {
+                    log.prefetch(chat);
+                }
+            });
         })
         .detach();
     }

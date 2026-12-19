@@ -90,7 +90,7 @@ const SHOWN_MESSAGES: usize = 120;
 /// How many of a chat's newest messages the first paint of an
 /// opening chat reads: a screenful and a little above it, so the
 /// rows are on screen before the full window is read behind them.
-const FIRST_PAINT_MESSAGES: usize = 48;
+const FIRST_PAINT_MESSAGES: usize = 24;
 
 /// How many chats' rows are kept ready to paint the moment the
 /// chat is opened again, most recently shown first.
@@ -105,7 +105,7 @@ const LIGHT_CACHED_CHATS: usize = 8;
 const LIGHT_ROWS: usize = 24;
 
 /// A chat's rows as last read, kept so reopening it paints at
-/// once instead of over a blank "Loading messages" pane while
+/// once instead of over a blank pane while
 /// the worker reads the store again. The worker still re-reads
 /// on every open and replaces these rows when it answers.
 #[derive(Debug)]
@@ -238,7 +238,7 @@ pub(super) enum Lane {
 impl Input {
     fn lane(&self) -> Lane {
         match self {
-            Input::Prefetch(_) => Lane::Bulk,
+            Input::Prefetch(_) => Lane::History,
             Input::Event(event) => match &**event {
                 Event::HistorySync(_) => Lane::History,
                 Event::Messages(_)
