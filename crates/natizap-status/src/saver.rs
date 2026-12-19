@@ -2,10 +2,10 @@
 //! download folder, under the account's number, the poster's name,
 //! `Status` and the post's local date, as chat and channel downloads
 //! are laid out. A copy stays after the status itself expires or is
-//! deleted. Status media already downloads in the background for
-//! everyone (see `StatusBook::fetch_next`), so saving only copies a
-//! file already here: it downloads nothing extra and never marks a
-//! status seen — only watching it in the viewer does that.
+//! deleted. Status media downloads only when opened or asked to
+//! be kept (see `StatusBook::fetch_next`), so saving a favourite
+//! asks for its file and copies it when it lands; it never marks
+//! a status seen — only watching it in the viewer does that.
 
 use std::path::{Path, PathBuf};
 
@@ -243,6 +243,10 @@ impl StatusBook {
         if !natizap_ui::status_download_enabled() {
             return;
         }
+        // Favourites kept on their own may still need their file
+        // downloaded; fetch_next asks only for those and for
+        // saves asked by hand.
+        self.fetch_next(cx);
         let auto = self.auto_save_kept();
         // Only the favourites chosen for it save on their own; the
         // one switch above them all still turns the whole saver off.

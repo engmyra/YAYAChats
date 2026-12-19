@@ -138,12 +138,22 @@ impl StatusStore {
         Ok(Self { connection })
     }
 
-    pub(crate) fn apply(&mut self, changes: &[Change]) -> rusqlite::Result<()> {
+    /// Applies `changes`, answering the downloaded files of posts
+    /// their poster deleted, for the caller to remove from disk.
+    pub(crate) fn apply(&mut self, changes: &[Change]) -> rusqlite::Result<Vec<PathBuf>> {
         let tx = self.connection.transaction()?;
+        let mut gone = Vec::new();
         for change in changes {
             match change {
                 Change::Posted(post) => insert(&tx, post)?,
                 Change::Removed { poster, id } => {
+                    if let Ok(Some(file)) = tx.query_row(
+                        "SELECT file FROM posts WHERE poster = ?1 AND id = ?2",
+                        params![poster.as_str(), id],
+                        |row| row.get::<_, Option<String>>(0),
+                    ) {
+                        gone.push(PathBuf::from(file));
+                    }
                     tx.execute(
                         "DELETE FROM posts WHERE poster = ?1 AND id = ?2",
                         params![poster.as_str(), id],
@@ -226,23 +236,36 @@ impl StatusStore {
                 }
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(gone)
     }
 
-    /// Every post of the day before `now`, oldest first; older ones and
-    /// their viewers are forgotten.
-    pub(crate) fn recent(&mut self, now: i64) -> rusqlite::Result<Vec<Post>> {
+    /// Every post of the day before `now`, oldest first, with the
+    /// downloaded files of the posts that expired; older ones and
+    /// their viewers are forgotten. Kept copies in
+    /// `saved_statuses` are never swept with them.
+    pub(crate) fn recent(&mut self, now: i64) -> rusqlite::Result<(Vec<Post>, Vec<PathBuf>)> {
         let since = now - DAY;
+        let expired: Vec<PathBuf> = self
+            .connection
+            .prepare("SELECT file FROM posts WHERE sent_at < ?1 AND file IS NOT NULL")?
+            .query_map(params![since], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
         self.connection.execute(
             "DELETE FROM viewers WHERE id IN (SELECT id FROM posts WHERE sent_at < ?1)",
             params![since],
         )?;
         self.connection
             .execute("DELETE FROM posts WHERE sent_at < ?1", params![since])?;
-        self.connection
+        let posts = self
+            .connection
             .prepare("SELECT * FROM posts ORDER BY sent_at")?
             .query_map([], post_from_row)?
-            .collect()
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((posts, expired))
     }
 
     /// Who saw this account's posts, earliest first.
@@ -451,7 +474,7 @@ mod tests {
             // Delivered again, as live and history both do.
             Change::Posted(Box::new(post("a", now - 10))),
         ])?;
-        let kept = store.recent(now)?;
+        let kept = store.recent(now)?.0;
         assert_eq!(kept.len(), 1);
         assert!(kept[0].seen);
         assert_eq!(kept[0].file.as_deref(), Some(Path::new("/tmp/a.jpg")));
@@ -504,9 +527,50 @@ mod tests {
                 seen_at: now - DAY,
             }),
         ])?;
-        let ids: Vec<String> = store.recent(now)?.into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = store.recent(now)?.0.into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["kept"]);
         assert_eq!(store.viewers()?, Vec::new());
+        Ok(())
+    }
+
+    #[test]
+    fn expiry_and_deletion_hand_back_files_saved_copies_stay() -> rusqlite::Result<()> {
+        let mut store = StatusStore::in_memory()?;
+        let now = 10 * DAY;
+        let poster = ChatId::new("1@lid");
+        store.apply(&[
+            Change::Posted(Box::new(post("old", now - DAY - 1))),
+            Change::Downloaded {
+                poster: poster.clone(),
+                id: "old".into(),
+                file: PathBuf::from("/media/status/old.jpg"),
+            },
+            Change::Posted(Box::new(post("gone", now - 5))),
+            Change::Downloaded {
+                poster: poster.clone(),
+                id: "gone".into(),
+                file: PathBuf::from("/media/status/gone.jpg"),
+            },
+            // A kept copy of the expiring post, elsewhere.
+            Change::Saved(Box::new(SavedStatus {
+                poster: poster.clone(),
+                id: "old".into(),
+                sent_at: now - DAY - 1,
+                kind: ContentKind::Photo,
+                text: None,
+                file: PathBuf::from("/downloads/Status/old.jpg"),
+            })),
+        ])?;
+        let gone = store.apply(&[Change::Removed {
+            poster: poster.clone(),
+            id: "gone".into(),
+        }])?;
+        assert_eq!(gone, [PathBuf::from("/media/status/gone.jpg")]);
+        let (posts, expired) = store.recent(now)?;
+        assert!(posts.is_empty());
+        assert_eq!(expired, [PathBuf::from("/media/status/old.jpg")]);
+        // The kept copy is untouched by expiry.
+        assert_eq!(store.saved()?.len(), 1);
         Ok(())
     }
 }

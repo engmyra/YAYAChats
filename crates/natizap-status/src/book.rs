@@ -1,5 +1,8 @@
 //! Everyone's status updates of the last day, kept in step with WhatsApp:
-//! posts arrive and download in the background, are marked seen on every
+//! a post's photo or video downloads only when it is opened (or asked
+//! to be kept by the saver) — until then its small thumbnail, kept with
+//! the post, is all that is held. Files are deleted when the status
+//! expires or its poster deletes it. Posts are marked seen on every
 //! device as they are watched, and this account posts its own.
 
 use std::cell::RefCell;
@@ -21,6 +24,9 @@ use crate::store::{Change, StatusStore, Viewer};
 enum Input {
     Event(Arc<Event>),
     Change(Change),
+    /// An hour passed: expire what is now older than a day, even
+    /// when nothing arrived to wake the worker.
+    Tick,
 }
 
 /// What the worker read back after a change.
@@ -85,7 +91,7 @@ pub struct StatusBook {
     /// arrive under a LID while the contact was chosen by their
     /// phone number, and they are still the same favourite.
     aliases: Vec<Vec<ChatId>>,
-    _tasks: [Task<()>; 3],
+    _tasks: [Task<()>; 4],
 }
 
 impl std::fmt::Debug for StatusBook {
@@ -136,7 +142,19 @@ impl StatusBook {
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let (snapshots_tx, snapshots) = async_channel::unbounded();
-        let work = cx.background_spawn(work(path, inputs, snapshots_tx));
+        let tick_tx = inputs_tx.clone();
+        let executor = cx.background_executor().clone();
+        let tick = cx.background_spawn(async move {
+            loop {
+                executor
+                    .timer(std::time::Duration::from_secs(60 * 60))
+                    .await;
+                if tick_tx.send(Input::Tick).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let work = cx.background_spawn(work(path, media_dir.clone(), inputs, snapshots_tx));
         let apply = cx.spawn(async move |this, cx| {
             while let Ok(mut snapshot) = snapshots.recv().await {
                 while let Ok(newer) = snapshots.try_recv() {
@@ -168,7 +186,7 @@ impl StatusBook {
             logged_names: RefCell::default(),
             audience: Vec::new(),
             aliases: Vec::new(),
-            _tasks: [forward, work, apply],
+            _tasks: [forward, work, apply, tick],
         }
     }
 
@@ -574,9 +592,36 @@ impl StatusBook {
         cx.notify();
     }
 
-    /// Downloads the next photo or video not downloaded yet, one at a time,
-    /// the one on screen first.
-    fn fetch_next(&mut self, cx: &mut Context<Self>) {
+    /// Whether `post`'s file was asked for without opening it: a
+    /// save asked by hand, or a favourite the saver keeps on its
+    /// own while the owner's status-download switch allows it.
+    /// Everything else waits until it is opened, so statuses
+    /// nobody looks at never fill the media folder.
+    fn asked(&self, post: &Post) -> bool {
+        if self
+            .pending_saves
+            .contains(&(post.poster.clone(), post.id.clone()))
+        {
+            return true;
+        }
+        if !natizap_ui::status_download_enabled()
+            || !self.auto_save_kept()
+            || post.mine
+            || self.is_saved(post)
+        {
+            return false;
+        }
+        self.favourite_list()
+            .iter()
+            .filter(|(_, auto_save)| *auto_save)
+            .any(|(favourite, _)| self.same_person(favourite, &post.poster))
+    }
+
+    /// Downloads the next asked-for photo or video not downloaded
+    /// yet, one at a time, the one on screen first. A status
+    /// nobody opened or asked to keep is not downloaded; its
+    /// thumbnail stands in the list and the viewer until then.
+    pub(crate) fn fetch_next(&mut self, cx: &mut Context<Self>) {
         let missing = |post: &&Post| {
             post.file.is_none()
                 && post.media.is_some()
@@ -590,7 +635,7 @@ impl StatusBook {
                 .filter(missing)
                 .find(|post| post.id == *wanted)
         });
-        // Background downloads go one at a time, but the post on
+        // Asked-for downloads go one at a time, but the post on
         // screen does not wait behind them: one slow or hung
         // download used to leave its blurred thumbnail up for
         // good, with no player and a bar that never moved.
@@ -598,7 +643,14 @@ impl StatusBook {
             .or_else(|| {
                 self.fetching
                     .is_empty()
-                    .then(|| self.snapshot.posts.iter().rev().find(missing))
+                    .then(|| {
+                        self.snapshot
+                            .posts
+                            .iter()
+                            .rev()
+                            .filter(missing)
+                            .find(|post| self.asked(post))
+                    })
                     .flatten()
             })
             .cloned()
@@ -717,6 +769,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Applies changes to the store and reads it back, off the UI thread.
 async fn work(
     path: PathBuf,
+    media_dir: PathBuf,
     inputs: async_channel::Receiver<Input>,
     snapshots: async_channel::Sender<Snapshot>,
 ) {
@@ -736,7 +789,7 @@ async fn work(
         }
     };
     loop {
-        let mut read = read(&mut store);
+        let mut read = read(&mut store, &media_dir);
         read.notice = notice.clone();
         if snapshots.send(read).await.is_err() {
             return;
@@ -749,8 +802,11 @@ async fn work(
         while let Ok(more) = inputs.try_recv() {
             batch.extend(expand(more));
         }
-        if let Err(error) = store.apply(&batch) {
-            tracing::error!(%error, "could not keep status updates");
+        match store.apply(&batch) {
+            // A post its poster deleted takes its downloaded file
+            // with it; a kept copy elsewhere is not touched.
+            Ok(gone) => remove_files(&media_dir, &gone),
+            Err(error) => tracing::error!(%error, "could not keep status updates"),
         }
     }
 }
@@ -759,12 +815,66 @@ fn expand(input: Input) -> Vec<Change> {
     match input {
         Input::Event(event) => changes(&event),
         Input::Change(change) => vec![change],
+        Input::Tick => Vec::new(),
     }
 }
 
-fn read(store: &mut StatusStore) -> Snapshot {
+/// Deletes `files` that live in the status media folder. A path
+/// outside it — this account's own post still naming the file it
+/// was posted from, a kept copy in the download folder — is never
+/// deleted here.
+fn remove_files(media_dir: &Path, files: &[PathBuf]) {
+    let mut removed = 0;
+    for file in files {
+        if file.starts_with(media_dir) && std::fs::remove_file(file).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, "expired or deleted status files removed");
+    }
+}
+
+/// Deletes status files in `media_dir` no kept post names and
+/// older than a day: downloads from before expiry cleanup
+/// existed, whose posts are long gone. A file still downloading
+/// or just landed is younger than that and stands.
+fn sweep_orphans(media_dir: &Path, posts: &[Post]) {
+    let kept: HashSet<&Path> = posts
+        .iter()
+        .filter_map(|post| post.file.as_deref())
+        .collect();
+    let Ok(entries) = std::fs::read_dir(media_dir) else {
+        return;
+    };
+    let day = std::time::Duration::from_secs(crate::post::DAY as u64);
+    let mut gone = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if kept.contains(path.as_path()) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day));
+        if old {
+            gone.push(path);
+        }
+    }
+    remove_files(media_dir, &gone);
+}
+
+fn read(store: &mut StatusStore, media_dir: &Path) -> Snapshot {
     let posts = store
         .recent(Utc::now().timestamp())
+        .map(|(posts, expired)| {
+            // What expired takes its downloaded file with it;
+            // kept copies live elsewhere and stay.
+            remove_files(media_dir, &expired);
+            sweep_orphans(media_dir, &posts);
+            posts
+        })
         .unwrap_or_else(|error| {
             tracing::error!(%error, "could not read status updates");
             Vec::new()
