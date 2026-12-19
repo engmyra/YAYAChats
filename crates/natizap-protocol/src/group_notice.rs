@@ -170,7 +170,7 @@ pub fn notice(event: &Event) -> Option<GroupNotice> {
         GroupNotificationAction::NotAnnounce => {
             (NoticeKind::Settings, Vec::new(), None, Some("not_announce"))
         }
-        GroupNotificationAction::MembershipApprovalMode { enabled } => (
+        GroupNotificationAction::MembershipApprovalMode { enabled, .. } => (
             NoticeKind::Settings,
             Vec::new(),
             None,
@@ -180,7 +180,7 @@ pub fn notice(event: &Event) -> Option<GroupNotice> {
                 "approval_off"
             }),
         ),
-        GroupNotificationAction::MemberAddMode { mode } => (
+        GroupNotificationAction::MemberAddMode { mode, .. } => (
             NoticeKind::Settings,
             Vec::new(),
             None,
@@ -194,12 +194,12 @@ pub fn notice(event: &Event) -> Option<GroupNotice> {
         // `all_member_share`, `admin_link` / `all_member_link`) the
         // parser drops, keeping only the tag: the direction is
         // settled from the group's live settings by whoever hears it.
-        GroupNotificationAction::Unknown { tag }
+        GroupNotificationAction::Unknown { tag, .. }
             if tag == "member_share_group_history_mode" =>
         {
             (NoticeKind::Settings, Vec::new(), None, Some("history_unknown"))
         }
-        GroupNotificationAction::Unknown { tag } if tag == "member_link_mode" => {
+        GroupNotificationAction::Unknown { tag, .. } if tag == "member_link_mode" => {
             (NoticeKind::Settings, Vec::new(), None, Some("invite_unknown"))
         }
         // `<not_ephemeral/>` arrives as an expiration of zero.
