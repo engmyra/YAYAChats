@@ -382,7 +382,23 @@ impl MessageLog {
     /// Downloads an attachment to where downloads live, then records
     /// where it went and does `then` with it. A download already under
     /// way does `then` too when it lands.
+    /// Whether `chat` is open in a pane now, by any address it goes by.
+    fn chat_open(&self, chat: &natizap_protocol::ChatId) -> bool {
+        self.threads.values().any(|thread| {
+            thread.open.id == *chat || thread.open.addresses.contains(chat)
+        })
+    }
+
     pub(super) fn fetch(&mut self, fetch: Fetch, then: Then, cx: &mut Context<Self>) {
+        // Critical rule: automatic (Keep) media downloads only while
+        // its chat is open. Startup, history sync, hover/light-cache
+        // prefetch, a parked/closed pane and a queue left behind by a
+        // closed chat must never fetch a file; thumbnails/metadata
+        // already in the store stand until the chat is opened.
+        // A press/viewer/manual action (any other `Then`) still works.
+        if then == Then::Keep && !self.chat_open(&fetch.origin.chat) {
+            return;
+        }
         // The account may have been renamed since connecting: its
         // download folder follows the name now known, keeping the
         // earlier folders as places to look.
@@ -869,12 +885,31 @@ impl MessageLog {
         }
     }
 
+    /// Drops queued automatic downloads whose chat is no longer
+    /// open, so closing a chat cannot leave files downloading
+    /// behind it. Manual presses are untouched.
+    pub(super) fn prune_closed_background(&mut self) {
+        let mut kept = VecDeque::new();
+        while let Some(next) = self.background.waiting.pop_front() {
+            if self.chat_open(&next.origin.chat) {
+                kept.push_back(next);
+            } else {
+                self.forget_job(&next.message_id);
+            }
+        }
+        self.background.waiting = kept;
+    }
+
     /// Starts the next attachments waiting, as many as may go at once.
     pub(super) fn next_background(&mut self, cx: &mut Context<Self>) {
         while !self.background.resting && self.background.running < BACKGROUND_AT_ONCE {
             let Some(next) = self.background.waiting.pop_front() else {
                 return;
             };
+            if !self.chat_open(&next.origin.chat) {
+                self.forget_job(&next.message_id);
+                continue;
+            }
             self.fetch(next, Then::Keep, cx);
         }
     }
@@ -919,6 +954,13 @@ impl MessageLog {
     /// preview WhatsApp keeps, or draws a downloaded document's first
     /// page, then records where it went.
     pub(super) fn make_poster(&mut self, job: PosterJob, cx: &mut Context<Self>) {
+        // A sharper preview is a network download: only for an open
+        // chat. Local stills from files already here are fine.
+        if matches!(job.source, PosterSource::HdThumbnail(_))
+            && !self.chat_open(&job.fetch.origin.chat)
+        {
+            return;
+        }
         // Also keeps a still that cannot be made from being retried on every
         // refresh, until the connection comes back.
         if !self.posters.insert(job.fetch.message_id.clone()) {
