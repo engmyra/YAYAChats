@@ -1208,20 +1208,34 @@ impl BackupSettings {
         let activity = self.backups.read(cx).activity().clone();
         let section = section(theme, cx.tr("Restore"));
         if activity == Activity::Restored {
+            let media_note = match self.backups.read(cx).restored_media() {
+                Some((0, _)) => " This backup contains no media files, so no media will be restored (a backup made before media was packed, or a settings backup).".to_owned(),
+                Some((files, bytes)) => format!(
+                    " Backup media: {files} files, {:.1} MB, landing in the chosen media folder.",
+                    bytes as f64 / 1_000_000.0
+                ),
+                None => String::new(),
+            };
             if self.restore_only {
                 return section.child(Alert::new(
                     AlertTone::Info,
                     cx.tr("Restore done. YAYAChats will restart now."),
                 )
-                .description(cx.tr(
-                    "After the restart, link again with the QR code: the link is never in a backup.",
+                .description(format!(
+                    "{}{media_note}",
+                    cx.tr(
+                        "After the restart, link again with the QR code: the link is never in a backup.",
+                    )
                 )));
             }
             return section.child(
                 row(
                     cx.tr("The backup is ready"),
-                    cx.tr(
-                        "YAYAChats puts it in place when it starts again, then asks to link again with a QR code: the link is never in a backup.",
+                    format!(
+                        "{}{media_note}",
+                        cx.tr(
+                            "YAYAChats puts it in place when it starts again, then asks to link again with a QR code: the link is never in a backup.",
+                        )
                     ),
                     theme,
                 )

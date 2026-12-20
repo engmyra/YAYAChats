@@ -71,6 +71,55 @@ impl AboutSettings {
     }
 }
 
+/// Shown only when a data-folder pointer (the old pairing
+/// "Choose data folder") puts app data outside the default
+/// folder: where it is, that the media folder is a separate
+/// choice, and the explicit way back. Pressing it writes the
+/// return marker beside the pointer and restarts; the next start
+/// copies the data to the default before any store opens,
+/// keeping the old default and the chosen folder untouched.
+fn data_folder_return(cx: &mut Context<AboutSettings>) -> Option<gpui::Div> {
+    let base = dirs::data_dir()?;
+    let default = base.join("YAYAChats");
+    let chosen = std::fs::read_to_string(default.join("data-folder.txt")).ok()?;
+    let chosen = std::path::PathBuf::from(chosen.trim());
+    if !chosen.is_absolute() || chosen == default {
+        return None;
+    }
+    let theme = *cx.theme();
+    Some(
+        div()
+            .px_5()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_size(px(13.0)).child(fill(
+                cx.tr("Data folder: {folder}"),
+                &[("folder", &chosen.display().to_string())],
+            )))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "App data (databases, settings) lives there because a data folder was chosen earlier. The media folder is a separate choice and does not change this. Returning copies the data to the default folder on restart; nothing is deleted.",
+                    ).to_owned()),
+            )
+            .child(
+                Button::new("about-return-data-folder")
+                    .label(cx.tr("Use default data folder"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let marker = default.join("return-to-default-data.txt");
+                        if std::fs::write(&marker, "return\n").is_ok() {
+                            cx.restart();
+                        }
+                    })),
+            ),
+    )
+}
+
 impl Render for AboutSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = if self.copied {
@@ -138,6 +187,7 @@ impl Render for AboutSettings {
                         })),
                 ),
             )
+            .children(data_folder_return(cx))
             .child(
                 div().px_5().py_2().child(
                     Button::new("about-copy-diagnostics")

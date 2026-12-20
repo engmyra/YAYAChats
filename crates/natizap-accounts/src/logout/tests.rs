@@ -72,6 +72,9 @@ fn fill_shared(root: &Path) {
         "autodownload.conf",
         "backup.conf",
         "mcp.conf",
+        "extras.conf",
+        "azkar.txt",
+        "data-folder.txt",
         "spelling.txt",
         "natizap.lock",
         "natizap.port",
@@ -227,8 +230,46 @@ fn relink_cleared_stores_consume_the_marker() -> Result<(), AccountError> {
     // not delete the new account's data, only marker and done.
     write(&first.path.join(LOGGED_OUT_MESSAGES_CLEARED), "");
     write(&first.path.join(LOGGED_OUT_CHATS_CLEARED), "");
+    // The new account's media-folder choice stands in
+    // conversation.conf among the old account's settings.
+    write(
+        &first.path.join("conversation.conf"),
+        "typing=on\nmedia_copies=D:\\WA-Data\nmedia_folder_chosen=on\n",
+    );
     assert_eq!(accounts(&root).len(), 1);
     assert!(first.path.join("messages.db").exists());
+    let conf = fs::read_to_string(first.path.join("conversation.conf")).expect("choice kept");
+    assert!(conf.contains("media_copies=D:\\WA-Data"), "{conf}");
+    assert!(conf.contains("media_folder_chosen=on"), "{conf}");
+    assert!(!conf.contains("typing"), "{conf}");
+    assert!(first.path.join("chats.db").exists());
+    assert!(first.path.join("session.db").exists());
+    assert!(first.path.join("account.conf").exists());
+    // Everything else the logged-out account owned goes too:
+    // pairing cleared only messages and chats, so its settings
+    // and small stores must not carry into the new account.
+    for name in [
+        "labels.conf",
+        "crm.conf",
+        "notifications.conf",
+        "calls.conf",
+        "stickers.db",
+        "status.db",
+        "calls.db",
+        "calendar.db",
+        "tasks.db",
+        "channels.db",
+        "channels.conf",
+        "communities.db",
+        "avatars",
+        "drafts",
+        "messages.db.bak-20260101-120000",
+    ] {
+        assert!(!first.path.join(name).exists(), "{name} goes");
+    }
+    // Downloads kept by choice stay; the media cache goes.
+    assert!(first.path.join("media").join("3EB0-photo.jpg").exists());
+    assert!(!first.path.join("media").join("thumbs").exists());
     assert!(!first.path.join(LOGGED_OUT).exists());
     assert!(!first.path.join(LOGGED_OUT_MESSAGES_CLEARED).exists());
     assert!(!first.path.join(LOGGED_OUT_CHATS_CLEARED).exists());
@@ -556,6 +597,9 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "autodownload.conf",
         "backup.conf",
         "mcp.conf",
+        "extras.conf",
+        "azkar.txt",
+        "data-folder.txt",
         "natizap.lock",
         "natizap.port",
         "yayachats.log",

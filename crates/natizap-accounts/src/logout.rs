@@ -338,6 +338,24 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
             );
             return true;
         }
+        // Pairing cleared only messages and chats; everything else
+        // the logged-out account owned — its settings, labels/CRM,
+        // notifications/calls/channels conf, stickers/status/calls/
+        // calendar/tasks/channels/communities stores, avatars,
+        // drafts, media cache — still stands here and would carry
+        // into the new account forever once the marker is consumed.
+        // It goes now, before any store opens. Spared: the new
+        // account's session/messages/chats (already cleared and
+        // relinked), its account.conf identity, and the media-folder
+        // choice lines of conversation.conf (chosen at restore or
+        // after linking); the rest of that file is the old
+        // account's settings and goes.
+        if !delete_relinked_leftovers(dir) {
+            tracing::warn!(
+                "logged-out leftovers could not be deleted; the marker stays for the next start"
+            );
+            return true;
+        }
         let _ = fs::remove_file(&mark);
         for done in &done {
             let _ = fs::remove_file(done);
@@ -425,6 +443,73 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
         }
     }
     first || !choice.delete_downloads || failed
+}
+
+/// Deletes what a logged-out account owned besides the stores
+/// pairing already cleared (messages, chats) and the new
+/// account's session: every other `ALWAYS_DELETED` entry with its
+/// sidecars, and the media cache (downloads follow the choice,
+/// already honoured by the caller). `account.conf` stays — after
+/// a relink it names the new account — and `conversation.conf`
+/// keeps only its media-folder choice lines. Returns whether it
+/// is done; a failure is logged and keeps the marker asking.
+fn delete_relinked_leftovers(dir: &Path) -> bool {
+    const SPARED: &[&str] = &[
+        "session.db",
+        "messages.db",
+        "chats.db",
+        "account.conf",
+        "conversation.conf",
+        LOGGED_OUT_MESSAGES_CLEARED,
+        LOGGED_OUT_CHATS_CLEARED,
+    ];
+    let mut done = true;
+    for entry in read_entries(dir) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let path = entry.path();
+        let gone = if name == "media" {
+            delete_media(&path, false, &[])
+        } else if SPARED.iter().any(|spared| {
+            name == *spared
+                || (spared.ends_with(".db")
+                    && name
+                        .strip_prefix(spared)
+                        .is_some_and(|rest| matches!(rest, "-wal" | "-shm" | "-journal")))
+        }) {
+            Ok(())
+        } else if account_owns(name, false) {
+            remove_tree(&path)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = gone {
+            done = false;
+            tracing::warn!(%error, path = %path.display(), "could not delete a logged-out account's leftovers");
+        }
+    }
+    // conversation.conf: keep only the media-folder choice the
+    // restore or the after-linking window wrote for the new
+    // account; every other line is the old account's settings.
+    let conf = dir.join("conversation.conf");
+    if let Ok(text) = fs::read_to_string(&conf) {
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                line.starts_with("media_copies=") || line.starts_with("media_folder_chosen=")
+            })
+            .collect();
+        let result = if kept.is_empty() {
+            remove_tree(&conf)
+        } else {
+            fs::write(&conf, format!("{}\n", kept.join("\n")))
+        };
+        if let Err(error) = result {
+            done = false;
+            tracing::warn!(%error, path = %conf.display(), "could not clear a logged-out account's settings");
+        }
+    }
+    done
 }
 
 /// Whether `folder` is natizap's own media folder — `media`

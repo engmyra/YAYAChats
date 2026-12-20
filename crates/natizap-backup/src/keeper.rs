@@ -112,7 +112,8 @@ enum Done {
     /// The kind, its size, and the file written, when it stayed
     /// on this computer.
     BackedUp(Kind, u64, Option<PathBuf>),
-    Restored,
+    /// Media files and bytes the backup holds.
+    Restored(u64, u64),
     Listed(Vec<CloudBackup>),
     /// A cloud sign-in finished in the browser; the backups it holds.
     Connected(Vec<CloudBackup>),
@@ -156,6 +157,8 @@ pub struct Backups {
     announce_full_done: bool,
     /// The reminder the last backup button pressed left showing.
     reminder: Option<BackupReminder>,
+    /// Media files and bytes the staged restore holds.
+    restored_media: Option<(u64, u64)>,
     /// The cloud backups last listed, newest first.
     cloud_list: Vec<CloudBackup>,
 }
@@ -212,6 +215,7 @@ impl Backups {
             pending_upload: None,
             announce_full_done: false,
             reminder: None,
+            restored_media: None,
             cloud_list: Vec::new(),
         };
         backups.refresh_cloud();
@@ -231,6 +235,10 @@ impl Backups {
 
     pub(crate) fn preferences(&self) -> &Preferences {
         &self.preferences
+    }
+
+    pub(crate) fn restored_media(&self) -> Option<(u64, u64)> {
+        self.restored_media
     }
 
     pub(crate) fn activity(&self) -> &Activity {
@@ -541,7 +549,7 @@ impl Backups {
         }
         let data_dir = self.data_dir.clone();
         self.run(cx, Stage::Restoring, move |report| {
-            archive::unpack(&file, &opener, &data_dir, &|done, total| {
+            let stats = archive::unpack(&file, &opener, &data_dir, &|done, total| {
                 report(Progress {
                     stage: Stage::Restoring,
                     done,
@@ -549,7 +557,7 @@ impl Backups {
                 });
             })?;
             archive::note_restore_media(&data_dir, media.as_deref())?;
-            Ok(Done::Restored)
+            Ok(Done::Restored(stats.0, stats.1))
         });
     }
 
@@ -588,9 +596,9 @@ impl Backups {
                 let _ = fs::remove_file(&file);
                 cloud::clean_staging(&data_dir);
             }
-            unpacked?;
+            let stats = unpacked?;
             archive::note_restore_media(&data_dir, media.as_deref())?;
-            Ok(Done::Restored)
+            Ok(Done::Restored(stats.0, stats.1))
         });
     }
 
@@ -724,7 +732,10 @@ impl Backups {
                                     });
                                     Activity::Idle
                                 }
-                                Done::Restored => Activity::Restored,
+                                Done::Restored(files, bytes) => {
+                                    backups.restored_media = Some((files, bytes));
+                                    Activity::Restored
+                                }
                                 Done::Listed(listed) | Done::Connected(listed) => {
                                     backups.cloud_list = listed;
                                     Activity::Idle

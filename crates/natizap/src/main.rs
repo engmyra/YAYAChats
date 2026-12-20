@@ -335,22 +335,56 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 /// tested on folders of its own.
 fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
     // A data folder chosen at pairing (fix184) wins over the
-    // default: the pointer beside the default folder names where
+    // default: the pointer inside the default folder names where
     // this install's data — and a backup restore — actually goes.
-    // No pointer, or one naming a folder that cannot be made,
-    // keeps the default exactly as before. Nothing is moved or
-    // overwritten either way.
-    if let Ok(chosen) = std::fs::read_to_string(base.join("YAYAChats/data-folder.txt")) {
-        let chosen = PathBuf::from(chosen.trim());
-        if chosen.is_absolute() && std::fs::create_dir_all(&chosen).is_ok() {
-            return Ok(chosen);
-        }
-        tracing::warn!(
-            "chosen data folder {} cannot be used; keeping the default",
-            chosen.display()
-        );
-    }
+    // Choosing a MEDIA folder never writes this pointer (fix197
+    // removed the data-folder button; the pointer is only honoured
+    // here, never created). Two guards keep it from surprising:
+    // a pointer naming a folder with no data in it, while the
+    // default holds data, is ignored instead of stranding that
+    // data; and an explicit return marker (Settings → About,
+    // "Use default data folder") copies the live data back to
+    // the default before any store opens, keeping both the old
+    // default and the chosen folder untouched.
     let new = base.join("YAYAChats");
+    if let Ok(chosen) = std::fs::read_to_string(new.join("data-folder.txt")) {
+        let chosen = PathBuf::from(chosen.trim());
+        if chosen.is_absolute() && chosen != new {
+            if new.join("return-to-default-data.txt").is_file() && holds_data(&chosen) {
+                match return_data_to_default(base, &chosen) {
+                    Ok(()) => return Ok(new),
+                    Err(error) => {
+                        // Once only: a failing return must not retry
+                        // (and re-copy) at every start.
+                        let _ = std::fs::remove_file(new.join("return-to-default-data.txt"));
+                        tracing::warn!(
+                            "could not return data from {} to {}; keeping it there: {error}",
+                            chosen.display(),
+                            new.display()
+                        );
+                    }
+                }
+            }
+            if !holds_data(&chosen) && holds_data(&new) {
+                tracing::warn!(
+                    "data folder pointer {} holds no data while {} does; ignoring the pointer",
+                    chosen.display(),
+                    new.display()
+                );
+            } else if std::fs::create_dir_all(&chosen).is_ok() {
+                tracing::info!(
+                    "data folder in use: {} (chosen, not the default)",
+                    chosen.display()
+                );
+                return Ok(chosen);
+            } else {
+                tracing::warn!(
+                    "chosen data folder {} cannot be used; keeping the default",
+                    chosen.display()
+                );
+            }
+        }
+    }
     let old = base.join("natizap");
     if holds_data(&new) {
         if holds_data(&old) {
@@ -421,6 +455,83 @@ fn resolve_data_dir(base: &Path) -> anyhow::Result<PathBuf> {
             Ok(old)
         }
     }
+}
+
+/// The explicit return to the default data folder: copy the live
+/// data from `chosen` into a staging folder beside the default,
+/// verify the databases arrived whole, set the old default aside
+/// whole (never deleted), and put the copy in its place. The
+/// chosen folder is left exactly as it was, so a failure anywhere
+/// leaves the install running from it. Runs before any store
+/// opens; refuses while another copy holds either folder's lock.
+fn return_data_to_default(base: &Path, chosen: &Path) -> anyhow::Result<()> {
+    let new = base.join("YAYAChats");
+    anyhow::ensure!(
+        !running_from(chosen) && !running_from(&new),
+        "another copy is running"
+    );
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default();
+    let staging = base.join(format!("YAYAChats.returning-{stamp}"));
+    copy_data_tree(chosen, &staging)?;
+    for name in ["session.db", "messages.db", "chats.db"] {
+        let (from, to) = (chosen.join(name), staging.join(name));
+        if from.is_file() {
+            let whole = std::fs::metadata(&to).map(|m| m.len()).unwrap_or_default()
+                == std::fs::metadata(&from).map(|m| m.len()).unwrap_or(1);
+            anyhow::ensure!(whole, "{name} did not copy whole");
+        }
+    }
+    anyhow::ensure!(holds_data(&staging), "the copy holds no data");
+    let aside = base.join(format!("YAYAChats.before-return-{stamp}"));
+    if new.exists() {
+        std::fs::rename(&new, &aside)
+            .with_context(|| format!("could not set {} aside", new.display()))?;
+    }
+    if let Err(error) = std::fs::rename(&staging, &new) {
+        let _ = std::fs::rename(&aside, &new);
+        return Err(error).context("could not put the returned data in place");
+    }
+    // The pointer and the return marker do not come back with the
+    // copy (copy_data_tree skips them); stored paths naming the
+    // chosen folder now name the default. Media paths are not
+    // data paths: the media folder choice is untouched.
+    if let Err(error) = natizap_backup::point_stored_paths(&new, chosen) {
+        tracing::warn!(%error, "could not point stored paths at the default data folder");
+    }
+    tracing::info!(
+        "returned data folder {} to {}; old default kept as {}, chosen folder untouched",
+        chosen.display(),
+        new.display(),
+        aside.display()
+    );
+    Ok(())
+}
+
+/// Copies a data folder whole, except the instance lock and the
+/// pointer/marker files that steer where data lives.
+fn copy_data_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(to).with_context(|| format!("could not create {}", to.display()))?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(
+            name.to_str(),
+            Some("natizap.lock" | "data-folder.txt" | "return-to-default-data.txt")
+        ) {
+            continue;
+        }
+        let target = to.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_data_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)
+                .with_context(|| format!("could not copy {}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Copies settings files (`*.conf`: app and account settings, CRM
@@ -684,6 +795,70 @@ mod data_dir_tests {
         let dir = resolve_data_dir(&base).expect("resolved");
         assert_eq!(dir, base.join("YAYAChats"));
         assert!(base.join("natizap/session.db").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_pointer_to_an_empty_folder_does_not_strand_default_data() {
+        let base = base("pointer-empty");
+        with_data(&base.join("YAYAChats"));
+        let chosen = base.join("WA-Data/YAYAChats");
+        std::fs::write(
+            base.join("YAYAChats/data-folder.txt"),
+            chosen.display().to_string(),
+        )
+        .expect("the pointer");
+        let dir = resolve_data_dir(&base).expect("resolved");
+        assert_eq!(dir, base.join("YAYAChats"));
+        assert!(!chosen.exists(), "the empty chosen folder is not created");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn returning_to_default_copies_live_data_and_keeps_both_folders() {
+        let base = base("return");
+        with_data(&base.join("YAYAChats"));
+        std::fs::write(base.join("YAYAChats/messages.db"), b"old").expect("old history");
+        let chosen = base.join("WA-Data/YAYAChats");
+        with_data(&chosen);
+        std::fs::write(chosen.join("messages.db"), b"live history").expect("live history");
+        std::fs::write(
+            base.join("YAYAChats/data-folder.txt"),
+            chosen.display().to_string(),
+        )
+        .expect("the pointer");
+        // No return marker: the live chosen folder keeps being used.
+        assert_eq!(resolve_data_dir(&base).expect("chosen"), chosen);
+        std::fs::write(
+            base.join("YAYAChats/return-to-default-data.txt"),
+            b"return\n",
+        )
+        .expect("the marker");
+        let dir = resolve_data_dir(&base).expect("returned");
+        assert_eq!(dir, base.join("YAYAChats"));
+        assert_eq!(
+            std::fs::read(dir.join("messages.db")).expect("live history returned"),
+            b"live history"
+        );
+        assert!(!dir.join("data-folder.txt").exists(), "pointer gone");
+        // Source untouched, old default kept aside whole.
+        assert_eq!(
+            std::fs::read(chosen.join("messages.db")).expect("source kept"),
+            b"live history"
+        );
+        let aside = std::fs::read_dir(&base)
+            .expect("base")
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("YAYAChats.before-return-")
+            })
+            .expect("old default aside");
+        assert_eq!(
+            std::fs::read(aside.path().join("messages.db")).expect("old kept"),
+            b"old"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -1427,6 +1427,37 @@ fn settle_owner(
             let _ = std::fs::write(account_dir.join("logged-out-chats-cleared"), "");
         }
     };
+    // Same account relinking before the owner was seeded (a
+    // restored backup): account.conf's number proves the cache
+    // is its own; name it, clear nothing. The messages store
+    // has this guard; the chat cache lacked it, so linking
+    // after a restore cleared the restored chat list and only
+    // new chats showed.
+    if pairing
+        && !explicit_logout
+        && matches!(store.owner_jid(), Ok(None))
+        && matches!(store.blocked_jid(), Ok(None))
+        && std::fs::read_to_string(account_dir.join("account.conf"))
+            .ok()
+            .and_then(|conf| {
+                conf.lines()
+                    .find_map(|line| line.strip_prefix("phone=").map(str::to_owned))
+            })
+            .is_some_and(|phone| {
+                let digits =
+                    |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+                let known = digits(&phone);
+                !known.is_empty() && known == digits(linked.split('@').next().unwrap_or(linked))
+            })
+    {
+        match store.seed_owner(linked) {
+            Ok(_) => owner.blocked = false,
+            Err(error) => {
+                tracing::error!(%error, "could not name the chat cache owner");
+            }
+        }
+        return;
+    }
     let claim = if pairing {
         true
     } else {
