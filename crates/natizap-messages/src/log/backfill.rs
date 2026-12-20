@@ -66,7 +66,7 @@ pub(super) struct Backfill {
     /// reconnect, a settled history sync) queues nothing twice and
     /// a file the rules refused is not re-judged every pass. A
     /// settings change clears it: what was refused may now go.
-    seen: HashSet<String>,
+    pub(super) seen: HashSet<String>,
     /// Counts for the log: rows read, queued to download, and
     /// passed over (on disk, indexed, stopped, gone, failed, or
     /// the rules said no).
@@ -224,6 +224,7 @@ impl MessageLog {
         }
         if self.stopped.contains(&fetch.message_id)
             || self.is_gone(&fetch.message_id)
+            || self.is_resting(&fetch.message_id)
             || self.failed.fetches.contains(&fetch.message_id)
             || self.fetching.contains_key(&fetch.message_id)
         {

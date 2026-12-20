@@ -366,6 +366,20 @@ pub(crate) enum MessageChange {
     /// its messages show as not downloaded and can be fetched again.
     /// Matched by the file's path, which forwards share.
     MediaForgotten { file: PathBuf },
+    /// An attachment is gone for good: the sender's phone no longer
+    /// has it, or the hosts refused it after a re-upload ask and
+    /// the spaced retries ran out. Remembered in the store, so no
+    /// scan, refresh or restart asks again. Matched by id.
+    MediaGone { message_id: String },
+    /// An attachment rests until `next_at` (Unix seconds) after
+    /// `attempts` failed tries: a refusal, a re-upload timeout or
+    /// being offline backs off instead of looping, and the rest
+    /// survives a restart. Matched by id.
+    MediaRest {
+        message_id: String,
+        attempts: u32,
+        next_at: i64,
+    },
 }
 
 /// One reaction on a message.
@@ -396,7 +410,9 @@ impl MessageChange {
             | Self::Voted { .. }
             | Self::VoteArrived(_)
             | Self::OpenedOnce { .. }
-            | Self::MediaForgotten { .. } => None,
+            | Self::MediaForgotten { .. }
+            | Self::MediaGone { .. }
+            | Self::MediaRest { .. } => None,
         }
     }
 }

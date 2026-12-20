@@ -1026,5 +1026,28 @@ fn undownloaded_media_pages_newest_first_and_skips_settled_rows() -> rusqlite::R
         rest.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["old"]
     );
+
+    // Gone for good and resting between retries: the scan never
+    // offers either again until the rest is due; a landed file
+    // clears both marks.
+    store.apply(&[
+        MessageChange::MediaGone {
+            message_id: "new".into(),
+        },
+        MessageChange::MediaRest {
+            message_id: "mid".into(),
+            attempts: 2,
+            next_at: i64::MAX,
+        },
+    ])?;
+    assert_eq!(store.undownloaded_media_count()?, 1);
+    assert!(store.media_gone_ids()?.contains("new"));
+    assert_eq!(store.media_resting()?.get("mid"), Some(&(2, i64::MAX)));
+    store.apply(&[MessageChange::MediaSaved {
+        message_id: "new".into(),
+        file: PathBuf::from("/tmp/new.jpg"),
+        direct_path: None,
+    }])?;
+    assert!(!store.media_gone_ids()?.contains("new"));
     Ok(())
 }

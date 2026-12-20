@@ -353,6 +353,23 @@ const MIGRATIONS: &[&str] = &[
     "DROP INDEX IF EXISTS messages_by_time_rowid;
      CREATE INDEX IF NOT EXISTS messages_by_time_id
         ON messages (chat, sent_at DESC, id DESC);",
+    // Attachments gone for good (the sender's phone no longer has
+    // the file, or the hosts refused it after a re-upload ask and
+    // the spaced retries ran out) and attachments resting between
+    // spaced retries: remembered here, so the old-media scan, a
+    // refresh and a restart never ask WhatsApp or a sender's
+    // phone for the same dead file every minute. Being offline
+    // or a re-upload timeout only rests a file, never marks it
+    // gone. A landed file clears both (see `save_media`).
+    "CREATE TABLE IF NOT EXISTS media_gone (
+        message_id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS media_retry (
+        message_id TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL,
+        next_at INTEGER NOT NULL
+     );",
 ];
 
 /// Every table holding one account's data: what a different
@@ -377,6 +394,8 @@ const ACCOUNT_TABLES: &[&str] = &[
     "photo_draft_files",
     "photo_drafts",
     "translations",
+    "media_gone",
+    "media_retry",
 ];
 
 /// A migration whose table/column/index a differently numbered
@@ -676,6 +695,15 @@ impl MessageStore {
              CREATE TABLE IF NOT EXISTS thumb_trim (
                 at INTEGER NOT NULL,
                 vacuum_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS media_gone (
+                message_id TEXT PRIMARY KEY,
+                at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS media_retry (
+                message_id TEXT PRIMARY KEY,
+                attempts INTEGER NOT NULL,
+                next_at INTEGER NOT NULL
              );",
         )?;
         // The same skew, one column on: a store whose version ran past
@@ -859,6 +887,26 @@ impl MessageStore {
                 MessageChange::PosterSaved { message_id, file } => {
                     save_poster(&tx, message_id, file)?;
                 }
+                MessageChange::MediaGone { message_id } => {
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO media_gone (message_id, at) \
+                         VALUES (?1, CAST(strftime('%s', 'now') AS INTEGER))",
+                    )?
+                    .execute(params![message_id])?;
+                    tx.prepare_cached("DELETE FROM media_retry WHERE message_id = ?1")?
+                        .execute(params![message_id])?;
+                }
+                MessageChange::MediaRest {
+                    message_id,
+                    attempts,
+                    next_at,
+                } => {
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO media_retry \
+                         (message_id, attempts, next_at) VALUES (?1, ?2, ?3)",
+                    )?
+                    .execute(params![message_id, attempts, next_at])?;
+                }
                 MessageChange::Reacted {
                     message_id,
                     reactor,
@@ -1016,6 +1064,12 @@ impl MessageStore {
                                 'Voice message', 'Audio')
                    AND media_direct_path IS NOT NULL AND media_direct_path <> ''
                    AND (media_file IS NULL OR media_file = '')
+                   AND NOT EXISTS (SELECT 1 FROM media_gone
+                                   WHERE media_gone.message_id = messages.id)
+                   AND NOT EXISTS (SELECT 1 FROM media_retry
+                                   WHERE media_retry.message_id = messages.id
+                                     AND media_retry.next_at >
+                                         CAST(strftime('%s', 'now') AS INTEGER))
                    AND (sent_at < ?1 OR (sent_at = ?1 AND id < ?2))
                  ORDER BY sent_at DESC, id DESC LIMIT {limit}"
             ))?
@@ -1033,11 +1087,43 @@ impl MessageStore {
                AND kind IN ('Photo', 'Video', 'Document', 'Sticker',
                             'Voice message', 'Audio')
                AND media_direct_path IS NOT NULL AND media_direct_path <> ''
-               AND (media_file IS NULL OR media_file = '')",
+               AND (media_file IS NULL OR media_file = '')
+               AND NOT EXISTS (SELECT 1 FROM media_gone
+                               WHERE media_gone.message_id = messages.id)
+               AND NOT EXISTS (SELECT 1 FROM media_retry
+                               WHERE media_retry.message_id = messages.id
+                                 AND media_retry.next_at >
+                                     CAST(strftime('%s', 'now') AS INTEGER))",
             [],
             |row| row.get(0),
         )?;
         Ok(usize::try_from(count).unwrap_or_default())
+    }
+
+    /// Every attachment remembered gone for good, by message id:
+    /// seeded into the log at startup so its bubble says so and
+    /// no press, scan or reconnect asks again.
+    pub(crate) fn media_gone_ids(&self) -> rusqlite::Result<std::collections::HashSet<String>> {
+        self.connection
+            .prepare("SELECT message_id FROM media_gone")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
+    /// Every attachment resting between spaced retries, by
+    /// message id: `(attempts, next_at)` in Unix seconds.
+    pub(crate) fn media_resting(
+        &self,
+    ) -> rusqlite::Result<std::collections::HashMap<String, (u32, i64)>> {
+        self.connection
+            .prepare("SELECT message_id, attempts, next_at FROM media_retry")?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, u32>(1)?, row.get::<_, i64>(2)?),
+                ))
+            })?
+            .collect()
     }
 
     /// How many messages in `chats` this account starred.
@@ -1726,8 +1812,14 @@ fn save_media(
         "UPDATE messages SET media_file = ?2, media_forgotten = NULL, \
          media_direct_path = COALESCE(?3, media_direct_path) WHERE id = ?1 AND deleted = 0",
     )?
-    .execute(params![message_id, file.to_string_lossy(), direct_path])
-    .map(drop)
+    .execute(params![message_id, file.to_string_lossy(), direct_path])?;
+    // The file landed: it is neither gone nor resting, whatever
+    // an earlier refusal said.
+    tx.prepare_cached("DELETE FROM media_gone WHERE message_id = ?1")?
+        .execute(params![message_id])?;
+    tx.prepare_cached("DELETE FROM media_retry WHERE message_id = ?1")?
+        .execute(params![message_id])?;
+    Ok(())
 }
 
 /// When a media link stops working, from the `oe=` expiry WhatsApp

@@ -108,6 +108,15 @@ impl MessageLog {
         self.failed.gone.contains(message_id)
     }
 
+    /// Whether `message_id` rests between spaced retries and is
+    /// not due yet: automatic offers leave it alone.
+    pub(super) fn is_resting(&self, message_id: &str) -> bool {
+        self.failed
+            .resting
+            .get(message_id)
+            .is_some_and(|(_, next_at)| *next_at > now_seconds())
+    }
+
     /// The attachments that are gone, by message id, for the bubbles to
     /// draw: each says its media is gone instead of offering a press
     /// that fetches nothing. The open chat's attachments put this in the
@@ -427,6 +436,19 @@ impl MessageLog {
         if then == Then::Keep && self.stopped.contains(&fetch.message_id) {
             return;
         }
+        // One resting between spaced retries is left alone by
+        // every automatic offer — scan, refresh, chat opening —
+        // until it is due; a press overrides the rest, as a tap
+        // on the phone does. Its attempt count stands, so the
+        // next failure backs off further.
+        if let Some((_, next_at)) = self.failed.resting.get(&fetch.message_id) {
+            if then == Then::Keep && *next_at > now_seconds() {
+                return;
+            }
+            if then != Then::Keep {
+                self.failed.offline.remove(&fetch.message_id);
+            }
+        }
         self.stopped.remove(&fetch.message_id);
         // Already on disk — in its date folder, where downloads went
         // before date folders or under the account's number, in the
@@ -699,10 +721,60 @@ impl MessageLog {
                         // wording in `{refusal}` is what tells a phone
                         // that answered with nothing from a refusal
                         // outright, so it stays in the one line.
-                        if recovering && refusal == Refusal::Refused {
+                        // Gone for good only on proof: the phone
+                        // said it no longer has the file, the
+                        // hosts refused it even after the phone
+                        // was asked to upload it again, or spaced
+                        // host refusals ran out. Being offline and
+                        // a re-upload timeout are never proof:
+                        // they rest with backoff and resume.
+                        // Only a refusal or a re-upload timeout
+                        // counts toward the spaced tries; being
+                        // offline or rate-limited never brings a
+                        // file closer to gone.
+                        let attempts = log
+                            .failed
+                            .resting
+                            .get(&message_id)
+                            .map_or(0, |(attempts, _)| *attempts)
+                            + u32::from(matches!(refusal, Refusal::Refused | Refusal::Timeout));
+                        let permanent = refusal == Refusal::Gone
+                            || (recovering && refusal == Refusal::Refused)
+                            || (refusal == Refusal::Refused && attempts >= REFUSED_TRIES);
+                        if permanent {
                             log.failed.gone.insert(message_id.clone());
+                            log.failed.resting.remove(&message_id);
+                            log.failed.offline.remove(&message_id);
+                            log.failed.recover_next.remove(&message_id);
+                            log.send_input(Input::from(MessageChange::MediaGone {
+                                message_id: message_id.clone(),
+                            }));
                             natizap_ui::log_note(&format!("media gone: {message_id}: {refusal}"));
                         } else {
+                            // Rest, remembered in the store: no
+                            // scan, refresh, reconnect or restart
+                            // asks again until due (offline wakes
+                            // on reconnect; a press overrides).
+                            let next_at = now_seconds()
+                                + if matches!(refusal, Refusal::Offline | Refusal::Busy) {
+                                    60
+                                } else {
+                                    rest_for(attempts)
+                                };
+                            log.failed
+                                .resting
+                                .insert(message_id.clone(), (attempts, next_at));
+                            if refusal == Refusal::Offline {
+                                log.failed.offline.insert(message_id.clone());
+                            } else {
+                                log.failed.offline.remove(&message_id);
+                            }
+                            log.send_input(Input::from(MessageChange::MediaRest {
+                                message_id: message_id.clone(),
+                                attempts,
+                                next_at,
+                            }));
+                            log.schedule_rest_wake(cx);
                             natizap_ui::log_note(&format!(
                                 "media {}: {message_id}: {refusal}",
                                 if refusal == Refusal::Refused {
@@ -933,6 +1005,8 @@ impl MessageLog {
     ) {
         self.failed.recover_next.remove(message_id);
         self.failed.gone.remove(message_id);
+        self.failed.resting.remove(message_id);
+        self.failed.offline.remove(message_id);
         if self.saved_files.len() > 512 {
             self.saved_files.clear();
         }
@@ -1111,26 +1185,84 @@ impl MessageLog {
     /// Tries again what failed: the connection is back. Reading the open
     /// chat anew fetches what it shows.
     pub(super) fn retry_failed(&mut self, cx: &mut Context<Self>) {
-        let mut failed = std::mem::take(&mut self.failed);
-        // A gone file is not tried again: nothing is left to fetch for
-        // it. The set stays, so its bubble goes on saying so.
-        let gone = std::mem::take(&mut failed.gone);
-        failed.fetches.retain(|id| !gone.contains(id));
-        if failed.fetches.is_empty() && failed.posters.is_empty() {
-            self.failed.gone = gone;
+        // The connection is back: what failed for want of it, and
+        // what rested past its due time, tries again. Gone files
+        // never do, and a file resting between spaced retries
+        // (refused, re-upload timeout) is not woken by every
+        // reconnect — that was the once-a-minute loop.
+        let now = now_seconds();
+        let wake: Vec<String> = self
+            .failed
+            .fetches
+            .iter()
+            .filter(|id| {
+                !self.failed.gone.contains(*id)
+                    && (self.failed.offline.contains(*id)
+                        || self
+                            .failed
+                            .resting
+                            .get(*id)
+                            .is_none_or(|(_, next_at)| *next_at <= now))
+            })
+            .cloned()
+            .collect();
+        let posters = std::mem::take(&mut self.failed.posters);
+        if wake.is_empty() && posters.is_empty() {
             return;
         }
         tracing::info!(
-            downloads = failed.fetches.len(),
-            stills = failed.posters.len(),
+            downloads = wake.len(),
+            stills = posters.len(),
             "trying failed attachments again"
         );
-        self.fetching.retain(|id, _| !failed.fetches.contains(id));
-        self.posters.retain(|id| !failed.posters.contains(id));
-        self.failed.gone = gone;
-        self.forget_failed_jobs();
+        self.posters.retain(|id| !posters.contains(id));
+        for id in &wake {
+            self.failed.fetches.remove(id);
+            self.failed.offline.remove(id);
+            self.fetching.remove(id);
+            self.forget_job(id);
+            // The scan judged it once; due again, it may queue it.
+            self.backfill.seen.remove(id);
+        }
         self.send_input(Input::Refresh);
         cx.notify();
+    }
+
+    /// Wakes when the next resting download is due and tries it
+    /// again through the ordinary offers (refresh + scan), so a
+    /// backoff ends without a restart or a press. One timer at a
+    /// time; it re-arms while resting files remain.
+    pub(super) fn schedule_rest_wake(&mut self, cx: &mut Context<Self>) {
+        if self.failed.rest_wake_scheduled {
+            return;
+        }
+        let now = now_seconds();
+        let Some(next_at) = self
+            .failed
+            .resting
+            .values()
+            .map(|(_, next_at)| *next_at)
+            .filter(|next_at| *next_at > now)
+            .min()
+        else {
+            return;
+        };
+        self.failed.rest_wake_scheduled = true;
+        let wait = std::time::Duration::from_secs(
+            u64::try_from(next_at - now)
+                .unwrap_or(60)
+                .clamp(5, 24 * 60 * 60),
+        );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |log, cx| {
+                log.failed.rest_wake_scheduled = false;
+                log.retry_failed(cx);
+                log.backfill_wanted(cx);
+                log.schedule_rest_wake(cx);
+            });
+        })
+        .detach();
     }
 }
 
@@ -1252,7 +1384,59 @@ pub(super) struct Failed {
     /// sender's phone to upload the file again, as an expired link
     /// does, instead of pressing the same refused hosts forever.
     recover_next: HashSet<String>,
+    /// Downloads resting between spaced retries, by message id:
+    /// `(attempts, next_at)` in Unix seconds, remembered in the
+    /// store (`media_retry`) so a restart, a refresh and the
+    /// old-media scan all leave the file alone until it is due.
+    /// A press overrides the rest; being offline rests briefly
+    /// and resumes on reconnect, never as gone.
+    resting: HashMap<String, (u32, i64)>,
+    /// Resting only because there was no connection: a reconnect
+    /// wakes these at once, whatever their `next_at` says.
+    offline: HashSet<String>,
+    /// Whether the resting-wake timer is already running.
+    rest_wake_scheduled: bool,
 }
+
+impl Failed {
+    /// The gone and resting sets as the store remembers them, so
+    /// a restart does not ask WhatsApp or a sender's phone for
+    /// the same dead or resting file all over again.
+    pub(super) fn seeded(store_path: &std::path::Path) -> Self {
+        let mut failed = Self::default();
+        if let Ok(store) = crate::store::MessageStore::open_reading(store_path) {
+            failed.gone = store.media_gone_ids().unwrap_or_default();
+            failed.resting = store.media_resting().unwrap_or_default();
+            failed.fetches = failed.gone.clone();
+        }
+        failed
+    }
+}
+
+/// Unix seconds now, for resting/gone stamps.
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
+}
+
+/// How long a failed download rests before the next automatic
+/// try, by attempts so far: minutes, then hours, then a day.
+/// A refusal that exhausts [`REFUSED_TRIES`] spaced tries is
+/// gone instead; a timeout or being offline only ever rests.
+fn rest_for(attempts: u32) -> i64 {
+    match attempts {
+        0 | 1 => 5 * 60,
+        2 => 30 * 60,
+        3 => 2 * 60 * 60,
+        4 => 6 * 60 * 60,
+        _ => 24 * 60 * 60,
+    }
+}
+
+/// Spaced host refusals after which a file the hosts will not
+/// serve is gone for good, re-upload ask or not.
+const REFUSED_TRIES: u32 = 3;
 
 /// Why a download did not land, as the page says it. The client reports
 /// a media host's refusal as free text inside [`ActionError::Rejected`],
@@ -1267,6 +1451,13 @@ enum Refusal {
     Refused,
     /// There is no connection right now.
     Offline,
+    /// The sender's phone answered the re-upload ask with
+    /// nothing: it no longer has the file. Gone for good.
+    Gone,
+    /// The re-upload ask (or the network) timed out: the phone
+    /// may be off or unreachable. Rests with backoff and tries
+    /// again later; never gone on a timeout alone.
+    Timeout,
     /// Anything else, as the client said it.
     Other(String),
 }
@@ -1285,7 +1476,13 @@ impl Refusal {
                 // "all available media hosts") and a link the hosts no
                 // longer know ("media not found/expired", status 404/410).
                 let said_lower = said.to_lowercase();
-                if said_lower.contains("refused")
+                if said_lower.contains("no longer has the file") {
+                    // The phone answered: nothing is left to ask
+                    // for, however often anyone presses.
+                    Self::Gone
+                } else if said_lower.contains("timed out") || said_lower.contains("timeout") {
+                    Self::Timeout
+                } else if said_lower.contains("refused")
                     || said_lower.contains("media host")
                     || said_lower.contains("media not found")
                     // A reference the CDN rejected is gone, not slow: the
@@ -1315,6 +1512,12 @@ impl std::fmt::Display for Refusal {
                 "WhatsApp's media hosts refused this file; the sender's phone was asked to upload it again"
             ),
             Self::Offline => write!(f, "not connected to WhatsApp"),
+            Self::Gone => write!(f, "the phone that sent it no longer has the file"),
+            Self::Timeout => write!(
+                f,
+                "the sender's phone did not answer the re-upload ask in time; \
+                 resting and trying again later"
+            ),
             Self::Other(said) => write!(f, "{said}"),
         }
     }
@@ -1326,6 +1529,24 @@ mod refusal_tests {
 
     fn rejected(said: &str) -> Refusal {
         Refusal::of(&ActionError::Rejected(said.to_owned()))
+    }
+
+    #[test]
+    fn phone_no_longer_having_the_file_is_gone_for_good() {
+        assert_eq!(
+            rejected("the phone that sent it no longer has the file"),
+            Refusal::Gone
+        );
+    }
+
+    #[test]
+    fn reupload_timeout_rests_never_gone() {
+        assert_eq!(
+            rejected("media retry Notification timed out"),
+            Refusal::Timeout
+        );
+        assert!(rest_for(1) < rest_for(2) && rest_for(2) < rest_for(3));
+        assert_eq!(rest_for(99), 24 * 60 * 60);
     }
 
     #[test]

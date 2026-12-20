@@ -1321,7 +1321,7 @@ fn downloaded_in(folder: &Path, fetch: &Fetch) -> Option<PathBuf> {
         let exact = folder.join(name);
         if exact.exists()
             && (fetch.kind != ContentKind::Document
-                || size.is_some_and(|size| file_size(&exact) == Some(size)))
+                || size.is_none_or(|size| file_size(&exact) == Some(size)))
         {
             return Some(exact);
         }

@@ -731,6 +731,7 @@ impl MessageLog {
         let quick = Self::load_quick_replies(store_path.clone(), cx);
         let transcribed = Self::load_transcripts(store_path.clone(), cx);
         let translated = Self::load_translations(store_path.clone(), cx);
+        let failed = Failed::seeded(&store_path);
         let mut log = Self {
             protocol,
             inputs: inputs_tx,
@@ -749,7 +750,7 @@ impl MessageLog {
             saved_files: HashMap::new(),
             indexed_files: HashMap::new(),
             posters: HashSet::new(),
-            failed: Failed::default(),
+            failed,
             background: Background::default(),
             backfill: Backfill::default(),
             receiving: HashMap::new(),
@@ -790,6 +791,7 @@ impl MessageLog {
                 translated,
             ],
         };
+        log.schedule_rest_wake(cx);
         log.check_download_folder(cx);
         // A download-folder move kept from an earlier run resumes
         // by itself, before anything new downloads to the old root
