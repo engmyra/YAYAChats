@@ -27,6 +27,11 @@ impl ConversationView {
     /// Opens `file` in the PDF viewer: its page count is read first, then
     /// its first page is drawn.
     pub(crate) fn open_pdf(&mut self, name: String, file: PathBuf, cx: &mut Context<Self>) {
+        // Replacing a shown document deletes its drawn pages:
+        // they are private content in the temp folder.
+        if let Some(old) = self.pdf.take() {
+            delete_pages_dir(old.dir.clone(), cx);
+        }
         let path = file.clone();
         let reading = cx.background_spawn(async move {
             PdfDocument::open(&path).map(|document| document.pages())
@@ -60,9 +65,12 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Closes the viewer.
+    /// Closes the viewer and deletes its drawn pages from the
+    /// temp folder: they are private content, kept only while
+    /// the document shows.
     pub(crate) fn close_pdf(&mut self, cx: &mut Context<Self>) {
-        if self.pdf.take().is_some() {
+        if let Some(view) = self.pdf.take() {
+            delete_pages_dir(view.dir.clone(), cx);
             cx.notify();
         }
     }
@@ -889,4 +897,26 @@ fn notice(
         .text_color(rgb(theme.muted))
         .child(cx.tr(text))
         .into_any_element()
+}
+
+/// Deletes a closed document's drawn pages off the UI thread.
+/// The folder is renamed aside first: reopening the same
+/// document at once draws into the same folder name, and the
+/// deletion must never take the new pages with the old.
+fn delete_pages_dir(dir: PathBuf, cx: &mut Context<ConversationView>) {
+    let aside = dir.with_extension(format!(
+        "gone-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    let target = if std::fs::rename(&dir, &aside).is_ok() {
+        aside
+    } else {
+        dir
+    };
+    cx.background_spawn(async move {
+        let _ = std::fs::remove_dir_all(target);
+    })
+    .detach();
 }

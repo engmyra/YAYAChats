@@ -1,7 +1,10 @@
 //! Explicit log out: what the user chose, kept in a marker in the
-//! account's folder, and the deletion that choice asks for at the
-//! next start. The first account shares natizap's data folder with
-//! the app and the other accounts, so only what it owns there goes;
+//! account's folder, and the deletion that choice asks for — made
+//! at the log out itself, with the marker left asking only for
+//! whatever a still-open store or the log kept locked, which the
+//! next start then deletes before any store opens. The first
+//! account shares natizap's data folder with the app and the
+//! other accounts, so only what it owns there goes;
 //! an account added after it keeps its folder while its downloaded
 //! files are kept, and loses the whole folder when they are not.
 //!
@@ -188,9 +191,10 @@ fn account_folder_name(name: &str) -> bool {
 
 /// Marks `dir` as explicitly logged out by the user, with the
 /// `choice` they made about the downloaded files: its data here
-/// is deleted when natizap next starts. The first account is
-/// marked the same way; only what it owns in the shared data
-/// folder goes.
+/// is deleted at the log out (see `delete_logged_out_now`), and
+/// the marker remains only for whatever could not go then. The
+/// first account is marked the same way; only what it owns in
+/// the shared data folder goes.
 ///
 /// # Errors
 ///
@@ -330,6 +334,32 @@ fn account_owns(name: &str, delete_downloads: bool) -> bool {
 /// another account's stays while its downloaded files are kept in
 /// it, as a fresh slot to link again.
 pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
+    delete_logged_out_inner(dir, first).0
+}
+
+/// Deletes what the logged-out account in `dir` owns now, while
+/// the log out is happening, honouring the choice in its marker
+/// exactly as the next start would. Returns whether it is done:
+/// a store or the log still open in this run can keep its file
+/// locked (on Windows it cannot be deleted under the app), and
+/// then the marker stays asking and the next start deletes the
+/// rest before any store opens — the caller asks restart-or-
+/// close when no linked account remains, so that start is the
+/// restart, or the next open after Close. The media-folder
+/// choice lines of `conversation.conf` survive, as always.
+pub fn delete_logged_out_now(dir: &AccountDir, first: bool) -> bool {
+    let done = delete_logged_out_inner(&dir.path, first).1;
+    if done {
+        tracing::info!("logged-out account's data deleted at log out");
+    } else {
+        tracing::warn!("some logged-out data is still locked; the marker stays for the next start");
+    }
+    done
+}
+
+/// `delete_logged_out`, also saying whether the deletion is
+/// done (the marker consumed) or a failure left it asking.
+fn delete_logged_out_inner(dir: &Path, first: bool) -> (bool, bool) {
     let mark = dir.join(LOGGED_OUT);
     // Linking again in the run the user logged out already
     // cleared both stores with no `.bak` copy, and what stands
@@ -350,7 +380,7 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
             tracing::warn!(
                 "logged-out downloads could not be deleted; the marker stays for the next start"
             );
-            return true;
+            return (true, false);
         }
         // Pairing cleared only messages and chats; everything else
         // the logged-out account owned — its settings, labels/CRM,
@@ -368,14 +398,14 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
             tracing::warn!(
                 "logged-out leftovers could not be deleted; the marker stays for the next start"
             );
-            return true;
+            return (true, false);
         }
         let _ = fs::remove_file(&mark);
         for done in &done {
             let _ = fs::remove_file(done);
         }
         tracing::info!("logged-out stores were cleared on relink; marker consumed");
-        return true;
+        return (true, true);
     }
     let mut choice = LogOutChoice::parse(&fs::read_to_string(&mark).unwrap_or_default());
     // A marker written before the choice was kept, or one whose
@@ -461,10 +491,11 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
         // The folder of an account whose downloads went is already
         // gone, marker and all; that is the deletion done.
         if error.kind() != std::io::ErrorKind::NotFound {
+            failed = true;
             tracing::warn!(%error, "could not clear a log-out mark");
         }
     }
-    first || !choice.delete_downloads || failed
+    (first || !choice.delete_downloads || failed, !failed)
 }
 
 /// Deletes what a logged-out account owned besides the stores
@@ -615,8 +646,54 @@ fn delete_external_downloads(choice: &LogOutChoice) -> bool {
                 tracing::warn!(%error, path = %target.display(), "could not delete a logged-out account's downloads");
             }
         }
+        // The media index in the root is privacy metadata (chat,
+        // sender, caption, path): keeping the media keeps it, so
+        // existing files stay found; deleting the downloads
+        // prunes this account's lines from it, and the file goes
+        // when no account's lines remain. Other accounts sharing
+        // the root keep their lines.
+        if !prune_media_index(folder, &choice.account_folders) {
+            done = false;
+        }
     }
     done
+}
+
+/// Removes `accounts`' lines from the media index in download
+/// root `folder` — a line is an account's when its relative
+/// `path` starts with that account's folder. No index, or no
+/// lines of theirs, is done; an index left empty is deleted.
+fn prune_media_index(folder: &Path, accounts: &[String]) -> bool {
+    let index = folder.join("yayachats-media-index.json");
+    let Ok(text) = fs::read_to_string(&index) else {
+        return true;
+    };
+    let prefixes: Vec<String> = accounts
+        .iter()
+        .map(|account| {
+            let escaped = account.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"path\":\"{escaped}/")
+        })
+        .collect();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !prefixes.iter().any(|prefix| line.contains(prefix.as_str())))
+        .collect();
+    if kept.len() == text.lines().count() {
+        return true;
+    }
+    let gone = if kept.is_empty() {
+        fs::remove_file(&index)
+    } else {
+        fs::write(&index, format!("{}\n", kept.join("\n")))
+    };
+    match gone {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, path = %index.display(), "could not prune a logged-out account's media index");
+            false
+        }
+    }
 }
 
 /// Deletes `media`'s cache, and the downloads in it too when
@@ -688,3 +765,29 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// Deletes YAYAChats' temporary preview files from the system
+/// temp folder: drawn PDF pages (`yayachats-pdf/`), pasted and
+/// edited pictures waiting to send, and draft copies made to
+/// send. They hold private content outside the data folder, so
+/// they go at log out and as stale leftovers at startup (the
+/// running instance owns them; a second start that hands over
+/// to it never reaches this). A file another program still
+/// holds open stays for the next cleanup.
+pub fn clean_temp_previews() {
+    clean_temp_previews_in(&std::env::temp_dir());
+}
+
+fn clean_temp_previews_in(temp: &Path) {
+    for entry in read_entries(temp) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let ours = name == "yayachats-pdf"
+            || name.starts_with("yayachats-pasted-")
+            || name.starts_with("yayachats-edited-")
+            || name.starts_with("yayachats-draft-send-");
+        if ours && let Err(error) = remove_tree(&entry.path()) {
+            tracing::warn!(%error, path = %entry.path().display(), "could not delete a temporary preview");
+        }
+    }
+}

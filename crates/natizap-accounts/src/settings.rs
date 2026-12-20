@@ -145,8 +145,8 @@ impl AccountSettings {
 impl AccountSettings {
     /// Log out, asking with a second click first: the phone stops
     /// listing this device, this account's data here is deleted at
-    /// the next start unless it links again before then, and linking
-    /// again is needed to come back. While it waits, the choice
+    /// the log out itself, and linking again is needed to come
+    /// back. While it waits, the choice
     /// about the downloaded files shows under the row, keeping
     /// them unless the user turns it on.
     fn log_out_button(&self, id: AccountId, cx: &mut Context<Self>) -> Button {
@@ -165,7 +165,7 @@ impl AccountSettings {
         } else {
             ButtonVariant::Ghost
         })
-        .tooltip(cx.tr("Delete account data at next start"))
+        .tooltip(cx.tr("Delete this account's data here now"))
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.logging_out == Some(id) {
                 this.logging_out = None;

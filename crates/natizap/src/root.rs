@@ -212,6 +212,10 @@ pub(crate) struct Root {
     /// answering Close quits natizap instead of only closing or hiding
     /// this window.
     quit_pending: bool,
+    /// The last account logged out and its private data is being
+    /// deleted: restart or close is the only way on, so relinking
+    /// or adding an account cannot mix new data with the old.
+    logout_restart: bool,
 }
 
 impl Root {
@@ -495,6 +499,7 @@ impl Root {
             close_confirm: None,
             close_confirmed: false,
             quit_pending: false,
+            logout_restart: false,
         }
     }
 
@@ -623,6 +628,33 @@ impl Root {
                 let _ = view.update(cx, |root, cx| root.close_now(window, cx));
             })
             .into_any_element(),
+        )
+    }
+
+    /// Asks restart-or-close after the last account logged out.
+    /// There is no Later: staying would let a relink or a new
+    /// account mix with private data the still-open stores kept
+    /// locked, so the dialog cannot be dismissed.
+    pub(crate) fn ask_logout_restart(&mut self, cx: &mut Context<Self>) {
+        self.logout_restart = true;
+        cx.notify();
+    }
+
+    fn logout_restart_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.logout_restart {
+            return None;
+        }
+        Some(
+            AlertDialog::new(cx.tr("Logged out. Restart YAYAChats now?"), |_, _| {})
+                .over()
+                .description(cx.tr("Restart deletes this account's private data here, then shows the QR code. Close exits YAYAChats; the data is deleted next time it opens. Relinking stays blocked until then, so old and new data never mix."))
+                .action(cx.tr("Close app"), ButtonVariant::Ghost, |_, cx| {
+                    cx.quit();
+                })
+                .action(cx.tr("Restart now"), ButtonVariant::Primary, |_, cx| {
+                    cx.restart();
+                })
+                .into_any_element(),
         )
     }
 
@@ -1071,6 +1103,7 @@ impl Render for Root {
             .children(browsers)
             .children(self.locked_chats_layer())
             .children(self.close_warning(cx))
+            .children(self.logout_restart_dialog(cx))
             .into_any_element()
     }
 }

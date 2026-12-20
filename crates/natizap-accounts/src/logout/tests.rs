@@ -216,6 +216,127 @@ fn keeping_downloads_is_the_default_and_spares_them_everywhere() -> Result<(), A
 }
 
 #[test]
+fn deleting_at_log_out_is_immediate_and_keeps_the_media_choice() -> Result<(), AccountError> {
+    let root = root("logout-now");
+    let first = accounts(&root).remove(0);
+    let second = add_account(&root, std::slice::from_ref(&first))?;
+    fill_account(&first.path);
+    fill_account(&second.path);
+    fill_shared(&root);
+    // The media-folder choice is not private settings: it stays,
+    // every other line of the file goes with the account.
+    write(
+        &first.path.join("conversation.conf"),
+        "media_copies=D:\\WA-Data\nmedia_folder_chosen=yes\nsecret_setting=1\n",
+    );
+
+    // Log out keeping the downloads: the deletion happens now,
+    // not at a later start — marker consumed, privacy files
+    // gone, downloads and shared files and the other account
+    // whole.
+    // Keep-media on: the index in the download root stays.
+    let chosen = root.join("chosen-downloads");
+    write(
+        &chosen.join("yayachats-media-index.json"),
+        "{\"message_id\":\"1\",\"path\":\"+111/Ana/photo.jpg\",\"caption\":\"hi\"}\n",
+    );
+    mark_logged_out(
+        &first,
+        &LogOutChoice {
+            download_folders: vec![chosen.clone()],
+            account_folders: vec!["+111".into()],
+            ..LogOutChoice::default()
+        },
+    )?;
+    assert!(delete_logged_out_now(&first, true));
+    assert!(
+        chosen.join("yayachats-media-index.json").exists(),
+        "keep-media on keeps the index"
+    );
+    assert!(!first.path.join(LOGGED_OUT).exists());
+    for name in [
+        "session.db",
+        "messages.db",
+        "chats.db",
+        "account.conf",
+        "avatars",
+    ] {
+        assert!(
+            !first.path.join(name).exists(),
+            "{name} is deleted at log out"
+        );
+    }
+    let conf = fs::read_to_string(first.path.join("conversation.conf")).expect("read conf");
+    assert!(conf.contains("media_copies="), "media choice stays: {conf}");
+    assert!(!conf.contains("secret_setting"), "settings go: {conf}");
+    assert_downloads_kept(&first.path);
+    assert!(second.path.join("messages.db").exists());
+    assert_shared(&root);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn keep_media_off_prunes_only_this_accounts_index_lines() -> Result<(), AccountError> {
+    let root = root("logout-index");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("Ana").join("photo.jpg"), "mine");
+    write(&chosen.join("+222").join("Ana").join("photo.jpg"), "other");
+    write(
+        &chosen.join("yayachats-media-index.json"),
+        "{\"message_id\":\"1\",\"path\":\"+111/Ana/photo.jpg\",\"caption\":\"mine\"}\n\
+         {\"message_id\":\"2\",\"path\":\"+222/Ana/photo.jpg\",\"caption\":\"other\"}\n",
+    );
+    let first = accounts(&root).remove(0);
+    fill_account(&first.path);
+    let choice = LogOutChoice {
+        delete_downloads: true,
+        download_folders: vec![chosen.clone()],
+        account_folders: vec!["+111".into()],
+        ..LogOutChoice::default()
+    };
+    mark_logged_out(&first, &choice)?;
+    delete_downloads_now(&first, &choice);
+    assert!(!chosen.join("+111").exists(), "own downloads go");
+    assert!(chosen.join("+222").join("Ana").join("photo.jpg").exists());
+    let index = fs::read_to_string(chosen.join("yayachats-media-index.json")).expect("read index");
+    assert!(!index.contains("+111"), "own index lines go: {index}");
+    assert!(index.contains("+222"), "other lines stay: {index}");
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn temp_previews_are_cleaned_and_nothing_else() {
+    let root = root("temp-previews");
+    write(
+        &root
+            .join("yayachats-pdf")
+            .join("1-abc-doc.pdf")
+            .join("page-0-800.jpg"),
+        "page",
+    );
+    write(&root.join("yayachats-pasted-20261220-120000.png"), "pasted");
+    write(&root.join("yayachats-edited-20261220-120000.jpg"), "edited");
+    write(
+        &root.join("yayachats-draft-send-abc").join("photo.jpg"),
+        "draft",
+    );
+    write(&root.join("someone-elses.txt"), "keep");
+    clean_temp_previews_in(&root);
+    for name in [
+        "yayachats-pdf",
+        "yayachats-pasted-20261220-120000.png",
+        "yayachats-edited-20261220-120000.jpg",
+        "yayachats-draft-send-abc",
+    ] {
+        assert!(!root.join(name).exists(), "{name} is deleted");
+    }
+    assert!(root.join("someone-elses.txt").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn relink_cleared_stores_consume_the_marker() -> Result<(), AccountError> {
     let root = root("logout-relinked");
     let first = accounts(&root).remove(0);

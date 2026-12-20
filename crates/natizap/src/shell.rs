@@ -18,8 +18,8 @@ use gpui::{
     WindowId,
 };
 use natizap_accounts::{
-    AccountAsked, AccountId, LogOutChoice, add_account, delete_downloads_now, forget_account,
-    mark_logged_out,
+    AccountAsked, AccountId, LogOutChoice, add_account, clean_temp_previews, delete_downloads_now,
+    delete_logged_out_now, forget_account, mark_logged_out,
 };
 use natizap_backup::{CloudSignedIn, FullBackupDone};
 use natizap_calls::{CallDesk, CallRang, RingMessageRequested};
@@ -77,8 +77,9 @@ pub(crate) struct Shell {
     ring_dismissed: Option<String>,
     /// Accounts the user explicitly logged out in this run and that
     /// have not finished unlinking: their logged-out mark (data
-    /// deleted at the next start) must not be called off by the
-    /// still-linked session, only by linking again afterwards.
+    /// deleted at the log out, the rest at the next start) must not
+    /// be called off by the still-linked session, only by linking
+    /// again afterwards.
     logging_out: HashSet<AccountId>,
     /// A log out waiting for its full backup to finish: the
     /// account and its downloads choice. Nothing is marked or
@@ -484,9 +485,11 @@ impl Shell {
 
     /// Logs account `id` out at the user's explicit choice: the phone
     /// stops listing this device, the pairing screen comes back, and
-    /// the account's data here is marked for deletion at the next
-    /// start, as the log-out wording says, its downloaded files
-    /// going too only when `delete_downloads` holds. The download
+    /// the account's data here is deleted at the log out itself —
+    /// whatever a still-open store keeps locked goes at the restart
+    /// that follows when no linked account remains, before any store
+    /// opens — its downloaded files going too only when
+    /// `delete_downloads` holds. The download
     /// roots and the account's folders in them are kept in the mark
     /// as they are now, so the next start deletes only those
     /// folders there and never has to guess. Linking again in this
@@ -603,28 +606,88 @@ impl Shell {
         // The last account out takes the cloud sign-ins with it:
         // Google and OneDrive must not stay linked for the next
         // account, and restore must not show the old one connected.
-        if self
+        let last = self
             .accounts
             .iter()
-            .all(|running| self.logging_out.contains(&running.account.dir.id))
-        {
+            .all(|running| self.logging_out.contains(&running.account.dir.id));
+        if last {
             let backups = self.shared.backups.clone();
             backups.update(cx, |backups, cx| backups.disconnect_all(cx));
         }
         let unlinking = account.account.features.protocol.read(cx).log_out(cx);
-        // Keep-media off deletes the downloaded files as the log
-        // out happens, once the phone has unlinked this device —
-        // not at some later start a relink could excuse. Only
-        // this account's own folders go; a failure leaves the
-        // marker asking, and the next start retries.
         let dir = account.account.dir.clone();
-        cx.background_spawn(async move {
-            if let Err(error) = unlinking.await {
-                tracing::warn!(%error, "the phone keeps listing this device");
+        let first = id == AccountId::FIRST;
+        if last {
+            // No linked account remains: unlink, delete the
+            // downloaded files if asked and every privacy file
+            // that is not locked, then ask restart-or-close —
+            // no Later, so a relink or a new account cannot mix
+            // with what the still-open stores kept locked.
+            // Restart's start deletes the rest before any store
+            // opens and the pairing screen comes back clean;
+            // Close exits and that deletion happens next open.
+            // The marker is the fallback either way.
+            cx.spawn(async move |shell, cx| {
+                if let Err(error) = unlinking.await {
+                    tracing::warn!(%error, "the phone keeps listing this device");
+                }
+                cx.background_spawn(async move {
+                    delete_downloads_now(&dir, &choice);
+                    delete_logged_out_now(&dir, first);
+                    clean_temp_previews();
+                })
+                .await;
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.show(None, cx);
+                    if let Some(window) = shell.window {
+                        let _ = window.update(cx, |root, _, cx| {
+                            root.ask_logout_restart(cx);
+                        });
+                    }
+                });
+            })
+            .detach();
+        } else {
+            // Other accounts stay linked and running: the window
+            // leaves this account, its running features are
+            // dropped so its stores can close, and the deletion
+            // is tried at once and once more a beat later, when
+            // the dropped stores have let go. Whatever is still
+            // locked keeps its marker for the next start; the
+            // other accounts are never restarted for this.
+            if self.active == id
+                && let Some(other) = self
+                    .accounts
+                    .iter()
+                    .map(|running| running.account.dir.id)
+                    .find(|other| *other != id)
+            {
+                self.switch_to(other, cx);
             }
-            delete_downloads_now(&dir, &choice);
-        })
-        .detach();
+            if let Some(at) = self
+                .accounts
+                .iter()
+                .position(|running| running.account.dir.id == id)
+            {
+                self.accounts.remove(at);
+            }
+            self.logging_out.remove(&id);
+            self.pending.remove(&id);
+            self.reconcile_mini(cx);
+            self.reconcile_ring(cx);
+            cx.background_spawn(async move {
+                if let Err(error) = unlinking.await {
+                    tracing::warn!(%error, "the phone keeps listing this device");
+                }
+                delete_downloads_now(&dir, &choice);
+                clean_temp_previews();
+                if !delete_logged_out_now(&dir, first) {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    delete_logged_out_now(&dir, first);
+                }
+            })
+            .detach();
+        }
         self.refresh_cards(cx);
     }
 

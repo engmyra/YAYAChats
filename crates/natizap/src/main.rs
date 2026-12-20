@@ -104,6 +104,10 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
     };
+    // Stale temporary previews (drawn PDF pages, pasted/edited
+    // pictures) from an earlier run are private content outside
+    // the data folder: they go before anything opens.
+    natizap_accounts::clean_temp_previews();
     // Before any store opens: a restore chosen last run takes their place.
     match natizap_backup::finish_restore(&data_dir) {
         Ok(true) => tracing::info!("restored the backup chosen"),
