@@ -14,7 +14,8 @@ use natizap_channels::ChannelBook;
 use natizap_chats::{
     AllMediaRequested, ChatHovered, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
     ChatOpenedInWindow, ChatPicker, ChatRow, ChatSelected, ChatSwitcher, ChatsPicked,
-    ContactAddRequested, EarlierRequested, FilesDroppedOnChat, HideChatsRequested, NewChatRequested, PickerDismissed,
+    ContactAddRequested, EarlierRequested, FilesDroppedOnChat, HideChatsRequested,
+    NewChatRequested, PickerDismissed,
 };
 use natizap_contacts::{OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
@@ -122,6 +123,13 @@ pub(crate) struct Root {
     /// linking; built when first asked for.
     backup_settings: Option<Entity<BackupSettings>>,
     backup_shown: bool,
+    /// This window showed the pairing screen, so linking finishing
+    /// here is a fresh link, not a start already linked.
+    saw_pairing: bool,
+    /// The media-folder window after a fresh link, while it waits:
+    /// the existing folder browsed for, if any. Shown only when
+    /// no media choice was made before linking.
+    media_ask: Option<Option<std::path::PathBuf>>,
     chat_list: Entity<ChatListView>,
     /// The chat area's panes, each a conversation.
     panes: Panes,
@@ -421,6 +429,8 @@ impl Root {
             pairing,
             backup_settings: None,
             backup_shown: false,
+            saw_pairing: false,
+            media_ask: None,
             chat_list,
             panes,
             spaces,

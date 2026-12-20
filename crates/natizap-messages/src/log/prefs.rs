@@ -312,6 +312,9 @@ pub(super) struct ChatPrefs {
     /// and its `Download` or `Sent` folder; with none chosen they
     /// live in `Downloads/YAYAChats` in the same shape.
     pub(super) media_copies: Option<PathBuf>,
+    /// The user has answered where media goes (default included),
+    /// so linking does not ask again.
+    pub(super) media_folder_chosen: bool,
     /// A view-once photo or video this account sends is also kept
     /// in the chat's `Sent` folder. On unless turned off: the
     /// sender keeping their own copy is the user's choice, and
@@ -360,6 +363,7 @@ impl Default for ChatPrefs {
             photo_text: false,
             auto_download: AutoDownload::default(),
             media_copies: None,
+            media_folder_chosen: false,
             keep_view_once_sent: true,
             translate_target: TranslateTarget::default(),
             online_translate: true,
@@ -431,6 +435,7 @@ impl ChatPrefs {
             media_copies: value("media_copies")
                 .filter(|folder| !folder.is_empty())
                 .map(PathBuf::from),
+            media_folder_chosen: value("media_folder_chosen").is_some_and(|v| v == "on"),
             keep_view_once_sent: value("keep_view_once_sent").is_none_or(|value| value != "off"),
             translate_target: value("translate_target")
                 .and_then(|value| {
@@ -486,7 +491,7 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_folder_chosen={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
@@ -499,6 +504,11 @@ impl ChatPrefs {
             self.media_copies
                 .as_deref()
                 .map_or_else(String::new, |folder| folder.display().to_string()),
+            if self.media_folder_chosen {
+                "on"
+            } else {
+                "off"
+            },
             if self.keep_view_once_sent {
                 "on"
             } else {
@@ -564,6 +574,7 @@ mod tests {
                 age: AutoAge::Week,
             },
             media_copies: Some(PathBuf::from("/home/ana/WhatsApp files=all")),
+            media_folder_chosen: true,
             keep_view_once_sent: false,
             translate_target: TranslateTarget::Arabic,
             online_translate: false,
@@ -595,6 +606,7 @@ mod tests {
                 photo_text: false,
                 auto_download: AutoDownload::default(),
                 media_copies: None,
+                media_folder_chosen: false,
                 keep_view_once_sent: true,
                 translate_target: TranslateTarget::Auto,
                 online_translate: true,

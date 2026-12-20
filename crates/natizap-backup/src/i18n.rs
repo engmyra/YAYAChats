@@ -4,6 +4,21 @@ use natizap_ui::Catalog;
 
 /// The translations of this crate's text.
 pub const PT_BR: Catalog = &[
+    ("Restore backup or media folder", "Restaurar backup ou pasta de mídia"),
+    ("Restore from Google Drive", "Restaurar do Google Drive"),
+    ("Restore from your Google Drive account", "Restaurar da sua conta do Google Drive"),
+    ("Connect Google Drive", "Conectar o Google Drive"),
+    ("Google Drive is not set up in this build yet", "O Google Drive ainda não está configurado nesta versão"),
+    ("Choose existing media folder", "Escolher pasta de mídia existente"),
+    ("Old downloads stay linked to their messages", "Downloads antigos continuam ligados às mensagens"),
+    ("Browse", "Procurar"),
+    ("Use same existing media folder", "Usar a mesma pasta de mídia existente"),
+    ("Choose another path", "Escolher outro caminho"),
+    ("Restore media folder", "Pasta de mídia da restauração"),
+    ("Coming media goes to the folder you keep here.", "A mídia futura vai para a pasta que você mantiver aqui."),
+    ("Restored media goes here, and media downloaded after the restore goes here too.", "A mídia restaurada vai para cá, e a mídia baixada depois da restauração também."),
+    ("Confirm", "Confirmar"),
+    ("OK", "OK"),
     ("Media folder", "Pasta de mídia"),
     (
         "Restored media goes here, and media downloaded after the restore goes here too. The default is Downloads\\YAYAChats.",

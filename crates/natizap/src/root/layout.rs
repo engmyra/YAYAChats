@@ -80,37 +80,6 @@ impl Root {
         }
     }
 
-    /// Pairing with no backup but an existing media folder: pick
-    /// it before linking and its index relinks the files to their
-    /// bubbles as history arrives, expired WhatsApp links or not.
-    /// The choice is kept as the download folder, as in Settings.
-    fn choose_pairing_media_folder(&mut self, existing: bool, cx: &mut Context<Self>) {
-        let messages = self.messages.downgrade();
-        let picking = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                cx.tr(if existing {
-                    "Use this media folder"
-                } else {
-                    "Use this folder for media"
-                })
-                .into(),
-            ),
-        });
-        cx.spawn(async move |_, cx| {
-            let folder = match picking.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
-                _ => return,
-            };
-            let _ = messages.update(cx, |log, cx| {
-                log.set_download_folder(Some(folder), cx);
-            });
-        })
-        .detach();
-    }
-
     /// The pairing screen, or the backups page over it while restoring
     /// before linking, with the way between them at the top.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -135,11 +104,9 @@ impl Root {
                     .text_color(rgb(theme.muted))
                     .child(
                         cx.tr("Before linking, choose first, then scan the QR code. \
-                         Restore a backup, use your existing media folder so old \
-                         downloads stay linked to their messages, or change the \
-                         media folder. Media default: Downloads\\YAYAChats. Change \
-                         it before linking if restored and coming media should go \
-                         elsewhere."),
+                         Restore a backup or use your existing media folder so old \
+                         downloads stay linked to their messages. Media default: \
+                         Downloads\\YAYAChats."),
                     ),
             )
             .when_some(media, |bar, media| {
@@ -162,42 +129,36 @@ impl Root {
                     })),
             );
         } else {
-            options =
-                options
-                    .child(
-                        Button::new("pairing-restore-first")
-                            .label(cx.tr("Restore backup"))
-                            .on_click(cx.listener(|root, _, _, cx| {
-                                root.backup_shown = true;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("pairing-media-folder")
-                            .label(cx.tr("Use existing media folder"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|root, _, _, cx| {
-                                root.choose_pairing_media_folder(true, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("pairing-change-media-folder")
-                            .label(cx.tr("Change media folder"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|root, _, _, cx| {
-                                root.choose_pairing_media_folder(false, cx)
-                            })),
-                    );
+            options = options.child(
+                Button::new("pairing-restore-first")
+                    .label(cx.tr("Restore backup or media folder"))
+                    .on_click(cx.listener(|root, _, _, cx| {
+                        root.backup_shown = true;
+                        cx.notify();
+                    })),
+            );
         }
         bar = bar.child(options);
         let body: AnyElement = if shown {
             let backups = self.shared.backups.clone();
-            let settings = self
-                .backup_settings
-                .get_or_insert_with(|| {
-                    cx.new(|cx| natizap_backup::BackupSettings::new_restore_only(backups, cx))
-                })
-                .clone();
+            if self.backup_settings.is_none() {
+                let settings =
+                    cx.new(|cx| natizap_backup::BackupSettings::new_restore_only(backups, cx));
+                cx.subscribe(
+                    &settings,
+                    |root, _, picked: &natizap_backup::MediaFolderPicked, cx| {
+                        let folder = picked.0.clone();
+                        root.messages.update(cx, |log, cx| {
+                            log.set_download_folder(folder, cx);
+                        });
+                        root.backup_shown = false;
+                        cx.notify();
+                    },
+                )
+                .detach();
+                self.backup_settings = Some(settings);
+            }
+            let settings = self.backup_settings.clone().unwrap();
             div()
                 .id("backup-restore-scroll")
                 .flex_1()
@@ -221,6 +182,134 @@ impl Root {
             .into_any_element()
     }
 
+    /// The media-folder window after a fresh link, when no media
+    /// choice was made before linking: the default folder (path
+    /// shown) or an existing folder browsed for, then OK.
+    fn media_ask_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picked = self.media_ask.clone()?;
+        let theme = *cx.theme();
+        let default_path = natizap_backup::default_media_folder().map_or_else(
+            || "Downloads\\YAYAChats".to_owned(),
+            |folder| folder.display().to_string(),
+        );
+        let card = div()
+            .w(px(460.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .rounded(px(16.0))
+            .bg(rgb(theme.panel))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .child(cx.tr("Media folder")),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "Your device is linked. Choose where media goes on this device; coming media goes there too.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("media-ask-default")
+                            .label(cx.tr("Use default media folder"))
+                            .variant(if picked.is_none() {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(|root, _, _, cx| {
+                                root.media_ask = Some(None);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(default_path),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("media-ask-existing")
+                            .label(cx.tr("I have existing media folder"))
+                            .variant(if picked.is_some() {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(|root, _, _, cx| {
+                                let picking = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some(cx.tr("Use this media folder").into()),
+                                });
+                                cx.spawn(async move |root, cx| {
+                                    let folder = match picking.await {
+                                        Ok(Ok(Some(mut paths))) if !paths.is_empty() => {
+                                            paths.swap_remove(0)
+                                        }
+                                        _ => return,
+                                    };
+                                    let _ = root.update(cx, |root, cx| {
+                                        root.media_ask = Some(Some(folder));
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    )
+                    .children(picked.clone().map(|folder| {
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(folder.display().to_string())
+                    })),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("media-ask-ok")
+                        .label(cx.tr("OK"))
+                        .on_click(cx.listener(|root, _, _, cx| {
+                            let folder = root.media_ask.take().flatten();
+                            root.messages.update(cx, |log, cx| {
+                                log.set_download_folder(folder, cx);
+                            });
+                            cx.notify();
+                        })),
+                ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(theme.deep).opacity(0.72))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     /// The window's content, laid out for a window `width` wide, with the
     /// title `strip` where it belongs (its room left empty without one).
     pub(super) fn content(
@@ -230,6 +319,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.shows_chats(cx) {
+            self.saw_pairing = true;
             // Restoring can come before linking: the backups page opens
             // over the pairing screen, and after the restart the QR
             // code links again (the link is never in a backup).
@@ -270,6 +360,19 @@ impl Root {
                 .children(self.picker.clone())
                 .into_any_element();
         }
+        // A fresh link in this window with no media choice made
+        // before linking asks once where media goes; a choice
+        // already made (restore or existing folder) asks nothing.
+        if self.saw_pairing
+            && self.media_ask.is_none()
+            && !self.messages.read(cx).media_folder_chosen()
+        {
+            self.media_ask = Some(None);
+        }
+        if self.messages.read(cx).media_folder_chosen() {
+            self.saw_pairing = false;
+        }
+        let media_ask = self.media_ask_card(cx);
         let reconnecting = matches!(self.session.read(cx).state(), SessionState::Reconnecting);
         div()
             .size_full()
@@ -285,6 +388,7 @@ impl Root {
             // The azkar pill under the title strip's right end.
             .children(self.azkar_pill(cx))
             .child(self.call_views.picker.clone())
+            .children(media_ask)
             // Chats stay readable offline, so the news floats over them
             // instead of replacing them.
             .when(reconnecting, |content| {

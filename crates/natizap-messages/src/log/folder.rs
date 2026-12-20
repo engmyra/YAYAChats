@@ -63,6 +63,11 @@ impl MessageLog {
         self.keep_prefs(cx);
     }
 
+    /// Whether the user already answered where media goes.
+    pub fn media_folder_chosen(&self) -> bool {
+        self.prefs.media_folder_chosen
+    }
+
     pub fn download_folder(&self) -> Option<&Path> {
         self.prefs
             .media_copies
@@ -146,6 +151,7 @@ impl MessageLog {
             );
             return;
         }
+        self.prefs.media_folder_chosen = true;
         self.apply_download_folder(folder, true, cx);
     }
 

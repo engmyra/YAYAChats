@@ -625,12 +625,14 @@ fn set_media_copies(data_dir: &Path, target: Option<&Path>) {
         let mut lines: Vec<String> = text
             .lines()
             .filter(|line| {
-                line.split_once('=')
-                    .is_none_or(|(key, _)| key.trim() != "media_copies")
+                line.split_once('=').is_none_or(|(key, _)| {
+                    !matches!(key.trim(), "media_copies" | "media_folder_chosen")
+                })
             })
             .map(str::to_owned)
             .collect();
         lines.push(format!("media_copies={value}"));
+        lines.push("media_folder_chosen=on".to_owned());
         let _ = fs::write(&conf, lines.join("\n") + "\n");
     }
 }

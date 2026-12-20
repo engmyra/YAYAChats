@@ -22,9 +22,14 @@ use crate::key::Opener;
 use crate::preferences::{Destination, Encryption, Kind, Schedule};
 use crate::settings_zip::Summary;
 
+/// The existing media folder the user settled on before linking:
+/// `None` is the default media folder. The pairing screen keeps it
+/// as the download folder and goes back to the QR code.
+#[derive(Debug)]
+pub struct MediaFolderPicked(pub Option<PathBuf>);
+
 /// Changes how [`Backups`] are kept, and restores one: the backups page
 /// of the settings window.
-#[derive(Debug)]
 pub struct BackupSettings {
     backups: Entity<Backups>,
     /// A key just made, shown until the user says it is kept.
@@ -56,6 +61,27 @@ pub struct BackupSettings {
     restore_media: Option<PathBuf>,
     /// The restart after a pairing restore is already counting.
     restarting: bool,
+    /// An existing media folder picked before linking, while the
+    /// same/default/another choice waits for OK.
+    existing_media: Option<PathBuf>,
+    /// In that choice, the default folder is the one picked.
+    existing_use_default: bool,
+    /// Restore was pressed and the media-folder confirmation
+    /// (default path, or another path) waits for Confirm.
+    confirming: bool,
+    /// What opens the backup, kept from Restore until Confirm.
+    pending_opener: Option<Opener>,
+}
+
+impl gpui::EventEmitter<MediaFolderPicked> for BackupSettings {}
+
+impl std::fmt::Debug for BackupSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupSettings")
+            .field("restore_only", &self.restore_only)
+            .field("confirming", &self.confirming)
+            .finish_non_exhaustive()
+    }
 }
 
 impl BackupSettings {
@@ -107,6 +133,10 @@ impl BackupSettings {
             restore_only,
             restore_media: None,
             restarting: false,
+            existing_media: None,
+            existing_use_default: false,
+            confirming: false,
+            pending_opener: None,
         }
     }
 
@@ -164,28 +194,41 @@ impl BackupSettings {
         .detach();
     }
 
-    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Restore pressed: check the key/password reads, then ask
+    /// where the restored media goes before anything is restored.
+    fn restore(&mut self, cx: &mut Context<Self>) {
         if self.restoring.is_none() && self.restoring_cloud.is_none() {
             return;
         }
         match Opener::parse(self.key_field.read(cx).text()) {
             Ok(opener) => {
                 self.key_problem = None;
-                self.key_field
-                    .update(cx, |field, cx| field.clear(window, cx));
-                let media = self.restore_media.clone();
-                if let Some((provider, backup)) = self.restoring_cloud.clone() {
-                    self.backups.update(cx, |backups, cx| {
-                        backups.restore_cloud(provider, backup, opener, media, cx);
-                    });
-                } else if let Some(file) = self.restoring.clone() {
-                    self.backups
-                        .update(cx, |backups, cx| backups.restore(file, opener, media, cx));
-                }
+                self.pending_opener = Some(opener);
+                self.confirming = true;
             }
             Err(error) => {
                 self.key_problem = Some(cx.tr_text(&error.to_string()).to_owned().into());
             }
+        }
+        cx.notify();
+    }
+
+    /// The media folder confirmed: restore for real, into it.
+    fn confirm_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opener) = self.pending_opener.take() else {
+            return;
+        };
+        self.confirming = false;
+        self.key_field
+            .update(cx, |field, cx| field.clear(window, cx));
+        let media = self.restore_media.clone();
+        if let Some((provider, backup)) = self.restoring_cloud.clone() {
+            self.backups.update(cx, |backups, cx| {
+                backups.restore_cloud(provider, backup, opener, media, cx);
+            });
+        } else if let Some(file) = self.restoring.clone() {
+            self.backups
+                .update(cx, |backups, cx| backups.restore(file, opener, media, cx));
         }
         cx.notify();
     }
@@ -854,42 +897,35 @@ impl BackupSettings {
         Some(page)
     }
 
-    /// Where the restored media lands: the default media folder,
-    /// or another folder picked here, which then stays the folder
-    /// coming media goes to.
-    fn restore_media_choice(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
-        let chosen = self.restore_media.clone();
-        let path = chosen.as_ref().map_or_else(
-            || {
-                crate::default_media_folder().map_or_else(
-                    || "Downloads\\YAYAChats".to_owned(),
-                    |folder| folder.display().to_string(),
-                )
-            },
+    fn default_media_path() -> String {
+        crate::default_media_folder().map_or_else(
+            || "Downloads\\YAYAChats".to_owned(),
             |folder| folder.display().to_string(),
-        );
+        )
+    }
+
+    /// After Restore is pressed: where the restored media lands,
+    /// the default media folder (path shown) or another path
+    /// browsed for, which then stays the folder coming media
+    /// goes to. Confirm starts the restore; Cancel goes back.
+    fn restore_media_confirmation(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let chosen = self.restore_media.clone();
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(row(
-                cx.tr("Media folder"),
+                cx.tr("Restore media folder"),
                 cx.tr(
-                    "Restored media goes here, and media downloaded after the restore goes here too. The default is Downloads\\YAYAChats.",
+                    "Restored media goes here, and media downloaded after the restore goes here too.",
                 ),
                 theme,
             ))
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .text_color(rgb(theme.muted))
-                    .font_family(MONO_FONT)
-                    .child(path),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_wrap()
+                    .items_center()
                     .gap_2()
                     .child(
                         Button::new("backup-restore-media-default")
@@ -905,8 +941,22 @@ impl BackupSettings {
                             })),
                     )
                     .child(
-                        Button::new("backup-restore-media-change")
-                            .label(cx.tr("Change media folder"))
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .font_family(MONO_FONT)
+                            .child(Self::default_media_path()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("backup-restore-media-another")
+                            .label(cx.tr("Choose another path"))
                             .variant(if chosen.is_some() {
                                 ButtonVariant::Primary
                             } else {
@@ -918,8 +968,240 @@ impl BackupSettings {
                                     cx.notify();
                                 });
                             })),
+                    )
+                    .children(chosen.map(|folder| {
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .font_family(MONO_FONT)
+                            .child(folder.display().to_string())
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("backup-restore-confirm-cancel")
+                            .label(cx.tr("Cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirming = false;
+                                this.pending_opener = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("backup-restore-confirm")
+                            .label(cx.tr("Confirm"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_restore(window, cx);
+                            })),
                     ),
             )
+    }
+
+    /// An existing media folder was picked before linking: use
+    /// that same folder, the default, or browse for another.
+    /// OK hands the choice to the pairing screen.
+    fn existing_media_choice(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let existing = self.existing_media.clone().unwrap_or_default();
+        let use_default = self.existing_use_default;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row(
+                cx.tr("Media folder"),
+                cx.tr("Coming media goes to the folder you keep here."),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("backup-existing-media-same")
+                            .label(cx.tr("Use same existing media folder"))
+                            .variant(if use_default {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Primary
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.existing_use_default = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .font_family(MONO_FONT)
+                            .child(existing.display().to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("backup-existing-media-default")
+                            .label(cx.tr("Use default media folder"))
+                            .variant(if use_default {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.existing_use_default = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .font_family(MONO_FONT)
+                            .child(Self::default_media_path()),
+                    ),
+            )
+            .child(
+                div().flex().child(
+                    Button::new("backup-existing-media-another")
+                        .label(cx.tr("Choose another path"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            Self::pick(false, cx, |this, folder, cx| {
+                                this.existing_media = Some(folder);
+                                this.existing_use_default = false;
+                                cx.notify();
+                            });
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("backup-existing-media-cancel")
+                            .label(cx.tr("Cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.existing_media = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("backup-existing-media-ok")
+                            .label(cx.tr("OK"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let picked = if this.existing_use_default {
+                                    None
+                                } else {
+                                    this.existing_media.clone()
+                                };
+                                this.existing_media = None;
+                                cx.emit(MediaFolderPicked(picked));
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    /// Restoring from Google Drive before linking: connect when
+    /// not signed in, then the full backups there, newest first.
+    fn google_restore(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let provider = Provider::GoogleDrive;
+        let backups = self.backups.read(cx);
+        let busy = backups.activity().busy();
+        let mut page = div().flex().flex_col().gap_2().child(row(
+            cx.tr("Restore from Google Drive"),
+            cx.tr("Restore from your Google Drive account"),
+            theme,
+        ));
+        if !backups.configured(provider) {
+            return page.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Google Drive is not set up in this build yet")),
+            );
+        }
+        if !backups.connected(provider) {
+            return page.child(
+                div().flex().child(
+                    Button::new("backup-google-connect")
+                        .label(cx.tr("Connect Google Drive"))
+                        .when(busy, |button| button.variant(ButtonVariant::Secondary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.backups.update(cx, |backups, cx| {
+                                backups.connect(Provider::GoogleDrive, cx);
+                            });
+                        })),
+                ),
+            );
+        }
+        let list: Vec<CloudBackup> = backups
+            .cloud_list()
+            .iter()
+            .filter(|backup| backup.kind() == Kind::Full)
+            .cloned()
+            .collect();
+        page = page.child(
+            div().flex().child(
+                Button::new("backup-google-refresh")
+                    .label(cx.tr("Refresh list"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.backups.update(cx, |backups, cx| {
+                            backups.refresh_list(Provider::GoogleDrive, cx);
+                        });
+                    })),
+            ),
+        );
+        if list.is_empty() {
+            page = page.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("No cloud backups listed yet. Refresh the list.")),
+            );
+        }
+        for backup in list {
+            let chosen = backup.clone();
+            page = page.child(
+                row(
+                    backup.name.clone(),
+                    format!("{} · {}", size_text(backup.size), backup.modified),
+                    theme,
+                )
+                .when(!busy, |row| {
+                    row.child(
+                        Button::new(SharedString::from(format!(
+                            "backup-google-restore-{}",
+                            backup.id
+                        )))
+                        .label(cx.tr("Restore…"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.restoring = None;
+                            this.restoring_cloud = Some((Provider::GoogleDrive, chosen.clone()));
+                            this.key_problem = None;
+                            cx.notify();
+                        })),
+                    )
+                }),
+            );
+        }
+        page
     }
 
     fn restore_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
@@ -950,6 +1232,9 @@ impl BackupSettings {
                 ),
             );
         }
+        if self.existing_media.is_some() {
+            return section.child(self.existing_media_choice(theme, cx));
+        }
         if self.restoring.is_none() && self.restoring_cloud.is_none() {
             let mut page = section
                 .child(row(
@@ -966,8 +1251,7 @@ impl BackupSettings {
                         )
                     },
                     theme,
-                ))
-                .child(self.restore_media_choice(theme, cx));
+                ));
             // Before linking there is no settings-only choice to
             // make: a full backup is the restore on offer.
             let kinds: &[Kind] = if self.restore_only {
@@ -1003,7 +1287,31 @@ impl BackupSettings {
                     ),
                 );
             }
+            if self.restore_only {
+                page = page.child(self.google_restore(theme, cx)).child(
+                    row(
+                        cx.tr("Choose existing media folder"),
+                        cx.tr("Old downloads stay linked to their messages"),
+                        theme,
+                    )
+                    .child(
+                        Button::new("backup-existing-media-browse")
+                            .label(cx.tr("Browse"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                Self::pick(false, cx, |this, folder, cx| {
+                                    this.existing_media = Some(folder);
+                                    this.existing_use_default = false;
+                                    cx.notify();
+                                });
+                            })),
+                    ),
+                );
+            }
             return page;
+        }
+        if self.confirming {
+            return section.child(self.restore_media_confirmation(theme, cx));
         }
         let problem = self.key_problem.clone().or(match &activity {
             Activity::Failed(error) => Some(error.clone()),
@@ -1023,7 +1331,6 @@ impl BackupSettings {
             _ => None,
         };
         section
-            .child(self.restore_media_choice(theme, cx))
             .child(row(cx.tr("Type the backup's key or password"), name, theme))
             .child(
                 div()
@@ -1063,6 +1370,8 @@ impl BackupSettings {
                                 this.restoring = None;
                                 this.restoring_cloud = None;
                                 this.key_problem = None;
+                                this.confirming = false;
+                                this.pending_opener = None;
                                 cx.notify();
                             })),
                     )
@@ -1071,7 +1380,8 @@ impl BackupSettings {
                             Button::new("backup-restore")
                                 .label(cx.tr("Restore"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.restore(window, cx);
+                                    let _ = window;
+                                    this.restore(cx);
                                 })),
                         )
                     }),
