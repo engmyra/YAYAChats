@@ -63,6 +63,8 @@ pub struct TextInput {
     /// The owner shows the right-click menu itself (the composer's
     /// corrections and formatting), so the field's own stays shut.
     pub(crate) owner_menu: bool,
+    /// A password or key: shown as stars, never copied or cut out.
+    pub(crate) masked: bool,
 }
 
 impl EventEmitter<Submitted> for TextInput {}
@@ -107,6 +109,7 @@ impl TextInput {
             is_selecting: false,
             menu_at: None,
             owner_menu: false,
+            masked: false,
         }
     }
 
@@ -151,6 +154,14 @@ impl TextInput {
     #[must_use]
     pub fn menu_from_owner(mut self) -> Self {
         self.owner_menu = true;
+        self
+    }
+
+    /// Shows stars instead of the text, for a password or key, and
+    /// never copies or cuts it to the clipboard.
+    #[must_use]
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
         self
     }
 
@@ -510,7 +521,7 @@ impl TextInput {
 
     /// Copies the selection to the clipboard, if any. For a menu's Copy.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             let selected = self.content[self.selected_range.clone()].to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(selected));
         }
@@ -533,7 +544,7 @@ impl TextInput {
     /// field: text may be selected elsewhere on screen while the field
     /// keeps the focus, as in a conversation, where the composer does.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        if self.masked || self.selected_range.is_empty() {
             cx.propagate();
             return;
         }

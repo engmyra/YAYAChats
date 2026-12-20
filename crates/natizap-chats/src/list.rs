@@ -9,8 +9,7 @@ use natizap_protocol::Protocol;
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 
 use natizap_protocol::{
-    Account, CallOutcome, CallRecord, ChatId, ContentKind, Disappearing, Marked, PersonName,
-    Typing,
+    Account, CallOutcome, CallRecord, ChatId, ContentKind, Disappearing, Marked, PersonName, Typing,
 };
 use natizap_ui::{Tr as _, fill, is_right_to_left};
 
@@ -1436,7 +1435,8 @@ fn settle_owner(
     if pairing
         && !explicit_logout
         && matches!(store.owner_jid(), Ok(None))
-        && matches!(store.blocked_jid(), Ok(None))
+        && (matches!(store.blocked_jid(), Ok(None))
+            || matches!(store.blocked_jid(), Ok(Some(ref b)) if b == linked))
         && std::fs::read_to_string(account_dir.join("account.conf"))
             .ok()
             .and_then(|conf| {

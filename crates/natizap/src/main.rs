@@ -108,30 +108,20 @@ fn main() -> anyhow::Result<()> {
     // pictures) from an earlier run are private content outside
     // the data folder: they go before anything opens.
     natizap_accounts::clean_temp_previews();
-    // Before any store opens: a restore chosen last run takes their place.
-    match natizap_backup::finish_restore(&data_dir) {
-        Ok(true) => tracing::info!("restored the backup chosen"),
-        Ok(false) => {}
-        Err(error) => tracing::error!(%error, "could not finish restoring a backup"),
-    }
-    // Stored file paths still name the old `natizap` folder after the
-    // rename to `YAYAChats`; point them at the new one once, before any
-    // store opens. The marker keeps later starts from redoing it, and a
-    // failure leaves no marker, so the next start tries again.
-    if data_dir.file_name().is_some_and(|name| name == "YAYAChats") {
-        let marker = data_dir.join(".data-folder-renamed");
-        if !marker.exists() {
-            if let Some(old) = data_dir.parent().map(|base| base.join("natizap")) {
-                match natizap_backup::point_stored_paths(&data_dir, &old) {
-                    Ok(()) => {
-                        let _ = std::fs::write(&marker, "natizap -> YAYAChats\n");
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "could not point stored paths at YAYAChats")
-                    }
-                }
-            }
+    // Before any store opens: a restore chosen last run takes their
+    // place. Headless does it here; the windowed start shows a
+    // progress window while it places (below), never a silent wait.
+    if headless {
+        match natizap_backup::finish_restore(&data_dir) {
+            Ok(true) => tracing::info!("restored the backup chosen"),
+            Ok(false) => {}
+            Err(error) => tracing::error!(%error, "could not finish restoring a backup"),
         }
+    }
+    // Stored paths pointing at the old folder are repointed after a
+    // staged restore places (below, or here when none waits).
+    if headless || !natizap_backup::restore_pending(&data_dir) {
+        point_old_paths(&data_dir);
     }
     let asked = instance.listen();
     // Read now: a rebuild replaces the file, and the path the running
@@ -173,42 +163,179 @@ fn main() -> anyhow::Result<()> {
             // System fonts still render every screen, just less consistently.
             tracing::error!(?error, "could not load the bundled fonts");
         }
-        startup::phase("building accounts and shell");
-        let shell = shell(&data_dir, &executable, cx);
-        startup::phase("accounts and shell built");
-        #[cfg(target_os = "macos")]
-        macos::add_menu(cx, shell.downgrade());
-        shell.update(cx, |shell, cx| {
-            shell.show(None, cx);
-            shell.start_tray(cx);
-            #[cfg(target_os = "linux")]
-            match natizap_launcher::Launcher::new(data_dir.join("icons")) {
-                Ok(launcher) => shell.start_launcher(launcher, cx),
-                Err(error) => tracing::warn!(%error, "the launcher keeps the package's icon"),
-            }
-        });
-        let asking = shell.clone();
-        let asked = asked.clone();
-        cx.spawn(async move |cx| {
-            while let Ok(ask) = asked.recv().await {
-                asking.update(cx, |shell, cx| match ask {
-                    Asked::Show => shell.show(None, cx),
-                    Asked::Mcp(stream) => shell.serve_agent(stream, cx),
-                });
-            }
-        })
-        .detach();
-        let reopening = shell.clone();
-        let reopened = reopened.clone();
-        cx.spawn(async move |cx| {
-            while reopened.recv().await.is_ok() {
-                reopening.update(cx, |shell, cx| shell.show(None, cx));
-            }
-        })
-        .detach();
-        cx.activate(true);
+        if natizap_backup::restore_pending(&data_dir) {
+            // A staged restore places first, in a visible progress
+            // window; the shell (and every store) waits for it.
+            let splash = cx.new(|_| RestoreSplash::default());
+            let window = cx
+                .open_window(
+                    window_options(
+                        "YAYAChats",
+                        size(px(420.0), px(220.0)),
+                        size(px(420.0), px(220.0)),
+                        cx,
+                    ),
+                    |_, _| splash.clone(),
+                )
+                .ok();
+            let (send, receive) = async_channel::unbounded::<natizap_backup::RestoreProgress>();
+            let placing_dir = data_dir.clone();
+            std::thread::spawn(move || {
+                match natizap_backup::finish_restore_reporting(&placing_dir, &|progress| {
+                    let _ = send.try_send(progress);
+                }) {
+                    Ok(true) => tracing::info!("restored the backup chosen"),
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "could not finish restoring a backup")
+                    }
+                }
+                point_old_paths(&placing_dir);
+            });
+            let data_dir = data_dir.clone();
+            let executable = executable.clone();
+            let asked = asked.clone();
+            let reopened = reopened.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(progress) = receive.recv().await {
+                    splash.update(cx, |splash, cx| {
+                        splash.progress = progress;
+                        cx.notify();
+                    });
+                }
+                if let Some(window) = window {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+                start_shell(&data_dir, &executable, asked, reopened, cx);
+            })
+            .detach();
+            cx.activate(true);
+            return;
+        }
+        start_shell(&data_dir, &executable, asked, reopened, cx);
     });
     Ok(())
+}
+
+/// Stored file paths still name the old `natizap` folder after the
+/// rename to `YAYAChats`; point them at the new one once, before any
+/// store opens. The marker keeps later starts from redoing it, and a
+/// failure leaves no marker, so the next start tries again.
+fn point_old_paths(data_dir: &Path) {
+    if data_dir.file_name().is_some_and(|name| name == "YAYAChats") {
+        let marker = data_dir.join(".data-folder-renamed");
+        if !marker.exists() {
+            if let Some(old) = data_dir.parent().map(|base| base.join("natizap")) {
+                match natizap_backup::point_stored_paths(data_dir, &old) {
+                    Ok(()) => {
+                        let _ = std::fs::write(&marker, "natizap -> YAYAChats\n");
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not point stored paths at YAYAChats")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Builds the shell and shows the main window: at once on an ordinary
+/// start, after the restore progress window on a restoring one.
+fn start_shell(
+    data_dir: &Path,
+    executable: &Path,
+    asked: async_channel::Receiver<Asked>,
+    reopened: async_channel::Receiver<()>,
+    cx: &mut App,
+) {
+    startup::phase("building accounts and shell");
+    let shell = shell(data_dir, executable, cx);
+    startup::phase("accounts and shell built");
+    #[cfg(target_os = "macos")]
+    macos::add_menu(cx, shell.downgrade());
+    shell.update(cx, |shell, cx| {
+        shell.show(None, cx);
+        shell.start_tray(cx);
+        #[cfg(target_os = "linux")]
+        match natizap_launcher::Launcher::new(data_dir.join("icons")) {
+            Ok(launcher) => shell.start_launcher(launcher, cx),
+            Err(error) => tracing::warn!(%error, "the launcher keeps the package's icon"),
+        }
+    });
+    let asking = shell.clone();
+    let asked = asked.clone();
+    cx.spawn(async move |cx| {
+        while let Ok(ask) = asked.recv().await {
+            asking.update(cx, |shell, cx| match ask {
+                Asked::Show => shell.show(None, cx),
+                Asked::Mcp(stream) => shell.serve_agent(stream, cx),
+            });
+        }
+    })
+    .detach();
+    let reopening = shell.clone();
+    let reopened = reopened.clone();
+    cx.spawn(async move |cx| {
+        while reopened.recv().await.is_ok() {
+            reopening.update(cx, |shell, cx| shell.show(None, cx));
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
+
+/// The window shown while a staged restore is put in place at
+/// startup: percent, files and bytes, so a big restore never looks
+/// like a hang.
+#[derive(Default)]
+struct RestoreSplash {
+    progress: natizap_backup::RestoreProgress,
+}
+
+impl gpui::Render for RestoreSplash {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        let progress = self.progress;
+        let percent = progress.percent();
+        gpui::div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .bg(gpui::rgb(0x111b21))
+            .text_color(gpui::rgb(0xe9edef))
+            .child(gpui::div().text_xl().child("Restoring your backup…"))
+            .child(
+                gpui::div()
+                    .w(px(320.0))
+                    .h(px(8.0))
+                    .rounded_full()
+                    .bg(gpui::rgb(0x2a3942))
+                    .child(
+                        gpui::div()
+                            .h_full()
+                            .w(px(320.0 * percent as f32 / 100.0))
+                            .rounded_full()
+                            .bg(gpui::rgb(0x00a884)),
+                    ),
+            )
+            .child(format!(
+                "{percent}% — {} of {} files",
+                progress.files_done, progress.files_total
+            ))
+            .child(
+                gpui::div()
+                    .text_sm()
+                    .text_color(gpui::rgb(0x8696a0))
+                    .child("Keep YAYAChats open; chats open when this finishes."),
+            )
+    }
 }
 
 /// `natizap mcp`: an MCP server over standard input and output for AI

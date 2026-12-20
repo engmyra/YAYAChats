@@ -324,8 +324,9 @@ pub(super) struct ChatPrefs {
     pub(super) translate_target: TranslateTarget,
     /// Messages translate by Google's free online service, the
     /// text leaving the computer, instead of by the local models.
-    /// On unless turned off: the models are a 308 MB download and
-    /// translate Arabic badly, which is why online is the default.
+    /// Off by default: translation is the user's choice to enable,
+    /// and no model downloads until they ask to translate. An
+    /// explicit `online_translate=on` already kept is preserved.
     pub(super) online_translate: bool,
     /// The user has been told online translation sends message text
     /// to Google and agreed: the first manual translation asks,
@@ -366,7 +367,7 @@ impl Default for ChatPrefs {
             media_folder_chosen: false,
             keep_view_once_sent: true,
             translate_target: TranslateTarget::default(),
-            online_translate: true,
+            online_translate: false,
             online_translate_seen: false,
             auto_translate: HashSet::new(),
             smart_replies: true,
@@ -444,8 +445,9 @@ impl ChatPrefs {
                         .find(|target| target.key() == value)
                 })
                 .unwrap_or_default(),
-            // On unless turned off, files written before it existed too.
-            online_translate: value("online_translate").is_none_or(|value| value != "off"),
+            // Off unless explicitly turned on; a kept explicit
+            // choice (on or off) is preserved as written.
+            online_translate: value("online_translate").is_some_and(|value| value == "on"),
             online_translate_seen: value("online_translate_google_seen")
                 .is_some_and(|value| value == "on"),
             auto_translate: chats("auto_translate"),

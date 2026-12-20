@@ -34,6 +34,8 @@ pub(crate) struct Progress {
     pub(crate) stage: Stage,
     pub(crate) done: u64,
     pub(crate) total: u64,
+    /// Media files extracted so far, while restoring.
+    pub(crate) files: u64,
 }
 
 impl Progress {
@@ -42,6 +44,7 @@ impl Progress {
             stage,
             done: 0,
             total: 0,
+            files: 0,
         }
     }
 
@@ -441,6 +444,7 @@ impl Backups {
                     stage: Stage::Packing,
                     done,
                     total,
+                    files: 0,
                 });
             })?;
             report(Progress::new(Stage::Verifying));
@@ -452,6 +456,7 @@ impl Backups {
                             stage: Stage::Uploading,
                             done,
                             total,
+                            files: 0,
                         });
                     })?;
                     None
@@ -505,6 +510,7 @@ impl Backups {
                     stage: Stage::Packing,
                     done,
                     total,
+                    files: 0,
                 });
             })?;
             report(Progress::new(Stage::Verifying));
@@ -529,6 +535,7 @@ impl Backups {
                     stage: Stage::Uploading,
                     done,
                     total,
+                    files: 0,
                 });
             })?;
             Ok(Done::BackedUp(kind, 0, None))
@@ -549,13 +556,20 @@ impl Backups {
         }
         let data_dir = self.data_dir.clone();
         self.run(cx, Stage::Restoring, move |report| {
-            let stats = archive::unpack(&file, &opener, &data_dir, &|done, total| {
-                report(Progress {
-                    stage: Stage::Restoring,
-                    done,
-                    total,
-                });
-            })?;
+            let stats = archive::unpack(
+                &file,
+                &opener,
+                &data_dir,
+                media.as_deref(),
+                &|done, total, files| {
+                    report(Progress {
+                        stage: Stage::Restoring,
+                        done,
+                        total,
+                        files,
+                    });
+                },
+            )?;
             archive::note_restore_media(&data_dir, media.as_deref())?;
             Ok(Done::Restored(stats.0, stats.1))
         });
@@ -583,15 +597,23 @@ impl Backups {
                     stage: Stage::Downloading,
                     done,
                     total,
+                    files: 0,
                 });
             })?;
-            let unpacked = archive::unpack(&file, &opener, &data_dir, &|done, total| {
-                report(Progress {
-                    stage: Stage::Restoring,
-                    done,
-                    total,
-                });
-            });
+            let unpacked = archive::unpack(
+                &file,
+                &opener,
+                &data_dir,
+                media.as_deref(),
+                &|done, total, files| {
+                    report(Progress {
+                        stage: Stage::Restoring,
+                        done,
+                        total,
+                        files,
+                    });
+                },
+            );
             if unpacked.is_ok() {
                 let _ = fs::remove_file(&file);
                 cloud::clean_staging(&data_dir);

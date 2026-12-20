@@ -1041,7 +1041,8 @@ fn settle_owner(
     if pairing
         && !explicit_logout
         && matches!(store.owner_jid(), Ok(None))
-        && matches!(store.blocked_jid(), Ok(None))
+        && (matches!(store.blocked_jid(), Ok(None))
+            || matches!(store.blocked_jid(), Ok(Some(ref b)) if b == linked))
         && known_phone
             .as_deref()
             .is_some_and(|p| same_number(p, linked))

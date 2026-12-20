@@ -43,6 +43,27 @@ pub fn finish_restore(data_dir: &Path) -> Result<bool, BackupError> {
     archive::finish(data_dir)
 }
 
+pub use archive::RestoreProgress;
+
+/// Whether a staged restore waits to be put in place at startup, so
+/// the start can show its progress instead of a silent wait.
+#[must_use]
+pub fn restore_pending(data_dir: &Path) -> bool {
+    archive::restore_pending(data_dir)
+}
+
+/// [`finish_restore`], reporting files and bytes placed as it goes.
+///
+/// # Errors
+///
+/// As [`finish_restore`].
+pub fn finish_restore_reporting(
+    data_dir: &Path,
+    progress: &(dyn Fn(RestoreProgress) + Sync),
+) -> Result<bool, BackupError> {
+    archive::finish_reporting(data_dir, progress)
+}
+
 /// The default media folder restored and downloaded media goes to
 /// when no other folder is picked: `YAYAChats` in Downloads.
 pub fn default_media_folder() -> Option<PathBuf> {
@@ -107,6 +128,12 @@ pub enum BackupError {
     /// The file is not a natizap backup, or one from a newer version.
     #[error("this is not a YAYAChats backup this version can read")]
     NotABackup,
+    /// Stale restore staging could not be cleared or moved aside.
+    #[error(
+        "an earlier restore left {0} behind and it could not be cleared; \
+         close YAYAChats, delete that folder, and restore again"
+    )]
+    StagingBusy(PathBuf),
     /// The backup opened but its content is cut short or corrupt.
     #[error("the backup is damaged")]
     Damaged,

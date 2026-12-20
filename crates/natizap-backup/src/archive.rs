@@ -10,7 +10,7 @@
 //! backup taken while natizap writes to them is still consistent.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read as _, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use flate2::Compression;
@@ -38,6 +38,12 @@ const DOWNLOADS: &str = "yayachats-downloads";
 /// Where the restore media-folder choice waits for the restart that
 /// puts the restore in place: `default`, or the folder picked.
 pub(crate) const RESTORE_MEDIA: &str = "restore-media-folder.txt";
+/// Inside the staged restore: media already extracted direct to the
+/// chosen folder at unpack time, as `files bytes`. Its presence tells
+/// the restart placement the media is already there (no staged copy,
+/// no second space for a big backup), so it only rewrites stored
+/// paths to the chosen folder and logs the summary.
+const DIRECT_MEDIA: &str = "restore-media-direct.txt";
 
 /// What is left out of a full backup, by name at the top of the data
 /// folder or of an account's folder in it: the link's keys (restoring
@@ -444,20 +450,136 @@ impl Drop for Snapshots {
     }
 }
 
-/// Opens the backup at `backup` with `opener` (its key or its password)
-/// and unpacks it beside the data in `data_dir`, where it waits for
-/// natizap to start again: the stores are open while it runs.
-/// `progress` is told the sealed bytes read of the file's size.
+/// Clears restore staging (`restore.partial` / `restore.pending`) left
+/// by an earlier restore, so a new one can take its place. On Windows
+/// a plain `remove_dir_all` fails with "Access is denied" when a file
+/// inside is read-only or briefly locked (antivirus, Explorer, the
+/// previous copy still closing), and ignoring that failure left the
+/// rename onto the stale folder to fail the same way. So: clear the
+/// read-only flags, retry a few times, and if the folder still will
+/// not go, move it aside in the same folder (a rename, never a copy,
+/// however big the backup) and delete the moved copy best-effort; a
+/// leftover `.stale-*` folder is inert and the next clear retries it.
+/// Only when even the move fails is the restore refused, in plain
+/// words.
+fn clear_staging(path: &Path) -> Result<(), BackupError> {
+    fn unreadonly(path: &Path) {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
+            if meta.is_dir() {
+                if let Ok(entries) = fs::read_dir(path) {
+                    for entry in entries.filter_map(Result::ok) {
+                        unreadonly(&entry.path());
+                    }
+                }
+            }
+        }
+    }
+    fn remove(path: &Path) -> std::io::Result<()> {
+        if path.is_dir() && !path.is_symlink() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    }
+    // Leftovers from an earlier clear that could only move staging
+    // aside: retry deleting them, never fail on them.
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(entries) = fs::read_dir(parent) {
+            let prefix = format!("{}.stale-", name.to_string_lossy());
+            for entry in entries.filter_map(Result::ok) {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    unreadonly(&entry.path());
+                    let _ = remove(&entry.path());
+                }
+            }
+        }
+    }
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    let mut last = None;
+    for attempt in 0..5 {
+        unreadonly(path);
+        match remove(path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                if fs::symlink_metadata(path).is_err() {
+                    return Ok(());
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(100 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    // Still locked: move it aside in the same folder so the restore
+    // can proceed; deleting the moved copy is best-effort.
+    let aside = (0..100).find_map(|n| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".stale-{}-{n}", std::process::id()));
+        let aside = PathBuf::from(name);
+        (!aside.exists()).then_some(aside)
+    });
+    if let Some(aside) = aside {
+        if fs::rename(path, &aside).is_ok() {
+            tracing::warn!(
+                staging = %path.display(),
+                aside = %aside.display(),
+                "stale restore staging would not delete; moved aside"
+            );
+            unreadonly(&aside);
+            let _ = remove(&aside);
+            return Ok(());
+        }
+    }
+    tracing::error!(
+        staging = %path.display(),
+        error = ?last,
+        "stale restore staging could not be cleared"
+    );
+    Err(BackupError::StagingBusy(path.to_owned()))
+}
+
+/// Opens the backup at `backup` with `opener` (its key or its
+/// password). Media (the packed download folders) extracts direct
+/// into the chosen media folder `media` (the default download root
+/// when none was chosen): a big backup's media is never staged and
+/// copied again, so it takes its own space once. A file already
+/// there with the same hash is skipped; a different file under the
+/// same name is kept beside it under a numbered name, never
+/// overwritten; the media index merges line by line. Everything
+/// else — databases, settings, session-shaped files — is staged in
+/// `restore.partial`, renamed whole to `restore.pending`, and put
+/// in place at the next start, so a failed or interrupted restore
+/// never half-replaces the live data. Media that landed direct
+/// before a failure stays: it is the user's own files in their own
+/// folder, and a retry hash-skips it. `progress` is told the sealed
+/// bytes read of the file's size and the media files done so far.
 pub(crate) fn unpack(
     backup: &Path,
     opener: &Opener,
     data_dir: &Path,
-    progress: &dyn Fn(u64, u64),
+    media: Option<&Path>,
+    progress: &dyn Fn(u64, u64, u64),
 ) -> Result<(u64, u64), BackupError> {
     let unpacking = data_dir.join(UNPACKING);
-    let _ = fs::remove_dir_all(&unpacking);
+    clear_staging(&unpacking)?;
     fs::create_dir_all(&unpacking).map_err(|error| BackupError::io(&unpacking, error))?;
+    let target = media
+        .map(Path::to_owned)
+        .or_else(default_download_root)
+        .unwrap_or_else(|| data_dir.join(DOWNLOADS));
     let total = fs::metadata(backup).map(|m| m.len()).unwrap_or_default();
+    let files_done = std::cell::Cell::new(0u64);
+    let counting = |done: u64, total: u64| progress(done, total, files_done.get());
+    let mut stats = (0u64, 0u64);
     let unpacked = File::open(backup)
         .map_err(|error| BackupError::io(backup, error))
         .and_then(|file| {
@@ -465,13 +587,18 @@ pub(crate) fn unpack(
                 inner: file,
                 read: 0,
                 total,
-                progress,
+                progress: &counting,
             }))
         })
         .and_then(|opened| {
-            tar::Archive::new(GzDecoder::new(opened))
-                .unpack(&unpacking)
-                .map_err(|_| BackupError::Damaged)
+            extract(
+                tar::Archive::new(GzDecoder::new(opened)),
+                &unpacking,
+                &target,
+                data_dir,
+                &mut stats,
+                &files_done,
+            )
         })
         .and_then(|()| {
             let mut manifest = String::new();
@@ -498,13 +625,9 @@ pub(crate) fn unpack(
             Ok(())
         });
     if let Err(error) = unpacked {
-        let _ = fs::remove_dir_all(&unpacking);
+        let _ = clear_staging(&unpacking);
         return Err(error);
     }
-    // What media this backup actually holds, counted from the
-    // staged download folders: an old backup made before media
-    // was packed says zero here, before the restart.
-    let stats = media_stats(&unpacking.join(DOWNLOADS), None);
     if stats.0 == 0 {
         tracing::warn!(
             "this backup contains no media files; restored chats will have no restored media"
@@ -513,13 +636,174 @@ pub(crate) fn unpack(
         tracing::info!(
             media_files = stats.0,
             media_bytes = stats.1,
-            "backup contains this media, to land in the chosen media folder"
+            media_folder = %target.display(),
+            "backup media extracted direct to the chosen media folder"
         );
+        let marker = unpacking.join(DIRECT_MEDIA);
+        let _ = fs::write(&marker, format!("{} {}\n", stats.0, stats.1));
     }
     let pending = data_dir.join(PENDING);
-    let _ = fs::remove_dir_all(&pending);
+    clear_staging(&pending)?;
     fs::rename(&unpacking, &pending).map_err(|error| BackupError::io(&pending, error))?;
     Ok(stats)
+}
+
+/// Streams a backup's tar: download-folder entries direct to
+/// `target`, everything else into the `unpacking` staging folder.
+/// Paths are taken component by component; anything absolute or
+/// climbing out is refused as damaged.
+fn extract(
+    mut archive: tar::Archive<impl Read>,
+    unpacking: &Path,
+    target: &Path,
+    data_dir: &Path,
+    stats: &mut (u64, u64),
+    files_done: &std::cell::Cell<u64>,
+) -> Result<(), BackupError> {
+    let entries = archive.entries().map_err(|_| BackupError::Damaged)?;
+    for entry in entries {
+        let mut entry = entry.map_err(|_| BackupError::Damaged)?;
+        let path = entry.path().map_err(|_| BackupError::Damaged)?.into_owned();
+        let mut parts: Vec<std::ffi::OsString> = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(part) => parts.push(part.to_owned()),
+                Component::CurDir => {}
+                _ => return Err(BackupError::Damaged),
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let kind = entry.header().entry_type();
+        let is_media = parts[0] == DOWNLOADS && parts.len() > 2;
+        if is_media {
+            // yayachats-downloads/<place>/<account>/<chat>/… lands in
+            // the chosen folder in the same account/chat shape.
+            let rest: PathBuf = parts[2..].iter().collect();
+            let dest = target.join(&rest);
+            if dest.starts_with(data_dir) {
+                // An old backup can hold the data folder inside a
+                // download root; never extract that over live data.
+                continue;
+            }
+            if kind.is_dir() {
+                fs::create_dir_all(&dest).map_err(|e| BackupError::io(&dest, e))?;
+            } else if kind.is_file() {
+                place_media_direct(&mut entry, &dest, &rest)?;
+                let name = rest.file_name().unwrap_or_default().to_string_lossy();
+                if name != "yayachats-media-index.json"
+                    && !name.ends_with(".yayachats-backup")
+                    && !name.ends_with(".natizap-backup")
+                    && !name.ends_with(".partial")
+                {
+                    stats.0 += 1;
+                    stats.1 += entry.header().size().unwrap_or_default();
+                }
+                files_done.set(files_done.get() + 1);
+            }
+            continue;
+        }
+        let dest: PathBuf = unpacking.join(parts.iter().collect::<PathBuf>());
+        if kind.is_dir() {
+            fs::create_dir_all(&dest).map_err(|e| BackupError::io(&dest, e))?;
+        } else if kind.is_file() {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| BackupError::io(parent, e))?;
+            }
+            let mut file = File::create(&dest).map_err(|e| BackupError::io(&dest, e))?;
+            std::io::copy(&mut entry, &mut file).map_err(|_| BackupError::Damaged)?;
+        }
+        // Links and devices in a backup are never followed or made.
+    }
+    Ok(())
+}
+
+/// One media file direct to its place in the chosen folder: skipped
+/// when the same content (hash) is already there, kept beside under
+/// a numbered name when a different file holds the name, never
+/// overwritten. The index merges instead of landing as a copy.
+fn place_media_direct(
+    entry: &mut tar::Entry<'_, impl Read>,
+    dest: &Path,
+    rest: &Path,
+) -> Result<(), BackupError> {
+    if rest
+        .file_name()
+        .is_some_and(|n| n == "yayachats-media-index.json")
+        && rest.parent().is_none_or(|p| p.as_os_str().is_empty())
+    {
+        let mut text = String::new();
+        entry
+            .read_to_string(&mut text)
+            .map_err(|_| BackupError::Damaged)?;
+        let mut lines: Vec<String> = fs::read_to_string(dest)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            if !lines.iter().any(|kept| kept == line) {
+                lines.push(line.to_owned());
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| BackupError::io(parent, e))?;
+        }
+        return fs::write(dest, lines.join("\n") + "\n").map_err(|e| BackupError::io(dest, e));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| BackupError::io(parent, e))?;
+    }
+    if !dest.exists() {
+        let mut file = File::create(dest).map_err(|e| BackupError::io(dest, e))?;
+        std::io::copy(entry, &mut file).map_err(|_| BackupError::Damaged)?;
+        return Ok(());
+    }
+    // A name already taken: spool beside it in the same folder (the
+    // one file, only on a collision), hash both, then skip the
+    // duplicate or rename the spool to a numbered name.
+    let spool = dest.with_extension(format!("restore-spool-{}", std::process::id()));
+    let _ = fs::remove_file(&spool);
+    let spooled = (|| {
+        let mut file = File::create(&spool).map_err(|e| BackupError::io(&spool, e))?;
+        std::io::copy(entry, &mut file).map_err(|_| BackupError::Damaged)?;
+        Ok::<(), BackupError>(())
+    })();
+    if let Err(error) = spooled {
+        let _ = fs::remove_file(&spool);
+        return Err(error);
+    }
+    if hash_file(&spool) == hash_file(dest) && hash_file(dest).is_some() {
+        let _ = fs::remove_file(&spool);
+        return Ok(());
+    }
+    let mut numbered = dest.to_owned();
+    for n in 1.. {
+        let stem = dest.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = dest
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        numbered = dest.with_file_name(format!("{stem} ({n}){ext}"));
+        if !numbered.exists() {
+            break;
+        }
+        if hash_file(&numbered) == hash_file(&spool) && hash_file(&spool).is_some() {
+            let _ = fs::remove_file(&spool);
+            return Ok(());
+        }
+    }
+    fs::rename(&spool, &numbered).map_err(|e| BackupError::io(&numbered, e))
+}
+
+fn hash_file(path: &Path) -> Option<String> {
+    use sha2::{Digest as _, Sha256};
+    let mut file = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(format!("{:x}", hasher.finalize()))
 }
 
 /// Removes what a restore must never replace from the unpacked
@@ -675,7 +959,43 @@ impl Manifest {
 /// Puts a restore unpacked before natizap last ended in place of the data
 /// in `data_dir`, before any store opens. The link's keys stay. Returns
 /// whether there was one.
+/// How far putting a staged restore in place has got, for the
+/// window that shows it instead of a silent start.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RestoreProgress {
+    pub files_done: u64,
+    pub files_total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
+impl RestoreProgress {
+    #[must_use]
+    pub fn percent(&self) -> u64 {
+        if self.bytes_total > 0 {
+            (self.bytes_done.saturating_mul(100) / self.bytes_total).min(100)
+        } else if self.files_total > 0 {
+            (self.files_done.saturating_mul(100) / self.files_total).min(100)
+        } else {
+            100
+        }
+    }
+}
+
+/// Whether a staged restore waits to be put in place.
+#[must_use]
+pub fn restore_pending(data_dir: &Path) -> bool {
+    data_dir.join(PENDING).is_dir()
+}
+
 pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
+    finish_reporting(data_dir, &|_| {})
+}
+
+pub(crate) fn finish_reporting(
+    data_dir: &Path,
+    progress: &(dyn Fn(RestoreProgress) + Sync),
+) -> Result<bool, BackupError> {
     // The media folder picked at restore time, if one was: the
     // restored media lands there and it stays the media folder
     // for everything downloaded after.
@@ -685,7 +1005,7 @@ pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
         Some("default") | None => default_download_root(),
         Some(folder) => Some(PathBuf::from(folder)),
     };
-    let done = finish_into(data_dir, downloads.clone(), chosen)?;
+    let done = finish_into(data_dir, downloads.clone(), chosen, progress)?;
     if done {
         let _ = fs::remove_file(data_dir.join(RESTORE_MEDIA));
         // Restoring at the pairing screen after a log out: the
@@ -703,7 +1023,150 @@ pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
             "restore finished; media folder for restored and coming media"
         );
     }
+    // A `.bak` left by an earlier claim that cleared a restored
+    // same-account store: merge it back and delete it, so hundreds
+    // of megabytes do not sit beside the live stores forever.
+    recover_bak_stores(data_dir);
     Ok(done)
+}
+
+/// Merges same-account `messages.db.bak-*` / `chats.db.bak-*` copies
+/// back into the live stores and deletes them. Only when the copy's
+/// owner is empty or this account's number (account.conf, else the
+/// live owner): a different account's `.bak` is never merged or
+/// deleted here. Rows merge with INSERT OR IGNORE per common table,
+/// so history synced since the clear stays and nothing duplicates
+/// by primary key.
+fn recover_bak_stores(data_dir: &Path) {
+    let mut dirs = vec![data_dir.to_owned()];
+    if let Ok(accounts) = fs::read_dir(data_dir.join(ACCOUNTS)) {
+        dirs.extend(
+            accounts
+                .filter_map(Result::ok)
+                .map(|account| account.path())
+                .filter(|path| path.is_dir()),
+        );
+    }
+    for dir in dirs {
+        let known: Option<String> = fs::read_to_string(dir.join("account.conf"))
+            .ok()
+            .and_then(|conf| {
+                conf.lines()
+                    .find_map(|line| line.strip_prefix("phone=").map(str::to_owned))
+            })
+            .map(|phone| phone.chars().filter(char::is_ascii_digit).collect::<String>())
+            .filter(|digits: &String| !digits.is_empty());
+        for name in ["messages.db", "chats.db"] {
+            let live = dir.join(name);
+            if !live.exists() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let bak = entry.path();
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if !file.starts_with(&format!("{name}.bak-")) {
+                    continue;
+                }
+                match merge_bak(&live, &bak, known.as_deref()) {
+                    Ok(true) => {
+                        tracing::info!(
+                            bak = %bak.display(),
+                            "merged same-account .bak store back and deleted it"
+                        );
+                        let _ = fs::remove_file(&bak);
+                    }
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(
+                        %error,
+                        bak = %bak.display(),
+                        "could not merge .bak store; left in place"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+fn merge_bak(live: &Path, bak: &Path, known: Option<&str>) -> rusqlite::Result<bool> {
+    let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+    let owner_of = |path: &Path| -> Option<String> {
+        let connection =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .ok()?;
+        connection
+            .query_row("SELECT jid FROM owner LIMIT 1", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .map(|jid| digits(jid.split('@').next().unwrap_or(&jid)))
+            .filter(|digits| !digits.is_empty())
+    };
+    let bak_owner = owner_of(bak);
+    let live_owner = owner_of(live);
+    let same = match (&bak_owner, known, &live_owner) {
+        (None, _, _) => true,
+        (Some(owner), Some(known), _) => owner == known,
+        (Some(owner), None, Some(live)) => owner == live,
+        _ => false,
+    };
+    if !same {
+        return Ok(false);
+    }
+    let connection = rusqlite::Connection::open(live)?;
+    connection.execute("ATTACH DATABASE ?1 AS bak", [bak.to_string_lossy()])?;
+    let tables: Vec<String> = {
+        let mut statement = connection.prepare(
+            "SELECT name FROM bak.sqlite_master WHERE type='table' \
+             AND name NOT LIKE 'sqlite_%' AND name NOT IN ('owner','owner_blocked')",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    let merged = (|| -> rusqlite::Result<()> {
+        for table in &tables {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                continue;
+            }
+            // Common columns only, so a schema that moved on still merges.
+            let columns = |schema: &str| -> rusqlite::Result<Vec<String>> {
+                let mut statement =
+                    connection.prepare(&format!("PRAGMA {schema}.table_info(\"{table}\")"))?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                Ok(rows.filter_map(Result::ok).collect())
+            };
+            let live_columns = columns("main")?;
+            let common: Vec<String> = columns("bak")?
+                .into_iter()
+                .filter(|column| live_columns.contains(column))
+                .collect();
+            if common.is_empty() {
+                continue;
+            }
+            let list = common
+                .iter()
+                .map(|column| format!("\"{column}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            connection.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO \"{table}\" ({list}) SELECT {list} FROM bak.\"{table}\""
+                ),
+                [],
+            )?;
+        }
+        Ok(())
+    })();
+    let _ = connection.execute("DETACH DATABASE bak", []);
+    merged?;
+    Ok(true)
 }
 
 /// Removes log-out marks (and their done files) in the data
@@ -783,17 +1246,22 @@ fn seed_restored_owners(data_dir: &Path) {
                         rusqlite::Error::QueryReturnedNoRows => Ok(None),
                         error => Err(error),
                     })?;
-                if owner.is_some() {
-                    return Ok(false);
+                // A restore supersedes an old blocked claim, and an
+                // owner written with a device part is this account:
+                // seed/normalize and clear the block, or linking
+                // backs the restored store up whole to a `.bak` and
+                // clears it as a stranger's.
+                if let Some(owner) = &owner {
+                    let only_digits = |text: &str| -> String {
+                        text.chars().filter(char::is_ascii_digit).collect()
+                    };
+                    if only_digits(owner.split('@').next().unwrap_or(owner)) != digits {
+                        return Ok(false);
+                    }
+                    connection.execute("DELETE FROM owner", [])?;
                 }
-                if has("owner_blocked")?
-                    && connection.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM owner_blocked)",
-                        [],
-                        |row| row.get::<_, bool>(0),
-                    )?
-                {
-                    return Ok(false);
+                if has("owner_blocked")? {
+                    connection.execute("DELETE FROM owner_blocked", [])?;
                 }
                 connection.execute("INSERT INTO owner (jid) VALUES (?1)", [&jid])?;
                 Ok(true)
@@ -865,7 +1333,13 @@ fn finish_into(
     data_dir: &Path,
     downloads: Option<PathBuf>,
     media_chosen: bool,
+    progress: &(dyn Fn(RestoreProgress) + Sync),
 ) -> Result<bool, BackupError> {
+    // An unpack that never finished is not a restore: clear the
+    // partial staging at startup so it does not hold its space (a
+    // big backup's worth) forever. The pending restore, if any, is
+    // whole and stays until placed below.
+    let _ = clear_staging(&data_dir.join(UNPACKING));
     let pending = data_dir.join(PENDING);
     if !pending.is_dir() {
         return Ok(false);
@@ -894,17 +1368,48 @@ fn finish_into(
     // The manifest stays until the restore is whole: deleting
     // it first made any failure (a rename across drives, say)
     // unretryable, the media stranded in restore.pending.
+    // Media extracted direct at unpack time is already in the
+    // chosen folder; the marker says how much, for the summary and
+    // the stored-path rewrite below.
+    let direct: Option<(u64, u64)> = fs::read_to_string(pending.join(DIRECT_MEDIA))
+        .ok()
+        .and_then(|text| {
+            let mut parts = text.split_whitespace();
+            Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+        });
+    let (files_total, bytes_total) = count_tree(&pending);
+    let placed = std::cell::Cell::new((0u64, 0u64));
+    let report = |bytes: u64| {
+        let (files, done) = placed.get();
+        placed.set((files + 1, done + bytes));
+        progress(RestoreProgress {
+            files_done: files + 1,
+            files_total,
+            bytes_done: done + bytes,
+            bytes_total,
+        });
+    };
+    progress(RestoreProgress {
+        files_done: 0,
+        files_total,
+        bytes_done: 0,
+        bytes_total,
+    });
     let mut databases = Vec::new();
     let entries = fs::read_dir(&pending).map_err(|error| BackupError::io(&pending, error))?;
     for entry in entries {
         let entry = entry.map_err(|error| BackupError::io(&pending, error))?;
-        if entry.file_name() == DOWNLOADS || entry.file_name() == MANIFEST {
+        if entry.file_name() == DOWNLOADS
+            || entry.file_name() == MANIFEST
+            || entry.file_name() == DIRECT_MEDIA
+        {
             continue;
         }
         place(
             &entry.path(),
             &data_dir.join(entry.file_name()),
             &mut databases,
+            &report,
         )?;
     }
     // The packed download folders go back to the download root,
@@ -945,7 +1450,7 @@ fn finish_into(
                     &mut index_lines,
                 );
                 let mut ignored = Vec::new();
-                place_excluding(&from, &target, &mut ignored, skip_data)?;
+                place_excluding(&from, &target, &mut ignored, skip_data, &report)?;
                 placed_downloads = true;
             }
         }
@@ -980,7 +1485,7 @@ fn finish_into(
             crate::paths::moved(database, &manifest.data_dir, data_dir)?;
         }
     }
-    if placed_downloads {
+    if placed_downloads || direct.is_some() {
         for database in &databases {
             for root in &manifest.download_roots {
                 if root != &target {
@@ -992,14 +1497,15 @@ fn finish_into(
             let index = target.join("yayachats-media-index.json");
             let _ = fs::write(&index, index_lines.join("\n") + "\n");
         }
+        let (files, bytes) = direct.unwrap_or(packed_stats);
         tracing::info!(
             media_folder = %target.display(),
-            media_files = packed_stats.0,
-            media_bytes = packed_stats.1,
+            media_files = files,
+            media_bytes = bytes,
             "restore summary: media files restored to the chosen media folder"
         );
     }
-    if !placed_downloads {
+    if !placed_downloads && direct.is_none() {
         tracing::warn!(
             media_folder = %target.display(),
             "restore placed no media: the backup held no download folders"
@@ -1021,7 +1527,9 @@ fn finish_into(
     if let Err(error) = crate::settings_zip::apply_state(data_dir) {
         tracing::error!(%error, "could not apply the imported settings state");
     }
-    fs::remove_dir_all(&pending).map_err(|error| BackupError::io(&pending, error))?;
+    // The restore is whole; staging that will not delete (a locked
+    // file) is moved aside by clear_staging, not a failed restore.
+    clear_staging(&pending)?;
     Ok(true)
 }
 
@@ -1031,8 +1539,32 @@ fn finish_into(
 /// leaves the original whole instead of gone. A database's journal
 /// moves aside with it and goes the same way.
 /// The databases placed are added to `databases`.
-fn place(from: &Path, to: &Path, databases: &mut Vec<PathBuf>) -> Result<(), BackupError> {
-    place_excluding(from, to, databases, None)
+fn place(
+    from: &Path,
+    to: &Path,
+    databases: &mut Vec<PathBuf>,
+    report: &dyn Fn(u64),
+) -> Result<(), BackupError> {
+    place_excluding(from, to, databases, None, report)
+}
+
+/// Files and bytes under `dir`, for restore progress.
+fn count_tree(dir: &Path) -> (u64, u64) {
+    let mut total = (0, 0);
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                let inside = count_tree(&path);
+                total.0 += inside.0;
+                total.1 += inside.1;
+            } else {
+                total.0 += 1;
+                total.1 += entry.metadata().map(|m| m.len()).unwrap_or_default();
+            }
+        }
+    }
+    total
 }
 
 /// [`place`], never placing into `skip` or under it.
@@ -1041,6 +1573,7 @@ fn place_excluding(
     to: &Path,
     databases: &mut Vec<PathBuf>,
     skip: Option<&Path>,
+    report: &dyn Fn(u64),
 ) -> Result<(), BackupError> {
     if Some(to) == skip {
         return Ok(());
@@ -1050,7 +1583,13 @@ fn place_excluding(
         let entries = fs::read_dir(from).map_err(|error| BackupError::io(from, error))?;
         for entry in entries {
             let entry = entry.map_err(|error| BackupError::io(from, error))?;
-            place_excluding(&entry.path(), &to.join(entry.file_name()), databases, skip)?;
+            place_excluding(
+                &entry.path(),
+                &to.join(entry.file_name()),
+                databases,
+                skip,
+                report,
+            )?;
         }
         return Ok(());
     }
@@ -1108,6 +1647,7 @@ fn place_excluding(
             if is_database(to) {
                 databases.push(to.to_owned());
             }
+            report(fs::metadata(to).map(|m| m.len()).unwrap_or_default());
             Ok(())
         }
         Err(error) => {
@@ -1131,6 +1671,32 @@ mod tests {
             .filter(|name| kept(Path::new(name), false))
             .map(ToString::to_string)
             .collect()
+    }
+
+    #[test]
+    fn stale_staging_clears_readonly_files_and_a_file_in_its_place() {
+        let root = std::env::temp_dir().join(format!("yayachats-staging-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // A stale restore.pending holding a read-only file: the
+        // Windows "Access is denied" that blocked restoring again.
+        let pending = root.join(PENDING);
+        fs::create_dir_all(pending.join("nested")).unwrap();
+        let locked = pending.join("nested").join("messages.db");
+        fs::write(&locked, b"old").unwrap();
+        let mut perms = fs::metadata(&locked).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&locked, perms).unwrap();
+        clear_staging(&pending).unwrap();
+        assert!(!pending.exists());
+        // Staging left as a plain file clears too, and clearing
+        // what is not there is fine.
+        let partial = root.join(UNPACKING);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&partial, b"stale").unwrap();
+        clear_staging(&partial).unwrap();
+        assert!(!partial.exists());
+        clear_staging(&partial).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1216,14 +1782,14 @@ mod tests {
         let mut databases = Vec::new();
         // The restored file is not there: the swap fails after the
         // original was set aside, and it must come back whole.
-        assert!(place(&root.join("missing.db"), &database, &mut databases).is_err());
+        assert!(place(&root.join("missing.db"), &database, &mut databases, &|_| {}).is_err());
         assert_eq!(fs::read(&database)?, b"original");
         assert_eq!(fs::read(root.join("messages.db-wal"))?, b"journal");
         assert!(databases.is_empty());
         // A place that works drops the aside and the old journal.
         let restored = root.join("restored.db");
         fs::write(&restored, b"restored")?;
-        place(&restored, &database, &mut databases)?;
+        place(&restored, &database, &mut databases, &|_| {})?;
         assert_eq!(fs::read(&database)?, b"restored");
         assert!(!root.join("messages.db-wal").exists());
         assert!(!root.join("messages.db.restore-aside").exists());
@@ -1265,12 +1831,12 @@ mod tests {
         drop(database);
         let (wrong, _) = BackupKey::generate();
         assert!(matches!(
-            unpack(&backup, &Opener::Key(wrong), &new, &|_, _| {}),
+            unpack(&backup, &Opener::Key(wrong), &new, None, &|_, _, _| {}),
             Err(BackupError::WrongKey)
         ));
         assert!(!finish(&new)?, "nothing waits after a failed restore");
 
-        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
+        unpack(&backup, &Opener::Key(key), &new, None, &|_, _, _| {})?;
         assert!(finish(&new)?);
         assert_eq!(fs::read(new.join("session.db"))?, b"new keys");
         assert_eq!(fs::read(new.join("themes.conf"))?, b"theme=Nord\n");
@@ -1327,8 +1893,19 @@ mod tests {
         let (key, lock) = BackupKey::generate();
         let backup = root.join("one.yayachats-backup");
         pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
-        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
-        assert!(finish_into(&new, Some(new_root.clone()), true)?);
+        // Media extracts direct to the chosen root at unpack time:
+        // already there before the restart placement, and nothing
+        // staged under restore.pending.
+        unpack(
+            &backup,
+            &Opener::Key(key),
+            &new,
+            Some(&new_root),
+            &|_, _, _| {},
+        )?;
+        assert_eq!(fs::read(new_root.join(&chat).join("a.jpg"))?, b"jpeg");
+        assert!(!new.join(PENDING).join(DOWNLOADS).exists());
+        assert!(finish_into(&new, Some(new_root.clone()), true, &|_| {})?);
         // Back in the download root in account/chat/date shape, not
         // in the data folder, and the chat's path points at it.
         assert_eq!(fs::read(new_root.join(&chat).join("a.jpg"))?, b"jpeg");
@@ -1404,7 +1981,13 @@ mod tests {
         pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
         // The pairing screen after the log out: mark still there.
         fs::write(new.join("logged-out"), b"delete_downloads=no\n")?;
-        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
+        unpack(
+            &backup,
+            &Opener::Key(key),
+            &new,
+            Some(&chosen),
+            &|_, _, _| {},
+        )?;
         note_restore_media(&new, Some(&chosen))?;
         assert!(finish(&new)?);
         assert!(!new.join("logged-out").exists(), "log-out mark cleared");
@@ -1450,7 +2033,7 @@ mod tests {
         let (key, lock) = BackupKey::generate();
         let backup = root.join("natizap-settings-x.natizap-backup");
         pack(&old, &backup, &Sealer::Key(lock), Kind::Light, &|_, _| {})?;
-        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
+        unpack(&backup, &Opener::Key(key), &new, None, &|_, _, _| {})?;
         assert!(finish(&new)?);
         assert_eq!(fs::read(new.join("crm.conf"))?, b"notes");
         assert_eq!(fs::read(new.join("focus.conf"))?, b"dnd=on\n");
@@ -1511,7 +2094,7 @@ mod tests {
         let blocker = root.join("blocker");
         fs::write(&blocker, b"file")?;
         let chosen = blocker.join("WA-Data");
-        assert!(finish_into(&new, Some(chosen.clone()), true).is_err());
+        assert!(finish_into(&new, Some(chosen.clone()), true, &|_| {}).is_err());
         assert!(
             pending.join(MANIFEST).exists(),
             "manifest survives for retry"
@@ -1524,7 +2107,7 @@ mod tests {
             chosen.join("yayachats-media-index.json"),
             b"{\"message_id\":\"B\"}\n",
         )?;
-        assert!(finish_into(&new, Some(chosen.clone()), true)?);
+        assert!(finish_into(&new, Some(chosen.clone()), true, &|_| {})?);
         assert_eq!(fs::read(chosen.join(&chat).join("a.jpg"))?, b"jpeg");
         let index = fs::read_to_string(chosen.join("yayachats-media-index.json"))?;
         assert!(
@@ -1550,7 +2133,7 @@ mod tests {
             pending.join(DOWNLOADS).join("0").join(&chat).join("b.jpg"),
             b"jpeg2",
         )?;
-        assert!(finish_into(&new, Some(chosen.clone()), true)?);
+        assert!(finish_into(&new, Some(chosen.clone()), true, &|_| {})?);
         assert_eq!(fs::read(chosen.join(&chat).join("b.jpg"))?, b"jpeg2");
         assert!(!pending.exists());
         let _ = fs::remove_dir_all(&root);

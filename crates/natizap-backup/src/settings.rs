@@ -115,9 +115,10 @@ impl BackupSettings {
             cx.notify();
         })
         .detach();
-        let key_field = cx.new(|cx| TextInput::new("AGE-SECRET-KEY-PQ-1… or password", cx));
-        let password_field = cx.new(|cx| TextInput::new("Backup password", cx));
-        let reminder_password_field = cx.new(|cx| TextInput::new("Backup password", cx));
+        let key_field =
+            cx.new(|cx| TextInput::new("AGE-SECRET-KEY-PQ-1… or password", cx).masked());
+        let password_field = cx.new(|cx| TextInput::new("Backup password", cx).masked());
+        let reminder_password_field = cx.new(|cx| TextInput::new("Backup password", cx).masked());
         Self {
             backups,
             fresh_key: None,
@@ -1488,6 +1489,13 @@ fn when(at: i64) -> String {
 fn progress_text(progress: Progress, cx: &App) -> SharedString {
     let stage = cx.tr(progress.stage.name()).to_owned();
     match progress.percent() {
+        Some(percent) if progress.files > 0 => format!(
+            "{stage} {percent}% ({} of {}, {} media files)",
+            size_text(progress.done),
+            size_text(progress.total),
+            progress.files
+        )
+        .into(),
         Some(percent) => format!(
             "{stage} {percent}% ({} of {})",
             size_text(progress.done),

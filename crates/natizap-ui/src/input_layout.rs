@@ -291,6 +291,19 @@ fn shape(
     let style = window.text_style();
     let (text, color): (SharedString, _) = if input.content.is_empty() {
         (input.placeholder_shown.clone(), rgb(theme.muted).into())
+    } else if input.masked {
+        // A password or key shows as stars, one per byte so the
+        // caret and selection ranges still land where they should.
+        (
+            SharedString::from(
+                input
+                    .content
+                    .bytes()
+                    .map(|byte| if byte == b'\n' { '\n' } else { '*' })
+                    .collect::<String>(),
+            ),
+            style.color,
+        )
     } else {
         (input.content.clone(), style.color)
     };

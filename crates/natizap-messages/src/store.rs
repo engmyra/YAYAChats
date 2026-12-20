@@ -543,10 +543,13 @@ impl MessageStore {
     /// Seeds owner from already-linked account (pre-owner installs):
     /// only while unnamed and no blocked claim waits. True if seeded.
     pub(crate) fn seed_owner(&mut self, linked: &str) -> rusqlite::Result<bool> {
-        if self.owner_jid()?.is_some() || self.blocked_jid()?.is_some() {
+        if self.owner_jid()?.is_some()
+            || self.blocked_jid()?.is_some_and(|blocked| blocked != linked)
+        {
             return Ok(false);
         }
         self.set_owner_jid(linked)?;
+        self.set_blocked_jid(None)?;
         Ok(true)
     }
 
@@ -566,7 +569,19 @@ impl MessageStore {
         // links next — the same account included — and makes no
         // `.bak` copy: the user was asked about a full backup
         // before logging out, and no means no backup.
-        if owner.as_deref() == Some(linked) && !explicit_logout {
+        // Same account, however the owner was written (device part,
+        // a leading +): keep everything, no `.bak`, and normalize
+        // the owner to the linked JID. A restored store can carry
+        // the number in either shape.
+        let same_account = owner.as_deref().is_some_and(|owner| {
+            let digits =
+                |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+            let owner_digits = digits(owner.split('@').next().unwrap_or(owner));
+            !owner_digits.is_empty()
+                && owner_digits == digits(linked.split('@').next().unwrap_or(linked))
+        });
+        if same_account && !explicit_logout {
+            let _ = self.set_owner_jid(linked);
             self.set_blocked_jid(None)?;
             return Ok(OwnerClaim::Claimed { cleared: None });
         }
