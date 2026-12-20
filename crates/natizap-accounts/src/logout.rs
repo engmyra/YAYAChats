@@ -250,7 +250,7 @@ fn delete_chosen_downloads(dir: &Path, choice: &LogOutChoice) -> bool {
         .cloned()
         .collect();
     let mut done = true;
-    for name in DOWNLOADS {
+    for &name in DOWNLOADS {
         let path = dir.join(name);
         let gone = if name == "media" {
             delete_media(&path, true, &protected)

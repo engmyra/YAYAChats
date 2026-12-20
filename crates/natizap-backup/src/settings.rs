@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Window, div,
-    px, rgb,
+    App, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Window,
+    div, px, rgb,
 };
 use natizap_ui::theme::{ActiveTheme as _, MONO_FONT, Theme};
 use natizap_ui::{
@@ -1021,7 +1021,7 @@ fn when(at: i64) -> String {
 
 /// "Uploading… 45% (12 MB of 27 MB)", or the stage alone while it has
 /// no measure.
-fn progress_text(progress: Progress, cx: &mut Context<BackupSettings>) -> SharedString {
+fn progress_text(progress: Progress, cx: &App) -> SharedString {
     let stage = cx.tr(progress.stage.name()).to_owned();
     match progress.percent() {
         Some(percent) => format!(
