@@ -158,7 +158,7 @@ impl ChannelBook {
             .filter(|post| {
                 post.media
                     .as_ref()
-                    .is_some_and(|media| media.size.is_none_or(|size| size <= 64 * 1024 * 1024))
+                    .is_some_and(|media| media.size.is_none_or(|size| size <= 130 * 1024 * 1024))
                     && !self.downloads.files.contains_key(&post.server_id)
                     && !self.downloads.busy.contains(&post.server_id)
             })

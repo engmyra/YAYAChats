@@ -132,9 +132,9 @@ impl AutoAge {
     }
 }
 
-/// Files larger than this never download on their own; a press fetches
-/// them whatever their size.
-pub(crate) const AUTO_SIZE_LIMIT: u64 = 64 * 1024 * 1024;
+/// Files larger than this (130 MiB) never download on their own; a
+/// press fetches them whatever their size.
+pub(crate) const AUTO_SIZE_LIMIT: u64 = 130 * 1024 * 1024;
 
 /// Whether this account's media downloads as soon as it shows, and which
 /// kinds; the rest waits for a click, as the phone's automatic download
@@ -638,5 +638,6 @@ mod tests {
             ..ChatPrefs::default()
         };
         assert_eq!(ChatPrefs::parse(&none.format()), none);
+        assert_eq!(AUTO_SIZE_LIMIT, 130 * 1024 * 1024);
     }
 }
