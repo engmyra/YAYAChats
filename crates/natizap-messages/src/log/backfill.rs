@@ -17,7 +17,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use gpui::Context;
+use gpui::{AppContext as _, Context};
 
 use super::{MessageLog, Then};
 use crate::media::{Fetch, fetch_on_sight};
