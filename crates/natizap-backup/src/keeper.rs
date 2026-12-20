@@ -529,7 +529,13 @@ impl Backups {
 
     /// Opens the backup at `file` with `opener` (its key or password);
     /// it takes the place of the data when natizap starts again.
-    pub(crate) fn restore(&mut self, file: PathBuf, opener: Opener, cx: &mut Context<Self>) {
+    pub(crate) fn restore(
+        &mut self,
+        file: PathBuf,
+        opener: Opener,
+        media: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if self.activity.busy() {
             return;
         }
@@ -542,6 +548,7 @@ impl Backups {
                     total,
                 });
             })?;
+            archive::note_restore_media(&data_dir, media.as_deref())?;
             Ok(Done::Restored)
         });
     }
@@ -555,6 +562,7 @@ impl Backups {
         provider: Provider,
         backup: CloudBackup,
         opener: Opener,
+        media: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         if self.activity.busy() {
@@ -581,6 +589,7 @@ impl Backups {
                 cloud::clean_staging(&data_dir);
             }
             unpacked?;
+            archive::note_restore_media(&data_dir, media.as_deref())?;
             Ok(Done::Restored)
         });
     }

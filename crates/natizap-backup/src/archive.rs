@@ -35,6 +35,9 @@ const ACCOUNTS: &str = "accounts";
 /// Where the download folders ride in a full backup, one numbered
 /// folder per root packed, their account/chat/date shape kept.
 const DOWNLOADS: &str = "yayachats-downloads";
+/// Where the restore media-folder choice waits for the restart that
+/// puts the restore in place: `default`, or the folder picked.
+pub(crate) const RESTORE_MEDIA: &str = "restore-media-folder.txt";
 
 /// What is left out of a full backup, by name at the top of the data
 /// folder or of an account's folder in it: the link's keys (restoring
@@ -113,12 +116,12 @@ fn write_archive(
     match kind {
         Kind::Full => {
             let snapshots = Snapshots::new()?;
-            let total = kept_bytes(data_dir, Path::new(""))
+            let total = kept_bytes(data_dir, Path::new(""), false)
                 + roots
                     .iter()
                     .enumerate()
                     .map(|(place, root)| {
-                        kept_bytes(root, &Path::new(DOWNLOADS).join(place.to_string()))
+                        kept_bytes(root, &Path::new(DOWNLOADS).join(place.to_string()), true)
                     })
                     .sum::<u64>();
             let mut packed = 0_u64;
@@ -127,6 +130,7 @@ fn write_archive(
                 &mut tar,
                 data_dir,
                 Path::new(""),
+                false,
                 Some(&snapshots),
                 &mut packed,
                 total,
@@ -140,6 +144,7 @@ fn write_archive(
                     &mut tar,
                     root,
                     &Path::new(DOWNLOADS).join(place.to_string()),
+                    true,
                     None,
                     &mut packed,
                     total,
@@ -183,17 +188,17 @@ fn write_archive(
 }
 
 /// How many bytes of `dir` a backup would pack, for progress.
-fn kept_bytes(dir: &Path, relative: &Path) -> u64 {
+fn kept_bytes(dir: &Path, relative: &Path, downloads: bool) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
     entries
         .filter_map(Result::ok)
-        .filter(|entry| kept(&relative.join(entry.file_name())))
+        .filter(|entry| kept(&relative.join(entry.file_name()), downloads))
         .map(|entry| {
             let inside = relative.join(entry.file_name());
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => kept_bytes(&entry.path(), &inside),
+                Ok(kind) if kind.is_dir() => kept_bytes(&entry.path(), &inside, downloads),
                 Ok(kind) if kind.is_file() => entry.metadata().map(|m| m.len()).unwrap_or_default(),
                 _ => 0,
             }
@@ -207,6 +212,7 @@ fn add_dir<W: Write>(
     tar: &mut tar::Builder<W>,
     dir: &Path,
     relative: &Path,
+    downloads: bool,
     snapshots: Option<&Snapshots>,
     packed: &mut u64,
     total: u64,
@@ -217,14 +223,16 @@ fn add_dir<W: Write>(
         let entry = entry.map_err(|error| BackupError::io(dir, error))?;
         let path = entry.path();
         let inside = relative.join(entry.file_name());
-        if !kept(&inside) {
+        if !kept(&inside, downloads) {
             continue;
         }
         let kind = entry
             .file_type()
             .map_err(|error| BackupError::io(&path, error))?;
         if kind.is_dir() {
-            add_dir(tar, &path, &inside, snapshots, packed, total, progress)?;
+            add_dir(
+                tar, &path, &inside, downloads, snapshots, packed, total, progress,
+            )?;
         } else if kind.is_file() {
             let add = |tar: &mut tar::Builder<W>, from: &Path| {
                 tar.append_path_with_name(from, &inside)
@@ -246,26 +254,27 @@ fn add_dir<W: Write>(
     Ok(())
 }
 
-/// Whether a full backup keeps what lies at `relative` in the data
-/// folder: everything but [`LEFT_OUT`], database journals (folded
-/// into their snapshots, so the restored database is the snapshot
-/// alone) and half-written `.partial` files.
-fn kept(relative: &Path) -> bool {
+/// Whether a full backup keeps what lies at `relative`: in the
+/// data folder everything but [`LEFT_OUT`], database journals
+/// (folded into their snapshots, so the restored database is the
+/// snapshot alone) and half-written `.partial` files; in a download
+/// root (`downloads`, riding under [`DOWNLOADS`]) the media and its
+/// index, with only a backup file kept there left out. The
+/// [`LEFT_OUT`] entry for [`DOWNLOADS`] is for a stray folder of
+/// that name inside the data folder — applied to the download
+/// roots themselves it excluded every media file packed.
+fn kept(relative: &Path, downloads: bool) -> bool {
     let name = relative.to_string_lossy();
     if name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with(".partial") {
         return false;
+    }
+    if downloads {
+        return !name.ends_with(".yayachats-backup") && !name.ends_with(".natizap-backup");
     }
     let mut parts = relative.components();
     let Some(Component::Normal(top)) = parts.next() else {
         return false;
     };
-    // A backup kept in the download folder is not packed into the
-    // next one.
-    if top == DOWNLOADS
-        && (name.ends_with(".yayachats-backup") || name.ends_with(".natizap-backup"))
-    {
-        return false;
-    }
     if LEFT_OUT.iter().any(|left| top == *left) {
         return false;
     }
@@ -275,7 +284,7 @@ fn kept(relative: &Path) -> bool {
         return match parts.next() {
             None => true,
             Some(Component::Normal(_)) => {
-                parts.as_path().as_os_str().is_empty() || kept(parts.as_path())
+                parts.as_path().as_os_str().is_empty() || kept(parts.as_path(), false)
             }
             Some(_) => false,
         };
@@ -319,7 +328,7 @@ fn download_roots(data_dir: &Path) -> Vec<PathBuf> {
 /// The default download root: `YAYAChats` in the system's Downloads
 /// folder, or in the home folder's `Downloads` when the system
 /// names none. The same root the messages and channels crates use.
-fn default_download_root() -> Option<PathBuf> {
+pub(crate) fn default_download_root() -> Option<PathBuf> {
     dirs::download_dir()
         .map(|downloads| downloads.join("YAYAChats"))
         .or_else(|| dirs::home_dir().map(|home| home.join("Downloads").join("YAYAChats")))
@@ -569,14 +578,72 @@ impl Manifest {
 /// in `data_dir`, before any store opens. The link's keys stay. Returns
 /// whether there was one.
 pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
-    finish_into(data_dir, default_download_root())
+    // The media folder picked at restore time, if one was: the
+    // restored media lands there and it stays the media folder
+    // for everything downloaded after.
+    let choice = fs::read_to_string(data_dir.join(RESTORE_MEDIA)).ok();
+    let chosen = choice.is_some();
+    let downloads = match choice.as_deref().map(str::trim) {
+        Some("default") | None => default_download_root(),
+        Some(folder) => Some(PathBuf::from(folder)),
+    };
+    let done = finish_into(data_dir, downloads, chosen)?;
+    if done {
+        let _ = fs::remove_file(data_dir.join(RESTORE_MEDIA));
+    }
+    Ok(done)
+}
+
+/// Keeps the media folder picked for a restore until the restart
+/// that puts it in place: `None` is the default media folder.
+pub(crate) fn note_restore_media(data_dir: &Path, media: Option<&Path>) -> Result<(), BackupError> {
+    let marker = data_dir.join(RESTORE_MEDIA);
+    let text = media.map_or_else(
+        || "default".to_owned(),
+        |folder| folder.display().to_string(),
+    );
+    fs::write(&marker, text).map_err(|error| BackupError::io(&marker, error))
+}
+
+/// Points every account's `media_copies` at `target` — empty for
+/// the default media folder — so media downloaded after a restore
+/// goes where the restored media landed.
+fn set_media_copies(data_dir: &Path, target: Option<&Path>) {
+    let mut confs = vec![data_dir.join("conversation.conf")];
+    if let Ok(accounts) = fs::read_dir(data_dir.join(ACCOUNTS)) {
+        confs.extend(
+            accounts
+                .filter_map(Result::ok)
+                .map(|account| account.path().join("conversation.conf")),
+        );
+    }
+    for conf in confs {
+        let Ok(text) = fs::read_to_string(&conf) else {
+            continue;
+        };
+        let value = target.map_or_else(String::new, |folder| folder.display().to_string());
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|line| {
+                line.split_once('=')
+                    .is_none_or(|(key, _)| key.trim() != "media_copies")
+            })
+            .map(str::to_owned)
+            .collect();
+        lines.push(format!("media_copies={value}"));
+        let _ = fs::write(&conf, lines.join("\n") + "\n");
+    }
 }
 
 /// [`finish`], with where restored downloads land named: the
 /// default `Downloads/YAYAChats` root, so chats find their files
 /// in the account/chat/date shape they were packed in. App data
 /// itself stays in the data folder.
-fn finish_into(data_dir: &Path, downloads: Option<PathBuf>) -> Result<bool, BackupError> {
+fn finish_into(
+    data_dir: &Path,
+    downloads: Option<PathBuf>,
+    media_chosen: bool,
+) -> Result<bool, BackupError> {
     let pending = data_dir.join(PENDING);
     if !pending.is_dir() {
         return Ok(false);
@@ -605,6 +672,10 @@ fn finish_into(data_dir: &Path, downloads: Option<PathBuf>) -> Result<bool, Back
     // chats look for their media under Downloads/YAYAChats.
     let packed = pending.join(DOWNLOADS);
     let target = downloads.unwrap_or_else(|| data_dir.join(DOWNLOADS));
+    // An index already in the target names files downloaded since
+    // the backup; its lines survive the restored index landing.
+    let index_before =
+        fs::read_to_string(target.join("yayachats-media-index.json")).unwrap_or_default();
     let mut placed_downloads = false;
     if packed.is_dir() {
         for (place_no, _) in manifest.download_roots.iter().enumerate() {
@@ -629,6 +700,31 @@ fn finish_into(data_dir: &Path, downloads: Option<PathBuf>) -> Result<bool, Back
                 }
             }
         }
+        let index = target.join("yayachats-media-index.json");
+        let restored = fs::read_to_string(&index).unwrap_or_default();
+        let extra: Vec<&str> = index_before
+            .lines()
+            .filter(|line| !line.is_empty() && !restored.lines().any(|kept| kept == *line))
+            .collect();
+        if !extra.is_empty() {
+            let mut merged = restored;
+            if !merged.is_empty() && !merged.ends_with('\n') {
+                merged.push('\n');
+            }
+            merged.push_str(&extra.join("\n"));
+            merged.push('\n');
+            let _ = fs::write(&index, merged);
+        }
+    }
+    if media_chosen && manifest.kind == Kind::Full {
+        // The picked folder (or the default, clearing the old
+        // choice the backup carried) is where coming media goes.
+        let chosen = (target != data_dir.join(DOWNLOADS)).then_some(target.as_path());
+        let default = default_download_root();
+        set_media_copies(
+            data_dir,
+            chosen.filter(|folder| Some(*folder) != default.as_deref()),
+        );
     }
     // A settings import stages its chat state beside the files; it goes
     // into the databases now that they are in place. Failing that must
@@ -720,7 +816,7 @@ mod tests {
     fn kept_names(names: &[&str]) -> Vec<String> {
         names
             .iter()
-            .filter(|name| kept(Path::new(name)))
+            .filter(|name| kept(Path::new(name), false))
             .map(ToString::to_string)
             .collect()
     }
@@ -770,6 +866,24 @@ mod tests {
                 "accounts/2/models/m.bin",
             ]
         );
+    }
+
+    #[test]
+    fn download_roots_keep_media_and_index_but_not_backups() {
+        let names = [
+            "yayachats-downloads/0/+260/Chat/2026-12-20/Download/a.jpg",
+            "yayachats-downloads/0/yayachats-media-index.json",
+            "yayachats-downloads/0/yayachats-full-x.yayachats-backup",
+            "yayachats-downloads/0/half.partial",
+        ];
+        let held: Vec<&str> = names
+            .iter()
+            .filter(|name| kept(Path::new(name), true))
+            .copied()
+            .collect();
+        assert_eq!(held, names[..2]);
+        // The same names in the data folder stay left out.
+        assert!(!kept(Path::new(names[0]), false));
     }
 
     #[test]
@@ -883,6 +997,10 @@ mod tests {
         )?;
         fs::write(old_root.join(&chat).join("a.jpg"), b"jpeg")?;
         fs::write(
+            old_root.join("yayachats-media-index.json"),
+            b"{\"message_id\":\"A\"}\n",
+        )?;
+        fs::write(
             old_root.join("yayachats-full-x.yayachats-backup"),
             b"old backup",
         )?;
@@ -898,10 +1016,20 @@ mod tests {
         let backup = root.join("one.yayachats-backup");
         pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
         unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
-        assert!(finish_into(&new, Some(new_root.clone()))?);
+        assert!(finish_into(&new, Some(new_root.clone()), true)?);
         // Back in the download root in account/chat/date shape, not
         // in the data folder, and the chat's path points at it.
         assert_eq!(fs::read(new_root.join(&chat).join("a.jpg"))?, b"jpeg");
+        assert_eq!(
+            fs::read(new_root.join("yayachats-media-index.json"))?,
+            b"{\"message_id\":\"A\"}\n"
+        );
+        // The folder the media landed in is the media folder now.
+        let conf = fs::read_to_string(new.join("conversation.conf"))?;
+        assert!(
+            conf.contains(&format!("media_copies={}", new_root.display())),
+            "{conf}"
+        );
         assert!(!new.join(DOWNLOADS).exists());
         assert!(!new_root.join("yayachats-full-x.yayachats-backup").exists());
         let file: String = rusqlite::Connection::open(new.join("messages.db"))?.query_row(

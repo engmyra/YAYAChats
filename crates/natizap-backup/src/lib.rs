@@ -43,6 +43,12 @@ pub fn finish_restore(data_dir: &Path) -> Result<bool, BackupError> {
     archive::finish(data_dir)
 }
 
+/// The default media folder restored and downloaded media goes to
+/// when no other folder is picked: `YAYAChats` in Downloads.
+pub fn default_media_folder() -> Option<PathBuf> {
+    archive::default_download_root()
+}
+
 /// Points every stored file path in the databases under `data_dir`
 /// that starts with the folder `from` at `data_dir` instead: the
 /// data folder itself was renamed (`natizap` to `YAYAChats`), and

@@ -35,6 +35,14 @@ const CATALOGS: &[Catalog] = &[
 /// The binary's own text: the rail, the settings' categories, what shows
 /// with no chat open and the shortcuts it declares.
 const PT_BR: Catalog = &[
+    ("Restore backup", "Restaurar backup"),
+    ("Change media folder", "Alterar pasta de mídia"),
+    ("Use this folder for media", "Usar esta pasta para mídia"),
+    ("Media folder:", "Pasta de mídia:"),
+    (
+        "Before linking, choose first, then scan the QR code. Restore a backup, use your existing media folder so old downloads stay linked to their messages, or change the media folder. Media default: Downloads\\YAYAChats. Change it before linking if restored and coming media should go elsewhere.",
+        "Antes de conectar, escolha primeiro e depois leia o código QR. Restaure um backup, use sua pasta de mídia existente para os downloads antigos continuarem ligados às mensagens, ou altere a pasta de mídia. Padrão de mídia: Downloads\\YAYAChats. Altere antes de conectar se a mídia restaurada e a futura devem ir para outro lugar.",
+    ),
     ("Restore a backup first", "Restaurar um backup primeiro"),
     ("Use existing media folder", "Usar pasta de mídia existente"),
     ("Use this media folder", "Usar esta pasta de mídia"),

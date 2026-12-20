@@ -84,13 +84,20 @@ impl Root {
     /// it before linking and its index relinks the files to their
     /// bubbles as history arrives, expired WhatsApp links or not.
     /// The choice is kept as the download folder, as in Settings.
-    fn choose_pairing_media_folder(&mut self, cx: &mut Context<Self>) {
+    fn choose_pairing_media_folder(&mut self, existing: bool, cx: &mut Context<Self>) {
         let messages = self.messages.downgrade();
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(cx.tr("Use this media folder").into()),
+            prompt: Some(
+                cx.tr(if existing {
+                    "Use this media folder"
+                } else {
+                    "Use this folder for media"
+                })
+                .into(),
+            ),
         });
         cx.spawn(async move |_, cx| {
             let folder = match picking.await {
@@ -104,93 +111,91 @@ impl Root {
         .detach();
     }
 
-    /// Chooses where this install's data lives — a backup restore
-    /// lands there too — instead of the default AppData folder.
-    /// The pointer is written beside the default folder and the
-    /// app restarts into the chosen one (`YAYAChats` inside it, so
-    /// nothing of the user's is mixed in or overwritten); with no
-    /// choice the default stands.
-    fn choose_pairing_data_folder(&mut self, cx: &mut Context<Self>) {
-        let picking = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(cx.tr("Keep YAYAChats data in this folder").into()),
-        });
-        cx.spawn(async move |_, cx| {
-            let folder = match picking.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
-                _ => return,
-            };
-            let chosen = folder.join("YAYAChats");
-            let pointer = dirs::data_dir().map(|base| base.join("YAYAChats/data-folder.txt"));
-            let written = pointer.is_some_and(|pointer| {
-                pointer
-                    .parent()
-                    .is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
-                    && std::fs::create_dir_all(&chosen).is_ok()
-                    && std::fs::write(&pointer, chosen.display().to_string()).is_ok()
-            });
-            if written {
-                cx.update(|cx| cx.restart());
-            }
-        })
-        .detach();
-    }
-
     /// The pairing screen, or the backups page over it while restoring
     /// before linking, with the way between them at the top.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let shown = self.backup_shown;
-        let bar = div()
+        let media = self
+            .messages
+            .read(cx)
+            .download_folder()
+            .map(|folder| folder.display().to_string());
+        // The options sit on top, above the QR code, with what
+        // they mean above them: choose first, then link.
+        let mut bar = div()
             .flex()
-            .items_center()
-            .gap_3()
+            .flex_col()
+            .gap_2()
             .px_5()
             .py_3()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr(
-                        "Restoring a backup? Do it before linking: after the restart, \
-                         link again with the QR code — the link is never in a backup.",
-                    )),
+                    .child(
+                        cx.tr("Before linking, choose first, then scan the QR code. \
+                         Restore a backup, use your existing media folder so old \
+                         downloads stay linked to their messages, or change the \
+                         media folder. Media default: Downloads\\YAYAChats. Change \
+                         it before linking if restored and coming media should go \
+                         elsewhere."),
+                    ),
             )
-            .child(
-                Button::new("pairing-media-folder")
-                    .label(cx.tr("Use existing media folder"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(cx.listener(|root, _, _, cx| root.choose_pairing_media_folder(cx))),
-            )
-            .child(
-                Button::new("pairing-data-folder")
-                    .label(cx.tr("Choose data folder"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(cx.listener(|root, _, _, cx| root.choose_pairing_data_folder(cx))),
-            )
-            .child(
+            .when_some(media, |bar, media| {
+                bar.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{} {media}", cx.tr("Media folder:"))),
+                )
+            });
+        let mut options = div().flex().flex_wrap().items_center().gap_3();
+        if shown {
+            options = options.child(
                 Button::new("pairing-restore-first")
-                    .label(cx.tr(if shown {
-                        "Back to linking"
-                    } else {
-                        "Restore a backup first"
-                    }))
+                    .label(cx.tr("Back to linking"))
                     .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(|root, _, _, cx| {
-                        root.backup_shown = !root.backup_shown;
+                        root.backup_shown = false;
                         cx.notify();
                     })),
             );
+        } else {
+            options =
+                options
+                    .child(
+                        Button::new("pairing-restore-first")
+                            .label(cx.tr("Restore backup"))
+                            .on_click(cx.listener(|root, _, _, cx| {
+                                root.backup_shown = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("pairing-media-folder")
+                            .label(cx.tr("Use existing media folder"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|root, _, _, cx| {
+                                root.choose_pairing_media_folder(true, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("pairing-change-media-folder")
+                            .label(cx.tr("Change media folder"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|root, _, _, cx| {
+                                root.choose_pairing_media_folder(false, cx)
+                            })),
+                    );
+        }
+        bar = bar.child(options);
         let body: AnyElement = if shown {
             let backups = self.shared.backups.clone();
             let settings = self
                 .backup_settings
                 .get_or_insert_with(|| {
-                    cx.new(|cx| natizap_backup::BackupSettings::new(backups, cx))
+                    cx.new(|cx| natizap_backup::BackupSettings::new_restore_only(backups, cx))
                 })
                 .clone();
             div()

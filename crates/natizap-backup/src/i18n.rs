@@ -4,6 +4,25 @@ use natizap_ui::Catalog;
 
 /// The translations of this crate's text.
 pub const PT_BR: Catalog = &[
+    ("Media folder", "Pasta de mídia"),
+    (
+        "Restored media goes here, and media downloaded after the restore goes here too. The default is Downloads\\YAYAChats.",
+        "A mídia restaurada vai para cá, e a mídia baixada depois da restauração também. O padrão é Downloads\\YAYAChats.",
+    ),
+    ("Use default media folder", "Usar pasta de mídia padrão"),
+    ("Change media folder", "Alterar pasta de mídia"),
+    (
+        "Restore done. YAYAChats will restart now.",
+        "Restauração concluída. O YAYAChats vai reiniciar agora.",
+    ),
+    (
+        "After the restart, link again with the QR code: the link is never in a backup.",
+        "Depois de reiniciar, conecte de novo com o código QR: a conexão nunca está no backup.",
+    ),
+    (
+        "Chats, messages, media and settings come back; after the restart, link again with the QR code.",
+        "Conversas, mensagens, mídia e configurações voltam; depois de reiniciar, conecte de novo com o código QR.",
+    ),
     ("Back up your history", "Faça backup do histórico"),
     ("Your backup key", "Sua chave de backup"),
     (

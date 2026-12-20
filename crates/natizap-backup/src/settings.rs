@@ -2,6 +2,7 @@
 //! often, and restoring one.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
@@ -46,12 +47,48 @@ pub struct BackupSettings {
     /// How the last settings export or import went.
     zip_note: Option<SharedString>,
     zip_busy: bool,
+    /// From the pairing screen: restore options only, no backup
+    /// options and no settings-backup choice.
+    restore_only: bool,
+    /// The media folder picked for the restore; `None` is the
+    /// default media folder. It stays the folder coming media
+    /// goes to after the restore.
+    restore_media: Option<PathBuf>,
+    /// The restart after a pairing restore is already counting.
+    restarting: bool,
 }
 
 impl BackupSettings {
     /// Shows and changes `backups`.
     pub fn new(backups: Entity<Backups>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&backups, |_, _, cx| cx.notify()).detach();
+        Self::showing(backups, false, cx)
+    }
+
+    /// The pairing screen's page: restore options only.
+    pub fn new_restore_only(backups: Entity<Backups>, cx: &mut Context<Self>) -> Self {
+        Self::showing(backups, true, cx)
+    }
+
+    fn showing(backups: Entity<Backups>, restore_only: bool, cx: &mut Context<Self>) -> Self {
+        cx.observe(&backups, |this, backups, cx| {
+            // A restore before linking ends in a restart to the QR
+            // code; say so on the page, then restart by itself.
+            if this.restore_only
+                && !this.restarting
+                && *backups.read(cx).activity() == Activity::Restored
+            {
+                this.restarting = true;
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2500))
+                        .await;
+                    cx.update(|cx| cx.restart());
+                })
+                .detach();
+            }
+            cx.notify();
+        })
+        .detach();
         let key_field = cx.new(|cx| TextInput::new("AGE-SECRET-KEY-PQ-1… or password", cx));
         let password_field = cx.new(|cx| TextInput::new("Backup password", cx));
         let reminder_password_field = cx.new(|cx| TextInput::new("Backup password", cx));
@@ -67,6 +104,9 @@ impl BackupSettings {
             importing: None,
             zip_note: None,
             zip_busy: false,
+            restore_only,
+            restore_media: None,
+            restarting: false,
         }
     }
 
@@ -133,13 +173,14 @@ impl BackupSettings {
                 self.key_problem = None;
                 self.key_field
                     .update(cx, |field, cx| field.clear(window, cx));
+                let media = self.restore_media.clone();
                 if let Some((provider, backup)) = self.restoring_cloud.clone() {
                     self.backups.update(cx, |backups, cx| {
-                        backups.restore_cloud(provider, backup, opener, cx);
+                        backups.restore_cloud(provider, backup, opener, media, cx);
                     });
                 } else if let Some(file) = self.restoring.clone() {
                     self.backups
-                        .update(cx, |backups, cx| backups.restore(file, opener, cx));
+                        .update(cx, |backups, cx| backups.restore(file, opener, media, cx));
                 }
             }
             Err(error) => {
@@ -813,10 +854,87 @@ impl BackupSettings {
         Some(page)
     }
 
+    /// Where the restored media lands: the default media folder,
+    /// or another folder picked here, which then stays the folder
+    /// coming media goes to.
+    fn restore_media_choice(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let chosen = self.restore_media.clone();
+        let path = chosen.as_ref().map_or_else(
+            || {
+                crate::default_media_folder().map_or_else(
+                    || "Downloads\\YAYAChats".to_owned(),
+                    |folder| folder.display().to_string(),
+                )
+            },
+            |folder| folder.display().to_string(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row(
+                cx.tr("Media folder"),
+                cx.tr(
+                    "Restored media goes here, and media downloaded after the restore goes here too. The default is Downloads\\YAYAChats.",
+                ),
+                theme,
+            ))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .font_family(MONO_FONT)
+                    .child(path),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("backup-restore-media-default")
+                            .label(cx.tr("Use default media folder"))
+                            .variant(if chosen.is_none() {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.restore_media = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("backup-restore-media-change")
+                            .label(cx.tr("Change media folder"))
+                            .variant(if chosen.is_some() {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                Self::pick(false, cx, |this, folder, cx| {
+                                    this.restore_media = Some(folder);
+                                    cx.notify();
+                                });
+                            })),
+                    ),
+            )
+    }
+
     fn restore_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let activity = self.backups.read(cx).activity().clone();
         let section = section(theme, cx.tr("Restore"));
         if activity == Activity::Restored {
+            if self.restore_only {
+                return section.child(Alert::new(
+                    AlertTone::Info,
+                    cx.tr("Restore done. YAYAChats will restart now."),
+                )
+                .description(cx.tr(
+                    "After the restart, link again with the QR code: the link is never in a backup.",
+                )));
+            }
             return section.child(
                 row(
                     cx.tr("The backup is ready"),
@@ -833,16 +951,31 @@ impl BackupSettings {
             );
         }
         if self.restoring.is_none() && self.restoring_cloud.is_none() {
-            let mut page = section.child(row(
-                cx.tr("Restore from a backup"),
-                cx.tr(
-                    "A full backup replaces everything here but the login; a settings \
-                     backup replaces only the settings. Restoring before linking \
-                     works too; after the restart, link again with the QR code.",
-                ),
-                theme,
-            ));
-            for kind in Kind::ALL {
+            let mut page = section
+                .child(row(
+                    cx.tr("Restore from a backup"),
+                    if self.restore_only {
+                        cx.tr(
+                            "Chats, messages, media and settings come back; after the restart, link again with the QR code.",
+                        )
+                    } else {
+                        cx.tr(
+                            "A full backup replaces everything here but the login; a settings \
+                             backup replaces only the settings. Restoring before linking \
+                             works too; after the restart, link again with the QR code.",
+                        )
+                    },
+                    theme,
+                ))
+                .child(self.restore_media_choice(theme, cx));
+            // Before linking there is no settings-only choice to
+            // make: a full backup is the restore on offer.
+            let kinds: &[Kind] = if self.restore_only {
+                &[Kind::Full]
+            } else {
+                &Kind::ALL
+            };
+            for kind in kinds.iter().copied() {
                 page = page.child(
                     row(
                         fill(cx.tr("Restore a {kind}"), &[("kind", cx.tr(kind.name()))]),
@@ -890,6 +1023,7 @@ impl BackupSettings {
             _ => None,
         };
         section
+            .child(self.restore_media_choice(theme, cx))
             .child(row(cx.tr("Type the backup's key or password"), name, theme))
             .child(
                 div()
@@ -948,6 +1082,12 @@ impl BackupSettings {
 impl Render for BackupSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        if self.restore_only {
+            return div()
+                .flex()
+                .flex_col()
+                .child(self.restore_section(theme, cx));
+        }
         div()
             .flex()
             .flex_col()
