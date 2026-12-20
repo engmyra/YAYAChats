@@ -984,3 +984,47 @@ fn thumbnail_cleanup_keeps_recent_previews_and_clears_dead_ones() -> rusqlite::R
     let _ = std::fs::remove_file(&file);
     Ok(())
 }
+
+#[test]
+fn undownloaded_media_pages_newest_first_and_skips_settled_rows() -> rusqlite::Result<()> {
+    let mut store = MessageStore::in_memory()?;
+    let photo = |id: &str, sent_at: i64| {
+        let mut photo = message("1@lid", id, sent_at, "");
+        photo.kind = ContentKind::Photo;
+        photo.media = Some(Media {
+            direct_path: format!("/v/{id}"),
+            media_key: vec![1],
+            ..Media::default()
+        });
+        photo
+    };
+    let mut downloaded = photo("done", 50);
+    downloaded.media_file = Some(PathBuf::from("/tmp/done.jpg"));
+    let mut deleted = photo("gone", 60);
+    deleted.deleted = true;
+    let mut view_once = photo("once", 70);
+    view_once.view_once = Some(ViewOnce::Sealed);
+    store.apply(&[
+        MessageChange::Received(photo("old", 10)),
+        MessageChange::Received(photo("new", 30)),
+        MessageChange::Received(photo("mid", 20)),
+        MessageChange::Received(downloaded),
+        MessageChange::Received(deleted),
+        MessageChange::Received(view_once),
+        MessageChange::Received(message("1@lid", "text", 80, "hi")),
+    ])?;
+
+    assert_eq!(store.undownloaded_media_count()?, 3);
+    let first = store.undownloaded_media(None, 2)?;
+    assert_eq!(
+        first.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["new", "mid"]
+    );
+    let cursor = (first[1].sent_at, first[1].id.clone());
+    let rest = store.undownloaded_media(Some(&cursor), 2)?;
+    assert_eq!(
+        rest.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["old"]
+    );
+    Ok(())
+}

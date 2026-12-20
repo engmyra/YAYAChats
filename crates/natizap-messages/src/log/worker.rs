@@ -516,8 +516,9 @@ impl Worker {
                     // to the automatic-download decision at once,
                     // whether its chat is open or not. History sync
                     // is not live arrival: filing thousands of old
-                    // messages must not flood the download queue;
-                    // those still start when their chat is shown.
+                    // messages must not flood the download queue at
+                    // once; the old-media scan queues them paced,
+                    // newest first, once the chunk is filed.
                     let arrived: Vec<_> = changes
                         .iter()
                         .filter_map(|change| match change {
@@ -555,6 +556,10 @@ impl Worker {
                             self.flush_opened(arrived, outputs);
                         }
                     }
+                    // Filed: the chunk's old media is the
+                    // background scan's to queue, paced and under
+                    // the download settings — not this lane's.
+                    shown.push(Output::HistoryFiled);
                 } else {
                     log_error(self.store.apply(&changes), "could not store messages");
                 }

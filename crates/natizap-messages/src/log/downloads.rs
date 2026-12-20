@@ -104,7 +104,7 @@ impl MessageLog {
     /// hosts refused it even after its sender's phone was asked to
     /// upload it again. Nothing is left to fetch, so a press does
     /// nothing and a reconnect leaves it alone.
-    fn is_gone(&self, message_id: &str) -> bool {
+    pub(super) fn is_gone(&self, message_id: &str) -> bool {
         self.failed.gone.contains(message_id)
     }
 
@@ -398,7 +398,9 @@ impl MessageLog {
         // downloads in the background as it arrives and keeps its
         // place in the queue if the chat is closed; a disabled
         // chat/kind is never offered here and waits for a press.
-        // History sync and hover/light-cache prefetch offer nothing.
+        // Hover/light-cache prefetch offers nothing; history
+        // sync's old media is offered paced by the backfill scan,
+        // through this same gate.
         // The account may have been renamed since connecting: its
         // download folder follows the name now known, keeping the
         // earlier folders as places to look.

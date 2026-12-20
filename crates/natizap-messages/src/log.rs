@@ -21,6 +21,7 @@ use crate::sync::Sync;
 use crate::text_search::{Case, Kind};
 
 mod actions;
+mod backfill;
 mod backlog;
 pub(crate) use backlog::{Reactor, Seen};
 pub(crate) mod calls;
@@ -64,6 +65,7 @@ mod uploads;
 mod view_once;
 mod worker;
 
+use backfill::Backfill;
 pub use backlog::StoredStatus;
 pub(crate) use date_filter::DateFilter;
 pub(crate) use downloads::Download;
@@ -322,6 +324,10 @@ enum Output {
     /// open or not: the automatic-download rules decide whether
     /// each starts now in the background or waits for a press.
     ArrivedMedia(Vec<Fetch>),
+    /// A history chunk was filed: old media it brought starts
+    /// downloading in the background once the sync settles,
+    /// under the automatic-download rules.
+    HistoryFiled,
     Thread {
         chat: ChatId,
         items: Arc<[Item]>,
@@ -425,6 +431,9 @@ pub struct MessageLog {
     failed: Failed,
     /// Attachments downloaded without being asked for, a few at a time.
     background: Background,
+    /// The scan that queues old, not-yet-downloaded media after
+    /// linking, a restore or a history sync.
+    backfill: Backfill,
     /// How much of each attachment downloading arrived, and its size, by
     /// message id.
     receiving: HashMap<String, (Received, u64)>,
@@ -742,6 +751,7 @@ impl MessageLog {
             posters: HashSet::new(),
             failed: Failed::default(),
             background: Background::default(),
+            backfill: Backfill::default(),
             receiving: HashMap::new(),
             running: HashMap::new(),
             stopped: HashSet::new(),
@@ -798,6 +808,10 @@ impl MessageLog {
                 let reconnected = this.update(cx, |log, cx| {
                     log.refresh_own_account(cx);
                     log.retry_failed(cx);
+                    // Linked or reconnected: old media still
+                    // missing downloads in the background, newest
+                    // first, under the download settings.
+                    log.backfill_wanted(cx);
                     log.schedule_online(cx);
                 });
                 if reconnected.is_err() {
@@ -955,6 +969,9 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) {
         self.chat_rules = rules;
+        // The old-media scan judges by these rules, so it waits
+        // for the first set before queueing anything.
+        self.backfill_rules_ready(cx);
         cx.notify();
     }
 
@@ -1063,6 +1080,9 @@ impl MessageLog {
                 for fetch in starting {
                     self.fetch(fetch, Then::Keep, cx);
                 }
+            }
+            Output::HistoryFiled => {
+                self.backfill_history_filed(cx);
             }
             Output::Thread {
                 chat,

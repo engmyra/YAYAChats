@@ -126,6 +126,9 @@ impl MessageLog {
     pub(crate) fn set_auto_download(&mut self, taken: AutoDownload, cx: &mut Context<Self>) {
         self.prefs.auto_download = taken;
         self.keep_prefs(cx);
+        // Old media the old settings refused is judged again
+        // under the new ones, in the background.
+        self.backfill_settings_changed(cx);
     }
 
     /// Whether misspelled words are underlined in the composer.

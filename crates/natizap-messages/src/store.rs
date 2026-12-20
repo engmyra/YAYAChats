@@ -993,6 +993,53 @@ impl MessageStore {
         Ok((usize::try_from(count).unwrap_or_default(), newest))
     }
 
+    /// The newest `limit` messages whose attachment was never
+    /// downloaded, newest first, older than `before` (a
+    /// `(sent_at, id)` cursor) when given: the old-media scan's
+    /// pages. Deleted, view-once and forgotten attachments are
+    /// left out here; expired links and the automatic-download
+    /// rules are judged where the fetch is offered, as for a live
+    /// arrival. A file that landed is recorded in `media_file`,
+    /// so it never appears again — the scan is restart safe.
+    pub(crate) fn undownloaded_media(
+        &self,
+        before: Option<&(i64, String)>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Message>> {
+        let (sent_at, id) = before.map_or((i64::MAX, String::new()), |(at, id)| (*at, id.clone()));
+        self.connection
+            .prepare(&format!(
+                "SELECT * FROM messages
+                 WHERE deleted = 0 AND view_once IS NULL
+                   AND media_forgotten IS NULL
+                   AND kind IN ('Photo', 'Video', 'Document', 'Sticker',
+                                'Voice message', 'Audio')
+                   AND media_direct_path IS NOT NULL AND media_direct_path <> ''
+                   AND (media_file IS NULL OR media_file = '')
+                   AND (sent_at < ?1 OR (sent_at = ?1 AND id < ?2))
+                 ORDER BY sent_at DESC, id DESC LIMIT {limit}"
+            ))?
+            .query_map(params![sent_at, id], message_from_row)?
+            .collect()
+    }
+
+    /// How many attachments [`Self::undownloaded_media`] would
+    /// page through, for the scan's opening log line.
+    pub(crate) fn undownloaded_media_count(&self) -> rusqlite::Result<usize> {
+        let count: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE deleted = 0 AND view_once IS NULL
+               AND media_forgotten IS NULL
+               AND kind IN ('Photo', 'Video', 'Document', 'Sticker',
+                            'Voice message', 'Audio')
+               AND media_direct_path IS NOT NULL AND media_direct_path <> ''
+               AND (media_file IS NULL OR media_file = '')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or_default())
+    }
+
     /// How many messages in `chats` this account starred.
     pub(crate) fn starred_count(&self, chats: &[ChatId]) -> rusqlite::Result<usize> {
         let placeholders = vec!["?"; chats.len()].join(", ");
