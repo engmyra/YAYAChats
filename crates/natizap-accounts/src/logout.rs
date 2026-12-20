@@ -33,9 +33,12 @@ pub(crate) const LOGGED_OUT: &str = "logged-out";
 /// Left beside the marker when linking again in the same run has
 /// already cleared that store (messages, chats) with no `.bak`
 /// copy, as the explicit log out asked. When both stand, the
-/// deletion is done: the next start removes marker and done
-/// files only, never the new account's data. Marking a fresh log
-/// out removes them, so they can never excuse a later one.
+/// stores' deletion is done: the next start removes marker and
+/// done files, never the new account's stores — but the marker's
+/// choice about the downloaded files is still honoured first
+/// (see `delete_chosen_downloads`), unless it already was when
+/// the user logged out. Marking a fresh log out removes them, so
+/// they can never excuse a later one.
 pub(crate) const LOGGED_OUT_MESSAGES_CLEARED: &str = "logged-out-messages-cleared";
 pub(crate) const LOGGED_OUT_CHATS_CLEARED: &str = "logged-out-chats-cleared";
 
@@ -106,6 +109,11 @@ pub struct LogOutChoice {
     /// its account name and its number (`+` and digits), and any
     /// earlier name it went by, if they were known.
     pub account_folders: Vec<String>,
+    /// The downloaded files were already deleted when the user
+    /// logged out (see `delete_downloads_now`), so no later start
+    /// may delete them again: whatever stands in those folders
+    /// then is the next account's.
+    pub downloads_deleted: bool,
 }
 
 impl LogOutChoice {
@@ -127,6 +135,9 @@ impl LogOutChoice {
             if account_folder_name(account) {
                 text.push_str(&format!("account_folder={account}\n"));
             }
+        }
+        if self.downloads_deleted {
+            text.push_str("downloads_deleted=yes\n");
         }
         text
     }
@@ -152,6 +163,7 @@ impl LogOutChoice {
                 .filter(|account| account_folder_name(account))
                 .map(str::to_owned)
                 .collect(),
+            downloads_deleted: values("downloads_deleted").first() == Some(&"yes"),
         }
     }
 }
@@ -182,6 +194,81 @@ pub fn mark_logged_out(dir: &AccountDir, choice: &LogOutChoice) -> Result<(), Ac
     }
     let mark = dir.path.join(LOGGED_OUT);
     fs::write(&mark, choice.marker()).map_err(|source| AccountError::Io { path: mark, source })
+}
+
+/// Deletes the downloaded files `choice` asks to go, now, while
+/// the log out is happening: the account's own `media/` and
+/// `recordings/`, and only its own folders inside the download
+/// roots — never a root itself, never another account's folder.
+/// Keeping them (the default) deletes nothing. On success the
+/// marker is rewritten to say the downloads already went, so a
+/// relink's new downloads in the same folders are never taken by
+/// a later start; on failure the marker still asks, and the
+/// next start tries again. The stores and settings are not
+/// touched here: they go as the marker already asks.
+pub fn delete_downloads_now(dir: &AccountDir, choice: &LogOutChoice) {
+    if !choice.delete_downloads || choice.downloads_deleted {
+        return;
+    }
+    if delete_chosen_downloads(&dir.path, choice) {
+        let mark = dir.path.join(LOGGED_OUT);
+        // Only this log out's marker is rewritten: a fresh log
+        // out since (its marker differs) keeps its own choice.
+        if fs::read_to_string(&mark).is_ok_and(|text| text == choice.marker()) {
+            let done = LogOutChoice {
+                downloads_deleted: true,
+                ..choice.clone()
+            };
+            let _ = fs::write(&mark, done.marker());
+        }
+    }
+}
+
+/// Deletes the downloaded files `choice` asks to go from the
+/// account folder `dir` and from its own folders inside the
+/// download roots, and nothing else. Already deleted, or keeping
+/// them, is done. Returns whether it is done; a failure is
+/// logged and leaves the marker asking, so a later start
+/// retries. No folder or number is guessed here: after a relink
+/// the settings in `dir` are the new account's, so only what the
+/// marker itself recorded is ever deleted.
+fn delete_chosen_downloads(dir: &Path, choice: &LogOutChoice) -> bool {
+    if !choice.delete_downloads || choice.downloads_deleted {
+        return true;
+    }
+    let mut choice = choice.clone();
+    choice
+        .download_folders
+        .retain(|folder| !is_own_media_folder(folder, dir));
+    // A download root inside this account's folder holds other
+    // accounts' downloads too: spare that subtree here, and
+    // delete only this account's folders inside it below.
+    let protected: Vec<PathBuf> = choice
+        .download_folders
+        .iter()
+        .filter(|folder| folder.as_path() != dir && folder.starts_with(dir))
+        .cloned()
+        .collect();
+    let mut done = true;
+    for name in DOWNLOADS {
+        let path = dir.join(name);
+        let gone = if name == "media" {
+            delete_media(&path, true, &protected)
+        } else {
+            remove_tree_except(&path, &protected)
+        };
+        if let Err(error) = gone {
+            done = false;
+            tracing::warn!(%error, path = %path.display(), "could not delete a logged-out account's downloads");
+        }
+    }
+    if !delete_external_downloads(&choice) {
+        done = false;
+    }
+    if done {
+        tracing::info!("logged-out account's downloaded files deleted, as chosen");
+    }
+    done
 }
 
 /// Calls off a logged-out mark, choice and all: the account linked
@@ -231,14 +318,26 @@ fn account_owns(name: &str, delete_downloads: bool) -> bool {
 pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
     let mark = dir.join(LOGGED_OUT);
     // Linking again in the run the user logged out already
-    // cleared both stores with no `.bak` copy: the deletion the
-    // marker asked for is done, and what stands here now is the
-    // new account's. Only the marker and its done files go.
+    // cleared both stores with no `.bak` copy, and what stands
+    // here now is the new account's stores: they stay. The
+    // marker's choice about the downloaded files is not excused
+    // by that, though — keep-media off still deletes them (only
+    // the old account's own folders, as recorded in the marker),
+    // unless they already went when the user logged out. A
+    // failure keeps marker and done files, so the next start
+    // retries the downloads without touching the stores.
     let done = [
         dir.join(LOGGED_OUT_MESSAGES_CLEARED),
         dir.join(LOGGED_OUT_CHATS_CLEARED),
     ];
     if done.iter().all(|done| done.exists()) {
+        let choice = LogOutChoice::parse(&fs::read_to_string(&mark).unwrap_or_default());
+        if !delete_chosen_downloads(dir, &choice) {
+            tracing::warn!(
+                "logged-out downloads could not be deleted; the marker stays for the next start"
+            );
+            return true;
+        }
         let _ = fs::remove_file(&mark);
         for done in &done {
             let _ = fs::remove_file(done);
@@ -277,6 +376,11 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
         .cloned()
         .collect();
     let protected = protected.as_slice();
+    // Downloads already deleted when the user logged out are not
+    // deleted again: whatever stands there now is not theirs.
+    // The folder of an account added after the first still goes
+    // whole below when its downloads were asked to go.
+    let delete_downloads = choice.delete_downloads && !choice.downloads_deleted;
     let mut failed = false;
     if first || !choice.delete_downloads {
         for entry in read_entries(dir) {
@@ -284,8 +388,8 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
             let Some(name) = name.to_str() else { continue };
             let path = entry.path();
             let gone = if name == "media" {
-                delete_media(&path, choice.delete_downloads, protected)
-            } else if account_owns(name, choice.delete_downloads) {
+                delete_media(&path, delete_downloads, protected)
+            } else if account_owns(name, delete_downloads) {
                 remove_tree_except(&path, protected)
             } else {
                 Ok(())
@@ -296,7 +400,7 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
             }
         }
     }
-    if choice.delete_downloads {
+    if delete_downloads {
         failed |= !delete_external_downloads(&choice);
     }
     if !first && choice.delete_downloads {

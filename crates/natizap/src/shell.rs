@@ -18,7 +18,8 @@ use gpui::{
     WindowId,
 };
 use natizap_accounts::{
-    AccountAsked, AccountId, LogOutChoice, add_account, forget_account, mark_logged_out,
+    AccountAsked, AccountId, LogOutChoice, add_account, delete_downloads_now, forget_account,
+    mark_logged_out,
 };
 use natizap_backup::{CloudSignedIn, FullBackupDone};
 use natizap_calls::{CallDesk, CallRang, RingMessageRequested};
@@ -594,6 +595,7 @@ impl Shell {
             delete_downloads,
             download_folders: messages.download_roots(),
             account_folders,
+            downloads_deleted: false,
         };
         if let Err(error) = mark_logged_out(&account.account.dir, &choice) {
             tracing::error!(%error, "could not mark the account logged out");
@@ -610,10 +612,17 @@ impl Shell {
             backups.update(cx, |backups, cx| backups.disconnect_all(cx));
         }
         let unlinking = account.account.features.protocol.read(cx).log_out(cx);
+        // Keep-media off deletes the downloaded files as the log
+        // out happens, once the phone has unlinked this device —
+        // not at some later start a relink could excuse. Only
+        // this account's own folders go; a failure leaves the
+        // marker asking, and the next start retries.
+        let dir = account.account.dir.clone();
         cx.background_spawn(async move {
             if let Err(error) = unlinking.await {
                 tracing::warn!(%error, "the phone keeps listing this device");
             }
+            delete_downloads_now(&dir, &choice);
         })
         .detach();
         self.refresh_cards(cx);

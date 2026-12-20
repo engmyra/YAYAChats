@@ -17,7 +17,7 @@ use std::path::PathBuf;
 pub use book::{AccountAsked, AccountBook, AccountCard};
 pub use dirs::{AccountDir, AccountId, Known, accounts, add_account, forget_account};
 pub use i18n::PT_BR;
-pub use logout::{LogOutChoice, clear_logged_out, mark_logged_out};
+pub use logout::{LogOutChoice, clear_logged_out, delete_downloads_now, mark_logged_out};
 pub use settings::AccountSettings;
 
 /// What can go wrong with an account's folder.

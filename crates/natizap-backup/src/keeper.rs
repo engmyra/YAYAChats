@@ -95,9 +95,23 @@ impl Activity {
     }
 }
 
+/// The reminder shown after the user presses a backup button:
+/// do not forget the password (or key) sealing it, set one first
+/// when none is set, and where the backup goes. `path` is the
+/// folder picked or chosen, then the backup file itself once it
+/// is written; a cloud backup has no path here, its provider is
+/// the destination the page names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BackupReminder {
+    pub(crate) kind: Kind,
+    pub(crate) path: Option<PathBuf>,
+}
+
 /// What a finished job hands back.
 enum Done {
-    BackedUp(Kind, u64),
+    /// The kind, its size, and the file written, when it stayed
+    /// on this computer.
+    BackedUp(Kind, u64, Option<PathBuf>),
     Restored,
     Listed(Vec<CloudBackup>),
     /// A cloud sign-in finished in the browser; the backups it holds.
@@ -140,6 +154,8 @@ pub struct Backups {
     /// A full backup asked for by name is running: its finish is
     /// announced with [`FullBackupDone`], success or failure.
     announce_full_done: bool,
+    /// The reminder the last backup button pressed left showing.
+    reminder: Option<BackupReminder>,
     /// The cloud backups last listed, newest first.
     cloud_list: Vec<CloudBackup>,
 }
@@ -172,9 +188,9 @@ impl Backups {
                         // Each kind by its own schedule; the full one
                         // first, the settings one right after it.
                         if backups.preferences.due_kind(Kind::Full, now()) {
-                            backups.back_up(Kind::Full, cx);
+                            backups.back_up_scheduled(Kind::Full, cx);
                         } else if backups.preferences.due_kind(Kind::Light, now()) {
-                            backups.back_up(Kind::Light, cx);
+                            backups.back_up_scheduled(Kind::Light, cx);
                         }
                     }
                 }) else {
@@ -195,6 +211,7 @@ impl Backups {
             password_set: false,
             pending_upload: None,
             announce_full_done: false,
+            reminder: None,
             cloud_list: Vec::new(),
         };
         backups.refresh_cloud();
@@ -236,6 +253,15 @@ impl Backups {
 
     pub(crate) fn password_set(&self) -> bool {
         self.password_set
+    }
+
+    pub(crate) fn reminder(&self) -> Option<&BackupReminder> {
+        self.reminder.as_ref()
+    }
+
+    pub(crate) fn dismiss_reminder(&mut self, cx: &mut Context<Self>) {
+        self.reminder = None;
+        cx.notify();
     }
 
     pub(crate) fn pending_upload(&self) -> Option<Provider> {
@@ -344,11 +370,34 @@ impl Backups {
 
     /// Writes a `kind` backup now: packed, checked, then kept in the
     /// folder chosen or uploaded to the cloud account chosen.
+    /// A backup the schedule asked for: no reminder, nobody
+    /// pressed anything.
+    fn back_up_scheduled(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.back_up_inner(kind, false, cx);
+    }
+
     pub(crate) fn back_up(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.back_up_inner(kind, true, cx);
+    }
+
+    fn back_up_inner(&mut self, kind: Kind, remind: bool, cx: &mut Context<Self>) {
         if self.activity.busy() {
             return;
         }
         self.refresh_cloud();
+        // Pressing the button leaves the reminder showing, even
+        // when nothing can seal the backup yet: set a password
+        // (or make a key) first, and here is where it will go.
+        if remind {
+            self.reminder = Some(BackupReminder {
+                kind,
+                path: match self.preferences.destination {
+                    Destination::Local => self.preferences.folder.clone(),
+                    _ => None,
+                },
+            });
+            cx.notify();
+        }
         // Finish an interrupted upload rather than packing over it.
         if self.pending_upload.is_some() {
             self.resume_upload(cx);
@@ -388,7 +437,7 @@ impl Backups {
             })?;
             report(Progress::new(Stage::Verifying));
             archive::verify(&out, &sealer)?;
-            match Provider::of(destination) {
+            let path = match Provider::of(destination) {
                 Some(provider) => {
                     cloud::upload(&data_dir, provider, &out, &|done, total| {
                         report(Progress {
@@ -397,14 +446,16 @@ impl Backups {
                             total,
                         });
                     })?;
+                    None
                 }
                 None => {
                     if let Some(folder) = out.parent() {
                         prune(folder, kind);
                     }
+                    Some(out)
                 }
-            }
-            Ok(Done::BackedUp(kind, size))
+            };
+            Ok(Done::BackedUp(kind, size, path))
         });
     }
 
@@ -417,6 +468,14 @@ impl Backups {
     /// backup key or password set), and it does not start, so
     /// the caller must not delete anything.
     pub fn back_up_full_to(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> bool {
+        // The reminder shows on the backups page either way: do
+        // not forget the password, set one when none is set, and
+        // the folder picked is the backup path.
+        self.reminder = Some(BackupReminder {
+            kind: Kind::Full,
+            path: Some(folder.clone()),
+        });
+        cx.notify();
         if self.activity.busy() {
             return false;
         }
@@ -444,7 +503,7 @@ impl Backups {
             archive::verify(&out, &sealer)?;
             // No pruning: the folder is the user's pick for this
             // backup, not the scheduled backup folder.
-            Ok(Done::BackedUp(Kind::Full, size))
+            Ok(Done::BackedUp(Kind::Full, size, Some(out)))
         });
         true
     }
@@ -464,7 +523,7 @@ impl Backups {
                     total,
                 });
             })?;
-            Ok(Done::BackedUp(kind, 0))
+            Ok(Done::BackedUp(kind, 0, None))
         });
     }
 
@@ -630,14 +689,23 @@ impl Backups {
                         Some(Ok(done)) => {
                             backups.refresh_cloud();
                             let backed_up = match &done {
-                                Done::BackedUp(kind, _) => Some(*kind),
+                                Done::BackedUp(kind, _, _) => Some(*kind),
                                 _ => None,
                             };
                             let signed_in = matches!(done, Done::Connected(_));
                             let announce = std::mem::take(&mut backups.announce_full_done)
-                                && matches!(done, Done::BackedUp(Kind::Full, _));
+                                && matches!(done, Done::BackedUp(Kind::Full, _, _));
                             backups.activity = match done {
-                                Done::BackedUp(kind, size) => {
+                                Done::BackedUp(kind, size, path) => {
+                                    // The reminder now names the
+                                    // backup file itself, not only
+                                    // its folder.
+                                    if let Some(reminder) = &mut backups.reminder
+                                        && reminder.kind == kind
+                                        && path.is_some()
+                                    {
+                                        reminder.path = path;
+                                    }
                                     tracing::info!(size, ?kind, "backed up");
                                     backups.change(cx, |preferences| match kind {
                                         Kind::Full => preferences.last = Some(now()),
@@ -666,7 +734,7 @@ impl Backups {
                                 && backups.ready()
                                 && backups.preferences.due_kind(kind.other(), now())
                             {
-                                backups.back_up(kind.other(), cx);
+                                backups.back_up_scheduled(kind.other(), cx);
                             }
                         }
                         Some(Err(error)) => {

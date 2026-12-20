@@ -43,6 +43,40 @@ pub const PT_BR: Catalog = &[
     ("Last backup: {when}", "Último backup: {when}"),
     ("No backup yet", "Nenhum backup ainda"),
     ("Back up now", "Fazer backup agora"),
+    (
+        "Do not forget your backup password",
+        "Não esqueça a senha do seu backup",
+    ),
+    (
+        "Restoring asks for this password. Without it, the backup cannot be opened.",
+        "A restauração pede esta senha. Sem ela, o backup não pode ser aberto.",
+    ),
+    (
+        "Set a backup password first",
+        "Defina primeiro uma senha de backup",
+    ),
+    (
+        "No backup password is set yet. Set one here and the backup starts; do not forget it, restoring asks for it.",
+        "Ainda não há senha de backup. Defina uma aqui e o backup começa; não a esqueça, a restauração a pede.",
+    ),
+    (
+        "Do not forget your backup key",
+        "Não esqueça a chave do seu backup",
+    ),
+    (
+        "Restoring asks for this key. Without it, the backup cannot be opened.",
+        "A restauração pede esta chave. Sem ela, o backup não pode ser aberto.",
+    ),
+    (
+        "Make a backup key first",
+        "Crie primeiro uma chave de backup",
+    ),
+    (
+        "No backup key is made yet. Make one and keep it safe; restoring asks for it.",
+        "Ainda não há chave de backup. Crie uma e guarde-a bem; a restauração a pede.",
+    ),
+    ("Backup path: {path}", "Caminho do backup: {path}"),
+    ("Dismiss", "Dispensar"),
     ("Restore", "Restaurar"),
     ("The backup is ready", "O backup está pronto"),
     (

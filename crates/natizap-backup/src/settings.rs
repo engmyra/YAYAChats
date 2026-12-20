@@ -16,7 +16,7 @@ use natizap_ui::{
 mod zip_section;
 
 use crate::cloud::{CloudBackup, Provider};
-use crate::keeper::{Activity, Backups, Progress};
+use crate::keeper::{Activity, BackupReminder, Backups, Progress};
 use crate::key::Opener;
 use crate::preferences::{Destination, Encryption, Kind, Schedule};
 use crate::settings_zip::Summary;
@@ -35,6 +35,9 @@ pub struct BackupSettings {
     restoring_cloud: Option<(Provider, CloudBackup)>,
     key_field: Entity<TextInput>,
     password_field: Entity<TextInput>,
+    /// The reminder's own password field, shown after a backup
+    /// button is pressed with no password set yet.
+    reminder_password_field: Entity<TextInput>,
     /// Why the key typed was refused.
     key_problem: Option<SharedString>,
     /// A settings zip picked to import, checked and waiting for the
@@ -51,6 +54,7 @@ impl BackupSettings {
         cx.observe(&backups, |_, _, cx| cx.notify()).detach();
         let key_field = cx.new(|cx| TextInput::new("AGE-SECRET-KEY-PQ-1… or password", cx));
         let password_field = cx.new(|cx| TextInput::new("Backup password", cx));
+        let reminder_password_field = cx.new(|cx| TextInput::new("Backup password", cx));
         Self {
             backups,
             fresh_key: None,
@@ -58,6 +62,7 @@ impl BackupSettings {
             restoring_cloud: None,
             key_field,
             password_field,
+            reminder_password_field,
             key_problem: None,
             importing: None,
             zip_note: None,
@@ -503,10 +508,139 @@ impl BackupSettings {
         page
     }
 
+    /// The reminder a backup button press leaves showing: do not
+    /// forget the password (or key) sealing the backup, set one
+    /// first when none is set — setting it here starts the backup
+    /// that was asked for — and the backup path it goes to.
+    fn reminder_panel(
+        &self,
+        reminder: &BackupReminder,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let backups = self.backups.read(cx);
+        let encryption = backups.preferences().encryption;
+        let password_set = backups.password_set();
+        let has_key = backups.preferences().lock.is_some();
+        let provider = Provider::of(backups.preferences().destination);
+        let path = match (&reminder.path, provider) {
+            (Some(path), _) => path.display().to_string(),
+            (None, Some(provider)) => provider.name().to_owned(),
+            (None, None) => cx.tr("No folder chosen").to_owned(),
+        };
+        let (title, detail) = match encryption {
+            Encryption::Password if password_set => (
+                cx.tr("Do not forget your backup password"),
+                cx.tr(
+                    "Restoring asks for this password. Without it, the backup cannot be opened.",
+                ),
+            ),
+            Encryption::Password => (
+                cx.tr("Set a backup password first"),
+                cx.tr(
+                    "No backup password is set yet. Set one here and the backup starts;                      do not forget it, restoring asks for it.",
+                ),
+            ),
+            Encryption::Key if has_key => (
+                cx.tr("Do not forget your backup key"),
+                cx.tr(
+                    "Restoring asks for this key. Without it, the backup cannot be opened.",
+                ),
+            ),
+            Encryption::Key => (
+                cx.tr("Make a backup key first"),
+                cx.tr(
+                    "No backup key is made yet. Make one and keep it safe;                      restoring asks for it.",
+                ),
+            ),
+        };
+        let kind = reminder.kind;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Alert::new(AlertTone::Warning, title).description(detail))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .font_family(MONO_FONT)
+                    .child(fill(cx.tr("Backup path: {path}"), &[("path", &path)])),
+            );
+        if encryption == Encryption::Password && !password_set {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.0))
+                            .bg(rgb(theme.raised))
+                            .text_size(px(13.0))
+                            .child(self.reminder_password_field.clone()),
+                    )
+                    .child(
+                        Button::new("backup-reminder-password-set")
+                            .icon(Icon::Lock)
+                            .label(cx.tr("Set password"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let password =
+                                    this.reminder_password_field.read(cx).text().to_owned();
+                                if password.len() < 8 || password.contains('\n') {
+                                    this.key_problem = Some(
+                                        cx.tr("Use a password of at least 8 characters")
+                                            .to_owned()
+                                            .into(),
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
+                                this.key_problem = None;
+                                this.reminder_password_field
+                                    .update(cx, |field, cx| field.clear(window, cx));
+                                this.backups.update(cx, |backups, cx| {
+                                    backups.set_password(Some(password), cx);
+                                    // The backup the button asked
+                                    // for starts now that it can be
+                                    // sealed.
+                                    backups.back_up(kind, cx);
+                                });
+                            })),
+                    ),
+            );
+        }
+        if encryption == Encryption::Key && !has_key {
+            panel = panel.child(
+                div().flex().child(
+                    Button::new("backup-reminder-key-make")
+                        .icon(Icon::Lock)
+                        .label(cx.tr("Make a key"))
+                        .on_click(cx.listener(|this, _, _, cx| this.new_key(cx))),
+                ),
+            );
+        }
+        panel.child(
+            div().flex().justify_end().child(
+                Button::new("backup-reminder-dismiss")
+                    .label(cx.tr("Dismiss"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.backups
+                            .update(cx, |backups, cx| backups.dismiss_reminder(cx));
+                    })),
+            ),
+        )
+    }
+
     fn now_section(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let backups = self.backups.read(cx);
         let preferences = backups.preferences().clone();
-        let ready = backups.ready();
         let busy = backups.activity().busy();
         let pending = backups.pending_upload();
         let activity = backups.activity().clone();
@@ -529,6 +663,9 @@ impl BackupSettings {
             _ => (None, None),
         };
         let mut page = section(theme, cx.tr("Back up now"));
+        if let Some(reminder) = backups.reminder().cloned() {
+            page = page.child(self.reminder_panel(&reminder, theme, cx));
+        }
         if let Some(status) = status {
             page = page.child(row(status, SharedString::default(), theme));
         }
@@ -547,7 +684,10 @@ impl BackupSettings {
                     SharedString::default(),
                     theme,
                 )
-                .when(ready && !busy && pending.is_none(), |row| {
+                // Pressable even when not ready (no password or
+                // key set, no folder): pressing shows the
+                // reminder that says what to set first.
+                .when(!busy && pending.is_none(), |row| {
                     row.child(
                         Button::new(SharedString::from(format!("backup-now-{}", kind.key())))
                             .label(fill(

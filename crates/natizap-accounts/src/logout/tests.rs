@@ -176,6 +176,7 @@ fn keeping_downloads_is_the_default_and_spares_them_everywhere() -> Result<(), A
         delete_downloads: false,
         download_folders: vec![chosen.clone()],
         account_folders: vec!["+111".into()],
+        ..LogOutChoice::default()
     };
     mark_logged_out(&first, &keep)?;
     clear_logged_out(&first);
@@ -244,6 +245,124 @@ fn relink_cleared_stores_consume_the_marker() -> Result<(), AccountError> {
 }
 
 #[test]
+fn relink_cleared_stores_still_delete_the_downloads_asked_to_go() -> Result<(), AccountError> {
+    let root = root("logout-relinked-delete");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("Ana").join("photo.jpg"), "mine");
+    write(&chosen.join("+222").join("Ana").join("photo.jpg"), "other");
+    write(&chosen.join("keep.txt"), "the user's own");
+    let first = accounts(&root).remove(0);
+    let second = add_account(&root, std::slice::from_ref(&first))?;
+    fill_account(&first.path);
+    fill_account(&second.path);
+    fill_shared(&root);
+
+    // Keep-media off, then linking again in the same run cleared
+    // both stores and left the done files. The new account's
+    // stores stay, but the downloads the log out asked to go are
+    // still deleted at the next start — only this account's own
+    // folders, internal and external.
+    mark_logged_out(
+        &first,
+        &LogOutChoice {
+            delete_downloads: true,
+            download_folders: vec![chosen.clone()],
+            account_folders: vec!["+111".into()],
+            ..LogOutChoice::default()
+        },
+    )?;
+    write(&first.path.join(LOGGED_OUT_MESSAGES_CLEARED), "");
+    write(&first.path.join(LOGGED_OUT_CHATS_CLEARED), "");
+    assert_eq!(accounts(&root).len(), 2);
+    assert!(
+        first.path.join("messages.db").exists(),
+        "the new account's store stays"
+    );
+    assert!(!first.path.join("media").exists(), "its media goes");
+    assert!(!first.path.join("recordings").exists());
+    assert!(!chosen.join("+111").exists(), "its downloads go");
+    assert!(chosen.join("+222").join("Ana").join("photo.jpg").exists());
+    assert!(chosen.join("keep.txt").exists());
+    assert!(second.path.join("messages.db").exists());
+    assert_downloads_kept(&second.path);
+    assert!(!first.path.join(LOGGED_OUT).exists());
+    assert_shared(&root);
+
+    // The same for an account added after the first: its folder
+    // and stores stay for the relink, its downloads go.
+    mark_logged_out(
+        &second,
+        &LogOutChoice {
+            delete_downloads: true,
+            download_folders: vec![chosen.clone()],
+            account_folders: vec!["+222".into()],
+            ..LogOutChoice::default()
+        },
+    )?;
+    write(&second.path.join(LOGGED_OUT_MESSAGES_CLEARED), "");
+    write(&second.path.join(LOGGED_OUT_CHATS_CLEARED), "");
+    assert_eq!(accounts(&root).len(), 2);
+    assert!(second.path.join("messages.db").exists());
+    assert!(!second.path.join("media").exists());
+    assert!(!chosen.join("+222").exists());
+    assert!(chosen.join("keep.txt").exists());
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn deleting_downloads_at_log_out_spares_the_relinks_new_ones() -> Result<(), AccountError> {
+    let root = root("logout-delete-now");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("Ana").join("photo.jpg"), "mine");
+    write(&chosen.join("+222").join("Ana").join("photo.jpg"), "other");
+    let first = accounts(&root).remove(0);
+    fill_account(&first.path);
+    fill_shared(&root);
+
+    // Keep-media off deletes as the log out happens, scoped to
+    // this account, and the marker then says they already went.
+    let delete = LogOutChoice {
+        delete_downloads: true,
+        download_folders: vec![chosen.clone()],
+        account_folders: vec!["+111".into()],
+        ..LogOutChoice::default()
+    };
+    mark_logged_out(&first, &delete)?;
+    delete_downloads_now(&first, &delete);
+    assert!(!first.path.join("media").exists());
+    assert!(!first.path.join("recordings").exists());
+    assert!(!chosen.join("+111").exists());
+    assert!(chosen.join("+222").join("Ana").join("photo.jpg").exists());
+    assert!(first.path.join("messages.db").exists(), "stores untouched");
+    let marker = fs::read_to_string(first.path.join(LOGGED_OUT)).expect("read marker");
+    assert!(marker.contains("downloads_deleted=yes"), "{marker}");
+    assert_eq!(
+        LogOutChoice::parse(&marker),
+        LogOutChoice {
+            downloads_deleted: true,
+            ..delete.clone()
+        }
+    );
+
+    // Linking again in the same run downloads into the same
+    // folders: the next start must not take the new account's
+    // files, only consume marker and done files.
+    write(&chosen.join("+111").join("Ana").join("new.jpg"), "new");
+    write(&first.path.join("media").join("new.jpg"), "new");
+    write(&first.path.join(LOGGED_OUT_MESSAGES_CLEARED), "");
+    write(&first.path.join(LOGGED_OUT_CHATS_CLEARED), "");
+    assert_eq!(accounts(&root).len(), 1);
+    assert!(chosen.join("+111").join("Ana").join("new.jpg").exists());
+    assert!(first.path.join("media").join("new.jpg").exists());
+    assert!(first.path.join("messages.db").exists());
+    assert!(!first.path.join(LOGGED_OUT).exists());
+    assert_shared(&root);
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn deleting_downloads_takes_only_this_accounts() -> Result<(), AccountError> {
     let root = root("logout-delete");
     let chosen = root.join("chosen-downloads");
@@ -281,6 +400,7 @@ fn deleting_downloads_takes_only_this_accounts() -> Result<(), AccountError> {
         delete_downloads: true,
         download_folders: vec![chosen.clone(), default_root.clone()],
         account_folders: vec!["Mahmoud".into(), "+111".into()],
+        ..LogOutChoice::default()
     };
     mark_logged_out(&first, &delete)?;
     let marker = fs::read_to_string(first.path.join(LOGGED_OUT)).expect("read marker");
@@ -321,6 +441,7 @@ fn deleting_downloads_takes_only_this_accounts() -> Result<(), AccountError> {
             delete_downloads: true,
             download_folders: vec![chosen.clone()],
             account_folders: vec!["+222".into()],
+            ..LogOutChoice::default()
         },
     )?;
     let left = accounts(&root);
@@ -366,6 +487,7 @@ fn an_empty_marker_and_an_unknown_number_keep_the_external_downloads() -> Result
             delete_downloads: true,
             download_folders: vec![chosen.clone()],
             account_folders: Vec::new(),
+            ..LogOutChoice::default()
         },
     )?;
     accounts(&root);
