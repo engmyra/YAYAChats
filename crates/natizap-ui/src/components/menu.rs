@@ -370,7 +370,10 @@ impl Menu {
     }
 
     /// The menu floating at `position` in the window, kept inside the
-    /// window when the click was near an edge.
+    /// window when the click was near an edge. Priority 7: over
+    /// dialogs (2, viewer 3, over-dialog 5) and the photo viewer
+    /// (6) — a dropdown opened inside the settings dialog was
+    /// drawn behind that dialog at priority 1.
     #[must_use]
     pub fn at(self, position: Point<Pixels>) -> impl IntoElement {
         deferred(
@@ -379,7 +382,7 @@ impl Menu {
                 .snap_to_window_with_margin(px(8.0))
                 .child(rise_in("menu-in", div().child(self), 6.0)),
         )
-        .with_priority(1)
+        .with_priority(7)
     }
 }
 
@@ -395,7 +398,7 @@ impl Menu {
                 .snap_to_window_with_margin(px(8.0))
                 .child(rise_in("menu-in", div().child(self), 6.0)),
         )
-        .with_priority(1)
+        .with_priority(7)
     }
 }
 

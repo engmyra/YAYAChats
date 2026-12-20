@@ -871,11 +871,31 @@ impl MessageLog {
     /// the folder is moved or overwritten. Runs at startup and
     /// whenever the folder is chosen, pairing included.
     pub(super) fn restore_media_index(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.download_root() else {
+        // Every root files may already be in, the one in use first:
+        // reading only the root in use missed the index of the
+        // other (restored media in the chosen folder while the
+        // default stood, or the reverse), so bubbles showed the
+        // download sign and old media downloaded again beside the
+        // copies already on disk.
+        let roots = self.download_roots();
+        if roots.is_empty() {
             return;
-        };
-        let reading =
-            cx.background_spawn(async move { super::media_index::read_verified(&root) });
+        }
+        let reading = cx.background_spawn(async move {
+            let mut kept = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut skipped = 0;
+            for root in &roots {
+                let (found, missed) = super::media_index::read_verified(root);
+                skipped += missed;
+                for (message_id, file) in found {
+                    if seen.insert(message_id.clone()) {
+                        kept.push((message_id, file));
+                    }
+                }
+            }
+            (kept, skipped)
+        });
         cx.spawn(async move |this, cx| {
             let (kept, skipped) = reading.await;
             if kept.is_empty() && skipped == 0 {

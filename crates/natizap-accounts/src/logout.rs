@@ -74,6 +74,15 @@ const ALWAYS_DELETED: &[&str] = &[
     "communities.db",
     "account.conf",
     "avatars",
+    // Cloud sign-in tokens and the kept backup password
+    // (`backup.conf` is only the schedule and stays).
+    "cloud.conf",
+    // The user's own learned typing/spelling words (the generic
+    // `dictionaries/` beside them stays), and the log, which
+    // names chats and files.
+    "learned-words.txt",
+    "spelling.txt",
+    "yayachats.log",
     // Photo drafts staged to send later, indexed by `messages.db`.
     "drafts",
     // The done files of an earlier log out cleared in the run.
@@ -293,6 +302,11 @@ fn account_owns(name: &str, delete_downloads: bool) -> bool {
     if ALWAYS_DELETED.contains(&name) || (delete_downloads && DOWNLOADS.contains(&name)) {
         return true;
     }
+    // Log rotations (`yayachats.log.1`) and any stray `.bak` copy
+    // of a store go with the account too.
+    if name.starts_with("yayachats.log.") || name.contains(".bak-") || name.ends_with(".bak") {
+        return true;
+    }
     ALWAYS_DELETED
         .iter()
         .filter(|owned| owned.ends_with(".db"))
@@ -407,6 +421,14 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
             let path = entry.path();
             let gone = if name == "media" {
                 delete_media(&path, delete_downloads, protected)
+            } else if name == "conversation.conf" {
+                // The media-folder choice is not the account's
+                // private settings: it survives log out (as it
+                // already did after a relink), so restored/existing
+                // media in the chosen folder stays found instead
+                // of the root falling back to Downloads and every
+                // old file downloading again. Every other line goes.
+                trim_conversation_conf(&path)
             } else if account_owns(name, delete_downloads) {
                 remove_tree_except(&path, protected)
             } else {
@@ -488,28 +510,32 @@ fn delete_relinked_leftovers(dir: &Path) -> bool {
             tracing::warn!(%error, path = %path.display(), "could not delete a logged-out account's leftovers");
         }
     }
-    // conversation.conf: keep only the media-folder choice the
-    // restore or the after-linking window wrote for the new
-    // account; every other line is the old account's settings.
-    let conf = dir.join("conversation.conf");
-    if let Ok(text) = fs::read_to_string(&conf) {
-        let kept: Vec<&str> = text
-            .lines()
-            .filter(|line| {
-                line.starts_with("media_copies=") || line.starts_with("media_folder_chosen=")
-            })
-            .collect();
-        let result = if kept.is_empty() {
-            remove_tree(&conf)
-        } else {
-            fs::write(&conf, format!("{}\n", kept.join("\n")))
-        };
-        if let Err(error) = result {
-            done = false;
-            tracing::warn!(%error, path = %conf.display(), "could not clear a logged-out account's settings");
-        }
+    if let Err(error) = trim_conversation_conf(&dir.join("conversation.conf")) {
+        done = false;
+        tracing::warn!(%error, "could not clear a logged-out account's settings");
     }
     done
+}
+
+/// `conversation.conf` keeps only its media-folder choice lines
+/// (`media_copies`, `media_folder_chosen`); every other line is
+/// the logged-out account's settings and goes. No choice lines,
+/// no file.
+fn trim_conversation_conf(conf: &Path) -> std::io::Result<()> {
+    let Ok(text) = fs::read_to_string(conf) else {
+        return Ok(());
+    };
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            line.starts_with("media_copies=") || line.starts_with("media_folder_chosen=")
+        })
+        .collect();
+    if kept.is_empty() {
+        remove_tree(conf)
+    } else {
+        fs::write(conf, format!("{}\n", kept.join("\n")))
+    }
 }
 
 /// Whether `folder` is natizap's own media folder — `media`

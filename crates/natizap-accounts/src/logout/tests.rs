@@ -71,15 +71,12 @@ fn fill_shared(root: &Path) {
         "tray.conf",
         "autodownload.conf",
         "backup.conf",
+        "azkar.txt",
         "mcp.conf",
         "extras.conf",
-        "azkar.txt",
         "data-folder.txt",
-        "spelling.txt",
         "natizap.lock",
         "natizap.port",
-        "yayachats.log",
-        "yayachats.log.1",
     ] {
         write(&root.join(name), "shared");
     }
@@ -94,7 +91,6 @@ fn assert_shared(root: &Path) {
         "lock.conf",
         "models",
         "themes",
-        "yayachats.log",
         "accounts",
     ] {
         assert!(root.join(name).exists(), "{name} stays");
@@ -552,14 +548,22 @@ fn sidecars_and_backups_go_with_their_database_and_nothing_else_does() {
         "session.db-wal",
         "avatars",
         "drafts",
+        "cloud.conf",
+        "learned-words.txt",
+        "spelling.txt",
+        "yayachats.log",
+        "yayachats.log.1",
+        "chats.db.bak-20261220-003348",
     ] {
         assert!(account_owns(name, false), "{name}");
     }
     for name in [
         "themes.conf",
         "models",
+        "dictionaries",
+        "backup.conf",
+        "azkar.txt",
         "accounts",
-        "yayachats.log",
         "messages2.db",
         "messages.db.bakery",
         "messages.db.restore-aside2",
@@ -587,7 +591,6 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "themes",
         "models",
         "dictionaries",
-        "spelling.txt",
         "icons",
         "updates",
         "lock.conf",
@@ -602,7 +605,6 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "data-folder.txt",
         "natizap.lock",
         "natizap.port",
-        "yayachats.log",
         "accounts",
         "restore.partial",
         "restore.pending",
@@ -641,7 +643,6 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         // database by `account_owns`, not a name of its own.
         "messages.db.restore-aside",
         "two.jpg",
-        "yayachats.log.1",
         "a",
         "b",
         "old",
@@ -685,7 +686,8 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "messages.db-wal",
     ];
     let classified = |name: &str| {
-        ALWAYS_DELETED.contains(&name)
+        account_owns(name, false)
+            || ALWAYS_DELETED.contains(&name)
             || DOWNLOADS.contains(&name)
             || SHARED.contains(&name)
             || INSIDE.contains(&name)
