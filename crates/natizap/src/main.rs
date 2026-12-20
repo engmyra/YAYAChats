@@ -206,7 +206,9 @@ fn main() -> anyhow::Result<()> {
                 if let Some(window) = window {
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                 }
-                start_shell(&data_dir, &executable, asked, reopened, cx);
+                cx.update(|cx| {
+                    start_shell(&data_dir, &executable, asked, reopened, cx);
+                });
             })
             .detach();
             cx.activate(true);
