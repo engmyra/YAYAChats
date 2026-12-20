@@ -58,6 +58,13 @@ const LEFT_OUT: &[&str] = &[
     UNPACKING,
     PENDING,
     DOWNLOADS,
+    // A log-out mark and its done files belong to the run that
+    // logged out: packed and restored, the next start would
+    // delete the restored account as if it had logged out.
+    "logged-out",
+    "logged-out-messages-cleared",
+    "logged-out-chats-cleared",
+    RESTORE_MEDIA,
 ];
 
 /// Writes a `kind` backup of `data_dir` to `out`, sealed by `sealer`.
@@ -587,11 +594,49 @@ pub(crate) fn finish(data_dir: &Path) -> Result<bool, BackupError> {
         Some("default") | None => default_download_root(),
         Some(folder) => Some(PathBuf::from(folder)),
     };
-    let done = finish_into(data_dir, downloads, chosen)?;
+    let done = finish_into(data_dir, downloads.clone(), chosen)?;
     if done {
         let _ = fs::remove_file(data_dir.join(RESTORE_MEDIA));
+        // Restoring at the pairing screen after a log out: the
+        // log-out mark from before the restore must not delete
+        // the restored account (stores and conversation.conf,
+        // media-folder choice included) when accounts() runs
+        // later this start. The restore supersedes that log out.
+        clear_logout_marks(data_dir);
+        tracing::info!(
+            media_folder = downloads.as_deref().map_or_else(
+                || "default".to_owned(),
+                |folder| folder.display().to_string()
+            ),
+            "restore finished; media folder for restored and coming media"
+        );
     }
     Ok(done)
+}
+
+/// Removes log-out marks (and their done files) in the data
+/// folder and each account folder in it. Only after a restore
+/// has put its data in place: that data is the account now, not
+/// the logged-out one the marks were deleting.
+fn clear_logout_marks(data_dir: &Path) {
+    let mut dirs = vec![data_dir.to_owned()];
+    if let Ok(accounts) = fs::read_dir(data_dir.join(ACCOUNTS)) {
+        dirs.extend(
+            accounts
+                .filter_map(Result::ok)
+                .map(|account| account.path())
+                .filter(|path| path.is_dir()),
+        );
+    }
+    for dir in dirs {
+        for name in [
+            "logged-out",
+            "logged-out-messages-cleared",
+            "logged-out-chats-cleared",
+        ] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+    }
 }
 
 /// Keeps the media folder picked for a restore until the restart
@@ -618,9 +663,9 @@ fn set_media_copies(data_dir: &Path, target: Option<&Path>) {
         );
     }
     for conf in confs {
-        let Ok(text) = fs::read_to_string(&conf) else {
-            continue;
-        };
+        // A missing conf is written fresh: skipping it would
+        // silently lose the media-folder choice.
+        let text = fs::read_to_string(&conf).unwrap_or_default();
         let value = target.map_or_else(String::new, |folder| folder.display().to_string());
         let mut lines: Vec<String> = text
             .lines()
@@ -718,7 +763,7 @@ fn finish_into(
             let _ = fs::write(&index, merged);
         }
     }
-    if media_chosen && manifest.kind == Kind::Full {
+    if media_chosen {
         // The picked folder (or the default, clearing the old
         // choice the backup carried) is where coming media goes.
         let chosen = (target != data_dir.join(DOWNLOADS)).then_some(target.as_path());
@@ -1040,6 +1085,64 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(file, new_root.join(&chat).join("a.jpg").to_string_lossy());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_restore_after_log_out_keeps_the_chosen_media_folder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Mahmoud's sequence: log out (mark left behind), restore
+        // at the pairing screen choosing D:\\WA-Data, restart.
+        // finish() must put the restore in place AND clear the
+        // log-out mark, or accounts() later this start deletes
+        // the restored stores and conversation.conf — media
+        // choice included — and new media lands in the default
+        // Downloads/YAYAChats instead of the chosen folder.
+        let root =
+            std::env::temp_dir().join(format!("natizap-restore-logout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        let (old_root, chosen) = (root.join("old-downloads"), root.join("WA-Data"));
+        let chat = Path::new("+260961717804")
+            .join("Chat")
+            .join("2026-12-18")
+            .join("Download");
+        fs::create_dir_all(old_root.join(&chat))?;
+        fs::create_dir_all(&new)?;
+        fs::write(
+            old.join("conversation.conf"),
+            format!("media_copies={}\n", old_root.display()),
+        )
+        .or_else(|_| {
+            fs::create_dir_all(&old)?;
+            fs::write(
+                old.join("conversation.conf"),
+                format!("media_copies={}\n", old_root.display()),
+            )
+        })?;
+        fs::write(old.join("logged-out"), b"delete_downloads=no\n")?;
+        fs::write(old_root.join(&chat).join("a.jpg"), b"jpeg")?;
+        rusqlite::Connection::open(old.join("messages.db"))?
+            .execute_batch("CREATE TABLE m (file TEXT);")?;
+
+        let (key, lock) = BackupKey::generate();
+        let backup = root.join("one.yayachats-backup");
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
+        // The pairing screen after the log out: mark still there.
+        fs::write(new.join("logged-out"), b"delete_downloads=no\n")?;
+        unpack(&backup, &Opener::Key(key), &new, &|_, _| {})?;
+        note_restore_media(&new, Some(&chosen))?;
+        assert!(finish(&new)?);
+        assert!(!new.join("logged-out").exists(), "log-out mark cleared");
+        assert!(new.join("messages.db").exists(), "restored store stays");
+        assert_eq!(fs::read(chosen.join(&chat).join("a.jpg"))?, b"jpeg");
+        let conf = fs::read_to_string(new.join("conversation.conf"))?;
+        assert!(
+            conf.contains(&format!("media_copies={}", chosen.display())),
+            "{conf}"
+        );
+        assert!(conf.contains("media_folder_chosen=on"), "{conf}");
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
