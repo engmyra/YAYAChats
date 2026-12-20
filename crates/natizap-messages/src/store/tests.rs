@@ -1004,7 +1004,13 @@ fn undownloaded_media_pages_newest_first_and_skips_settled_rows() -> rusqlite::R
     deleted.deleted = true;
     let mut view_once = photo("once", 70);
     view_once.view_once = Some(ViewOnce::Sealed);
+    let mut status = photo("status", 90);
+    status.chat = ChatId::new("status@broadcast");
+    let mut channel = photo("channel", 95);
+    channel.chat = ChatId::new("123@newsletter");
     store.apply(&[
+        MessageChange::Received(status),
+        MessageChange::Received(channel),
         MessageChange::Received(photo("old", 10)),
         MessageChange::Received(photo("new", 30)),
         MessageChange::Received(photo("mid", 20)),

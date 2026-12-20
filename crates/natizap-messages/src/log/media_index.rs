@@ -219,11 +219,12 @@ pub(super) fn read_verified(root: &Path) -> (Vec<(String, PathBuf)>, usize) {
         let verified = path
             .metadata()
             .is_ok_and(|meta| meta.is_file() && (size <= 0 || meta.len() == size as u64))
-            && (sha256.is_empty()
-                // Hashing gigabytes at every start would punish the
-                // folder this protects: large files stand on exact
-                // id, path and size, smaller ones on their hash too.
-                || size > 32 * 1024 * 1024
+            // Exact id, path and size stand: hashing every file
+            // at start (thousands of small ones add up to the same
+            // gigabytes) starved disk and delayed opening chats
+            // after a restore. Only a size-less entry hashes.
+            && (size > 0
+                || sha256.is_empty()
                 || hash_file(&path).as_deref() == Some(sha256.as_str()));
         if verified {
             kept.push((message_id, path));

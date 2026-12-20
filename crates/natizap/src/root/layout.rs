@@ -84,7 +84,11 @@ impl Root {
     /// before linking, with the way between them at the top.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        let shown = self.backup_shown;
+        // A restore (or media-folder choice) already made: the
+        // restore options hide and only the QR code stands, with
+        // the chosen media folder named under it.
+        let chosen = self.messages.read(cx).media_folder_chosen();
+        let shown = self.backup_shown && !chosen;
         let media = self
             .messages
             .read(cx)
@@ -102,12 +106,15 @@ impl Root {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(
+                    .child(if chosen {
+                        cx.tr("Backup restored. Scan the QR code to link; \
+                         your chats and media are already here.")
+                    } else {
                         cx.tr("Before linking, choose first, then scan the QR code. \
                          Restore a backup or use your existing media folder so old \
                          downloads stay linked to their messages. Media default: \
-                         Downloads\\YAYAChats."),
-                    ),
+                         Downloads\\YAYAChats.")
+                    }),
             )
             .when_some(media, |bar, media| {
                 bar.child(
@@ -118,7 +125,9 @@ impl Root {
                 )
             });
         let mut options = div().flex().flex_wrap().items_center().gap_3();
-        if shown {
+        if chosen {
+            // Nothing to choose again: QR only.
+        } else if shown {
             options = options.child(
                 Button::new("pairing-restore-first")
                     .label(cx.tr("Back to linking"))

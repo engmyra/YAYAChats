@@ -1074,6 +1074,8 @@ impl MessageStore {
             .prepare(&format!(
                 "SELECT * FROM messages
                  WHERE deleted = 0 AND view_once IS NULL
+                   AND chat <> 'status@broadcast'
+                   AND chat NOT LIKE '%@newsletter'
                    AND media_forgotten IS NULL
                    AND kind IN ('Photo', 'Video', 'Document', 'Sticker',
                                 'Voice message', 'Audio')
@@ -1098,6 +1100,8 @@ impl MessageStore {
         let count: i64 = self.connection.query_row(
             "SELECT COUNT(*) FROM messages
              WHERE deleted = 0 AND view_once IS NULL
+               AND chat <> 'status@broadcast'
+               AND chat NOT LIKE '%@newsletter'
                AND media_forgotten IS NULL
                AND kind IN ('Photo', 'Video', 'Document', 'Sticker',
                             'Voice message', 'Audio')

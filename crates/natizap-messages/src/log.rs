@@ -241,7 +241,7 @@ pub(super) enum Lane {
 impl Input {
     fn lane(&self) -> Lane {
         match self {
-            Input::Prefetch(_) => Lane::History,
+            Input::Prefetch(_) => Lane::Bulk,
             Input::Event(event) => match &**event {
                 Event::HistorySync(_) => Lane::History,
                 Event::Messages(_)
@@ -250,6 +250,12 @@ impl Input {
                 | Event::Connected(_) => Lane::Control,
                 _ => Lane::Bulk,
             },
+            // A landed/relinked file is bookkeeping nobody waits
+            // on: thousands of index relinks after a restore must
+            // never queue ahead of opening a chat.
+            Input::Apply(change) if matches!(&**change, MessageChange::MediaSaved { .. }) => {
+                Lane::Bulk
+            }
             _ => Lane::Control,
         }
     }
@@ -984,6 +990,18 @@ impl MessageLog {
     /// and the archived hold does not veto it. A press is not asked
     /// here: it always downloads.
     fn starts_on_its_own(&self, chat: &ChatId, fetch: &Fetch, cx: &App) -> bool {
+        // Status and channel media never download on their own
+        // here: status waits until opened (or its saver setting),
+        // channels until opened/pressed (or their own setting).
+        // The old-media scan and live arrivals both come through
+        // this gate, so neither fills the media folder with them.
+        if chat.as_str() == "status@broadcast"
+            || fetch.origin.chat.as_str() == "status@broadcast"
+            || chat.as_str().ends_with("@newsletter")
+            || fetch.origin.chat.as_str().ends_with("@newsletter")
+        {
+            return false;
+        }
         if fetch.media.size.is_some_and(|size| size > AUTO_SIZE_LIMIT) {
             return false;
         }
