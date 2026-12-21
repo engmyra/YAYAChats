@@ -40,8 +40,13 @@ pub(crate) fn render_media(
     // WhatsApp's servers, so the badge says so instead of a download
     // that would fail the same way again.
     if gone {
+        // Under the attachment, never over it: centred on a document
+        // card the badge hid the file's name and size.
         return div()
-            .relative()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(6.0))
             .child(shown)
             .child(gone_badge(theme, cx))
             .into_any_element();
@@ -444,29 +449,22 @@ fn sticker(
         .into_any_element()
 }
 
-/// What a gone attachment shows over itself: its media is gone from
+/// What a gone attachment shows under itself: its media is gone from
 /// WhatsApp's servers and nothing will fetch it again, so it says so
-/// rather than offering a download that cannot work.
+/// rather than offering a download that cannot work. Below, in the
+/// flow, so it never covers the file's name, size or play button.
 fn gone_badge(theme: Theme, cx: &App) -> Div {
     div()
-        .absolute()
-        .inset_0()
         .flex()
         .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .px_3()
-                .py_1p5()
-                .rounded_full()
-                .bg(theme.scrim)
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.text))
-                .child(cx.tr("Media no longer available")),
-        )
+        .px_3()
+        .py_1p5()
+        .rounded_full()
+        .bg(rgb(theme.deep))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(theme.muted))
+        .child(cx.tr("Media no longer available"))
 }
 
 /// Whether `media`'s file is downloaded.

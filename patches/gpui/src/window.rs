@@ -3823,11 +3823,12 @@ impl Window {
             }
         }
         // Atlas drops owed from while this window was mid-update.
+        // The handle field directly: `window_handle()` also names the
+        // raw-window-handle trait method returning a Result.
+        let window_id = self.handle.window_id();
         let owed: Vec<Arc<RenderImage>> = cx
             .pending_image_drops
-            .extract_if(.., |(window, _)| {
-                *window == self.window_handle().window_id()
-            })
+            .extract_if(.., |(window, _)| *window == window_id)
             .map(|(_, image)| image)
             .collect();
         for image in owed {
@@ -4427,6 +4428,7 @@ impl Window {
                     parent_node: reused_subtree.refresh_node_id(deferred_draw.parent_node),
                     element_id_stack: deferred_draw.element_id_stack.clone(),
                     text_style_stack: deferred_draw.text_style_stack.clone(),
+                    image_cache_stack: deferred_draw.image_cache_stack.clone(),
                     content_mask: deferred_draw.content_mask,
                     rem_size: deferred_draw.rem_size,
                     priority: deferred_draw.priority,
