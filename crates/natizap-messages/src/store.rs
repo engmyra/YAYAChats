@@ -1158,7 +1158,7 @@ fn apply_one(
                     chat.as_str(),
                     local_id,
                     id,
-                    secret,
+                    secret.clone(),
                     if nacked {
                         "failed"
                     } else {
@@ -1166,13 +1166,30 @@ fn apply_one(
                     }
                 ])?;
             if renamed == 0 {
-                // Silent before: acceptance for a local
-                // row that is not here leaves the clock
-                // bubble with no trace in the log.
-                natizap_ui::log_note("accepted message had no local row to settle");
+                // The echo already settled the local row
+                // (insert deletes it beside the real copy):
+                // acceptance lands its delivery and secret
+                // on the real row by id alone, alias or not.
+                let settled = tx
+                    .prepare_cached(
+                        "UPDATE messages SET delivery = ?2, \
+                         secret = coalesce(?3, secret) WHERE id = ?1",
+                    )?
+                    .execute(params![
+                        id,
+                        if nacked {
+                            "failed"
+                        } else {
+                            receipted.as_deref().unwrap_or("sent")
+                        },
+                        secret,
+                    ])?;
+                if settled == 0 {
+                    natizap_ui::log_note("accepted message had no local row to settle");
+                }
             }
             if let Some(media) = media {
-                record_upload(tx, chat, id, media)?;
+                record_upload(tx, id, media)?;
             }
         }
         MessageChange::Progressed {
@@ -1837,19 +1854,15 @@ fn react(
 
 /// Where a sent file went: what this account's other devices, and a later
 /// download, need.
-fn record_upload(
-    tx: &rusqlite::Transaction<'_>,
-    chat: &ChatId,
-    id: &str,
-    media: &Media,
-) -> rusqlite::Result<()> {
+fn record_upload(tx: &rusqlite::Transaction<'_>, id: &str, media: &Media) -> rusqlite::Result<()> {
+    // By id alone: the real row may stand under the chat's
+    // other address than the one acceptance names.
     tx.prepare_cached(
-        "UPDATE messages SET media_direct_path = ?3, media_key = ?4,
-         media_sha256 = ?5, media_enc_sha256 = ?6, media_size = ?7
-         WHERE chat = ?1 AND id = ?2",
+        "UPDATE messages SET media_direct_path = ?2, media_key = ?3,
+         media_sha256 = ?4, media_enc_sha256 = ?5, media_size = ?6
+         WHERE id = ?1",
     )?
     .execute(params![
-        chat.as_str(),
         id,
         media.direct_path,
         media.media_key,
@@ -1936,30 +1949,22 @@ fn star(tx: &rusqlite::Transaction<'_>, message_id: &str, starred: bool) -> rusq
     Ok(())
 }
 
-/// A real copy of an own message (its echo, or the phone's
-/// history asked back on opening the chat) settles a stale
-/// local clock row left by a rolled-back batch: the Sending
-/// row landed, its Accepted and echo rolled back with their
-/// batch, and the bubble stood on its clock — or, once the
-/// recovered copy filed beside it, showed twice. Only a row
-/// still sending minutes after it went: a live echo beating
-/// acceptance must not delete the local row, or the Accepted
-/// that follows would have nowhere to put its secret and
-/// uploaded-media record. Matched by kind, words and the
-/// send's own second, media by a fact of the file itself;
-/// the same chat first, then its LID/phone alias shape. One
-/// local row per real copy, so sending the same words twice
-/// still stands twice. Nothing is resent: this only removes
-/// the local placeholder the real copy replaces.
+/// A real copy of an own message (its live echo, or the
+/// phone's history asked back on opening the chat) settles
+/// the local clock row it replaces: the Sending row landed,
+/// its Accepted was lost in a rolled-back batch, and the
+/// real copy filing beside it showed the message twice in
+/// some chats. No age gate and no exact-second alias rule:
+/// a live echo settles at once, and the Accepted that
+/// follows lands its secret and uploaded-media record on
+/// the real row by id alone. Matched by kind, words and
+/// the send's own second (±5s, PC vs server clock), media
+/// by a fact of the file itself; the same chat first, then
+/// its LID/phone alias shape. One local row per real copy,
+/// so sending the same words twice still stands twice.
+/// Nothing is resent: this only removes the local
+/// placeholder the real copy replaces.
 fn settle_stale_local(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result<()> {
-    let stale_before: i64 = tx.query_row(
-        "SELECT CAST(strftime('%s', 'now') AS INTEGER) - 120",
-        [],
-        |row| row.get(0),
-    )?;
-    if message.sent_at > stale_before {
-        return Ok(());
-    }
     let candidates = {
         let mut statement = tx.prepare_cached(
             "SELECT chat, id, sent_at, text, media_name, media_size, \
@@ -2047,10 +2052,7 @@ fn settle_stale_local(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusq
                 (candidate.2 - message.sent_at).abs(),
             )
         })
-        .filter(|candidate| {
-            candidate.0 == message.chat.as_str()
-                || (alias_shaped(&candidate.0) && candidate.2 == message.sent_at)
-        });
+        .filter(|candidate| candidate.0 == message.chat.as_str() || alias_shaped(&candidate.0));
     if let Some((chat, local_id, ..)) = chosen {
         tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
             .execute(params![chat, local_id])?;

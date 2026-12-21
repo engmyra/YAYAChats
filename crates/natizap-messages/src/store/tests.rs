@@ -1211,10 +1211,11 @@ fn a_recovered_sent_copy_settles_its_stale_local_row() -> rusqlite::Result<()> {
 }
 
 #[test]
-fn a_live_echo_leaves_the_local_row_for_acceptance() -> rusqlite::Result<()> {
-    // Minutes-old is stale; seconds-old is a live send whose
-    // Accepted still has to land its secret and media record
-    // on the local row, so the echo must not delete it.
+fn a_live_echo_settles_the_local_row_and_acceptance_lands_on_it() -> rusqlite::Result<()> {
+    // A live echo beating acceptance settles the local row at
+    // once (no pair standing in some chats), and the Accepted
+    // that follows lands delivery and secret on the real row
+    // by id alone, here under the chat's other address.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -1225,14 +1226,23 @@ fn a_live_echo_leaves_the_local_row_for_acceptance() -> rusqlite::Result<()> {
     outgoing.from_me = true;
     outgoing.delivery = Delivery::Sending;
     store.apply(&[MessageChange::Sending(outgoing)])?;
-    let mut echo = message("1@lid", "3EB1", now, "hey");
+    let mut echo = message("1@s.whatsapp.net", "3EB1", now + 2, "hey");
     echo.from_me = true;
     store.apply(&[MessageChange::Received(echo)])?;
-    let chat = ChatId::new("1@lid");
+    store.apply(&[MessageChange::Accepted {
+        chat: ChatId::new("1@lid"),
+        local_id: "local-1".into(),
+        id: "3EB1".into(),
+        media: None,
+        secret: Some(vec![7, 8, 9]),
+    }])?;
+    let both = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 1, "one row, not local plus echo");
     assert_eq!(
-        store.latest(std::slice::from_ref(&chat), 10)?.len(),
-        2,
-        "local row stands until Accepted renames it"
+        (messages[0].id.as_str(), messages[0].delivery),
+        ("3EB1", Delivery::Sent)
     );
+    assert_eq!(messages[0].secret, Some(vec![7, 8, 9]));
     Ok(())
 }

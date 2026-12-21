@@ -210,7 +210,27 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
     // the read, or both bubbles enter the screen and the cache
     // and the clock one can never settle again.
     let mut dropped: Vec<&str> = Vec::new();
-    for item in shown {
+    // Every local sending bubble either side holds, shown first.
+    // A read holding local+echo merged to echo-only and cached;
+    // the next refresh read the same pair with only the echo
+    // shown, and judging shown locals alone let both back in —
+    // some chats (echo beating acceptance, a receipt refresh
+    // between) then showed every sent message twice.
+    let shown_local_ids: std::collections::HashSet<&str> = shown
+        .iter()
+        .filter_map(|item| match item {
+            Item::Bubble(bubble) => Some(bubble.id.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let locals: Vec<&Item> = shown
+        .iter()
+        .chain(incoming.iter().filter(|item| match item {
+            Item::Bubble(bubble) => !shown_local_ids.contains(bubble.id.as_ref()),
+            _ => false,
+        }))
+        .collect();
+    for item in locals {
         let Item::Bubble(local) = item else { continue };
         if !local.from_me || !local.id.starts_with("local-") || local.delivery != Delivery::Sending
         {
@@ -231,11 +251,14 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         // the send.
         let answered = settled.iter_mut().any(|candidate| {
             // A candidate already shown beside the local bubble
-            // answers only at its own minute: the echo carries
-            // the send's own second, a previous same-text
-            // message stands a minute or more before it.
+            // answers only near its own minute, and never from
+            // before it: a previous same-text message stands
+            // before the send, while the echo carries the
+            // server's second, which a slow send or clock skew
+            // puts well past the old ±2s — that left the clock
+            // bubble beside its settled copy for good.
             let timely = if candidate.shown_before && !in_read {
-                (candidate.sent_at - local.sent_at).abs() <= 2
+                candidate.sent_at >= local.sent_at - 5 && candidate.sent_at <= local.sent_at + 300
             } else {
                 candidate.sent_at >= local.sent_at - 5
             };
@@ -498,6 +521,38 @@ mod tests {
         let healed = keeping_sending(&shown_both, &chat_items(&settled_only))
             .expect("the trapped clock bubble drops");
         assert_eq!(ids(&healed), ["a", "3EB1"]);
+    }
+
+    #[test]
+    fn a_refresh_reading_the_pair_again_never_brings_the_clock_back() {
+        // Echo read before acceptance merged to the echo alone
+        // and cached; a receipt refresh then read local+echo
+        // again with only the echo shown. Judging shown locals
+        // alone let both back in, and the ±2s heal window
+        // (echo second is the server's, 30s after the click
+        // here) never dropped the clock copy again.
+        let earlier = vec![text_message("a", NOON, false, "oi")];
+        let mut sent = text_message("local-1", NOON + 60, true, "test");
+        sent.delivery = Delivery::Sending;
+        let mut both = earlier.clone();
+        both.push(sent);
+        both.push(text_message("3EB1", NOON + 90, true, "test"));
+        let mut echo_only = earlier.clone();
+        echo_only.push(text_message("3EB1", NOON + 90, true, "test"));
+        let merged = keeping_sending(&chat_items(&echo_only), &chat_items(&both))
+            .expect("the local row drops from the refresh reading");
+        assert_eq!(ids(&merged), ["a", "3EB1"]);
+        // Already trapped both shown, settled-only reading next.
+        let healed = keeping_sending(&chat_items(&both), &chat_items(&echo_only))
+            .expect("the trapped clock bubble drops");
+        assert_eq!(ids(&healed), ["a", "3EB1"]);
+        // A previous same-text message in the read does not
+        // answer for the local row beside it.
+        let mut previous = vec![text_message("3EB0", NOON, true, "test")];
+        let mut resent = text_message("local-2", NOON + 60, true, "test");
+        resent.delivery = Delivery::Sending;
+        previous.push(resent);
+        assert!(keeping_sending(&chat_items(&previous[..1]), &chat_items(&previous)).is_none());
     }
 
     #[test]
