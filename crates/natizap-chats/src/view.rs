@@ -87,6 +87,12 @@ pub struct ChatListView {
     preview_hidden: HashSet<ChatId>,
     /// How far the list is scrolled, for its scrollbar.
     scroll: UniformListScrollHandle,
+    /// Row ids as last drawn, with the folder/filter/query they
+    /// were drawn under: while scrolled, a snapshot reordering
+    /// rows above the viewport shifts the offset by the top
+    /// row's move, so content stays under the finger instead of
+    /// flapping during restore/history sync.
+    anchored_rows: Option<(String, Vec<ChatId>)>,
     /// The chats matching a search, above the messages holding it.
     search_scroll: UniformListScrollHandle,
     /// What is typed in the search field, as last told.
@@ -232,6 +238,7 @@ impl ChatListView {
             let_through: HashSet::new(),
             preview_hidden: HashSet::new(),
             scroll: UniformListScrollHandle::new(),
+            anchored_rows: None,
             search_scroll: UniformListScrollHandle::new(),
             query: String::new(),
             message_results: None,
@@ -337,6 +344,30 @@ impl ChatListView {
     /// still shut asks for the password first, any other is
     /// emitted as selected. For callers outside the list (a
     /// contact, a profile) that found the row themselves.
+    /// Keeps the top visible row where it is when `rows` reorder
+    /// under a scrolled list (restore/history sync churn). At the
+    /// top, new chats arriving is expected and nothing shifts.
+    fn anchor_rows(&mut self, rows: &[ChatRow], context: String) {
+        let top = self.scroll.scroll_top();
+        if top > px(0.)
+            && let Some((old_context, old_ids)) = &self.anchored_rows
+            && *old_context == context
+        {
+            let index = (f32::from(top) / ROW_HEIGHT) as usize;
+            if let Some(id) = old_ids.get(index)
+                && let Some(moved) = rows.iter().position(|row| &row.id == id)
+                && moved != index
+            {
+                let shift = (moved as f32 - index as f32) * ROW_HEIGHT;
+                self.scroll.set_scroll_top(top + px(shift));
+            }
+        }
+        self.anchored_rows = Some((
+            context,
+            rows.iter().map(|row| row.id.clone()).collect(),
+        ));
+    }
+
     pub fn pick(&mut self, row: ChatRow, cx: &mut Context<Self>) {
         self.select(row, cx);
     }
@@ -361,6 +392,7 @@ impl Render for ChatListView {
         if self.folded {
             // Only the chats' pictures: no room for a title or a search.
             let rows = self.shown_rows(cx);
+            self.anchor_rows(&rows, "folded".to_owned());
             return div()
                 .size_full()
                 .flex()
@@ -379,6 +411,16 @@ impl Render for ChatListView {
         let source = self.folder.rows(list).clone();
         let query = self.search.read(cx).text().to_owned();
         let rows = self.shown_rows(cx);
+        self.anchor_rows(
+            &rows,
+            format!(
+                "{:?}/{:?}/{}/{}",
+                self.folder,
+                self.filter,
+                query,
+                self.active_label.as_deref().unwrap_or_default()
+            ),
+        );
         let unread = list
             .rows()
             .iter()

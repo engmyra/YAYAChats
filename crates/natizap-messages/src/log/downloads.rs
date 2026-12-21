@@ -987,6 +987,7 @@ impl MessageLog {
                 .or(fetch.sender_phone.as_ref())
                 .map(|sender| sender.as_str().to_owned())
                 .unwrap_or_default(),
+            from_me: Some(fetch.origin.from_me),
             sent_at: fetch.sent_at,
             path: relative
                 .components()

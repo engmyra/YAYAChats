@@ -183,7 +183,12 @@ impl MessageLog {
             .first()
             .cloned()
             .unwrap_or_else(|| "account".to_owned());
+        let store_path = self.store_path.clone();
         let work = cx.background_spawn(async move {
+            // Legacy index lines carry no direction and sender is
+            // empty in one-to-one chats both ways (received was
+            // exported into Sent); the store names it exactly.
+            let store = crate::store::MessageStore::open_reading(&store_path).ok();
             let entries = super::media_index::read_entries(&cache);
             let total = entries.len();
             let mut done = 0usize;
@@ -194,16 +199,36 @@ impl MessageLog {
                 if !from.is_file() {
                     continue;
                 }
-                let direction = if entry.sender.is_empty() {
+                let from_me = entry.from_me.or_else(|| {
+                    store.as_ref().and_then(|store| {
+                        store
+                            .message_from_me(&entry.chat, &entry.message_id)
+                            .ok()
+                            .flatten()
+                    })
+                });
+                // Unknown direction (no store row) is received:
+                // a group sender named means Download, and own
+                // sent media reconciles into the store on open.
+                let direction = if from_me == Some(true) {
                     "Sent"
                 } else {
                     "Download"
                 };
-                let folder = dated(
-                    root.join(&account).join(file_name(&entry.chat_title)),
+                // Same layout as a normal download: group sender
+                // folder and sticker folder included.
+                let sender_folder = (!entry.sender.is_empty()).then(|| {
+                    number_folder_name(&ChatId::new(&entry.sender), None)
+                });
+                let folder = kind_folder(
+                    &root,
+                    &account,
+                    &entry.chat_title,
                     entry.sent_at,
-                )
-                .join(direction);
+                    direction == "Sent",
+                    ContentKind::from_label(&entry.kind).unwrap_or(ContentKind::Document),
+                    sender_folder.as_deref(),
+                );
                 if std::fs::create_dir_all(&folder).is_err() {
                     continue;
                 }
@@ -212,11 +237,48 @@ impl MessageLog {
                     entry.sent_at,
                     ContentKind::Document,
                 );
-                let target = free_name(&folder, &name);
                 let size = from.metadata().map(|meta| meta.len()).unwrap_or(0);
-                if std::fs::copy(&from, &target).is_ok()
-                    && target.metadata().is_ok_and(|meta| meta.len() == size)
+                // Re-export never duplicates: the same name at
+                // the same size already there is this file. And
+                // a copy an older export put in the wrong
+                // direction folder (received in Sent) is removed
+                // once the right copy stands.
+                let wanted = folder.join(&name);
+                let already = wanted
+                    .metadata()
+                    .is_ok_and(|meta| meta.len() == size && size > 0);
+                let target = if already {
+                    wanted
+                } else {
+                    free_name(&folder, &name)
+                };
+                if already
+                    || (std::fs::copy(&from, &target).is_ok()
+                        && target.metadata().is_ok_and(|meta| meta.len() == size))
                 {
+                    if from_me.is_some() {
+                        let wrong = Some(
+                            kind_folder(
+                                &root,
+                                &account,
+                                &entry.chat_title,
+                                entry.sent_at,
+                                direction != "Sent",
+                                ContentKind::from_label(&entry.kind)
+                                    .unwrap_or(ContentKind::Document),
+                                sender_folder.as_deref(),
+                            )
+                            .join(&name),
+                        )
+                            .filter(|wrong| {
+                                wrong
+                                    .metadata()
+                                    .is_ok_and(|meta| meta.len() == size && size > 0)
+                            });
+                        if let Some(wrong) = wrong {
+                            let _ = std::fs::remove_file(wrong);
+                        }
+                    }
                     copied += 1;
                     // The exported copy joins the folder index, so
                     // it relinks on any device like a download.

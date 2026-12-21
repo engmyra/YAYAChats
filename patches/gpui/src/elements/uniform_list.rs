@@ -248,6 +248,19 @@ impl UniformListScrollHandle {
         Some(-offset.y >= max_offset.y)
     }
 
+    /// How far the list is scrolled from its top.
+    pub fn scroll_top(&self) -> Pixels {
+        -self.0.borrow().base_handle.offset().y
+    }
+
+    /// Scrolls the list to `top` from its top, for anchoring the
+    /// visible rows while the items reorder under them.
+    pub fn set_scroll_top(&self, top: Pixels) {
+        let base = self.0.borrow().base_handle.clone();
+        let offset = base.offset();
+        base.set_offset(point(offset.x, -top.max(px(0.))));
+    }
+
     /// Scroll to the bottom of the list.
     pub fn scroll_to_bottom(&self) {
         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);

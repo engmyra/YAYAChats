@@ -1753,6 +1753,27 @@ impl MessageStore {
         rows.collect()
     }
 
+    /// Direction of one message, for hashed-cache export of
+    /// index lines written before they carried `from_me`:
+    /// sender is empty in one-to-one chats both ways.
+    pub(crate) fn message_from_me(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> rusqlite::Result<Option<bool>> {
+        self.connection
+            .query_row(
+                "SELECT from_me FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })
+    }
+
     /// Points recorded media paths at where their files moved to
     /// (the download folder was moved): each `(was, now)` rewrites
     /// `media_file` and `media_poster` rows naming `was`, in one

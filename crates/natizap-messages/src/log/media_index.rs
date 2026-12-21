@@ -22,6 +22,10 @@ pub(super) struct Entry {
     pub(super) chat: String,
     pub(super) chat_title: String,
     pub(super) sender: String,
+    /// Direction: `sender` is empty in one-to-one chats both
+    /// ways, so it can never name Download vs Sent. `None` is a
+    /// line written before this field; export asks the store.
+    pub(super) from_me: Option<bool>,
     pub(super) sent_at: i64,
     /// Path relative to the media folder, `/`-joined on every OS.
     pub(super) path: String,
@@ -147,12 +151,13 @@ pub(super) fn hash_file(path: &Path) -> Option<String> {
 pub(super) fn append(root: &Path, entry: &Entry) {
     let line = format!(
         "{{\"message_id\":\"{}\",\"chat\":\"{}\",\"chat_title\":\"{}\",\
-         \"sender\":\"{}\",\"sent_at\":{},\"path\":\"{}\",\"name\":\"{}\",\
+         \"sender\":\"{}\",\"from_me\":{},\"sent_at\":{},\"path\":\"{}\",\"name\":\"{}\",\
          \"size\":{},\"sha256\":\"{}\",\"kind\":\"{}\",\"caption\":\"{}\"}}\n",
         escape(&entry.message_id),
         escape(&entry.chat),
         escape(&entry.chat_title),
         escape(&entry.sender),
+        entry.from_me.map_or(-1, i64::from),
         entry.sent_at,
         escape(&entry.path),
         escape(&entry.name),
@@ -203,6 +208,11 @@ pub(super) fn read_entries(root: &Path) -> Vec<Entry> {
                     .cloned()
                     .unwrap_or_else(|| "Chat".to_owned()),
                 sender: fields.get("sender").cloned().unwrap_or_default(),
+                from_me: match fields.get("from_me").map(String::as_str) {
+                    Some("1") => Some(true),
+                    Some("0") => Some(false),
+                    _ => None,
+                },
                 sent_at: fields
                     .get("sent_at")
                     .and_then(|value| value.parse().ok())
@@ -308,6 +318,7 @@ mod tests {
             chat: "123@g.us".into(),
             chat_title: "Site \"A\" \\ north".into(),
             sender: "456@s.whatsapp.net".into(),
+            from_me: Some(false),
             sent_at: 1_700_000_000,
             path: "chat/a b.pdf".into(),
             name: "a b.pdf".into(),

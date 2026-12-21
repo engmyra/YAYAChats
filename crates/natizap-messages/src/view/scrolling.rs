@@ -105,7 +105,19 @@ impl ConversationView {
         let kept = kept
             .or(first_unread.clone())
             .or_else(|| (!filled_blank).then_some(returning).flatten());
-        self.messages.reset(items.len());
+        // Same chat read again (restore/history chunks, receipts,
+        // media landing): splice only the changed middle. A full
+        // reset threw away every measured height and the scroll
+        // anchor on each reread, so the page flapped up/down and
+        // the scrollbar jumped while sync was busy.
+        if same_chat && !self.shown_items.is_empty() {
+            let (start, old_end, new_end) = changed_span(&self.shown_items, &items);
+            if start < old_end || start < new_end {
+                self.messages.splice(start..old_end, new_end - start);
+            }
+        } else {
+            self.messages.reset(items.len());
+        }
         if let Some((id, offset_in_item)) = kept
             && let Some(item_ix) = position(&items, &id)
         {
@@ -204,6 +216,38 @@ impl ConversationView {
     }
 }
 
+/// Identity of an item for diffing rereads: same identity, same
+/// rendered height, so its measured size can stand.
+fn item_key(item: &Item) -> String {
+    match item {
+        Item::Day(day) => format!("day:{day}"),
+        Item::Bubble(bubble) => format!("bubble:{bubble:?}"),
+        Item::PinnedNotice(notice) => format!("pin:{notice:?}"),
+        Item::Note(note) => format!("note:{note:?}"),
+    }
+}
+
+/// The changed middle between two readings: common prefix and
+/// suffix by identity stand, `(start, old_end, new_end)` splices.
+fn changed_span(old: &[Item], new: &[Item]) -> (usize, usize, usize) {
+    let mut start = 0;
+    while start < old.len()
+        && start < new.len()
+        && item_key(&old[start]) == item_key(&new[start])
+    {
+        start += 1;
+    }
+    let (mut old_end, mut new_end) = (old.len(), new.len());
+    while old_end > start
+        && new_end > start
+        && item_key(&old[old_end - 1]) == item_key(&new[new_end - 1])
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    (start, old_end, new_end)
+}
+
 /// The day of the item at `top`, unless it is that day's heading, on
 /// screen already.
 fn day_above(items: &[Item], top: usize) -> Option<NaiveDate> {
@@ -251,6 +295,22 @@ mod tests {
         assert_eq!(day_above(&items, 0), None);
         assert_eq!(day_above(&items, 2), None);
         assert_eq!(day_above(&items, 4).as_ref(), Some(second_day));
+    }
+
+    #[test]
+    fn reread_splices_only_the_changed_middle() {
+        let old = chat_items(&[
+            text_message("1", 1_000_000, false, "hi"),
+            text_message("2", 1_000_060, true, "hello"),
+        ]);
+        let new = chat_items(&[
+            text_message("1", 1_000_000, false, "hi"),
+            text_message("2", 1_000_060, true, "hello"),
+            text_message("3", 1_000_120, false, "again"),
+        ]);
+        // [day, 1, 2] -> [day, 1, 2, 3]: only the append splices.
+        assert_eq!(changed_span(&old, &new), (3, 3, 4));
+        assert_eq!(changed_span(&old, &old), (3, 3, 3));
     }
 
     #[test]
