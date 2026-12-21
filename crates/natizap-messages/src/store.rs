@@ -953,6 +953,7 @@ impl MessageStore {
                     }
                 }
                 MessageChange::Progressed {
+                    chat: _,
                     ids,
                     delivery,
                     by,
