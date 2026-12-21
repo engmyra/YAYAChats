@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{Local, TimeZone as _};
 
-use super::{BURST_GAP_SECONDS, Item, items};
+use super::{BURST_GAP_SECONDS, Bubble, Item, MediaView, items};
 use crate::authors::Members;
 use crate::message::{Delivery, Message};
 use crate::poll::Addons;
@@ -60,7 +60,7 @@ pub(crate) fn with_sent(shown: &[Item], message: &Message, contact: &str) -> Vec
 /// whole made the bubble vanish until some later read brought it
 /// back, which in a group under a sync backlog looked like the
 /// message was never sent. A bubble the read holds under its real id
-/// (accepted, or its echo) settles the local one, matched by text and
+/// (accepted, or its echo) settles the local one, matched by its content and
 /// the minute it went; a failed one stands in the read under its
 /// local id and replaces the sending bubble as it should.
 pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<Item>> {
@@ -79,22 +79,122 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
     // Counting that old bubble as the answer dropped the new sending
     // bubble the moment the stale reading landed, in chats and
     // groups alike, until a later reading brought it back.
-    let shown_ids: std::collections::HashSet<&str> = shown
+    let mut shown_ids: std::collections::HashSet<&str> = shown
         .iter()
         .filter_map(|item| match item {
             Item::Bubble(bubble) => Some(bubble.id.as_ref()),
             Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
         })
         .collect();
-    let mut settled: Vec<bool> = held
-        .iter()
-        .map(|bubble| {
-            bubble.from_me
-                && !bubble.id.starts_with("local-")
-                && !shown_ids.contains(bubble.id.as_ref())
-                && !matches!(bubble.delivery, Delivery::Sending | Delivery::Failed)
-        })
-        .collect();
+    // Pictures folded into a shown album are held too, under their
+    // own ids inside the head bubble.
+    for item in shown {
+        if let Item::Bubble(bubble) = item {
+            shown_ids.extend(
+                bubble
+                    .album
+                    .iter()
+                    .map(|media| media.fetch.message_id.as_str()),
+            );
+        }
+    }
+    // One settled candidate per new own message in the read: the
+    // bubble itself, and each picture folded into its album, which
+    // stands under its own real id inside the head bubble. Without
+    // the album pictures, sending two photos kept both local
+    // bubbles beside the album, showing every photo twice.
+    struct Settled<'a> {
+        chat: &'a natizap_protocol::ChatId,
+        sent_at: i64,
+        caption: Option<&'a str>,
+        media: Option<&'a MediaView>,
+        free: bool,
+    }
+    fn media_of(bubble: &Bubble) -> Option<&MediaView> {
+        bubble.media.as_ref().or(bubble.sealed.as_ref())
+    }
+    let mut settled: Vec<Settled> = Vec::new();
+    for bubble in &held {
+        if !bubble.from_me
+            || bubble.id.starts_with("local-")
+            || matches!(bubble.delivery, Delivery::Sending | Delivery::Failed)
+        {
+            continue;
+        }
+        if !shown_ids.contains(bubble.id.as_ref()) {
+            let media = media_of(bubble);
+            settled.push(Settled {
+                chat: &bubble.chat,
+                sent_at: bubble.sent_at,
+                // An album head carries the last picture's caption
+                // as its text; its own picture's caption is the
+                // fetch's, which is what the local bubble holds.
+                caption: media.map_or(bubble.source_text.as_deref(), |media| {
+                    media.fetch.caption.as_deref()
+                }),
+                media,
+                free: true,
+            });
+        }
+        for media in &bubble.album {
+            if !shown_ids.contains(media.fetch.message_id.as_str())
+                && !media.fetch.message_id.starts_with("local-")
+            {
+                settled.push(Settled {
+                    chat: &bubble.chat,
+                    sent_at: media.fetch.sent_at,
+                    caption: media.fetch.caption.as_deref(),
+                    media: Some(media),
+                    free: true,
+                });
+            }
+        }
+    }
+    // Whether a settled message is the local bubble accepted: same
+    // chat and minute, and the same content. Text matches by its
+    // words; media without a caption has no words, so it matches by
+    // kind and caption together with a fact of the file itself
+    // (size, name, dimensions, length, or preview). Matching media
+    // by text alone never answered a captionless photo, so the
+    // local bubble was kept beside its accepted copy and the photo
+    // showed twice, though only one was sent.
+    fn same_content(local: &Bubble, candidate: &Settled) -> bool {
+        let local_media = media_of(local);
+        let local_caption = local_media.map_or(local.source_text.as_deref(), |media| {
+            media.fetch.caption.as_deref()
+        });
+        if local_caption != candidate.caption {
+            return false;
+        }
+        match (local_media, candidate.media) {
+            (None, None) => local_caption.is_some(),
+            (Some(local), Some(settled)) => {
+                local.fetch.kind == settled.fetch.kind
+                    && (matches!(
+                        (local.fetch.media.size, settled.fetch.media.size),
+                        (Some(a), Some(b)) if a == b
+                    ) || matches!(
+                        (&local.fetch.media.file_name, &settled.fetch.media.file_name),
+                        (Some(a), Some(b)) if a == b
+                    ) || matches!(
+                        (
+                            local.fetch.media.width,
+                            local.fetch.media.height,
+                            settled.fetch.media.width,
+                            settled.fetch.media.height,
+                        ),
+                        (Some(a), Some(b), Some(c), Some(d)) if a == c && b == d
+                    ) || matches!(
+                        (local.fetch.media.seconds, settled.fetch.media.seconds),
+                        (Some(a), Some(b)) if a == b
+                    ) || matches!(
+                        (&local.fetch.media.thumbnail, &settled.fetch.media.thumbnail),
+                        (Some(a), Some(b)) if !a.is_empty() && a == b
+                    ))
+            }
+            _ => false,
+        }
+    }
     let mut kept: Vec<Item> = Vec::new();
     for item in shown {
         let Item::Bubble(local) = item else { continue };
@@ -105,15 +205,14 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         {
             continue;
         }
-        let answered = held.iter().zip(&mut settled).any(|(bubble, free)| {
-            let answers = *free
-                && bubble.chat == local.chat
-                && local.source_text.is_some()
-                && bubble.source_text == local.source_text
-                && bubble.sent_at >= local.sent_at - 5
-                && (bubble.sent_at - local.sent_at).abs() <= 120;
+        let answered = settled.iter_mut().any(|candidate| {
+            let answers = candidate.free
+                && candidate.chat == &local.chat
+                && same_content(local, candidate)
+                && candidate.sent_at >= local.sent_at - 5
+                && (candidate.sent_at - local.sent_at).abs() <= 120;
             if answers {
-                *free = false;
+                candidate.free = false;
             }
             answers
         });
@@ -150,7 +249,24 @@ mod tests {
     use super::{keeping_sending, with_sent};
     use crate::items::Item;
     use crate::message::Delivery;
+    use natizap_protocol::{ContentKind, Media};
+
+    use crate::message::Message;
     use crate::testing::{chat_items, text_message};
+
+    fn photo_message(id: &str, sent_at: i64, size: u64) -> Message {
+        let mut message = text_message(id, sent_at, true, "");
+        message.kind = ContentKind::Photo;
+        message.text = None;
+        message.media = Some(Media {
+            mime: Some("image/jpeg".into()),
+            size: Some(size),
+            width: Some(800),
+            height: Some(600),
+            ..Media::default()
+        });
+        message
+    }
 
     /// Noon on some day, so a few minutes either way stay on that day.
     const NOON: i64 = 1_700_000_000 - 1_700_000_000 % 86_400 + 12 * 3600;
@@ -245,6 +361,61 @@ mod tests {
         let mut accepted = earlier;
         accepted.push(text_message("3EB1", NOON + 60, true, "test"));
         assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
+    }
+
+    #[test]
+    fn an_accepted_captionless_photo_settles_the_local_one() {
+        // A photo with no caption has no text to match by: the
+        // accepted copy must still settle the local bubble, or the
+        // photo shows twice though only one was sent.
+        let earlier = vec![text_message("a", NOON, false, "oi")];
+        let mut sent = photo_message("local-1", NOON + 60, 123_456);
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        let mut accepted = earlier.clone();
+        accepted.push(photo_message("3EB1", NOON + 60, 123_456));
+        assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
+        // A stale reading without it keeps the sending bubble.
+        let kept =
+            keeping_sending(&shown, &chat_items(&earlier)).expect("the sending photo is kept");
+        assert_eq!(ids(&kept), ["a", "local-1"]);
+        // A different photo does not answer for it.
+        let mut other = earlier;
+        other.push(photo_message("3EB2", NOON + 60, 999));
+        // Same dimensions, different size: dimensions alone match,
+        // so use a photo of another shape entirely.
+        other[1].media.as_mut().unwrap().width = Some(100);
+        other[1].media.as_mut().unwrap().height = Some(100);
+        let kept =
+            keeping_sending(&shown, &chat_items(&other)).expect("another photo does not settle it");
+        assert_eq!(ids(&kept), ["a", "local-1", "3EB2"]);
+    }
+
+    #[test]
+    fn an_accepted_album_settles_both_local_photos() {
+        // Two photos fold into one album bubble in the read; both
+        // local bubbles settle, the folded one by its own id inside
+        // the album.
+        let mut first = photo_message("local-1", NOON, 111);
+        first.delivery = Delivery::Sending;
+        let mut second = photo_message("local-2", NOON + 5, 222);
+        second.delivery = Delivery::Sending;
+        let shown = with_sent(&with_sent(&[], &first, "Ana"), &second, "Ana");
+        let accepted = vec![
+            photo_message("3EB1", NOON, 111),
+            photo_message("3EB2", NOON + 5, 222),
+        ];
+        assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
+    }
+
+    #[test]
+    fn a_previous_same_photo_does_not_answer_for_the_new_one() {
+        let earlier = vec![photo_message("3EB0", NOON, 123_456)];
+        let mut sent = photo_message("local-2", NOON + 60, 123_456);
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        let kept = keeping_sending(&shown, &chat_items(&earlier)).expect("the new photo is kept");
+        assert_eq!(ids(&kept), ["3EB0", "local-2"]);
     }
 
     #[test]
