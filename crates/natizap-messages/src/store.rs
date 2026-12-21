@@ -2595,11 +2595,14 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                 let media = message.media.as_ref();
                 candidates.into_iter().find_map(
                     |(id, delivery, secret, direct_path, sha256, size, name, quoted_id)| {
-                        let both = |a: &Option<Vec<u8>>, b: &Option<Vec<u8>>| {
+                        fn both<'a, 'b>(
+                            a: &'a Option<Vec<u8>>,
+                            b: &'b Option<Vec<u8>>,
+                        ) -> Option<(&'a Vec<u8>, &'b Vec<u8>)> {
                             a.as_ref()
                                 .filter(|v| !v.is_empty())
                                 .zip(b.as_ref().filter(|v| !v.is_empty()))
-                        };
+                        }
                         if let Some((standing, incoming)) = both(&secret, &message.secret) {
                             return (standing == incoming).then_some((id, delivery));
                         }
