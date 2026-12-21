@@ -400,11 +400,10 @@ impl ChatSettings {
             .flex_col()
             .child(setting_stacked(
                 cx.tr("Media storage"),
-                fill(
+                SharedString::from(fill(
                     cx.tr("Download folder keeps normal chat/date folders. Hashed app cache hides names and extensions in {cache} — hidden names, not encrypted; never auto-cleaned. Export makes normal folders again"),
                     &[("cache", &cache.display().to_string())],
-                )
-                .into(),
+                )),
                 chips,
                 theme,
             ))
