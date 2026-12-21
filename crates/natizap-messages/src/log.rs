@@ -498,7 +498,7 @@ pub struct MessageLog {
     /// echoes a rename made here back as a notification, and the line
     /// is written once.
     renamed_recently: HashMap<ChatId, (String, i64)>,
-    _tasks: [Task<()>; 9],
+    _tasks: Vec<Task<()>>,
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
@@ -679,17 +679,36 @@ impl MessageLog {
         };
         let (outputs_tx, outputs) = async_channel::unbounded();
 
-        let events = protocol.read(cx).subscribe(&Sync::events());
-        let forward_tx = inputs_tx.clone();
-        let forward = cx.background_spawn(async move {
-            while let Ok(event) = events.recv().await {
-                // Bounded lanes wait here: a startup sync flood is
-                // capped where it is received, not queued whole.
-                if forward_tx.send(Input::Event(event)).await.is_err() {
-                    break;
+        // Two forwarders, not one: a single queue let a startup
+        // flood of receipts/stars fill the bounded bulk lane and
+        // hold live messages behind it in this loop, while the
+        // chat list (its own subscription) already showed them —
+        // preview updated, no bubble. Urgent kinds travel alone;
+        // only the bulk forwarder may wait on its bounded lane.
+        let forward = {
+            let urgent = protocol.read(cx).subscribe(&Sync::urgent_events());
+            let bulk = protocol.read(cx).subscribe(&Sync::bulk_events());
+            let urgent_tx = inputs_tx.clone();
+            let bulk_tx = inputs_tx.clone();
+            let urgent_forward = cx.background_spawn(async move {
+                while let Ok(event) = urgent.recv().await {
+                    if urgent_tx.send(Input::Event(event)).await.is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            });
+            let bulk_forward = cx.background_spawn(async move {
+                while let Ok(event) = bulk.recv().await {
+                    // Bounded lane waits here: a startup sync flood
+                    // is capped where it is received, not queued
+                    // whole.
+                    if bulk_tx.send(Input::Event(event)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            (urgent_forward, bulk_forward)
+        };
         let account = protocol.read(cx).account();
         let ringing = protocol.read(cx).ringing();
         let sync = cx.background_spawn(sync(
@@ -785,8 +804,9 @@ impl MessageLog {
             photos: Photos::new(TextModels::in_dir(models_dir)),
             translating: Translating::new(models_dir),
             renamed_recently: HashMap::new(),
-            _tasks: [
-                forward,
+            _tasks: vec![
+                forward.0,
+                forward.1,
                 sync,
                 apply,
                 seen,

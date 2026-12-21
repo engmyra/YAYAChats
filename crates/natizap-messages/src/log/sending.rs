@@ -86,11 +86,9 @@ impl MessageLog {
     /// whatever else it is doing; what it reads replaces these rows.
     pub(super) fn file_sending(&mut self, message: Message, cx: &mut Context<Self>) {
         let mut shown = false;
-        for thread in self
-            .threads
-            .values_mut()
-            .filter(|thread| thread.open.addresses.contains(&message.chat))
-        {
+        for thread in self.threads.values_mut().filter(|thread| {
+            thread.open.id == message.chat || thread.open.addresses.contains(&message.chat)
+        }) {
             thread.items = with_sent(&thread.items, &message, &thread.open.title).into();
             shown = true;
         }

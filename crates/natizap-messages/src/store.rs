@@ -862,10 +862,23 @@ impl MessageStore {
                     media,
                     secret,
                 } => {
+                    // The echo may already stand under the real id
+                    // (same chat or its alias): renaming the local
+                    // row onto it would break the (chat, id) key
+                    // and fail the whole batch, leaving the sent
+                    // bubble unsettled. The local row wins; the
+                    // echo goes. Local ids are unique, so match by
+                    // id alone, not the chat address it was filed
+                    // under.
+                    tx.prepare_cached(
+                        "DELETE FROM messages WHERE id = ?1 AND EXISTS \
+                         (SELECT 1 FROM messages WHERE id = ?2)",
+                    )?
+                    .execute(params![id, local_id])?;
                     tx.prepare_cached(
                         "UPDATE messages SET id = ?3, delivery = 'sent',
                              secret = coalesce(?4, secret)
-                         WHERE chat = ?1 AND id = ?2",
+                         WHERE id = ?2",
                     )?
                     .execute(params![chat.as_str(), local_id, id, secret])?;
                     if let Some(media) = media {
@@ -947,11 +960,11 @@ impl MessageStore {
                     )?
                     .execute(params![file.to_string_lossy()])?;
                 }
-                MessageChange::Rejected { chat, local_id } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET delivery = 'failed' WHERE chat = ?1 AND id = ?2",
-                    )?
-                    .execute(params![chat.as_str(), local_id])?;
+                MessageChange::Rejected { local_id, .. } => {
+                    // By local id alone, as Accepted: the row may
+                    // stand under the chat's other address.
+                    tx.prepare_cached("UPDATE messages SET delivery = 'failed' WHERE id = ?1")?
+                        .execute(params![local_id])?;
                 }
             }
         }
@@ -1617,6 +1630,12 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
             ])?;
         }
         _ => {}
+    }
+    if message.from_me {
+        // Own echo under the chat's other address (LID vs phone):
+        // one message, one row, under the address it arrived by.
+        tx.prepare_cached("DELETE FROM messages WHERE id = ?1 AND chat <> ?2")?
+            .execute(params![message.id, message.chat.as_str()])?;
     }
     let quote = message.quote.as_ref();
     let media = message.media.as_ref();

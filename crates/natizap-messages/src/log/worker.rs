@@ -971,7 +971,7 @@ fn touches(open: &OpenChat, changes: &[MessageChange]) -> bool {
     changes.iter().any(|change| {
         change
             .chat()
-            .is_none_or(|chat| open.addresses.contains(chat))
+            .is_none_or(|chat| *chat == open.id || open.addresses.contains(chat))
     })
 }
 

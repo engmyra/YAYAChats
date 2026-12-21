@@ -278,6 +278,26 @@ impl MessageLog {
     /// Shows `chat` in `pane` and acknowledges its unread messages.
     pub fn open(&mut self, pane: Pane, chat: OpenChat, cx: &mut Context<Self>) {
         if self.open_chat(pane).is_some_and(|open| open.id == chat.id) {
+            // Same chat, fresher knowledge: aliases learned since
+            // it opened (LID paired after restore/link) must reach
+            // the thread and the worker seat, or messages filed
+            // under the other address never show as bubbles while
+            // the list preview updates.
+            let stale = self
+                .open_chat(pane)
+                .is_some_and(|open| open.addresses != chat.addresses || open.title != chat.title);
+            if stale {
+                if let Some(thread) = self.threads.get_mut(&pane) {
+                    thread.open.addresses.clone_from(&chat.addresses);
+                    thread.open.title.clone_from(&chat.title);
+                    thread.open.last_at = chat.last_at;
+                    thread.open.last_id.clone_from(&chat.last_id);
+                    thread.open.last_from_me = chat.last_from_me;
+                }
+                let filter = self.thread(pane).and_then(|thread| thread.date_filter);
+                self.send_input(Input::Open(pane, chat, filter));
+                cx.notify();
+            }
             return;
         }
         if chat.id.is_group() {
@@ -311,7 +331,11 @@ impl MessageLog {
         // filter they would paint days the filter excludes.
         let cached = filter
             .is_none()
-            .then(|| self.recent.get(&chat.id).or_else(|| self.light.get(&chat.id)))
+            .then(|| {
+                self.recent
+                    .get(&chat.id)
+                    .or_else(|| self.light.get(&chat.id))
+            })
             .flatten();
         self.threads.insert(
             pane,
@@ -418,7 +442,7 @@ impl MessageLog {
     pub(super) fn threads_of(&mut self, chat: &ChatId) -> impl Iterator<Item = &mut Thread> {
         self.threads
             .values_mut()
-            .filter(move |thread| thread.open.id == *chat)
+            .filter(move |thread| thread.open.id == *chat || thread.open.addresses.contains(chat))
     }
 
     /// Shows a group just made here by its subject and the people

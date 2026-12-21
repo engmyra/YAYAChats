@@ -45,6 +45,35 @@ impl Sync {
             .collect()
     }
 
+    /// Kinds that must never queue behind a receipt/star flood:
+    /// live messages, history, and the link's own state. They get
+    /// their own subscription and forwarder (see `MessageLog::new`),
+    /// so a bounded bulk lane full of receipts cannot hold a live
+    /// message back while the chat list (its own subscription)
+    /// already shows it.
+    pub(crate) fn urgent_events() -> Vec<EventKind> {
+        [
+            EventKind::HistorySync,
+            EventKind::Messages,
+            EventKind::LoggedOut,
+            EventKind::PairSuccess,
+            EventKind::Connected,
+        ]
+        .into_iter()
+        .chain(Ringing::EVENTS.iter().copied())
+        .collect()
+    }
+
+    /// Kinds nobody waits on: receipts, stars, undecryptable
+    /// notices. Their forwarder may wait on the bounded bulk lane.
+    pub(crate) fn bulk_events() -> Vec<EventKind> {
+        vec![
+            EventKind::Receipt,
+            EventKind::StarUpdate,
+            EventKind::UndecryptableMessage,
+        ]
+    }
+
     /// Everything `event` says about messages.
     pub(crate) fn changes(&mut self, event: &Event) -> Vec<MessageChange> {
         match self.ringing.hear(event) {

@@ -245,6 +245,37 @@ fn a_sent_message_takes_its_real_id_once_accepted() -> rusqlite::Result<()> {
 }
 
 #[test]
+fn an_echo_under_the_alias_does_not_block_acceptance() -> rusqlite::Result<()> {
+    // Sent to the LID, echoed back filed under the phone address
+    // with the real id, then Accepted renames the local row: one
+    // row, sent, under either address — never a key clash that
+    // fails the batch and leaves the bubble unsettled.
+    let mut store = MessageStore::in_memory()?;
+    let mut outgoing = message("1@lid", "local-9", 10, "hey");
+    outgoing.from_me = true;
+    outgoing.delivery = Delivery::Sending;
+    store.apply(&[MessageChange::Sending(outgoing)])?;
+    let mut echo = message("1@s.whatsapp.net", "3EB9", 10, "hey");
+    echo.from_me = true;
+    store.apply(&[MessageChange::Received(echo)])?;
+    store.apply(&[MessageChange::Accepted {
+        chat: ChatId::new("1@lid"),
+        local_id: "local-9".into(),
+        id: "3EB9".into(),
+        media: None,
+        secret: None,
+    }])?;
+    let both = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(
+        (messages[0].id.as_str(), messages[0].delivery),
+        ("3EB9", Delivery::Sent)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_sent_file_records_where_it_was_uploaded() -> rusqlite::Result<()> {
     let mut store = MessageStore::in_memory()?;
     let chat = ChatId::new("1@lid");
