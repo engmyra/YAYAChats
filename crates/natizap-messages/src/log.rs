@@ -694,35 +694,35 @@ impl MessageLog {
         };
         let (outputs_tx, outputs) = async_channel::unbounded();
 
-        // Two forwarders, not one: a single queue let a startup
-        // flood of receipts/stars fill the bounded bulk lane and
-        // hold live messages behind it in this loop, while the
-        // chat list (its own subscription) already showed them —
-        // preview updated, no bubble. Urgent kinds travel alone;
-        // only the bulk forwarder may wait on its bounded lane.
+        // Three forwarders, one per lane: a forwarder that waits
+        // on a bounded lane holds everything behind it in its
+        // loop. One queue let receipts hold live messages
+        // (pre-fix214); two queues still let a history chunk
+        // waiting on the full history lane (16) — or a call event
+        // on the bulk lane — hold live messages and own echoes
+        // behind it, while the chat list (its own subscription)
+        // already showed them: preview updated, no bubble,
+        // received missing in chats and groups, sent stuck on
+        // its clock. Only the history and bulk forwarders may
+        // wait, each alone; the control forwarder's lane is
+        // unbounded and never waits.
         let forward = {
-            let urgent = protocol.read(cx).subscribe(&Sync::urgent_events());
-            let bulk = protocol.read(cx).subscribe(&Sync::bulk_events());
-            let urgent_tx = inputs_tx.clone();
-            let bulk_tx = inputs_tx.clone();
-            let urgent_forward = cx.background_spawn(async move {
-                while let Ok(event) = urgent.recv().await {
-                    if urgent_tx.send(Input::Event(event)).await.is_err() {
-                        break;
+            let spawn = |kinds: Vec<EventKind>| {
+                let events = protocol.read(cx).subscribe(&kinds);
+                let tx = inputs_tx.clone();
+                cx.background_spawn(async move {
+                    while let Ok(event) = events.recv().await {
+                        if tx.send(Input::Event(event)).await.is_err() {
+                            break;
+                        }
                     }
-                }
-            });
-            let bulk_forward = cx.background_spawn(async move {
-                while let Ok(event) = bulk.recv().await {
-                    // Bounded lane waits here: a startup sync flood
-                    // is capped where it is received, not queued
-                    // whole.
-                    if bulk_tx.send(Input::Event(event)).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            (urgent_forward, bulk_forward)
+                })
+            };
+            (
+                spawn(Sync::control_events()),
+                spawn(Sync::history_events()),
+                spawn(Sync::bulk_events()),
+            )
         };
         let account = protocol.read(cx).account();
         let ringing = protocol.read(cx).ringing();
@@ -778,44 +778,49 @@ impl MessageLog {
                         latest.insert(chat.clone(), at);
                     }
                 }
-                // A first-paint (quick) reading is never dropped
-                // for the full reading queued behind it: applying
-                // only the full one in this same turn made the
-                // opening chat wait for the whole window and its
-                // disk checks, which is the open delay. The quick
-                // rows paint now; the full window is asked for
-                // again and lands in a later turn.
+                // A first-paint (quick) reading paints, and the
+                // newest reading behind it applies in the same
+                // turn; only readings between them drop. Dropping
+                // every full reading for the quick one (fix216)
+                // threw away the reading that already held the
+                // accepted rename and the just-received message,
+                // and recovery hung on a follow-up Refresh
+                // surviving a later batch — sent stuck on its
+                // clock, received missing, until some later
+                // reading happened to land alone.
                 let mut quick_at: HashMap<ChatId, usize> = HashMap::new();
                 for (at, output) in queued.iter().enumerate() {
                     if let Output::Thread {
                         chat, quick: true, ..
                     } = output
                     {
-                        quick_at.entry(chat.clone()).or_insert(at);
+                        // The newest quick, not the first: an
+                        // older quick applied over newer readings
+                        // paints stale rows.
+                        quick_at.insert(chat.clone(), at);
                     }
                 }
-                let mut refresh_after: Vec<ChatId> = Vec::new();
+                // A batch ending on a quick reading dropped a
+                // full one behind it: the full window (rows past
+                // the first screenful, reactions, pins) is still
+                // owed, so ask again once these paint.
+                let refresh_after = quick_at
+                    .iter()
+                    .any(|(chat, at)| latest.get(chat) == Some(at));
                 let mut gone = false;
                 for (at, output) in queued.into_iter().enumerate() {
-                    if let Output::Thread { chat, quick, .. } = &output {
-                        let superseded = latest.get(chat) != Some(&at);
-                        if *quick {
-                            if quick_at.get(chat) != Some(&at) {
-                                continue;
-                            }
-                            if superseded && !refresh_after.contains(chat) {
-                                refresh_after.push(chat.clone());
-                            }
-                        } else if superseded || quick_at.contains_key(chat) {
-                            continue;
-                        }
+                    if let Output::Thread { chat, .. } = &output
+                        && latest.get(chat) != Some(&at)
+                        && quick_at.get(chat) != Some(&at)
+                    {
+                        continue;
                     }
                     if this.update(cx, |log, cx| log.receive(output, cx)).is_err() {
                         gone = true;
                         break;
                     }
                 }
-                if !gone && !refresh_after.is_empty() {
+                if !gone && refresh_after {
                     let _ = this.update(cx, |log, _cx| {
                         log.send_input(Input::Refresh);
                     });
@@ -882,6 +887,7 @@ impl MessageLog {
             _tasks: vec![
                 forward.0,
                 forward.1,
+                forward.2,
                 sync,
                 apply,
                 seen,

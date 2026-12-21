@@ -104,7 +104,6 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
     // the album pictures, sending two photos kept both local
     // bubbles beside the album, showing every photo twice.
     struct Settled<'a> {
-        chat: &'a natizap_protocol::ChatId,
         sent_at: i64,
         caption: Option<&'a str>,
         media: Option<&'a MediaView>,
@@ -124,7 +123,6 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         if !shown_ids.contains(bubble.id.as_ref()) {
             let media = media_of(bubble);
             settled.push(Settled {
-                chat: &bubble.chat,
                 sent_at: bubble.sent_at,
                 // An album head carries the last picture's caption
                 // as its text; its own picture's caption is the
@@ -141,7 +139,6 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
                 && !media.fetch.message_id.starts_with("local-")
             {
                 settled.push(Settled {
-                    chat: &bubble.chat,
                     sent_at: media.fetch.sent_at,
                     caption: media.fetch.caption.as_deref(),
                     media: Some(media),
@@ -167,7 +164,11 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
             return false;
         }
         match (local_media, candidate.media) {
-            (None, None) => local_caption.is_some(),
+            // No words and no media (a location, a contact, a
+            // poll): the new id and the minute are the match.
+            // Requiring words left such a bubble on its clock
+            // beside its settled copy forever.
+            (None, None) => true,
             (Some(local), Some(settled)) => {
                 local.fetch.kind == settled.fetch.kind
                     && (matches!(
@@ -205,12 +206,22 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         {
             continue;
         }
+        // No chat equality and no upper time bound: the reading
+        // is this thread's own, so a settled copy in it belongs
+        // here even filed under the chat's other address (LID
+        // vs phone — the local bubble carries the open chat's
+        // id, the accepted row the address it was filed by),
+        // and a slow group send can settle minutes later. Either
+        // mismatch kept the local bubble beside its settled
+        // copy, on its clock forever: once both stood shown,
+        // the settled id was already held and could never
+        // answer again. A previous same-content message is
+        // still excluded by its old id and by standing before
+        // the send.
         let answered = settled.iter_mut().any(|candidate| {
             let answers = candidate.free
-                && candidate.chat == &local.chat
                 && same_content(local, candidate)
-                && candidate.sent_at >= local.sent_at - 5
-                && (candidate.sent_at - local.sent_at).abs() <= 120;
+                && candidate.sent_at >= local.sent_at - 5;
             if answers {
                 candidate.free = false;
             }
@@ -416,6 +427,22 @@ mod tests {
         let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
         let kept = keeping_sending(&shown, &chat_items(&earlier)).expect("the new photo is kept");
         assert_eq!(ids(&kept), ["3EB0", "local-2"]);
+    }
+
+    #[test]
+    fn a_slow_settle_under_the_other_address_still_answers() {
+        // Accepted minutes later and filed under the chat's
+        // other address: the local bubble settles, not stand on
+        // its clock beside the settled copy forever.
+        let earlier = vec![text_message("a", NOON, false, "oi")];
+        let mut sent = text_message("local-1", NOON + 60, true, "olá");
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        let mut accepted = earlier;
+        let mut row = text_message("3EB1", NOON + 660, true, "olá");
+        row.chat = natizap_protocol::ChatId::new("123@lid");
+        accepted.push(row);
+        assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
     }
 
     #[test]

@@ -46,34 +46,44 @@ impl Sync {
             .collect()
     }
 
-    /// Kinds that must never queue behind a receipt/star flood:
-    /// live messages, history, and the link's own state. They get
-    /// their own subscription and forwarder (see `MessageLog::new`),
-    /// so a bounded bulk lane full of receipts cannot hold a live
-    /// message back while the chat list (its own subscription)
-    /// already shows it.
-    pub(crate) fn urgent_events() -> Vec<EventKind> {
-        [
-            EventKind::HistorySync,
+    /// Kinds that travel the unbounded control lane and must never
+    /// wait on anything: live messages and the link's own state.
+    /// Their forwarder alone may never block, or a live message
+    /// sits behind whatever it waits on while the chat list (its
+    /// own subscription) already shows it — preview updated, no
+    /// bubble, in chats and groups alike.
+    pub(crate) fn control_events() -> Vec<EventKind> {
+        vec![
             EventKind::Messages,
             EventKind::LoggedOut,
             EventKind::PairSuccess,
             EventKind::Connected,
             EventKind::ServerAck,
         ]
-        .into_iter()
-        .chain(Ringing::EVENTS.iter().copied())
-        .collect()
+    }
+
+    /// History sync alone: its lane is bounded (16 chunks), so its
+    /// forwarder may wait on a full lane — but it must wait alone.
+    /// Sharing the urgent forwarder (fix214) let one history chunk
+    /// waiting on the full history lane hold every live message
+    /// behind it, received and own echo alike.
+    pub(crate) fn history_events() -> Vec<EventKind> {
+        vec![EventKind::HistorySync]
     }
 
     /// Kinds nobody waits on: receipts, stars, undecryptable
-    /// notices. Their forwarder may wait on the bounded bulk lane.
+    /// notices, and call events (a missed call becomes a message,
+    /// but nobody waits on it). Their forwarder may wait on the
+    /// bounded bulk lane.
     pub(crate) fn bulk_events() -> Vec<EventKind> {
-        vec![
+        [
             EventKind::Receipt,
             EventKind::StarUpdate,
             EventKind::UndecryptableMessage,
         ]
+        .into_iter()
+        .chain(Ringing::EVENTS.iter().copied())
+        .collect()
     }
 
     /// Everything `event` says about messages.

@@ -291,14 +291,12 @@ impl Worker {
         if !self.seats.values().any(|seat| seat.opened || seat.refresh) {
             return true;
         }
-        // The screen has not taken the last readings yet: re-reading
-        // the window for every live message in a flood would stall
-        // filing behind readings nobody has painted. The refresh
-        // stands, and the next flush (or the pass end) reads the
-        // newest rows once.
-        if outputs.len() > 4 {
-            return true;
-        }
+        // No output-queue throttle: deferring to the pass end
+        // meant deferring behind the whole history+bulk backlog
+        // whenever readings queued up, which is exactly when a
+        // sent bubble's ticks and a received bubble were
+        // waiting. Coalescing on the UI side drops superseded
+        // readings, so a flood costs one applied reading.
         self.collect_shown(arrived, false)
             .into_iter()
             .all(|output| outputs.try_send(output).is_ok())
