@@ -281,3 +281,13 @@ lto = "thin"
 codegen-units = 1
 # Symbols triple the download; releases are not debugged from the binary.
 strip = true
+
+# The trying-a-fix profile the fast workflow builds: release without
+# thin LTO or the single codegen unit, one notch less optimisation.
+# Compiles and links far faster; the executable is slightly larger
+# and slower, so releases never use it.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2

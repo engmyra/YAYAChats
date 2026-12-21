@@ -1,0 +1,149 @@
+# Fast test build: Windows x86_64 executable only, run by hand.
+#
+# release.yml is the publishing build and stays untouched: it checks
+# every crate first, compiles with thin LTO and one codegen unit, and
+# packages an installer. That is right for a release and slow for
+# trying a fix. This workflow is the trying-a-fix build:
+#
+#   - no Check all crates step (the check workflow on push covers it,
+#     and a compile error still fails this build, just at the first
+#     failing crate instead of with the whole grouped list);
+#   - the `fast` Cargo profile (Cargo.toml): no LTO, 16 codegen
+#     units, opt-level 2, inheriting everything else from release,
+#     so the real release keeps its size and speed;
+#   - no Inno Setup install or packaging: the artifact is the bare
+#     executable (plus LICENSE), zipped by upload-artifact itself.
+#
+# The trade-off is a slightly larger, slightly slower executable.
+# It is for live-testing a fix, never for publishing: publish with
+# release.yml. The whisper.cpp SSE4.2 baseline is pinned exactly as
+# release.yml pins it, so the fast executable runs on the same
+# processors the release one does.
+
+name: fast
+
+on:
+  workflow_dispatch:
+
+# A new run cancels the one it supersedes: only the newest fix is
+# worth building.
+concurrency:
+  group: fast-${{ github.ref }}
+  cancel-in-progress: true
+
+# Building runs third-party code (every crate's build script, FFmpeg):
+# the token reads the repository and nothing else. No secrets are used.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  YAYACHATS_BUILD: ${{ github.sha }}
+  # Same whisper.cpp ggml baseline release.yml pins: without it ggml
+  # probes the runner CPU and compiles AVX512/AVX2/FMA/BMI2 kernels
+  # that die with 0xc000001d on an older processor.
+  GGML_NATIVE: "OFF"
+  GGML_SSE42: "ON"
+  GGML_AVX: "OFF"
+  GGML_AVX_VNNI: "OFF"
+  GGML_AVX2: "OFF"
+  GGML_BMI2: "OFF"
+  GGML_FMA: "OFF"
+  GGML_F16C: "OFF"
+  GGML_AVX512: "OFF"
+  GGML_AVX512_VBMI: "OFF"
+  GGML_AVX512_VNNI: "OFF"
+  GGML_AVX512_BF16: "OFF"
+  GGML_AMX_TILE: "OFF"
+  GGML_AMX_INT8: "OFF"
+  GGML_AMX_BF16: "OFF"
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Keeps the token out of .git/config, where build scripts could read it.
+          persist-credentials: false
+
+      # FFmpeg's configure script needs a POSIX shell and make (from the
+      # runner's MSYS2), the MSVC compiler, and nasm for its assembly;
+      # bindgen needs LLVM. No Inno Setup: nothing is packaged here.
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          if (-not (Test-Path C:\msys64)) { choco install msys2 -y --no-progress }
+          if (-not (Test-Path "C:\Program Files\LLVM")) { choco install llvm -y --no-progress }
+          C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed nasm make diffutils perl
+          # MSYS2's coreutils `link` shadows MSVC's linker inside `sh`, and
+          # configure then finds a compiler that cannot link anything.
+          Remove-Item C:\msys64\usr\bin\link.exe
+          # Installers can fail quietly (a package feed timing out): a missing
+          # tool fails here instead of deep inside FFmpeg's configure.
+          $needed = @("C:\msys64\usr\bin\make.exe", "C:\msys64\usr\bin\perl.exe",
+            "C:\msys64\usr\bin\nasm.exe", "C:\Program Files\LLVM\bin\libclang.dll")
+          foreach ($tool in $needed) {
+            if (-not (Test-Path $tool)) { throw "missing $tool" }
+          }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-15
+        with:
+          toolchain: stable
+
+      # Its own cache key: the fast profile's dependency artifacts are
+      # not the release profile's, and sharing one cache would evict
+      # each other's. The first fast run is cold (FFmpeg, whisper.cpp
+      # and SQLite compile from source); later runs restore them.
+      # Saved on failure too, so a compile-error round still leaves
+      # the dependencies cached for the fix round after it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fast-windows-x64-v1
+          cache-on-failure: true
+
+      - name: Build
+        shell: pwsh
+        env:
+          MSYSTEM_CARCH: x86_64
+        run: |
+          # MSYS2's sh first: Git for Windows' own sh is on PATH too, and its
+          # tools shadow MSVC's linker the same way.
+          $env:PATH = "C:\msys64\usr\bin;$env:PATH"
+          # The brand icon first: build.rs embeds yayachats.ico in the
+          # executable (taskbar, Start, Alt-Tab), so it must be the
+          # current brand icon before Cargo runs, not made after.
+          python -m pip install --quiet --only-binary :all: pillow==13.0.0
+          python -c "from PIL import Image; Image.open('brand/yayachats-icon.png').save('packaging/windows/yayachats.ico', sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])"
+          cargo build --profile fast --locked -p natizap
+
+      - name: Show why FFmpeg's configure failed
+        if: failure()
+        shell: bash
+        run: |
+          find target -path '*ffbuild/config.log' -exec tail -n 60 {} \;
+          where link || true
+
+      # The bare executable under its installed name, as the release
+      # zip carries it; Cargo builds it as natizap.exe.
+      # upload-artifact zips it, so no Compress-Archive step.
+      - name: Stage executable
+        shell: pwsh
+        run: |
+          $stage = "$env:RUNNER_TEMP\yayachats-fast"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target\fast\natizap.exe "$stage\YAYAChats.exe"
+          Copy-Item LICENSE "$stage\LICENSE"
+          "STAGE=$stage" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yayachats-fast-windows-x86_64
+          path: ${{ env.STAGE }}/*
+          retention-days: 7
