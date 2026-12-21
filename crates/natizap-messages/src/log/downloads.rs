@@ -7,13 +7,13 @@ use std::time::Instant;
 
 use gpui::{AppContext as _, ClipboardItem, Context, Image, ImageFormat, Task};
 use natizap_playback::save_poster;
-use natizap_protocol::{ActionError, ContentKind, Received};
+use natizap_protocol::{ActionError, ChatId, ContentKind, Media, Received};
 
 use super::jobs::DownloadState;
-use super::{DocumentReady, Input, MessageLog, SoundReady};
+use super::{DocumentReady, Input, MessageLog, OpenChat, SoundReady};
 use crate::first_page;
 use crate::media::{Fetch, PosterJob, PosterSource};
-use crate::message::MessageChange;
+use crate::message::{Delivery, Message, MessageChange};
 
 /// A downloaded file, and the link it came from when its sender's phone
 /// had to upload it again.
@@ -1035,9 +1035,9 @@ impl MessageLog {
             for root in &roots {
                 let (found, missed) = super::media_index::read_verified(root);
                 skipped += missed;
-                for (message_id, file) in found {
-                    if seen.insert(message_id.clone()) {
-                        kept.push((message_id, file));
+                for (entry, file) in found {
+                    if seen.insert(entry.message_id.clone()) {
+                        kept.push((entry, file));
                     }
                 }
             }
@@ -1050,13 +1050,32 @@ impl MessageLog {
             }
             let _ = this.update(cx, |log, cx| {
                 let count = kept.len();
-                for (message_id, file) in kept {
-                    log.indexed_files.insert(message_id.clone(), file.clone());
+                for (entry, file) in kept {
+                    log.indexed_files
+                        .insert(entry.message_id.clone(), file.clone());
+                    if !log
+                        .indexed_entries
+                        .iter()
+                        .any(|(known, _)| known.message_id == entry.message_id)
+                    {
+                        log.indexed_entries.push((entry.clone(), file.clone()));
+                    }
                     log.send_input(Input::from(MessageChange::MediaSaved {
-                        message_id,
+                        message_id: entry.message_id,
                         file,
                         direct_path: None,
                     }));
+                }
+                // A chat already open (restored tab) gets its
+                // lost bubbles rebuilt from disk now; a chat
+                // opened later rebuilds on opening.
+                let open: Vec<OpenChat> = log
+                    .threads
+                    .values()
+                    .map(|thread| thread.open.clone())
+                    .collect();
+                for chat in &open {
+                    log.rebuild_indexed(chat);
                 }
                 natizap_ui::log_note(&format!(
                     "media index: {count} files relinked to their messages, {skipped} skipped (missing or changed)"
@@ -1065,6 +1084,76 @@ impl MessageLog {
             });
         })
         .detach();
+    }
+
+    /// Rebuilds `chat`'s lost media bubbles from the index: a
+    /// sent file already in the Sent folder (or a received one in
+    /// Download) whose message row a rolled-back store batch
+    /// lost stands again from its index entry alone — id, chat,
+    /// time, name, size, kind, caption, file on disk — with no
+    /// phone ask and nothing resent. Filing is first-copy-wins,
+    /// so a row that already stands is untouched. Scoped to the
+    /// chat being opened or recovered, never every indexed chat,
+    /// so a cleared chat's files do not resurrect unasked.
+    pub(super) fn rebuild_indexed(&mut self, chat: &OpenChat) {
+        let mut rebuilt = 0;
+        for (entry, file) in &self.indexed_entries {
+            if entry.sent_at <= 0
+                || entry.message_id.is_empty()
+                || entry.message_id.starts_with("local-")
+                || !chat
+                    .addresses
+                    .iter()
+                    .chain([&chat.id])
+                    .any(|address| address.as_str() == entry.chat)
+            {
+                continue;
+            }
+            let Some(kind) = ContentKind::ALL
+                .into_iter()
+                .find(|kind| kind.label() == entry.kind)
+            else {
+                continue;
+            };
+            let from_me = entry.from_me.unwrap_or(false);
+            rebuilt += 1;
+            self.send_input(Input::from(MessageChange::Received(Message {
+                chat: ChatId::new(&entry.chat),
+                id: entry.message_id.clone(),
+                from_me,
+                sender: (!entry.sender.is_empty() && chat.id.is_group() && !from_me)
+                    .then(|| ChatId::new(&entry.sender)),
+                author: None,
+                sent_at: entry.sent_at,
+                kind,
+                text: (!entry.caption.is_empty()).then(|| entry.caption.clone()),
+                quote: None,
+                media: Some(Media {
+                    file_name: Some(entry.name.clone()),
+                    size: (entry.size > 0).then_some(entry.size),
+                    ..Media::default()
+                }),
+                extra: None,
+                forwarding: None,
+                link: None,
+                secret: None,
+                view_once: None,
+                media_file: Some(file.clone()),
+                media_poster: None,
+                starred: false,
+                pinned_until: None,
+                sender_phone: None,
+                edited: false,
+                deleted: false,
+                delivery: Delivery::Sent,
+            })));
+        }
+        if rebuilt > 0 {
+            natizap_ui::log_note(&format!(
+                "history recovery: {rebuilt} indexed media bubbles rebuilt from disk for chat={}",
+                chat.id.as_str()
+            ));
+        }
     }
 
     /// Files message `message_id`'s attachment, downloaded to `path`,

@@ -295,6 +295,7 @@ impl MessageLog {
                     thread.open.last_from_me = chat.last_from_me;
                 }
                 let filter = self.thread(pane).and_then(|thread| thread.date_filter);
+                self.rebuild_indexed(&chat);
                 self.send_input(Input::Open(pane, chat, filter));
                 cx.notify();
             }
@@ -353,6 +354,7 @@ impl MessageLog {
                 date_filter: filter,
             },
         );
+        self.rebuild_indexed(&chat);
         self.send_input(Input::Open(pane, chat, filter));
         cx.notify();
     }

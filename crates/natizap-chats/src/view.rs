@@ -41,7 +41,7 @@ use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
 pub use menu::{
     ChatForgotten, ContactAddRequested, EarlierRequested, LetThroughToggled, LockPasswordRequested,
-    PreviewHiddenToggled,
+    PreviewHiddenToggled, RecoverRequested,
 };
 use row::{Line, chat_row, folded_row};
 pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
@@ -198,6 +198,7 @@ impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
 impl EventEmitter<PreviewHiddenToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
+impl EventEmitter<RecoverRequested> for ChatListView {}
 impl EventEmitter<ContactAddRequested> for ChatListView {}
 impl EventEmitter<LockPasswordRequested> for ChatListView {}
 

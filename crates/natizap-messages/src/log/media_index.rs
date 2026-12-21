@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 pub(super) const INDEX_NAME: &str = "yayachats-media-index.json";
 
 /// One indexed file, as written.
+#[derive(Debug, Clone)]
 pub(super) struct Entry {
     pub(super) message_id: String,
     pub(super) chat: String,
@@ -241,61 +242,32 @@ pub(super) fn read_entries(root: &Path) -> Vec<Entry> {
 /// Every indexed file in `root` that is still there and still
 /// itself: relative path kept inside the folder (no `..`, no
 /// absolute path), size matching when recorded, SHA-256 matching
-/// when recorded. Returns message id to file, last line winning,
+/// when recorded. Returns each entry with its file, last line winning,
 /// with how many lines were skipped as missing or changed.
-pub(super) fn read_verified(root: &Path) -> (Vec<(String, PathBuf)>, usize) {
-    let Ok(text) = std::fs::read_to_string(root.join(INDEX_NAME)) else {
-        return (Vec::new(), 0);
-    };
-    let mut by_id: HashMap<String, (PathBuf, i64, String)> = HashMap::new();
-    for line in text.lines() {
-        let fields = parse(line);
-        let (Some(message_id), Some(relative)) = (fields.get("message_id"), fields.get("path"))
-        else {
-            continue;
-        };
-        let (message_id, relative) = (message_id.clone(), relative.clone());
-        let relative = Path::new(&relative);
-        if relative
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-        {
-            continue;
-        }
+pub(super) fn read_verified(root: &Path) -> (Vec<(Entry, PathBuf)>, usize) {
+    let mut kept = Vec::new();
+    let mut skipped = 0;
+    for entry in read_entries(root) {
         // Rebuilt component by component: the index joins with
         // `/` on every OS, and a path keeping them is one
         // Explorer's `/select,` refuses (it opens Desktop).
         let mut path = root.to_path_buf();
-        for part in relative.components() {
+        for part in Path::new(&entry.path).components() {
             path.push(part.as_os_str());
         }
-        by_id.insert(
-            message_id,
-            (
-                path,
-                fields
-                    .get("size")
-                    .and_then(|size| size.parse().ok())
-                    .unwrap_or(0),
-                fields.get("sha256").cloned().unwrap_or_default(),
-            ),
-        );
-    }
-    let mut kept = Vec::new();
-    let mut skipped = 0;
-    for (message_id, (path, size, sha256)) in by_id {
+        let size = entry.size;
         let verified = path
             .metadata()
-            .is_ok_and(|meta| meta.is_file() && (size <= 0 || meta.len() == size as u64))
+            .is_ok_and(|meta| meta.is_file() && (size == 0 || meta.len() == size))
             // Exact id, path and size stand: hashing every file
             // at start (thousands of small ones add up to the same
             // gigabytes) starved disk and delayed opening chats
             // after a restore. Only a size-less entry hashes.
             && (size > 0
-                || sha256.is_empty()
-                || hash_file(&path).as_deref() == Some(sha256.as_str()));
+                || entry.sha256.is_empty()
+                || hash_file(&path).as_deref() == Some(entry.sha256.as_str()));
         if verified {
-            kept.push((message_id, path));
+            kept.push((entry, path));
         } else {
             skipped += 1;
         }
@@ -339,7 +311,7 @@ mod tests {
         .expect("rewrite");
         let (kept, skipped) = read_verified(&root);
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].0, "ABC\"1");
+        assert_eq!(kept[0].0.message_id, "ABC\"1");
         assert_eq!(skipped, 0);
         let _ = std::fs::remove_dir_all(&root);
     }

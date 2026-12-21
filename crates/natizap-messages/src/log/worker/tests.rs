@@ -67,6 +67,7 @@ fn read(store: &MessageStore, seat: &mut Seat) -> usize {
         &mut Vec::new(),
         &mut HashSet::new(),
         &mut HashSet::new(),
+        &mut HashMap::new(),
     );
     shown
         .iter()
@@ -150,6 +151,7 @@ fn an_opening_chat_first_paints_a_screenful_then_asks_for_the_full_window() -> r
         &mut Vec::new(),
         &mut HashSet::new(),
         &mut HashSet::new(),
+        &mut HashMap::new(),
     );
     let painted = shown
         .iter()
@@ -203,6 +205,7 @@ fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<
         &mut Vec::new(),
         &mut HashSet::new(),
         &mut recovered,
+        &mut HashMap::new(),
     );
     let asks: Vec<_> = shown
         .iter()
@@ -211,7 +214,10 @@ fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<
             _ => None,
         })
         .collect();
-    assert_eq!(asks, [("m2".to_owned(), PHONE_PAGE)]);
+    // Anchored just after the latest message, empty id, so
+    // the page includes the latest itself: anchoring at "m2"
+    // would page before it and exclude a missing latest.
+    assert_eq!(asks, [(String::new(), PHONE_PAGE)]);
     // Reopening the same chat this launch does not ask again.
     seat.opened = true;
     let shown = show(
@@ -220,6 +226,7 @@ fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<
         &mut Vec::new(),
         &mut HashSet::new(),
         &mut recovered,
+        &mut HashMap::new(),
     );
     assert!(
         !shown

@@ -36,6 +36,10 @@ pub(crate) enum Earlier {
 /// be off, or have nothing older to send, and then it never answers.
 const PHONE_WAIT: Duration = Duration::from_secs(20);
 
+/// Pages of 50 a manual recovery pages back: deep enough to
+/// reach a gap from earlier in a busy chat's day.
+const MANUAL_RECOVERY_PAGES: u8 = 10;
+
 /// What was asked for, and the oldest message shown when it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GoingBack {
@@ -158,6 +162,31 @@ impl MessageLog {
             .map(|(pane, _)| *pane);
         if let Some(pane) = pane {
             self.go_back(pane, cx);
+        }
+    }
+
+    /// Recovers `chat`'s missing messages, wherever it is open:
+    /// lost media bubbles rebuild from the index on disk, and
+    /// the phone is asked for the recent page, paging back
+    /// deeper than the automatic ask on opening. Nothing is
+    /// resent; what already stands dedupes on filing.
+    pub fn recover_missing(&mut self, chat: &ChatId, cx: &mut Context<Self>) {
+        let pane = self
+            .threads
+            .iter()
+            .find(|(_, thread)| thread.open.id == *chat)
+            .map(|(pane, _)| *pane);
+        if let Some(pane) = pane {
+            if let Some(thread) = self.threads.get(&pane) {
+                let open = thread.open.clone();
+                self.rebuild_indexed(&open);
+            }
+            natizap_ui::log_note(&format!(
+                "history recovery: manual recover chat={}",
+                chat.as_str()
+            ));
+            self.send_input(Input::Recover(pane, MANUAL_RECOVERY_PAGES));
+            cx.notify();
         }
     }
 

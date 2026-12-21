@@ -73,6 +73,12 @@ pub struct ChatForgotten {
 #[derive(Debug, Clone)]
 pub struct EarlierRequested(pub ChatRow);
 
+/// The user asked to recover a chat's missing messages from its
+/// menu: the app opens the chat, rebuilds lost media bubbles
+/// from disk and pages the phone's history back deeper.
+#[derive(Debug, Clone)]
+pub struct RecoverRequested(pub ChatRow);
+
 /// The user asked to add this chat's person to contacts from its
 /// menu: the app opens their profile on the Add to contacts form.
 #[derive(Debug, Clone)]
@@ -341,6 +347,16 @@ impl ChatListView {
                         this.close_popup(cx);
                         this.selected = Some(row.id.clone());
                         cx.emit(EarlierRequested(row.clone()));
+                    });
+                }
+            })
+            .action(Icon::ChevronUp, cx.tr("Recover missing messages"), {
+                let (view, row) = (view.clone(), row.clone());
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        this.selected = Some(row.id.clone());
+                        cx.emit(RecoverRequested(row.clone()));
                     });
                 }
             })

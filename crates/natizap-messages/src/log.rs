@@ -196,6 +196,10 @@ enum Input {
     Reach(Pane, i64),
     /// Show a pane's chat further back than it does.
     Older(Pane),
+    /// Recover a pane's chat's missing messages: ask the phone
+    /// for the recent page and keep paging back `pages` pages,
+    /// whatever was already asked this launch.
+    Recover(Pane, u8),
     Apply(Box<MessageChange>),
     /// What the open group says about its members.
     Members(ChatId, Members),
@@ -442,6 +446,11 @@ pub struct MessageLog {
     /// by message id: found even before history sync files the
     /// row, and after it, whatever the recorded path says.
     indexed_files: HashMap<String, PathBuf>,
+    /// The verified index entries behind `indexed_files`, kept so
+    /// a chat whose message row was lost (a rolled-back store
+    /// batch) can have its bubble rebuilt from the file already
+    /// on disk, without asking the phone.
+    indexed_entries: Vec<(media_index::Entry, PathBuf)>,
     /// Attachments looked for on disk and not found, by message id
     /// and when: the look walks every candidate folder (in a group,
     /// every sender subfolder too) on the UI thread, and every
@@ -859,6 +868,7 @@ impl MessageLog {
             fetching: HashMap::new(),
             saved_files: HashMap::new(),
             indexed_files: HashMap::new(),
+            indexed_entries: Vec::new(),
             reconcile_miss: HashMap::new(),
             posters: HashSet::new(),
             failed,
@@ -1351,26 +1361,20 @@ impl MessageLog {
                                         .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
                                         .cloned()
                                         .unwrap_or_else(|| thread.open.id.clone()),
+                                    // Count back from just after
+                                    // the latest message, empty id:
+                                    // anchoring at the latest
+                                    // message itself pages before
+                                    // it and excludes it, so a
+                                    // missing latest (the preview
+                                    // itself) could never return.
                                     Anchor {
-                                        id: thread
-                                            .open
-                                            .last_id
-                                            .clone()
-                                            .filter(|id| !id.is_empty())
-                                            .unwrap_or_default(),
+                                        id: String::new(),
                                         from_me: thread.open.last_from_me,
-                                        sent_at: thread.open.last_at.map_or(newest, |at| {
-                                            if thread
-                                                .open
-                                                .last_id
-                                                .as_deref()
-                                                .is_some_and(|id| !id.is_empty())
-                                            {
-                                                at
-                                            } else {
-                                                at + 1
-                                            }
-                                        }),
+                                        sent_at: thread
+                                            .open
+                                            .last_at
+                                            .map_or(newest + 1, |at| at + 1),
                                     },
                                 ));
                             }
@@ -1400,6 +1404,16 @@ impl MessageLog {
                     count,
                     "asking the phone for a chat's messages"
                 );
+                natizap_ui::log_note(&format!(
+                    "history recovery: asking phone chat={} count={count} before_id={} before_at={}",
+                    chat.as_str(),
+                    if before.id.is_empty() {
+                        "-"
+                    } else {
+                        &before.id
+                    },
+                    before.sent_at
+                ));
                 let asking = self
                     .protocol
                     .read(cx)

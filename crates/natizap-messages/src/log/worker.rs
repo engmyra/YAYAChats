@@ -97,6 +97,13 @@ struct Worker {
     /// launch, to recover any message a rolled-back store
     /// batch lost: once per chat, on its first opening.
     recovered: HashSet<ChatId>,
+    /// Recovery pages still to ask for, by the address asked:
+    /// each history chunk that answers pages back one more,
+    /// anchored at its oldest message, until these run out or
+    /// a short page says the phone has no more. The last anchor
+    /// asked from stands beside the count, so a repeated chunk
+    /// cannot loop the chain.
+    recovering: HashMap<ChatId, (u8, String)>,
     translating: Sync,
     account: Account,
     /// When rows were last read for the screen, so a flood of
@@ -166,6 +173,7 @@ pub(super) async fn sync(
         names: Arc::default(),
         asked: HashSet::new(),
         recovered: HashSet::new(),
+        recovering: HashMap::new(),
         translating: Sync::new(ringing),
         account,
         last_shown: None,
@@ -396,6 +404,7 @@ impl Worker {
                 arrived,
                 &mut self.asked,
                 &mut self.recovered,
+                &mut self.recovering,
             ));
         }
         shown
@@ -430,6 +439,23 @@ impl Worker {
             Input::Older(pane) => {
                 if let Some(seat) = self.seats.get_mut(&pane) {
                     shown.extend(go_back(seat));
+                }
+            }
+            Input::Recover(pane, pages) => {
+                if let Some(seat) = self.seats.get(&pane) {
+                    // Manual: whatever the automatic ask did
+                    // this launch, ask again and page deeper.
+                    self.recovered.insert(seat.chat.id.clone());
+                    let page = recent_page(seat);
+                    if let Output::Resend { chat, .. } = &page {
+                        self.recovering
+                            .insert(chat.clone(), (pages.saturating_sub(1), String::new()));
+                        natizap_ui::log_note(&format!(
+                            "history recovery: manual ask chat={} pages={pages}",
+                            chat.as_str()
+                        ));
+                    }
+                    shown.push(page);
                 }
             }
             Input::Open(pane, chat, filter) => {
@@ -664,6 +690,79 @@ impl Worker {
                     // background scan's to queue, paced and under
                     // the download settings — not this lane's.
                     shown.push(Output::HistoryFiled);
+                    // A recovery chain in progress pages back
+                    // one more from this chunk's oldest message
+                    // in the chat asked for, until its pages run
+                    // out, a short page says the phone has no
+                    // more, or the same anchor repeats.
+                    if !self.recovering.is_empty() {
+                        let mut oldest: HashMap<ChatId, (usize, Anchor)> = HashMap::new();
+                        for change in &changes {
+                            if let MessageChange::Received(message) = change {
+                                let entry =
+                                    oldest.entry(message.chat.clone()).or_insert_with(|| {
+                                        (
+                                            0,
+                                            Anchor {
+                                                id: message.id.clone(),
+                                                from_me: message.from_me,
+                                                sent_at: message.sent_at,
+                                            },
+                                        )
+                                    });
+                                entry.0 += 1;
+                                if message.sent_at < entry.1.sent_at {
+                                    entry.1 = Anchor {
+                                        id: message.id.clone(),
+                                        from_me: message.from_me,
+                                        sent_at: message.sent_at,
+                                    };
+                                }
+                            }
+                        }
+                        for (chat, (count, anchor)) in oldest {
+                            // The chunk may file the chat under
+                            // its other address (LID vs phone):
+                            // match the pending ask by seat.
+                            let asked = if self.recovering.contains_key(&chat) {
+                                Some(chat.clone())
+                            } else {
+                                self.seats
+                                    .values()
+                                    .find(|seat| {
+                                        seat.chat.addresses.contains(&chat) || seat.chat.id == chat
+                                    })
+                                    .and_then(|seat| {
+                                        let (address, _) = recent_anchor(seat);
+                                        self.recovering.contains_key(&address).then_some(address)
+                                    })
+                            };
+                            let Some(asked) = asked else { continue };
+                            let Some((left, last)) = self.recovering.remove(&asked) else {
+                                continue;
+                            };
+                            if left == 0 || count < usize::from(PHONE_PAGE) || last == anchor.id {
+                                natizap_ui::log_note(&format!(
+                                    "history recovery: chain done chat={} page_messages={count}",
+                                    asked.as_str()
+                                ));
+                                continue;
+                            }
+                            self.recovering
+                                .insert(asked.clone(), (left - 1, anchor.id.clone()));
+                            natizap_ui::log_note(&format!(
+                                "history recovery: next page chat={} before_at={} pages_left={}",
+                                asked.as_str(),
+                                anchor.sent_at,
+                                left - 1
+                            ));
+                            shown.push(Output::Resend {
+                                chat: asked,
+                                before: anchor,
+                                count: PHONE_PAGE,
+                            });
+                        }
+                    }
                 } else {
                     log_error(self.store.apply(&changes), "could not store messages");
                 }
@@ -694,6 +793,7 @@ fn show(
     arrived: &mut Vec<(ChatId, Unread)>,
     asked: &mut HashSet<ChatId>,
     recovered: &mut HashSet<ChatId>,
+    recovering: &mut HashMap<ChatId, (u8, String)>,
 ) -> Vec<Output> {
     let chat = &seat.chat;
     let mut shown = Vec::new();
@@ -773,8 +873,20 @@ fn show(
             // is already kept dedupes on filing, a stale local
             // clock row settles against its real copy in the
             // store, and nothing is ever resent. Paced by the
-            // user opening chats, one page each.
-            shown.push(recent_page(seat));
+            // user opening chats. One page was not deep enough
+            // in a busy chat (a morning gap under an evening of
+            // messages), so the ask chains: each answering
+            // chunk pages back one more, AUTO_RECOVERY_PAGES
+            // pages in all, then stops.
+            let page = recent_page(seat);
+            if let Output::Resend { chat, .. } = &page {
+                recovering.insert(chat.clone(), (AUTO_RECOVERY_PAGES - 1, String::new()));
+                natizap_ui::log_note(&format!(
+                    "history recovery: auto ask chat={} pages={AUTO_RECOVERY_PAGES}",
+                    chat.as_str()
+                ));
+            }
+            shown.push(page);
         }
     }
     seat.opened = false;
@@ -795,6 +907,12 @@ const ACKNOWLEDGED: u32 = 50;
 /// The messages the phone sends back at a time.
 const PHONE_PAGE: u8 = 50;
 
+/// Pages the automatic recovery on opening chains through:
+/// 4 x 50, deep enough for a same-day gap in a busy chat
+/// without paging a quiet chat's whole history every launch.
+/// A manual recovery asks deeper.
+const AUTO_RECOVERY_PAGES: u8 = 4;
+
 /// The recent page of `seat`'s chat, asked of the phone to
 /// recover any message this computer lost: counting back from
 /// the chat list's latest message, exact anchor when known.
@@ -809,44 +927,38 @@ fn recent_page(seat: &Seat) -> Output {
 
 /// Where a recent-page ask counts back from: just after the
 /// chat's latest message as the chat list knows it (`last_at`),
-/// not from now: an anchor at now can page past the end of a
-/// quiet chat and come back with nothing, or with a window
-/// that does not meet the chat's last message. Only a chat
-/// whose latest message is unknown counts back from now. The
-/// preview id, when known, is the exact anchor and wins:
-/// count back from that message itself. Without it, fall back
-/// to just after the latest message (`last_at + 1`) so the
-/// page neither repeats the last message nor skips the one
-/// before it.
+/// not from now, so the page meets the chat's last message and
+/// includes it.
 fn recent_anchor(seat: &Seat) -> (ChatId, Anchor) {
     let now = Local::now().timestamp();
-    let exact = seat
+    // Just after the latest message, empty id: the phone pages
+    // back from the anchor and excludes the anchor message
+    // itself, so anchoring at the latest message (the preview
+    // id) meant a missing latest message — a sent file the
+    // list previewed but no bubble showed — could never be in
+    // the page asked for. Counting from just after it includes
+    // it and the 49 before it.
+    let sent_at = seat
         .chat
-        .last_id
-        .as_deref()
-        .is_some_and(|id| !id.is_empty());
-    let sent_at = seat.chat.last_at.map_or(now, |at| {
-        if exact {
-            at.min(now)
-        } else {
-            (at + 1).min(now + 1)
-        }
-    });
-    let address = seat
-        .chat
-        .addresses
-        .iter()
-        .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
-        .cloned()
-        .unwrap_or_else(|| seat.chat.id.clone());
+        .last_at
+        .map_or(now + 1, |at| (at + 1).min(now + 1));
+    // A group is asked by its group address; a one-to-one chat
+    // by its phone-number address when known (the LID alias is
+    // not where the phone keeps the conversation).
+    let address = if seat.chat.id.is_group() {
+        seat.chat.id.clone()
+    } else {
+        seat.chat
+            .addresses
+            .iter()
+            .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
+            .cloned()
+            .unwrap_or_else(|| seat.chat.id.clone())
+    };
     (
         address,
         Anchor {
-            id: if exact {
-                seat.chat.last_id.clone().unwrap_or_default()
-            } else {
-                String::new()
-            },
+            id: String::new(),
             from_me: seat.chat.last_from_me,
             sent_at,
         },
