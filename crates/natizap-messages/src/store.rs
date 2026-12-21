@@ -817,248 +817,469 @@ impl MessageStore {
         Ok(Self { connection })
     }
 
-    /// Applies a batch of changes in one transaction.
+    /// Applies a batch of changes in one transaction. One change
+    /// the store refuses (a constraint the log only named as
+    /// "constraint failed") must not roll the whole batch back
+    /// with it: a history slice or a live event carries received
+    /// messages, receipts and acceptances together, and losing
+    /// them all left received bubbles missing on the right while
+    /// the chat list preview showed them, and sent bubbles on
+    /// their clock though delivered. The batch still goes in
+    /// whole when it can; only a refused batch is retried change
+    /// by change under savepoints, so the one bad change is
+    /// dropped and named in the log and the rest land.
     pub(crate) fn apply(&mut self, changes: &[MessageChange]) -> rusqlite::Result<()> {
         let mut orphaned: Vec<PathBuf> = Vec::new();
-        let tx = self.connection.transaction()?;
-        for change in changes {
-            match change {
-                // History and live delivery can repeat a message; the first
-                // copy wins, and edits and deletions are applied on top.
-                MessageChange::Received(message) | MessageChange::Sending(message) => {
-                    insert(&tx, message)?;
+        let refused = {
+            let tx = self.connection.transaction()?;
+            match apply_batch(&tx, changes, &mut orphaned) {
+                Ok(()) => {
+                    tx.commit()?;
+                    None
                 }
-                // By id alone, like Pinned/Starred: the chat may
-                // be filed under its other address (LID vs phone),
-                // and matching the named chat left the own bubble
-                // standing after delete-for-everyone (and its echo).
-                MessageChange::Edited { id, text, .. } => {
-                    tx.prepare_cached("UPDATE messages SET text = ?2, edited = 1 WHERE id = ?1")?
-                        .execute(params![id, text])?;
-                }
-                MessageChange::Deleted { id, .. } => {
-                    // The file goes with the message, as on the phone:
-                    // collect its recorded paths first, unless another
-                    // live message (a forward) names the same file.
-                    let paths = {
-                        let mut statement = tx.prepare_cached(
-                            "SELECT media_file, media_poster FROM messages WHERE id = ?1",
-                        )?;
-                        let rows = statement
-                            .query_map(params![id], |row| {
-                                Ok((
-                                    row.get::<_, Option<String>>(0)?,
-                                    row.get::<_, Option<String>>(1)?,
-                                ))
-                            })?
-                            .collect::<rusqlite::Result<Vec<_>>>()?;
-                        rows.into_iter()
-                            .flat_map(|(file, poster)| [file, poster])
-                            .flatten()
-                            .collect::<Vec<_>>()
-                    };
-                    for path in paths {
-                        let live: i64 = tx.query_row(
-                            "SELECT COUNT(*) FROM messages WHERE id <> ?1 AND deleted = 0 \
-                             AND (media_file = ?2 OR media_poster = ?2)",
-                            params![id, path],
-                            |row| row.get(0),
-                        )?;
-                        let path = PathBuf::from(path);
-                        if live == 0 && !orphaned.contains(&path) {
-                            orphaned.push(path);
-                        }
-                    }
-                    tx.prepare_cached(
-                        "UPDATE messages SET text = NULL, deleted = 1, \
-                         media_file = NULL, media_poster = NULL, \
-                         media_forgotten = 1 WHERE id = ?1",
-                    )?
-                    .execute(params![id])?;
-                }
-                MessageChange::Removed { chat, id } => forget::remove(&tx, chat, id)?,
-                MessageChange::Accepted {
-                    chat,
-                    local_id,
-                    id,
-                    media,
-                    secret,
-                } => {
-                    // The echo may already stand under the real id
-                    // (same chat or its alias): renaming the local
-                    // row onto it would break the (chat, id) key
-                    // and fail the whole batch, leaving the sent
-                    // bubble unsettled. The local row wins; the
-                    // echo goes. Local ids are unique, so match by
-                    // id alone, not the chat address it was filed
-                    // under.
-                    tx.prepare_cached(
-                        "DELETE FROM messages WHERE id = ?1 AND EXISTS \
-                         (SELECT 1 FROM messages WHERE id = ?2)",
-                    )?
-                    .execute(params![id, local_id])?;
-                    // A nack that landed before this rename (the
-                    // server refused the stanza after the send had
-                    // answered Ok) settles the row failed, not
-                    // sent, and is spent.
-                    let nacked: bool = tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM nacked WHERE message_id = ?1)",
-                        params![id],
-                        |row| row.get(0),
-                    )?;
-                    if nacked {
-                        tx.prepare_cached("DELETE FROM nacked WHERE message_id = ?1")?
-                            .execute(params![id])?;
-                    }
-                    // A receipt can beat acceptance here (group
-                    // delivery is fast, the send future slow):
-                    // it was kept by real id, so settle to what
-                    // it proved, not back to a single tick.
-                    let receipted: Option<String> = if nacked {
-                        None
-                    } else {
-                        tx.query_row(
-                            "SELECT CASE WHEN MAX(read_at) IS NOT NULL THEN 'read' \
-                             WHEN MAX(delivered_at) IS NOT NULL THEN 'delivered' END \
-                             FROM receipts WHERE message_id = ?1",
-                            params![id],
-                            |row| row.get(0),
-                        )?
-                    };
-                    let renamed = tx
-                        .prepare_cached(
-                            "UPDATE messages SET id = ?3, delivery = ?5,
-                                 secret = coalesce(?4, secret)
-                             WHERE id = ?2",
-                        )?
-                        .execute(params![
-                            chat.as_str(),
-                            local_id,
-                            id,
-                            secret,
-                            if nacked {
-                                "failed"
-                            } else {
-                                receipted.as_deref().unwrap_or("sent")
-                            }
-                        ])?;
-                    if renamed == 0 {
-                        // Silent before: acceptance for a local
-                        // row that is not here leaves the clock
-                        // bubble with no trace in the log.
-                        natizap_ui::log_note("accepted message had no local row to settle");
-                    }
-                    if let Some(media) = media {
-                        record_upload(&tx, chat, id, media)?;
-                    }
-                }
-                MessageChange::Progressed {
-                    chat: _,
-                    ids,
-                    delivery,
-                    by,
-                    at,
-                } => progress(&tx, ids, *delivery, by, *at)?,
-                MessageChange::MediaSaved {
-                    message_id,
-                    file,
-                    direct_path,
-                } => save_media(&tx, message_id, file, direct_path.as_deref())?,
-                MessageChange::Pinned {
-                    chat,
-                    message_id,
-                    until,
-                    at,
-                    by_me,
-                    actor,
-                } => {
-                    pin(&tx, chat, message_id, *until, *at, *by_me, actor.as_deref())?;
-                }
-                MessageChange::Starred {
-                    message_id,
-                    starred,
-                } => {
-                    star(&tx, message_id, *starred)?;
-                }
-                MessageChange::PosterSaved { message_id, file } => {
-                    save_poster(&tx, message_id, file)?;
-                }
-                MessageChange::MediaGone { message_id } => {
-                    tx.prepare_cached(
-                        "INSERT OR REPLACE INTO media_gone (message_id, at) \
-                         VALUES (?1, CAST(strftime('%s', 'now') AS INTEGER))",
-                    )?
-                    .execute(params![message_id])?;
-                    tx.prepare_cached("DELETE FROM media_retry WHERE message_id = ?1")?
-                        .execute(params![message_id])?;
-                }
-                MessageChange::MediaRest {
-                    message_id,
-                    attempts,
-                    next_at,
-                } => {
-                    tx.prepare_cached(
-                        "INSERT OR REPLACE INTO media_retry \
-                         (message_id, attempts, next_at) VALUES (?1, ?2, ?3)",
-                    )?
-                    .execute(params![message_id, attempts, next_at])?;
-                }
-                MessageChange::Reacted {
-                    message_id,
-                    reactor,
-                    emoji,
-                    ..
-                } => react(&tx, message_id, reactor.as_ref(), emoji.as_deref())?,
-                MessageChange::Voted {
-                    poll_id,
-                    voter,
-                    options,
-                    cast_at,
-                } => votes::record(&tx, poll_id, voter.as_ref(), options, *cast_at)?,
-                MessageChange::Forgotten { chat, keep_starred } => {
-                    forget::forget(&tx, chat, *keep_starred)?;
-                }
-                // Opened into `Voted` by `open_votes` before it is kept.
-                MessageChange::VoteArrived(_) => {}
-                MessageChange::OpenedOnce { message_id } => view_once::open(&tx, message_id)?,
-                MessageChange::MediaForgotten { file } => {
-                    tx.prepare_cached(
-                        "UPDATE messages SET media_file = NULL, media_poster = NULL, \
-                         media_forgotten = 1 WHERE media_file = ?1",
-                    )?
-                    .execute(params![file.to_string_lossy()])?;
-                }
-                MessageChange::Rejected { local_id, .. } => {
-                    // By local id alone, as Accepted: the row may
-                    // stand under the chat's other address.
-                    tx.prepare_cached("UPDATE messages SET delivery = 'failed' WHERE id = ?1")?
-                        .execute(params![local_id])?;
-                }
-                MessageChange::Nacked { id, code, .. } => {
-                    // Remembered by real id: the nack can land
-                    // before acceptance renames the local row onto
-                    // it (then the rename settles failed), and the
-                    // row already standing under the real id (echo
-                    // or accepted) turns failed now. Only own
-                    // messages: a nack never names anyone else's.
-                    tx.prepare_cached(
-                        "INSERT OR REPLACE INTO nacked (message_id, code, at) \
-                         VALUES (?1, ?2, CAST(strftime('%s', 'now') AS INTEGER))",
-                    )?
-                    .execute(params![id, code])?;
-                    tx.prepare_cached(
-                        "UPDATE messages SET delivery = 'failed' \
-                         WHERE id = ?1 AND from_me = 1",
-                    )?
-                    .execute(params![id])?;
-                }
+                // Dropped uncommitted: the whole batch rolls back
+                // here, then `apply_isolated` lands what it can.
+                Err(error) => Some(error),
             }
+        };
+        if let Some(error) = refused {
+            orphaned.clear();
+            self.apply_isolated(changes, &mut orphaned, &error)?;
         }
-        tx.commit()?;
         remove_deleted_files(&orphaned);
         Ok(())
     }
 
+    /// The refused batch again, one change at a time: each under
+    /// its own savepoint, so a change the store refuses is rolled
+    /// back alone and named in `yayachats.log` with the error's
+    /// extended code, and every other change in the batch lands.
+    /// A refused message insert first rebuilds the search index
+    /// once and retries: the index is the one constraint a plain
+    /// insert can break without naming a table or column, and a
+    /// rebuild from the messages themselves heals a desynced
+    /// index instead of dropping every message that follows.
+    fn apply_isolated(
+        &mut self,
+        changes: &[MessageChange],
+        orphaned: &mut Vec<PathBuf>,
+        first_error: &rusqlite::Error,
+    ) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        let mut kept = 0_usize;
+        let mut dropped = 0_usize;
+        let mut rebuilt = false;
+        for change in changes {
+            match apply_guarded(&tx, change) {
+                Ok(mut own_orphaned) => {
+                    orphaned.append(&mut own_orphaned);
+                    kept += 1;
+                }
+                Err(error) => {
+                    let healed = if !rebuilt
+                        && matches!(
+                            change,
+                            MessageChange::Received(_) | MessageChange::Sending(_)
+                        ) {
+                        rebuilt = true;
+                        match tx.execute(
+                            "INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')",
+                            [],
+                        ) {
+                            Ok(_) => {
+                                natizap_ui::log_note(
+                                    "message store search index rebuilt after a refused insert",
+                                );
+                                apply_guarded(&tx, change).ok()
+                            }
+                            Err(rebuild_error) => {
+                                natizap_ui::log_note(&format!(
+                                    "message store search index rebuild refused: {}",
+                                    error_detail(&rebuild_error)
+                                ));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    match healed {
+                        Some(mut own_orphaned) => {
+                            orphaned.append(&mut own_orphaned);
+                            kept += 1;
+                        }
+                        None => {
+                            dropped += 1;
+                            natizap_ui::log_note(&format!(
+                                "message store dropped one change: {}: {}",
+                                describe(change),
+                                error_detail(&error)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        natizap_ui::log_note(&format!(
+            "message store batch isolated after refusal ({}): kept {kept} of {}, dropped {dropped}",
+            error_detail(first_error),
+            changes.len()
+        ));
+        Ok(())
+    }
+}
+
+/// The whole batch in the caller's transaction, as before.
+fn apply_batch(
+    tx: &rusqlite::Transaction<'_>,
+    changes: &[MessageChange],
+    orphaned: &mut Vec<PathBuf>,
+) -> rusqlite::Result<()> {
+    for change in changes {
+        apply_one(tx, change, orphaned)?;
+    }
+    Ok(())
+}
+
+/// One change under a savepoint: a refusal rolls back this
+/// change alone, never its neighbours. Deleted-message files
+/// are only handed back when the change lands.
+fn apply_guarded(
+    tx: &rusqlite::Transaction<'_>,
+    change: &MessageChange,
+) -> rusqlite::Result<Vec<PathBuf>> {
+    tx.execute_batch("SAVEPOINT yaya_change")?;
+    let mut orphaned = Vec::new();
+    match apply_one(tx, change, &mut orphaned) {
+        Ok(()) => {
+            tx.execute_batch("RELEASE yaya_change")?;
+            Ok(orphaned)
+        }
+        Err(error) => {
+            tx.execute_batch("ROLLBACK TO yaya_change")?;
+            tx.execute_batch("RELEASE yaya_change")?;
+            Err(error)
+        }
+    }
+}
+
+/// What a change is, for the log line that names a dropped one:
+/// its kind, chat and message id, never its text.
+fn describe(change: &MessageChange) -> String {
+    match change {
+        MessageChange::Received(message) => {
+            format!("received chat={} id={}", message.chat.as_str(), message.id)
+        }
+        MessageChange::Sending(message) => {
+            format!("sending chat={} id={}", message.chat.as_str(), message.id)
+        }
+        MessageChange::Edited { chat, id, .. } => {
+            format!("edited chat={} id={id}", chat.as_str())
+        }
+        MessageChange::Deleted { chat, id } => {
+            format!("deleted chat={} id={id}", chat.as_str())
+        }
+        MessageChange::Removed { chat, id } => {
+            format!("removed chat={} id={id}", chat.as_str())
+        }
+        MessageChange::Accepted {
+            chat, local_id, id, ..
+        } => {
+            format!(
+                "accepted chat={} local_id={local_id} id={id}",
+                chat.as_str()
+            )
+        }
+        MessageChange::Rejected { chat, local_id } => {
+            format!("rejected chat={} local_id={local_id}", chat.as_str())
+        }
+        MessageChange::Nacked { chat, id, code } => {
+            format!("nacked chat={} id={id} code={code}", chat.as_str())
+        }
+        MessageChange::Progressed { chat, ids, .. } => {
+            format!("progressed chat={} ids={}", chat.as_str(), ids.len())
+        }
+        MessageChange::MediaSaved { message_id, .. } => {
+            format!("media saved id={message_id}")
+        }
+        MessageChange::PosterSaved { message_id, .. } => {
+            format!("poster saved id={message_id}")
+        }
+        MessageChange::Pinned {
+            chat, message_id, ..
+        } => {
+            format!("pinned chat={} id={message_id}", chat.as_str())
+        }
+        MessageChange::Starred { message_id, .. } => format!("starred id={message_id}"),
+        MessageChange::Reacted {
+            chat, message_id, ..
+        } => {
+            format!("reacted chat={} id={message_id}", chat.as_str())
+        }
+        MessageChange::Voted { poll_id, .. } => format!("voted poll={poll_id}"),
+        MessageChange::Forgotten { chat, .. } => format!("forgotten chat={}", chat.as_str()),
+        MessageChange::VoteArrived(_) => "vote arrived".to_owned(),
+        MessageChange::OpenedOnce { message_id } => format!("opened once id={message_id}"),
+        MessageChange::MediaForgotten { .. } => "media forgotten".to_owned(),
+        MessageChange::MediaGone { message_id } => format!("media gone id={message_id}"),
+        MessageChange::MediaRest { message_id, .. } => {
+            format!("media rest id={message_id}")
+        }
+    }
+}
+
+/// A store error with its extended code: the plain display of a
+/// constraint failure names no table or column, which left the
+/// log unable to say what was refused.
+fn error_detail(error: &rusqlite::Error) -> String {
+    match error.sqlite_error() {
+        Some(sqlite) => format!("{error} (extended code {})", sqlite.extended_code),
+        None => error.to_string(),
+    }
+}
+
+/// One change, in the caller's transaction or savepoint.
+fn apply_one(
+    tx: &rusqlite::Transaction<'_>,
+    change: &MessageChange,
+    orphaned: &mut Vec<PathBuf>,
+) -> rusqlite::Result<()> {
+    match change {
+        // History and live delivery can repeat a message; the first
+        // copy wins, and edits and deletions are applied on top.
+        MessageChange::Received(message) | MessageChange::Sending(message) => {
+            insert(tx, message)?;
+        }
+        // By id alone, like Pinned/Starred: the chat may
+        // be filed under its other address (LID vs phone),
+        // and matching the named chat left the own bubble
+        // standing after delete-for-everyone (and its echo).
+        MessageChange::Edited { id, text, .. } => {
+            tx.prepare_cached("UPDATE messages SET text = ?2, edited = 1 WHERE id = ?1")?
+                .execute(params![id, text])?;
+        }
+        MessageChange::Deleted { id, .. } => {
+            // The file goes with the message, as on the phone:
+            // collect its recorded paths first, unless another
+            // live message (a forward) names the same file.
+            let paths = {
+                let mut statement = tx.prepare_cached(
+                    "SELECT media_file, media_poster FROM messages WHERE id = ?1",
+                )?;
+                let rows = statement
+                    .query_map(params![id], |row| {
+                        Ok((
+                            row.get::<_, Option<String>>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows.into_iter()
+                    .flat_map(|(file, poster)| [file, poster])
+                    .flatten()
+                    .collect::<Vec<_>>()
+            };
+            for path in paths {
+                let live: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM messages WHERE id <> ?1 AND deleted = 0 \
+                     AND (media_file = ?2 OR media_poster = ?2)",
+                    params![id, path],
+                    |row| row.get(0),
+                )?;
+                let path = PathBuf::from(path);
+                if live == 0 && !orphaned.contains(&path) {
+                    orphaned.push(path);
+                }
+            }
+            tx.prepare_cached(
+                "UPDATE messages SET text = NULL, deleted = 1, \
+                 media_file = NULL, media_poster = NULL, \
+                 media_forgotten = 1 WHERE id = ?1",
+            )?
+            .execute(params![id])?;
+        }
+        MessageChange::Removed { chat, id } => forget::remove(tx, chat, id)?,
+        MessageChange::Accepted {
+            chat,
+            local_id,
+            id,
+            media,
+            secret,
+        } => {
+            // The echo may already stand under the real id
+            // (same chat or its alias): renaming the local
+            // row onto it would break the (chat, id) key
+            // and fail the whole batch, leaving the sent
+            // bubble unsettled. The local row wins; the
+            // echo goes. Local ids are unique, so match by
+            // id alone, not the chat address it was filed
+            // under.
+            tx.prepare_cached(
+                "DELETE FROM messages WHERE id = ?1 AND EXISTS \
+                 (SELECT 1 FROM messages WHERE id = ?2)",
+            )?
+            .execute(params![id, local_id])?;
+            // A nack that landed before this rename (the
+            // server refused the stanza after the send had
+            // answered Ok) settles the row failed, not
+            // sent, and is spent.
+            let nacked: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM nacked WHERE message_id = ?1)",
+                params![id],
+                |row| row.get(0),
+            )?;
+            if nacked {
+                tx.prepare_cached("DELETE FROM nacked WHERE message_id = ?1")?
+                    .execute(params![id])?;
+            }
+            // A receipt can beat acceptance here (group
+            // delivery is fast, the send future slow):
+            // it was kept by real id, so settle to what
+            // it proved, not back to a single tick.
+            let receipted: Option<String> = if nacked {
+                None
+            } else {
+                tx.query_row(
+                    "SELECT CASE WHEN MAX(read_at) IS NOT NULL THEN 'read' \
+                     WHEN MAX(delivered_at) IS NOT NULL THEN 'delivered' END \
+                     FROM receipts WHERE message_id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )?
+            };
+            let renamed = tx
+                .prepare_cached(
+                    "UPDATE messages SET id = ?3, delivery = ?5,
+                         secret = coalesce(?4, secret)
+                     WHERE id = ?2",
+                )?
+                .execute(params![
+                    chat.as_str(),
+                    local_id,
+                    id,
+                    secret,
+                    if nacked {
+                        "failed"
+                    } else {
+                        receipted.as_deref().unwrap_or("sent")
+                    }
+                ])?;
+            if renamed == 0 {
+                // Silent before: acceptance for a local
+                // row that is not here leaves the clock
+                // bubble with no trace in the log.
+                natizap_ui::log_note("accepted message had no local row to settle");
+            }
+            if let Some(media) = media {
+                record_upload(tx, chat, id, media)?;
+            }
+        }
+        MessageChange::Progressed {
+            chat: _,
+            ids,
+            delivery,
+            by,
+            at,
+        } => progress(tx, ids, *delivery, by, *at)?,
+        MessageChange::MediaSaved {
+            message_id,
+            file,
+            direct_path,
+        } => save_media(tx, message_id, file, direct_path.as_deref())?,
+        MessageChange::Pinned {
+            chat,
+            message_id,
+            until,
+            at,
+            by_me,
+            actor,
+        } => {
+            pin(tx, chat, message_id, *until, *at, *by_me, actor.as_deref())?;
+        }
+        MessageChange::Starred {
+            message_id,
+            starred,
+        } => {
+            star(tx, message_id, *starred)?;
+        }
+        MessageChange::PosterSaved { message_id, file } => {
+            save_poster(tx, message_id, file)?;
+        }
+        MessageChange::MediaGone { message_id } => {
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO media_gone (message_id, at) \
+                 VALUES (?1, CAST(strftime('%s', 'now') AS INTEGER))",
+            )?
+            .execute(params![message_id])?;
+            tx.prepare_cached("DELETE FROM media_retry WHERE message_id = ?1")?
+                .execute(params![message_id])?;
+        }
+        MessageChange::MediaRest {
+            message_id,
+            attempts,
+            next_at,
+        } => {
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO media_retry \
+                 (message_id, attempts, next_at) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![message_id, attempts, next_at])?;
+        }
+        MessageChange::Reacted {
+            message_id,
+            reactor,
+            emoji,
+            ..
+        } => react(tx, message_id, reactor.as_ref(), emoji.as_deref())?,
+        MessageChange::Voted {
+            poll_id,
+            voter,
+            options,
+            cast_at,
+        } => votes::record(tx, poll_id, voter.as_ref(), options, *cast_at)?,
+        MessageChange::Forgotten { chat, keep_starred } => {
+            forget::forget(tx, chat, *keep_starred)?;
+        }
+        // Opened into `Voted` by `open_votes` before it is kept.
+        MessageChange::VoteArrived(_) => {}
+        MessageChange::OpenedOnce { message_id } => view_once::open(tx, message_id)?,
+        MessageChange::MediaForgotten { file } => {
+            tx.prepare_cached(
+                "UPDATE messages SET media_file = NULL, media_poster = NULL, \
+                 media_forgotten = 1 WHERE media_file = ?1",
+            )?
+            .execute(params![file.to_string_lossy()])?;
+        }
+        MessageChange::Rejected { local_id, .. } => {
+            // By local id alone, as Accepted: the row may
+            // stand under the chat's other address.
+            tx.prepare_cached("UPDATE messages SET delivery = 'failed' WHERE id = ?1")?
+                .execute(params![local_id])?;
+        }
+        MessageChange::Nacked { id, code, .. } => {
+            // Remembered by real id: the nack can land
+            // before acceptance renames the local row onto
+            // it (then the rename settles failed), and the
+            // row already standing under the real id (echo
+            // or accepted) turns failed now. Only own
+            // messages: a nack never names anyone else's.
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO nacked (message_id, code, at) \
+                 VALUES (?1, ?2, CAST(strftime('%s', 'now') AS INTEGER))",
+            )?
+            .execute(params![id, code])?;
+            tx.prepare_cached(
+                "UPDATE messages SET delivery = 'failed' \
+                 WHERE id = ?1 AND from_me = 1",
+            )?
+            .execute(params![id])?;
+        }
+    }
+    Ok(())
+}
+
+impl MessageStore {
     /// The newest `limit` messages filed under any of `chats`, oldest first.
     pub(crate) fn latest(&self, chats: &[ChatId], limit: usize) -> rusqlite::Result<Vec<Message>> {
         self.history(chats, None, limit)
@@ -1756,8 +1977,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
             "SELECT EXISTS (SELECT 1 FROM nacked WHERE message_id = ?1)",
             params![message.id],
             |row| row.get::<_, bool>(0),
-        )?
-    {
+        )? {
         Delivery::Failed
     } else {
         message.delivery

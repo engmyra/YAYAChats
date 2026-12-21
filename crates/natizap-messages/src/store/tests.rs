@@ -1131,3 +1131,50 @@ fn undownloaded_media_pages_newest_first_and_skips_settled_rows() -> rusqlite::R
     assert!(!store.media_gone_ids()?.contains("new"));
     Ok(())
 }
+
+#[test]
+fn one_refused_change_does_not_roll_back_the_batch() -> rusqlite::Result<()> {
+    // A constraint the store refuses on one change used to roll
+    // back the whole batch: the received message beside it never
+    // filed (preview in the chat list, no bubble on the right)
+    // and the acceptance beside it never settled (sent bubble on
+    // its clock though delivered). The refused change is dropped
+    // alone; the rest land.
+    let mut store = MessageStore::in_memory()?;
+    store.apply(&[MessageChange::Received(message(
+        "1@lid",
+        "dup",
+        10,
+        "first copy",
+    ))])?;
+    // Stand in for whatever constraint the live store refused:
+    // the same message id under another chat cannot land.
+    store
+        .connection
+        .execute_batch("CREATE UNIQUE INDEX test_unique_id ON messages (id)")?;
+    let mut sending = message("1@lid", "local-1", 30, "mine");
+    sending.from_me = true;
+    sending.delivery = Delivery::Sending;
+    store.apply(&[
+        MessageChange::Received(message("2@lid", "dup", 20, "refused copy")),
+        MessageChange::Received(message("1@lid", "good", 25, "received beside it")),
+        MessageChange::Sending(sending),
+        MessageChange::Accepted {
+            chat: ChatId::new("1@lid"),
+            local_id: "local-1".into(),
+            id: "real-1".into(),
+            media: None,
+            secret: None,
+        },
+    ])?;
+
+    let chats = [ChatId::new("1@lid"), ChatId::new("2@lid")];
+    let kept = store.latest(&chats, 10)?;
+    assert_eq!(
+        texts(&kept),
+        [Some("first copy"), Some("received beside it"), Some("mine")]
+    );
+    assert_eq!(kept[2].id, "real-1");
+    assert_eq!(kept[2].delivery, Delivery::Sent);
+    Ok(())
+}
