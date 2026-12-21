@@ -84,11 +84,13 @@ impl Root {
     /// before linking, with the way between them at the top.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        // A restore (or media-folder choice) already made: the
-        // restore options hide and only the QR code stands, with
-        // the chosen media folder named under it.
-        let chosen = self.messages.read(cx).media_folder_chosen();
-        let shown = self.backup_shown && !chosen;
+        // Only a restore actually put in place hides the restore
+        // options and leaves the QR code alone. A media folder
+        // kept through log out is not a restore: the ordinary
+        // restore/media button stands again, with that folder
+        // still named under the explanation.
+        let restored = self.messages.read(cx).restore_done();
+        let shown = self.backup_shown && !restored;
         let media = self
             .messages
             .read(cx)
@@ -106,7 +108,7 @@ impl Root {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(if chosen {
+                    .child(if restored {
                         cx.tr("Backup restored. Scan the QR code to link; \
                          your chats and media are already here.")
                     } else {
@@ -125,8 +127,8 @@ impl Root {
                 )
             });
         let mut options = div().flex().flex_wrap().items_center().gap_3();
-        if chosen {
-            // Nothing to choose again: QR only.
+        if restored {
+            // The restore is already in place: QR only.
         } else if shown {
             options = options.child(
                 Button::new("pairing-restore-first")
@@ -343,6 +345,13 @@ impl Root {
                 .child(self.other_accounts(Rail::new(), cx))
                 .child(div().flex_1().min_w_0().h_full().child(main));
             return under_strip(strip, row).into_any_element();
+        }
+        // Linking spends the one-time restored state. Clearing
+        // it here also covers a restore placed while this account
+        // stayed linked, so no later pairing can claim it again.
+        if self.messages.read(cx).restore_done() {
+            self.messages
+                .update(cx, |log, cx| log.clear_restore_done(cx));
         }
         if self.chat_only.is_some() {
             // A chat's own window: the title strip and the

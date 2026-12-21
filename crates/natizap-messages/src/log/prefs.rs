@@ -315,6 +315,12 @@ pub(super) struct ChatPrefs {
     /// The user has answered where media goes (default included),
     /// so linking does not ask again.
     pub(super) media_folder_chosen: bool,
+    /// A backup restore has actually been put in place and this
+    /// account has not linked since. This is deliberately separate
+    /// from `media_folder_chosen`: choosing (or keeping) a media
+    /// folder at log out is not a restore, and must not hide the
+    /// restore options or claim that a backup was restored.
+    pub(super) restore_done: bool,
     /// A view-once photo or video this account sends is also kept
     /// in the chat's `Sent` folder. On unless turned off: the
     /// sender keeping their own copy is the user's choice, and
@@ -365,6 +371,7 @@ impl Default for ChatPrefs {
             auto_download: AutoDownload::default(),
             media_copies: None,
             media_folder_chosen: false,
+            restore_done: false,
             keep_view_once_sent: true,
             translate_target: TranslateTarget::default(),
             online_translate: false,
@@ -437,6 +444,7 @@ impl ChatPrefs {
                 .filter(|folder| !folder.is_empty())
                 .map(PathBuf::from),
             media_folder_chosen: value("media_folder_chosen").is_some_and(|v| v == "on"),
+            restore_done: value("restore_done").is_some_and(|v| v == "on"),
             keep_view_once_sent: value("keep_view_once_sent").is_none_or(|value| value != "off"),
             translate_target: value("translate_target")
                 .and_then(|value| {
@@ -493,7 +501,7 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_folder_chosen={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_folder_chosen={}\nrestore_done={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
@@ -511,6 +519,7 @@ impl ChatPrefs {
             } else {
                 "off"
             },
+            if self.restore_done { "on" } else { "off" },
             if self.keep_view_once_sent {
                 "on"
             } else {
@@ -577,6 +586,7 @@ mod tests {
             },
             media_copies: Some(PathBuf::from("/home/ana/WhatsApp files=all")),
             media_folder_chosen: true,
+            restore_done: true,
             keep_view_once_sent: false,
             translate_target: TranslateTarget::Arabic,
             online_translate: false,
@@ -592,6 +602,10 @@ mod tests {
             date_filters: [("5511@s.whatsapp.net".to_owned(), "today".to_owned())].into(),
         };
         assert_eq!(ChatPrefs::parse(&prefs.format()), prefs);
+        // A kept media folder is not a restore.
+        let kept_folder = ChatPrefs::parse("media_copies=D:\\WA_Data\nmedia_folder_chosen=on\n");
+        assert!(kept_folder.media_folder_chosen);
+        assert!(!kept_folder.restore_done);
         // Agreeing to Microsoft, the old provider, does not agree
         // to Google: the old key reads back as not asked yet.
         assert!(!ChatPrefs::parse("online_translate_seen=on\n").online_translate_seen);
@@ -609,6 +623,7 @@ mod tests {
                 auto_download: AutoDownload::default(),
                 media_copies: None,
                 media_folder_chosen: false,
+                restore_done: false,
                 keep_view_once_sent: true,
                 translate_target: TranslateTarget::Auto,
                 online_translate: true,

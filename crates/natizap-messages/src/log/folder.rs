@@ -68,6 +68,23 @@ impl MessageLog {
         self.prefs.media_folder_chosen
     }
 
+    /// Whether a backup restore was actually put in place for
+    /// this account and it has not linked since. A kept media
+    /// folder after log out does not set this.
+    pub fn restore_done(&self) -> bool {
+        self.prefs.restore_done
+    }
+
+    /// The restored account has linked (or was already linked):
+    /// the one-time restored-pairing state is spent, so a later
+    /// log out or unlink shows the ordinary pairing screen.
+    pub fn clear_restore_done(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.restore_done {
+            self.prefs.restore_done = false;
+            self.keep_prefs(cx);
+        }
+    }
+
     pub fn download_folder(&self) -> Option<&Path> {
         self.prefs
             .media_copies

@@ -351,7 +351,7 @@ fn relink_cleared_stores_consume_the_marker() -> Result<(), AccountError> {
     // conversation.conf among the old account's settings.
     write(
         &first.path.join("conversation.conf"),
-        "typing=on\nmedia_copies=D:\\WA-Data\nmedia_folder_chosen=on\n",
+        "typing=on\nmedia_copies=D:\\WA-Data\nmedia_folder_chosen=on\nrestore_done=on\n",
     );
     assert_eq!(accounts(&root).len(), 1);
     assert!(first.path.join("messages.db").exists());
@@ -359,6 +359,7 @@ fn relink_cleared_stores_consume_the_marker() -> Result<(), AccountError> {
     assert!(conf.contains("media_copies=D:\\WA-Data"), "{conf}");
     assert!(conf.contains("media_folder_chosen=on"), "{conf}");
     assert!(!conf.contains("typing"), "{conf}");
+    assert!(!conf.contains("restore_done"), "{conf}");
     assert!(first.path.join("chats.db").exists());
     assert!(first.path.join("session.db").exists());
     assert!(first.path.join("account.conf").exists());

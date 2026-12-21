@@ -1325,6 +1325,58 @@ fn set_media_copies(data_dir: &Path, target: Option<&Path>) {
     }
 }
 
+/// The account folders this staged restore actually holds: the
+/// root account when anything but the manifest, direct-media note
+/// or `accounts` itself was staged for it, and each staged
+/// `accounts/<name>`. Read before placing moves the files out.
+fn staged_restore_dirs(data_dir: &Path, pending: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let staged_root = fs::read_dir(pending).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            !matches!(
+                entry.file_name().to_string_lossy().as_ref(),
+                MANIFEST | DIRECT_MEDIA | ACCOUNTS
+            )
+        })
+    });
+    if staged_root {
+        dirs.push(data_dir.to_owned());
+    }
+    if let Ok(accounts) = fs::read_dir(pending.join(ACCOUNTS)) {
+        dirs.extend(
+            accounts
+                .filter_map(Result::ok)
+                .map(|account| data_dir.join(ACCOUNTS).join(account.file_name())),
+        );
+    }
+    dirs
+}
+
+/// Marks each account this restore actually staged with
+/// `restore_done=on` in its `conversation.conf`, preserving its
+/// other settings. Only an actual restore placed by `finish_into`
+/// may claim "Backup restored" at pairing: a media folder kept
+/// through log out is not a restore, and an account that merely
+/// already existed beside the restored one is not marked. Log
+/// out's conversation trim keeps only the media-folder lines, so
+/// this mark goes with the logged-out account; linking clears it.
+fn mark_restore_done(dirs: &[PathBuf]) {
+    for dir in dirs.iter().filter(|dir| dir.is_dir()) {
+        let conf = dir.join("conversation.conf");
+        let text = fs::read_to_string(&conf).unwrap_or_default();
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|line| {
+                line.split_once('=')
+                    .is_none_or(|(key, _)| key.trim() != "restore_done")
+            })
+            .map(str::to_owned)
+            .collect();
+        lines.push("restore_done=on".to_owned());
+        let _ = fs::write(&conf, lines.join("\n") + "\n");
+    }
+}
+
 /// [`finish`], with where restored downloads land named: the
 /// default `Downloads/YAYAChats` root, so chats find their files
 /// in the account/chat/date shape they were packed in. App data
@@ -1344,6 +1396,10 @@ fn finish_into(
     if !pending.is_dir() {
         return Ok(false);
     }
+    // Which accounts this restore holds, read now: placing below
+    // moves the staged files out, and only these accounts may be
+    // marked restored once the whole restore is in place.
+    let restored_dirs = staged_restore_dirs(data_dir, &pending);
     // A finish before fix202 deleted the manifest, then failed:
     // the pending restore is whole (it was verified before it
     // was staged) but manifestless. Recover it instead of
@@ -1527,6 +1583,7 @@ fn finish_into(
     if let Err(error) = crate::settings_zip::apply_state(data_dir) {
         tracing::error!(%error, "could not apply the imported settings state");
     }
+    mark_restore_done(&restored_dirs);
     // The restore is whole; staging that will not delete (a locked
     // file) is moved aside by clear_staging, not a failed restore.
     clear_staging(&pending)?;
@@ -1999,6 +2056,7 @@ mod tests {
             "{conf}"
         );
         assert!(conf.contains("media_folder_chosen=on"), "{conf}");
+        assert!(conf.contains("restore_done=on"), "{conf}");
         // Unnamed restored stores are seeded with the account's
         // number, or pairing would clear them as a stranger's.
         for name in ["messages.db", "chats.db"] {
