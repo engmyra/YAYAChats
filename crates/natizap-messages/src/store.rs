@@ -876,7 +876,14 @@ impl MessageStore {
                     kept += 1;
                 }
                 Err(error) => {
+                    // Only a constraint refusal can be the search
+                    // index; rebuilding it for any other error
+                    // (a parameter count, say) blocked the worker
+                    // for seconds per dropped message and chats
+                    // opened blank behind the rebuilds.
                     let healed = if !rebuilt
+                        && error.sqlite_error_code()
+                            == Some(rusqlite::ErrorCode::ConstraintViolation)
                         && matches!(
                             change,
                             MessageChange::Received(_) | MessageChange::Sending(_)
@@ -2221,12 +2228,7 @@ fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlit
         "SELECT EXISTS (SELECT 1 FROM messages \
          WHERE id = ?1 AND chat <> ?2 \
            AND (?3 = 1 OR from_me = ?3))",
-        params![
-            message.id,
-            message.chat.as_str(),
-            message.from_me,
-            message.sent_at
-        ],
+        params![message.id, message.chat.as_str(), message.from_me],
         |row| row.get(0),
     )?;
     if !elsewhere {

@@ -55,6 +55,32 @@ fn returns_the_newest_messages_of_every_address_oldest_first() -> rusqlite::Resu
 }
 
 #[test]
+fn a_received_group_message_files_and_its_alias_copy_merges() -> rusqlite::Result<()> {
+    // Regression: merge_elsewhere passed four parameters to a
+    // three-placeholder query, so every received message was
+    // dropped ("Wrong number of parameters... Got 4, needed 3")
+    // and each drop rebuilt the search index, leaving chats
+    // opening blank behind the rebuilds.
+    let mut store = MessageStore::in_memory()?;
+    store.apply(&[MessageChange::Received(message(
+        "120363@g.us",
+        "a",
+        10,
+        "group hello",
+    ))])?;
+    store.apply(&[
+        MessageChange::Received(message("1@lid", "b", 20, "alias hello")),
+        MessageChange::Received(message("1@s.whatsapp.net", "b", 20, "alias hello")),
+    ])?;
+
+    let group = store.latest(&[ChatId::new("120363@g.us")], 10)?;
+    assert_eq!(texts(&group), [Some("group hello")]);
+    let chats = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    assert_eq!(texts(&store.latest(&chats, 10)?), [Some("alias hello")]);
+    Ok(())
+}
+
+#[test]
 fn pages_back_through_a_chat_before_a_given_time() -> rusqlite::Result<()> {
     let mut store = MessageStore::in_memory()?;
     store.apply(&[
