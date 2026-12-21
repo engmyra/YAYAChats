@@ -36,7 +36,7 @@ pub(super) enum Then {
     /// Show it in the system's file manager.
     ShowInFolder,
     /// Open it with the system's app for it, sound included.
-    OpenExternal,
+    OpenExternal(String),
     /// Play a sticker's sound in its bubble once both are on disk.
     PlaySound,
 }
@@ -260,7 +260,8 @@ impl MessageLog {
         file: Option<&Path>,
         cx: &mut Context<Self>,
     ) {
-        self.when_on_disk(fetch, file, Then::OpenExternal, cx);
+        let name = fetch.save_name();
+        self.when_on_disk(fetch, file, Then::OpenExternal(name), cx);
     }
 
     /// Puts a picture on the clipboard, downloading it first if needed.
@@ -305,7 +306,35 @@ impl MessageLog {
             }
             Then::Open => Self::reveal(kind, message_id, file, cx),
             Then::ShowInFolder => crate::media_browser::reveal(&file, cx),
-            Then::OpenExternal => cx.open_with_system(&file),
+            Then::OpenExternal(name) => {
+                if file.extension().is_some() {
+                    cx.open_with_system(&file);
+                } else {
+                    // A hashed-cache file has no extension for the
+                    // system to open by: copy it to temp under its
+                    // normal name, open that, delete it after.
+                    let temp = std::env::temp_dir()
+                        .join("yayachats-open")
+                        .join(crate::export::file_name(&name));
+                    let copied = temp
+                        .parent()
+                        .map(std::fs::create_dir_all)
+                        .transpose()
+                        .and_then(|_| std::fs::copy(&file, &temp));
+                    match copied {
+                        Ok(_) => {
+                            cx.open_with_system(&temp);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(600));
+                                let _ = std::fs::remove_file(&temp);
+                            });
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not copy a hashed file to open it")
+                        }
+                    }
+                }
+            }
             Then::SaveTo(dest) => {
                 cx.background_spawn(async move {
                     // Saving onto the file itself would empty it.
@@ -926,13 +955,22 @@ impl MessageLog {
     /// there and is skipped.
     pub(super) fn index_media(&mut self, fetch: &Fetch, path: &Path, cx: &mut Context<Self>) {
         if fetch.view_once
-            || self.indexed_files.get(&fetch.message_id).is_some_and(|known| known == path)
+            || self
+                .indexed_files
+                .get(&fetch.message_id)
+                .is_some_and(|known| known == path)
         {
             return;
         }
         self.indexed_files
             .insert(fetch.message_id.clone(), path.to_owned());
-        let Some(root) = self.download_root() else {
+        // The index lives in whichever root holds the file: the
+        // download folder, or the hashed cache in hashed mode.
+        let Some(root) = [self.download_root(), Some(self.cache_root())]
+            .into_iter()
+            .flatten()
+            .find(|root| path.strip_prefix(root).is_ok())
+        else {
             return;
         };
         let Ok(relative) = path.strip_prefix(&root) else {

@@ -16,8 +16,8 @@ use natizap_ui::{Button, ButtonVariant, Icon, Menu, Switch, TextInput, fill, pro
 
 use crate::hold::ArchivedHold;
 use crate::log::{
-    AutoAge, AutoDownload, Backdrop, MessageLog, MoveProgress, MoveState, PhotoReading,
-    SpeechLanguage, TypingLook,
+    AutoAge, AutoDownload, Backdrop, MediaStorage, MessageLog, MoveProgress, MoveState,
+    PhotoReading, SpeechLanguage, TypingLook,
 };
 
 mod smart;
@@ -37,6 +37,8 @@ pub struct ChatSettings {
     pub(super) reply: Entity<TextInput>,
     /// Where the auto-download age menu opened, while open.
     age_menu: Option<Point<Pixels>>,
+    /// Switching from hashed cache to folders asks convert-or-new.
+    ask_convert: bool,
     /// Every scheduled message and reminder, to edit or cancel.
     manager: Entity<crate::manager::Manager>,
 }
@@ -69,6 +71,7 @@ impl ChatSettings {
             trigger,
             reply,
             age_menu: None,
+            ask_convert: false,
             manager,
         }
     }
@@ -306,6 +309,123 @@ impl ChatSettings {
                 _ => return,
             };
             log.update(cx, |log, cx| log.move_download_folder(folder, cx));
+        })
+        .detach();
+    }
+
+    /// Media storage: normal download folders (default) or the
+    /// hashed app cache. Switching back to folders asks whether
+    /// hashed files convert to normal folders or only new media
+    /// uses them.
+    fn media_storage(&mut self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let chosen = self.log.read(cx).media_storage();
+        let cache = self.log.read(cx).cache_root();
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(MediaStorage::ALL.into_iter().map(|storage| {
+                Button::new(SharedString::from(format!(
+                    "media-storage-{}",
+                    storage.label()
+                )))
+                .label(cx.tr(storage.label()))
+                .variant(ButtonVariant::Ghost)
+                .selected(storage == chosen)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if storage == MediaStorage::Folder
+                        && this.log.read(cx).media_storage() == MediaStorage::Hashed
+                    {
+                        this.ask_convert = true;
+                        cx.notify();
+                    } else {
+                        this.ask_convert = false;
+                        this.log
+                            .update(cx, |log, cx| log.set_media_storage(storage, cx));
+                    }
+                }))
+            }));
+        let ask = self.ask_convert.then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    Button::new("convert-hashed-all")
+                        .label(cx.tr("Convert all to folders"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ask_convert = false;
+                            this.log.update(cx, |log, cx| {
+                                log.set_media_storage(MediaStorage::Folder, cx);
+                                log.export_hashed(true, cx);
+                            });
+                        })),
+                )
+                .child(
+                    Button::new("convert-hashed-new")
+                        .label(cx.tr("New media only"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ask_convert = false;
+                            this.log.update(cx, |log, cx| {
+                                log.set_media_storage(MediaStorage::Folder, cx)
+                            });
+                        })),
+                )
+        });
+        let hashed_actions = (chosen == MediaStorage::Hashed).then(|| {
+            let log = self.log.clone();
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    Button::new("choose-media-cache")
+                        .label(cx.tr("Choose cache folder…"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_media_cache(cx))),
+                )
+                .child(
+                    Button::new("export-hashed")
+                        .label(cx.tr("Export to download folder"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(move |_, _, cx| {
+                            log.update(cx, |log, cx| log.export_hashed(false, cx));
+                        }),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(setting_stacked(
+                cx.tr("Media storage"),
+                fill(
+                    cx.tr("Download folder keeps normal chat/date folders. Hashed app cache hides names and extensions in {cache} — hidden names, not encrypted; never auto-cleaned. Export makes normal folders again"),
+                    &[("cache", &cache.display().to_string())],
+                )
+                .into(),
+                chips,
+                theme,
+            ))
+            .children(ask.map(|ask| div().px_5().pb_3().child(ask)))
+            .children(hashed_actions.map(|actions| div().px_5().pb_3().child(actions)))
+    }
+
+    fn choose_media_cache(&mut self, cx: &mut Context<Self>) {
+        let log = self.log.downgrade();
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Hashed cache in this folder").into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let _ = log.update(cx, |log, cx| log.set_media_cache(Some(folder), cx));
         })
         .detach();
     }
@@ -610,6 +730,7 @@ impl Render for ChatSettings {
                     .child(cx.tr("What is off downloads when you click it.")),
             )
             .child(self.auto_download(theme, cx))
+            .child(self.media_storage(theme, cx))
             .child(self.download_folder(theme, cx))
             .child(setting(
                 cx.tr("Keep view-once I send"),

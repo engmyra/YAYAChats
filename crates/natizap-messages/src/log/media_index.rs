@@ -106,8 +106,7 @@ fn take_string(rest: &str) -> Option<(String, &str)> {
                     let hex: String = chars.by_ref().take(4).map(|(_, ch)| ch).collect();
                     let code = u32::from_str_radix(&hex, 16).ok()?;
                     if (0xd800..0xdc00).contains(&code) {
-                        let low: String =
-                            chars.by_ref().take(6).map(|(_, ch)| ch).collect();
+                        let low: String = chars.by_ref().take(6).map(|(_, ch)| ch).collect();
                         let low = u32::from_str_radix(low.strip_prefix("\\u")?, 16).ok()?;
                         let code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                         out.push(char::from_u32(code)?);
@@ -172,6 +171,63 @@ pub(super) fn append(root: &Path, entry: &Entry) {
     }
 }
 
+/// Every entry in `root`'s index, last line per message winning:
+/// what exporting the hashed cache to normal folders reads.
+pub(super) fn read_entries(root: &Path) -> Vec<Entry> {
+    let Ok(text) = std::fs::read_to_string(root.join(INDEX_NAME)) else {
+        return Vec::new();
+    };
+    let mut by_id: HashMap<String, Entry> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let fields = parse(line);
+        let (Some(message_id), Some(path)) = (fields.get("message_id"), fields.get("path")) else {
+            continue;
+        };
+        if Path::new(path)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            continue;
+        }
+        if !by_id.contains_key(message_id) {
+            order.push(message_id.clone());
+        }
+        by_id.insert(
+            message_id.clone(),
+            Entry {
+                message_id: message_id.clone(),
+                chat: fields.get("chat").cloned().unwrap_or_default(),
+                chat_title: fields
+                    .get("chat_title")
+                    .cloned()
+                    .unwrap_or_else(|| "Chat".to_owned()),
+                sender: fields.get("sender").cloned().unwrap_or_default(),
+                sent_at: fields
+                    .get("sent_at")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0),
+                path: path.clone(),
+                name: fields
+                    .get("name")
+                    .cloned()
+                    .unwrap_or_else(|| "file".to_owned()),
+                size: fields
+                    .get("size")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0),
+                sha256: fields.get("sha256").cloned().unwrap_or_default(),
+                kind: fields.get("kind").cloned().unwrap_or_default(),
+                caption: fields.get("caption").cloned().unwrap_or_default(),
+            },
+        );
+    }
+    order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect()
+}
+
 /// Every indexed file in `root` that is still there and still
 /// itself: relative path kept inside the folder (no `..`, no
 /// absolute path), size matching when recorded, SHA-256 matching
@@ -184,8 +240,7 @@ pub(super) fn read_verified(root: &Path) -> (Vec<(String, PathBuf)>, usize) {
     let mut by_id: HashMap<String, (PathBuf, i64, String)> = HashMap::new();
     for line in text.lines() {
         let fields = parse(line);
-        let (Some(message_id), Some(relative)) =
-            (fields.get("message_id"), fields.get("path"))
+        let (Some(message_id), Some(relative)) = (fields.get("message_id"), fields.get("path"))
         else {
             continue;
         };
@@ -208,7 +263,10 @@ pub(super) fn read_verified(root: &Path) -> (Vec<(String, PathBuf)>, usize) {
             message_id,
             (
                 path,
-                fields.get("size").and_then(|size| size.parse().ok()).unwrap_or(0),
+                fields
+                    .get("size")
+                    .and_then(|size| size.parse().ok())
+                    .unwrap_or(0),
                 fields.get("sha256").cloned().unwrap_or_default(),
             ),
         );

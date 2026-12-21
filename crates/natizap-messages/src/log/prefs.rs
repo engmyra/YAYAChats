@@ -272,6 +272,32 @@ impl TranslateTarget {
     }
 }
 
+/// Where new media lives: normal account/chat/date folders
+/// (default), or a hashed app cache with no names or extensions,
+/// exported back to normal folders when needed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MediaStorage {
+    #[default]
+    Folder,
+    Hashed,
+}
+
+impl MediaStorage {
+    pub(crate) const ALL: [Self; 2] = [Self::Folder, Self::Hashed];
+    fn key(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Hashed => "hashed",
+        }
+    }
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Folder => "Download folder",
+            Self::Hashed => "Hashed app cache",
+        }
+    }
+}
+
 /// One smart-reply template the user keeps: when an incoming message
 /// holds `trigger` (any case), `reply` is offered as a chip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +349,11 @@ pub(super) struct ChatPrefs {
     /// and its `Download` or `Sent` folder; with none chosen they
     /// live in `Downloads/YAYAChats` in the same shape.
     pub(super) media_copies: Option<PathBuf>,
+    /// Folder (default) or hashed cache for new media.
+    pub(super) media_storage: MediaStorage,
+    /// Chosen hashed-cache folder; none is the data folder's
+    /// `media-cache`.
+    pub(super) media_cache: Option<PathBuf>,
     /// The user has answered where media goes (default included),
     /// so linking does not ask again.
     pub(super) media_folder_chosen: bool,
@@ -382,6 +413,8 @@ impl Default for ChatPrefs {
             photo_text: false,
             auto_download: AutoDownload::default(),
             media_copies: None,
+            media_storage: MediaStorage::default(),
+            media_cache: None,
             media_folder_chosen: false,
             restore_done: false,
             keep_view_once_sent: true,
@@ -457,6 +490,12 @@ impl ChatPrefs {
             media_copies: value("media_copies")
                 .filter(|folder| !folder.is_empty())
                 .map(PathBuf::from),
+            media_storage: value("media_storage")
+                .and_then(|value| MediaStorage::ALL.into_iter().find(|m| m.key() == value))
+                .unwrap_or_default(),
+            media_cache: value("media_cache")
+                .filter(|folder| !folder.is_empty())
+                .map(PathBuf::from),
             media_folder_chosen: value("media_folder_chosen").is_some_and(|v| v == "on"),
             restore_done: value("restore_done").is_some_and(|v| v == "on"),
             keep_view_once_sent: value("keep_view_once_sent").is_none_or(|value| value != "off"),
@@ -515,7 +554,7 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\ntyping_indicators={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_folder_chosen={}\nrestore_done={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\ntyping_indicators={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_storage={}\nmedia_cache={}\nmedia_folder_chosen={}\nrestore_done={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
             if self.typing_indicators { "on" } else { "off" },
             self.backdrop.key(),
@@ -527,6 +566,10 @@ impl ChatPrefs {
             self.auto_download.key(),
             self.auto_download.age.key(),
             self.media_copies
+                .as_deref()
+                .map_or_else(String::new, |folder| folder.display().to_string()),
+            self.media_storage.key(),
+            self.media_cache
                 .as_deref()
                 .map_or_else(String::new, |folder| folder.display().to_string()),
             if self.media_folder_chosen {
@@ -601,6 +644,8 @@ mod tests {
                 age: AutoAge::Week,
             },
             media_copies: Some(PathBuf::from("/home/ana/WhatsApp files=all")),
+            media_storage: MediaStorage::Hashed,
+            media_cache: Some(PathBuf::from("D:\\WA_cache")),
             media_folder_chosen: true,
             restore_done: true,
             keep_view_once_sent: false,
@@ -639,6 +684,8 @@ mod tests {
                 photo_text: false,
                 auto_download: AutoDownload::default(),
                 media_copies: None,
+                media_storage: MediaStorage::Folder,
+                media_cache: None,
                 media_folder_chosen: false,
                 restore_done: false,
                 keep_view_once_sent: true,

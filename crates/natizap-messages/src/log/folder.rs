@@ -34,6 +34,7 @@ use chrono::{Local, TimeZone as _};
 use gpui::{AppContext as _, Context};
 use natizap_protocol::{ChatId, ContentKind, PersonName};
 
+use super::prefs::MediaStorage;
 use super::{DownloadFolderChanged, MessageLog};
 use crate::export::file_name;
 use crate::media::Fetch;
@@ -92,6 +93,175 @@ impl MessageLog {
             .filter(|folder| !is_own_media_folder(folder, &self.media_dir))
     }
 
+    /// Folder (default) or hashed cache for new media.
+    pub(crate) fn media_storage(&self) -> MediaStorage {
+        self.prefs.media_storage
+    }
+
+    pub(crate) fn hashed_storage(&self) -> bool {
+        self.prefs.media_storage == MediaStorage::Hashed
+    }
+
+    /// The hashed cache root: the chosen folder, else
+    /// `media-cache` in the data folder (AppData by default).
+    /// Hidden names only, not encrypted, and never auto-cleaned:
+    /// it is the primary store in hashed mode, so no cache trim
+    /// touches it, and its index packs in a full backup with it.
+    pub(crate) fn cache_root(&self) -> PathBuf {
+        self.prefs.media_cache.clone().unwrap_or_else(|| {
+            self.media_dir
+                .parent()
+                .map(|data| data.join("media-cache"))
+                .unwrap_or_else(|| self.media_dir.join("media-cache"))
+        })
+    }
+
+    /// Switches where new media goes. Existing files stay where
+    /// they are and keep being found; converting hashed files to
+    /// normal folders is [`Self::export_hashed`], asked separately.
+    pub(crate) fn set_media_storage(&mut self, storage: MediaStorage, cx: &mut Context<Self>) {
+        self.prefs.media_storage = storage;
+        self.keep_prefs(cx);
+        natizap_ui::log_note(&format!(
+            "media storage: {} (cache {})",
+            storage.label(),
+            self.cache_root().display()
+        ));
+        self.restore_media_index(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_media_cache(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.prefs.media_cache = folder;
+        self.keep_prefs(cx);
+        self.restore_media_index(cx);
+        cx.notify();
+    }
+
+    /// `fetch`'s hashed-cache file: hash-prefix subfolder, the
+    /// rest of the file's SHA-256 as its name, no extension, no
+    /// contact or date. The message id hashes when WhatsApp gave
+    /// no file hash (channel media).
+    pub(crate) fn hashed_path(&self, fetch: &Fetch) -> PathBuf {
+        let hash = if fetch.media.file_sha256.len() >= 16 {
+            fetch
+                .media
+                .file_sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        } else {
+            hash_text(&format!(
+                "{}|{}",
+                fetch.origin.chat.as_str(),
+                fetch.message_id
+            ))
+        };
+        self.cache_root().join(&hash[..2]).join(&hash[2..])
+    }
+
+    /// A fresh hashed-cache path seeded by `seed` (sent files,
+    /// whose content hash is not known before writing).
+    fn hashed_seed_path(&self, seed: &str) -> PathBuf {
+        let hash = hash_text(seed);
+        self.cache_root().join(&hash[..2]).join(&hash[2..])
+    }
+
+    /// Exports every indexed hashed-cache file to the normal
+    /// download-folder layout (account/chat/date/Download|Sent,
+    /// normal name), in the background with progress in the log.
+    /// The cache stays, unless `convert` — then each exported
+    /// hashed copy is removed once its copy is verified by size.
+    pub(crate) fn export_hashed(&mut self, convert: bool, cx: &mut Context<Self>) {
+        let cache = self.cache_root();
+        let Some(root) = self.download_root() else {
+            natizap_ui::log_note("hashed export: no download folder could be named");
+            return;
+        };
+        let account = self
+            .account_folders
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "account".to_owned());
+        let work = cx.background_spawn(async move {
+            let entries = super::media_index::read_entries(&cache);
+            let total = entries.len();
+            let mut done = 0usize;
+            let mut copied = 0usize;
+            for entry in entries {
+                done += 1;
+                let from = cache.join(&entry.path);
+                if !from.is_file() {
+                    continue;
+                }
+                let direction = if entry.sender.is_empty() {
+                    "Sent"
+                } else {
+                    "Download"
+                };
+                let folder = dated(
+                    root.join(&account).join(file_name(&entry.chat_title)),
+                    entry.sent_at,
+                )
+                .join(direction);
+                if std::fs::create_dir_all(&folder).is_err() {
+                    continue;
+                }
+                let name = prefixed_name(
+                    &file_name(&entry.name),
+                    entry.sent_at,
+                    ContentKind::Document,
+                );
+                let target = free_name(&folder, &name);
+                let size = from.metadata().map(|meta| meta.len()).unwrap_or(0);
+                if std::fs::copy(&from, &target).is_ok()
+                    && target.metadata().is_ok_and(|meta| meta.len() == size)
+                {
+                    copied += 1;
+                    // The exported copy joins the folder index, so
+                    // it relinks on any device like a download.
+                    let mut line = entry;
+                    line.path = target
+                        .strip_prefix(&root)
+                        .map(|relative| {
+                            relative
+                                .components()
+                                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                                .collect::<Vec<_>>()
+                                .join("/")
+                        })
+                        .unwrap_or_default();
+                    super::media_index::append(&root, &line);
+                    if convert {
+                        let _ = std::fs::remove_file(&from);
+                    }
+                }
+                if done % 50 == 0 || done == total {
+                    natizap_ui::log_note(&format!(
+                        "hashed export: {done}/{total} checked, {copied} copied{}",
+                        if convert {
+                            ", hashed copies removed"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+            }
+            (total, copied)
+        });
+        cx.spawn(async move |this, cx| {
+            let (total, copied) = work.await;
+            let _ = this.update(cx, |log, cx| {
+                natizap_ui::log_note(&format!(
+                    "hashed export done: {copied} of {total} files in normal folders"
+                ));
+                log.restore_media_index(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// At startup, drops a stored choice naming the app's own media
     /// folder (the setting is rewritten without it, so it cannot
     /// come back), and notes the download root in use in the log,
@@ -117,7 +287,7 @@ impl MessageLog {
                 "download folder in use: none could be named, downloads stay in the media folder",
             ),
         }
-            self.restore_media_index(cx);
+        self.restore_media_index(cx);
     }
 
     /// Where downloads go: the chosen folder, else `YAYAChats` in the
@@ -135,9 +305,13 @@ impl MessageLog {
     /// root holds.
     pub fn download_roots(&self) -> Vec<PathBuf> {
         let mut roots = Vec::new();
-        for root in [self.download_root(), default_download_root()]
-            .into_iter()
-            .flatten()
+        for root in [
+            self.download_root(),
+            default_download_root(),
+            Some(self.cache_root()),
+        ]
+        .into_iter()
+        .flatten()
         {
             if !roots.contains(&root) {
                 roots.push(root);
@@ -272,6 +446,9 @@ impl MessageLog {
         if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return fetch.path_in(&self.media_dir);
         }
+        if self.hashed_storage() {
+            return self.hashed_path(fetch);
+        }
         let Some(folder) = self.download_folder_for(fetch) else {
             natizap_ui::log_note(
                 "download kept in the media folder: no Download/Sent folder could be named \
@@ -326,6 +503,27 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) -> Option<PathBuf> {
         if view_once && !self.prefs.keep_view_once_sent {
+            return None;
+        }
+        if self.hashed_storage() {
+            // Seeded by chat, time and name, numbered until free:
+            // the content hash is not known before the writer fills it.
+            for attempt in 0..100 {
+                let target =
+                    self.hashed_seed_path(&format!("{}|{sent_at}|{name}|{attempt}", chat.as_str()));
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).ok()?;
+                }
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                {
+                    Ok(_) => return Some(target),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(_) => return None,
+                }
+            }
             return None;
         }
         self.refresh_own_account(cx);
@@ -395,6 +593,25 @@ impl MessageLog {
         };
         if !kept.exists() {
             return SentCopy::Skip("the local file is missing");
+        }
+        if self.hashed_storage() {
+            let size = kept.metadata().map(|meta| meta.len()).unwrap_or(0);
+            let target =
+                self.hashed_seed_path(&format!("{}|{size}|{}", kept.display(), chat.as_str()));
+            let folder = target
+                .parent()
+                .map(Path::to_owned)
+                .unwrap_or_else(|| self.cache_root());
+            let name = target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".to_owned());
+            return SentCopy::Copy {
+                kept,
+                folder,
+                plain_name: name.clone(),
+                name,
+            };
         }
         self.refresh_own_account(cx);
         if self.download_root().is_none() {
@@ -524,6 +741,13 @@ impl MessageLog {
     pub(super) fn in_download_folder(&self, fetch: &Fetch) -> Option<PathBuf> {
         if fetch.view_once && !(fetch.origin.from_me && self.prefs.keep_view_once_sent) {
             return None;
+        }
+        // The hashed cache is looked in whatever the current
+        // choice: switching back to folders must not orphan or
+        // re-download what the cache already holds.
+        let hashed = self.hashed_path(fetch);
+        if hashed.is_file() {
+            return Some(hashed);
         }
         let senders = self.sender_folders(
             &fetch.origin.chat,
@@ -2042,4 +2266,14 @@ mod tests {
             "123456789012345@lid"
         );
     }
+}
+
+/// SHA-256 of `text`, hex: hashed-cache names for what has no
+/// file hash yet.
+fn hash_text(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }

@@ -389,9 +389,12 @@ fn download_roots(data_dir: &Path) -> Vec<PathBuf> {
         let Ok(text) = fs::read_to_string(&conf) else {
             continue;
         };
-        if let Some(folder) = text.lines().find_map(|line| {
+        // The chosen download folder and a chosen hashed-cache
+        // folder outside the data folder both pack; the default
+        // cache inside it packs with the data folder already.
+        for folder in text.lines().filter_map(|line| {
             line.split_once('=')
-                .filter(|(key, _)| key.trim() == "media_copies")
+                .filter(|(key, _)| matches!(key.trim(), "media_copies" | "media_cache"))
                 .map(|(_, value)| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         }) {

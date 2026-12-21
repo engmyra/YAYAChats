@@ -95,7 +95,7 @@ const ALWAYS_DELETED: &[&str] = &[
 
 /// Where an account's downloaded files live in its own folder:
 /// deleted only when the user asked for the downloads to go too.
-const DOWNLOADS: &[&str] = &["media", "recordings"];
+const DOWNLOADS: &[&str] = &["media", "media-cache", "recordings"];
 
 /// The cache inside `media/`, always deleted: small copies, map
 /// tiles and the last day's status files. The rest of `media/` —
@@ -559,7 +559,10 @@ fn trim_conversation_conf(conf: &Path) -> std::io::Result<()> {
     let kept: Vec<&str> = text
         .lines()
         .filter(|line| {
-            line.starts_with("media_copies=") || line.starts_with("media_folder_chosen=")
+            line.starts_with("media_copies=")
+                || line.starts_with("media_folder_chosen=")
+                || line.starts_with("media_storage=")
+                || line.starts_with("media_cache=")
         })
         .collect();
     if kept.is_empty() {

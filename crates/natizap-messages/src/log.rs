@@ -76,7 +76,7 @@ pub(crate) use jobs::{DownloadJob, DownloadState};
 pub(crate) use members::Mentionable;
 use prefs::ChatPrefs;
 pub(crate) use prefs::{
-    AUTO_SIZE_LIMIT, AutoAge, AutoDownload, Backdrop, SmartTemplate, SpeechLanguage,
+    AUTO_SIZE_LIMIT, AutoAge, AutoDownload, Backdrop, MediaStorage, SmartTemplate, SpeechLanguage,
     TranslateTarget,
 };
 pub use records::MessageRecord;
