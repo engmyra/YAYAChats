@@ -298,6 +298,41 @@ impl PinChange {
     }
 }
 
+/// An archive, delete or clear, with which messages the action
+/// covers and when it was made: app-state sync replays these at
+/// every connect, including a stale one under the address a chat
+/// moved away from (its LID beside its phone number, say), whose
+/// range ends at the stub's last message. A genuine phone action
+/// on the live chat covers its latest message and was made after
+/// it, whichever address WhatsApp addresses it to; the replayed
+/// stub covers only older messages. Without the range the two
+/// were told apart by address alone, so a phone archive/delete
+/// addressed to the alias was dropped with the stub and the chat
+/// stayed in the list here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CoveredAction {
+    /// Messages sent up to this Unix time are the ones the action
+    /// was made over, when the source says; `None` is a deliberate
+    /// action here and now, covering everything the chat holds.
+    pub(crate) covered_until: Option<i64>,
+    /// When the action was made, Unix seconds; 0 when the source
+    /// does not say.
+    pub(crate) action_at: i64,
+    /// The connect-time app-state replay, not a live action.
+    pub(crate) full_sync: bool,
+}
+
+impl CoveredAction {
+    /// An action made here and now, from the list menu.
+    pub(crate) fn local(now: i64) -> Self {
+        Self {
+            covered_until: None,
+            action_at: now,
+            full_sync: false,
+        }
+    }
+}
+
 /// One fact learned about the chats, from history or live updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChatChange {
@@ -336,8 +371,8 @@ pub(crate) enum ChatChange {
     Muted(ChatId, Option<Mute>),
     /// New messages disappear after this many seconds, or stay.
     Disappearing(ChatId, Option<u32>),
-    /// Archived or unarchived.
-    Archived(ChatId, bool),
+    /// Archived or unarchived, as [`CoveredAction`] says.
+    Archived(ChatId, bool, CoveredAction),
     /// Read on another device (`true`) or marked as unread (`false`),
     /// covering messages sent up to the given Unix time when the
     /// source says which ones it covers. App-state sync replays
@@ -356,14 +391,14 @@ pub(crate) enum ChatChange {
     /// older build: raises the counter to the count, never lowers.
     RecoverUnread(ChatId, u32),
     /// Messages cleared; the chat stays.
-    Cleared(ChatId),
+    Cleared(ChatId, CoveredAction),
     /// A delivered/read receipt for these messages in this chat:
     /// the preview's ticks move forward when it is one of them (or
     /// carries no id, as a message sent from this computer does
     /// until WhatsApp echoes it).
     PreviewDelivery(ChatId, Vec<String>, PreviewDelivery),
     /// The chat was deleted.
-    Deleted(ChatId),
+    Deleted(ChatId, CoveredAction),
     /// The favorites, the whole list: every other chat is none.
     Favorites(Vec<ChatId>),
     /// Locked on this computer, or unlocked.
@@ -585,19 +620,20 @@ impl ChatBook {
     pub(crate) fn apply(&mut self, change: ChatChange) {
         match change {
             ChatChange::SameChat(a, b) => self.link(&a, &b),
-            ChatChange::Deleted(id) => {
+            ChatChange::Deleted(id, action) => {
                 let resolved = self.resolve(&id).clone();
-                // A delete addressed to an alias is a stub for
-                // the address the chat moved away from, replayed
-                // at connect beside the live conversation under
-                // its kept address: resolving it deleted the
-                // live row while its messages stayed in the
-                // store, so search found the chat and the list
-                // did not. Only a delete addressed to the row's
-                // own address deletes it.
-                if resolved != id {
+                // A delete addressed to an alias whose range ends
+                // before the live chat's latest message is a stub
+                // for the address the chat moved away from,
+                // replayed at connect beside the live conversation
+                // under its kept address: resolving it deleted the
+                // live row while its messages stayed in the store,
+                // so search found the chat and the list did not.
+                // A delete covering the latest message is the
+                // phone deleting this chat, alias or not.
+                if resolved != id && !self.alias_action_current(&resolved, action) {
                     natizap_ui::log_note(&format!(
-                        "chat delete for alias {} ignored, chat lives at {}",
+                        "chat delete for alias {} ignored as stale, chat lives at {}",
                         id.as_str(),
                         resolved.as_str()
                     ));
@@ -829,16 +865,18 @@ impl ChatBook {
             ChatChange::Disappearing(id, seconds) => {
                 self.update(&id, |chat| chat.disappearing = seconds);
             }
-            ChatChange::Archived(id, archived) => {
+            ChatChange::Archived(id, archived, action) => {
                 let resolved = self.resolve(&id).clone();
-                if archived && resolved != id {
-                    // As with a delete: an archive addressed to
-                    // an alias is the moved-away stub replayed
-                    // at connect, and resolving it archived the
-                    // live row out of the list. Unarchiving
-                    // through an alias still restores the chat.
+                if archived && resolved != id && !self.alias_action_current(&resolved, action) {
+                    // As with a delete: an archive addressed to an
+                    // alias whose range ends before the live chat's
+                    // latest message is the moved-away stub replayed
+                    // at connect, and resolving it archived the live
+                    // row out of the list. One covering the latest
+                    // message is the phone archiving this chat.
+                    // Unarchiving through an alias still restores it.
                     natizap_ui::log_note(&format!(
-                        "chat archive for alias {} ignored, chat lives at {}",
+                        "chat archive for alias {} ignored as stale, chat lives at {}",
                         id.as_str(),
                         resolved.as_str()
                     ));
@@ -964,7 +1002,16 @@ impl ChatBook {
                     ));
                 }
             }),
-            ChatChange::Cleared(id) => self.update(&id, |chat| chat.preview = None),
+            ChatChange::Cleared(id, action) => {
+                // As with a delete: a stale clear replayed for the
+                // moved-away address must not wipe the live row's
+                // preview; one covering the latest message is the
+                // phone clearing this chat.
+                let resolved = self.resolve(&id).clone();
+                if resolved == id || self.alias_action_current(&resolved, action) {
+                    self.update(&id, |chat| chat.preview = None);
+                }
+            }
             ChatChange::PreviewDelivery(id, ids, delivery) => {
                 // Only a chat already known: a receipt must not
                 // create an empty row.
@@ -996,6 +1043,30 @@ impl ChatBook {
     /// pin for a chat with no row makes its row, and a pinned
     /// chat leaves the archive, as on the phone. An unpin for
     /// a chat with no row makes no empty stub.
+    /// Whether an archive/delete/clear addressed to an alias is
+    /// about the chat as it stands: it covers the latest known
+    /// message and was not made before that message arrived. The
+    /// connect replay of a moved-away stub fails both; a phone
+    /// action on the live chat, live or replayed after being made
+    /// offline, passes both. No preview known is nothing to be
+    /// stale against.
+    fn alias_action_current(&self, resolved: &ChatId, action: CoveredAction) -> bool {
+        let latest = self
+            .chats
+            .get(resolved)
+            .and_then(|chat| chat.preview.as_ref())
+            .map_or(0, |preview| preview.sent_at);
+        if action.action_at > 0 && action.action_at < latest {
+            return false;
+        }
+        match action.covered_until {
+            Some(covered) => covered >= latest,
+            // No range said: a live action is about the chat now;
+            // a replayed one proves nothing and stays ignored.
+            None => !action.full_sync,
+        }
+    }
+
     fn apply_pin(&mut self, id: &ChatId, pin: PinChange) {
         let resolved = self.resolve(id).clone();
         let source = if pin.full_sync { "full_sync" } else { "live" };
@@ -1643,7 +1714,11 @@ mod tests {
             PinChange::local(Some(10), 10),
         ));
         assert_eq!(order(&book), ["1@s.whatsapp.net"]);
-        book.apply(ChatChange::Archived(chat.clone(), true));
+        book.apply(ChatChange::Archived(
+            chat.clone(),
+            true,
+            CoveredAction::local(100),
+        ));
         assert!(book.listed(0).is_empty());
         book.apply(ChatChange::Pinned(
             chat.clone(),
@@ -1680,7 +1755,11 @@ mod tests {
     fn the_favorites_list_replaces_the_one_before() {
         let mut book = ChatBook::default();
         for chat in ["a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net"] {
-            book.apply(ChatChange::Archived(id(chat), false));
+            book.apply(ChatChange::Archived(
+                id(chat),
+                false,
+                CoveredAction::local(100),
+            ));
         }
         book.apply(ChatChange::Favorites(vec![
             id("a@s.whatsapp.net"),
@@ -1703,7 +1782,11 @@ mod tests {
             id("a@s.whatsapp.net"),
             message("hi", 1, false),
         ));
-        book.apply(ChatChange::Archived(id("a@s.whatsapp.net"), true));
+        book.apply(ChatChange::Archived(
+            id("a@s.whatsapp.net"),
+            true,
+            CoveredAction::local(100),
+        ));
 
         assert_eq!(book.listed(0).len(), 0);
         assert_eq!(book.archived().len(), 1);
@@ -1715,7 +1798,11 @@ mod tests {
         for (chat, at) in [("a@s.whatsapp.net", 1), ("b@s.whatsapp.net", 2)] {
             book.apply(ChatChange::Message(id(chat), message("hi", at, false)));
         }
-        book.apply(ChatChange::Archived(id("b@s.whatsapp.net"), true));
+        book.apply(ChatChange::Archived(
+            id("b@s.whatsapp.net"),
+            true,
+            CoveredAction::local(100),
+        ));
         book.apply(ChatChange::Locked(id("a@s.whatsapp.net"), true));
         book.apply(ChatChange::Locked(id("b@s.whatsapp.net"), true));
 
@@ -1736,7 +1823,11 @@ mod tests {
             book.apply(ChatChange::Snoozed(id(chat), Some(1_000)));
         }
         // The archive and the lock outrank a snooze.
-        book.apply(ChatChange::Archived(id("b@s.whatsapp.net"), true));
+        book.apply(ChatChange::Archived(
+            id("b@s.whatsapp.net"),
+            true,
+            CoveredAction::local(100),
+        ));
         book.apply(ChatChange::Locked(id("c@s.whatsapp.net"), true));
 
         assert_eq!(book.listed(500).len(), 0);
@@ -1795,7 +1886,8 @@ mod tests {
         book.apply(ChatChange::Call(chat.clone(), answered));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
         assert_eq!(
-            book.get(&chat).and_then(|c| c.preview.as_ref().map(|p| p.kind)),
+            book.get(&chat)
+                .and_then(|c| c.preview.as_ref().map(|p| p.kind)),
             Some(ContentKind::VoiceCall)
         );
     }
@@ -2003,7 +2095,7 @@ mod tests {
             },
         ));
         assert_eq!(book.archived().len(), 1);
-        book.apply(ChatChange::Archived(chat, true));
+        book.apply(ChatChange::Archived(chat, true, CoveredAction::local(100)));
         assert_eq!(book.listed(0).len(), 0);
     }
 
@@ -2018,22 +2110,92 @@ mod tests {
         ));
         book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
 
-        // The connect replay for the moved-away address.
-        book.apply(ChatChange::Archived(lid.clone(), true));
+        // The connect replay for the moved-away address: its
+        // range ends at the stub's last message, before the live
+        // chat's latest at 50.
+        let stale = CoveredAction {
+            covered_until: Some(10),
+            action_at: 10,
+            full_sync: true,
+        };
+        book.apply(ChatChange::Archived(lid.clone(), true, stale));
         assert_eq!(book.listed(0).len(), 1);
-        book.apply(ChatChange::Deleted(lid));
+        book.apply(ChatChange::Deleted(lid.clone(), stale));
+        assert_eq!(book.listed(0).len(), 1);
+        // A replay with no range said proves nothing either.
+        book.apply(ChatChange::Deleted(
+            lid,
+            CoveredAction {
+                covered_until: None,
+                action_at: 0,
+                full_sync: true,
+            },
+        ));
         assert_eq!(book.listed(0).len(), 1);
 
         // An archive for an address with no chat creates no
         // empty Unknown stub in the archive.
-        book.apply(ChatChange::Archived(id("999@lid"), true));
+        book.apply(ChatChange::Archived(
+            id("999@lid"),
+            true,
+            CoveredAction::local(100),
+        ));
         assert_eq!(book.archived().len(), 0);
 
         // Addressed to the row itself, both still work.
-        book.apply(ChatChange::Archived(phone.clone(), true));
+        book.apply(ChatChange::Archived(
+            phone.clone(),
+            true,
+            CoveredAction::local(100),
+        ));
         assert_eq!(book.archived().len(), 1);
-        book.apply(ChatChange::Deleted(phone));
+        book.apply(ChatChange::Deleted(phone, CoveredAction::local(100)));
         assert_eq!(book.archived().len(), 0);
+    }
+
+    #[test]
+    fn phone_archive_and_delete_through_the_lid_follow() {
+        let mut book = ChatBook::default();
+        let phone = id("5511999@s.whatsapp.net");
+        let lid = id("123456@lid");
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("live", 50, false),
+        ));
+        book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
+
+        // Archived on the phone: WhatsApp addresses it to the
+        // LID, its range covers the latest message at 50, and it
+        // was made after it. Live, and replayed at the next
+        // connect after being made offline, both follow.
+        let phone_action = CoveredAction {
+            covered_until: Some(50),
+            action_at: 60,
+            full_sync: false,
+        };
+        book.apply(ChatChange::Archived(lid.clone(), true, phone_action));
+        assert_eq!(book.listed(0).len(), 0);
+        assert_eq!(book.archived().len(), 1);
+        book.apply(ChatChange::Archived(
+            lid.clone(),
+            false,
+            CoveredAction::local(70),
+        ));
+        assert_eq!(book.listed(0).len(), 1);
+        book.apply(ChatChange::Archived(
+            lid.clone(),
+            true,
+            CoveredAction {
+                full_sync: true,
+                ..phone_action
+            },
+        ));
+        assert_eq!(book.archived().len(), 1);
+
+        // Deleted on the phone through the LID: the row goes.
+        book.apply(ChatChange::Deleted(lid, phone_action));
+        assert_eq!(book.archived().len(), 0);
+        assert!(book.get(&phone).is_none());
     }
 
     #[test]
@@ -2196,7 +2358,10 @@ mod tests {
         );
         assert_eq!(dirty.aliases, [(id("a@s.whatsapp.net"), id("a@lid"))]);
 
-        book.apply(ChatChange::Deleted(id("a@s.whatsapp.net")));
+        book.apply(ChatChange::Deleted(
+            id("a@s.whatsapp.net"),
+            CoveredAction::local(100),
+        ));
         assert!(book.take_dirty().chats.contains(&id("a@lid")));
         assert_eq!(book.listed(0).len(), 0);
     }

@@ -5,7 +5,9 @@ use natizap_protocol::whatsapp_rust::types::events::{InboundMessage, LazyHistory
 use natizap_protocol::whatsapp_rust::types::presence::ReceiptType;
 use natizap_protocol::{ChatId, Content, ContentKind};
 
-use crate::book::{ChatChange, HistoryChat, Mute, PinChange, Preview, PreviewDelivery};
+use crate::book::{
+    ChatChange, CoveredAction, HistoryChat, Mute, PinChange, Preview, PreviewDelivery,
+};
 
 /// Protocol events the chat list learns from.
 pub(crate) const CHAT_EVENTS: &[EventKind] = &[
@@ -95,6 +97,15 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
             vec![ChatChange::Archived(
                 id(&archive.jid),
                 archive.action.archived.unwrap_or(false),
+                covered(
+                    archive
+                        .action
+                        .message_range
+                        .as_option()
+                        .and_then(|range| range.last_message_timestamp),
+                    archive.action_timestamp.map(|at| at.as_secs()),
+                    archive.from_full_sync,
+                ),
             )]
         }
         Event::MarkChatAsReadUpdate(read) => {
@@ -117,8 +128,30 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
                 covered_until,
             )]
         }
-        Event::ClearChatUpdate(clear) => vec![ChatChange::Cleared(id(&clear.jid))],
-        Event::DeleteChatUpdate(delete) => vec![ChatChange::Deleted(id(&delete.jid))],
+        Event::ClearChatUpdate(clear) => vec![ChatChange::Cleared(
+            id(&clear.jid),
+            covered(
+                clear
+                    .action
+                    .message_range
+                    .as_option()
+                    .and_then(|range| range.last_message_timestamp),
+                clear.action_timestamp.map(|at| at.as_secs()),
+                clear.from_full_sync,
+            ),
+        )],
+        Event::DeleteChatUpdate(delete) => vec![ChatChange::Deleted(
+            id(&delete.jid),
+            covered(
+                delete
+                    .action
+                    .message_range
+                    .as_option()
+                    .and_then(|range| range.last_message_timestamp),
+                delete.action_timestamp.map(|at| at.as_secs()),
+                delete.from_full_sync,
+            ),
+        )],
         Event::ContactUpdate(contact) => {
             // A saved contact carries both addresses: the LID the
             // chat may be listed under and the phone number the
@@ -163,6 +196,27 @@ fn contact_changes(addresses: [Option<ChatId>; 3], name: Option<String>) -> Vec<
         }
     }
     changes
+}
+
+/// Which messages an archive/delete/clear was made over, and
+/// when: its range's last message time, or when the mutation was
+/// made. App-state full sync replays old actions at connect,
+/// including one under the address a chat moved away from; the
+/// book tells that stub from a genuine phone action by whether
+/// the range still covers the chat's latest message.
+fn covered(
+    range_last: Option<i64>,
+    action_timestamp: Option<i64>,
+    full_sync: bool,
+) -> CoveredAction {
+    let action_at = action_timestamp.unwrap_or(0);
+    CoveredAction {
+        covered_until: range_last
+            .filter(|&at| at > 0)
+            .or_else(|| (action_at > 0).then_some(action_at)),
+        action_at,
+        full_sync,
+    }
 }
 
 fn mute_from(end: i64) -> Mute {

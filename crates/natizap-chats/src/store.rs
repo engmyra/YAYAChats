@@ -533,7 +533,7 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::{ChatChange, PinChange};
+    use crate::book::{ChatChange, CoveredAction, PinChange};
 
     #[test]
     fn upgrades_a_version_1_cache_keeping_chats_and_names() -> rusqlite::Result<()> {
@@ -599,7 +599,10 @@ mod tests {
             PinChange::local(Some(3), 3),
         ));
         book.apply(ChatChange::Message(ChatId::new("2@g.us"), preview));
-        book.apply(ChatChange::Deleted(ChatId::new("2@g.us")));
+        book.apply(ChatChange::Deleted(
+            ChatId::new("2@g.us"),
+            CoveredAction::local(100),
+        ));
         let dirty = book.take_dirty();
         store.save(&book, &dirty)?;
 

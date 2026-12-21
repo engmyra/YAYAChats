@@ -9,7 +9,7 @@ use gpui::{App, AppContext as _, Context, Entity, Task};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
 use natizap_protocol::{ChatAction, ChatId, Protocol};
 
-use crate::book::{ChatChange, PinChange};
+use crate::book::{ChatChange, CoveredAction, PinChange};
 use crate::list::{ChatList, ChatRow, Input, unix_now};
 
 /// How many chats WhatsApp lets stay pinned at once.
@@ -25,10 +25,12 @@ impl ChatList {
                 let now = unix_now();
                 ChatChange::Pinned(id, PinChange::local(pinned.then_some(now), now))
             }
-            ChatAction::Archive(archived) => ChatChange::Archived(id, archived),
+            ChatAction::Archive(archived) => {
+                ChatChange::Archived(id, archived, CoveredAction::local(unix_now()))
+            }
             ChatAction::MarkRead(read) => ChatChange::Read(id, read, None),
-            ChatAction::Clear => ChatChange::Cleared(id),
-            ChatAction::Delete => ChatChange::Deleted(id),
+            ChatAction::Clear => ChatChange::Cleared(id, CoveredAction::local(unix_now())),
+            ChatAction::Delete => ChatChange::Deleted(id, CoveredAction::local(unix_now())),
         };
         self.send(Input::Change(change));
         if action == ChatAction::MarkRead(true) {
