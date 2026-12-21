@@ -11,7 +11,7 @@ use natizap_protocol::{
 };
 use natizap_speech::SpeechModel;
 
-use crate::items::{Item, Members, Summary};
+use crate::items::{Item, Members, Summary, keeping_sending};
 use crate::library::Library;
 use crate::media::{Fetch, PosterJob};
 use crate::message::{Message, MessageChange};
@@ -247,6 +247,7 @@ impl Input {
                 Event::Messages(_)
                 | Event::LoggedOut(_)
                 | Event::PairSuccess(_)
+                | Event::ServerAck(_)
                 | Event::Connected(_) => Lane::Control,
                 _ => Lane::Bulk,
             },
@@ -430,6 +431,14 @@ pub struct MessageLog {
     /// by message id: found even before history sync files the
     /// row, and after it, whatever the recorded path says.
     indexed_files: HashMap<String, PathBuf>,
+    /// Attachments looked for on disk and not found, by message id
+    /// and when: the look walks every candidate folder (in a group,
+    /// every sender subfolder too) on the UI thread, and every
+    /// reading of the chat offered the same missing files again, so
+    /// a busy group stalled sending and painting on each refresh.
+    /// A miss stands for a minute; a file landing meanwhile is
+    /// settled by its download, its index line, or the next look.
+    reconcile_miss: HashMap<String, std::time::Instant>,
     /// Videos whose still is being taken, by message id.
     posters: HashSet<String>,
     /// Downloads and stills that failed, by message id: kept out of the
@@ -745,8 +754,37 @@ impl MessageLog {
         });
         let retry = Self::retry_when_connected(&protocol, cx);
         let apply = cx.spawn(async move |this, cx| {
-            while let Ok(output) = outputs.recv().await {
-                if this.update(cx, |log, cx| log.receive(output, cx)).is_err() {
+            while let Ok(first) = outputs.recv().await {
+                // Everything already queued goes in one turn, and a
+                // chat's rows queued more than once are applied
+                // once, newest only: applying every stale reading
+                // in turn kept the UI busy scanning downloads for
+                // rows already superseded, and a reading queued
+                // before a message was sent could land after its
+                // bubble and take it away again.
+                let mut queued = vec![first];
+                while let Ok(output) = outputs.try_recv() {
+                    queued.push(output);
+                }
+                let mut latest: HashMap<ChatId, usize> = HashMap::new();
+                for (at, output) in queued.iter().enumerate() {
+                    if let Output::Thread { chat, .. } = output {
+                        latest.insert(chat.clone(), at);
+                    }
+                }
+                let mut gone = false;
+                for (at, output) in queued.into_iter().enumerate() {
+                    if let Output::Thread { chat, .. } = &output
+                        && latest.get(chat) != Some(&at)
+                    {
+                        continue;
+                    }
+                    if this.update(cx, |log, cx| log.receive(output, cx)).is_err() {
+                        gone = true;
+                        break;
+                    }
+                }
+                if gone {
                     break;
                 }
             }
@@ -774,6 +812,7 @@ impl MessageLog {
             fetching: HashMap::new(),
             saved_files: HashMap::new(),
             indexed_files: HashMap::new(),
+            reconcile_miss: HashMap::new(),
             posters: HashSet::new(),
             failed,
             background: Background::default(),
@@ -1162,7 +1201,22 @@ impl MessageLog {
                 let mut shown = false;
                 for thread in self.threads_of(&chat) {
                     thread.loaded = true;
-                    thread.items = Arc::clone(&items);
+                    // A read queued before a message was sent from
+                    // here (a group's members landing) must not
+                    // replace the rows whole and take the sending
+                    // bubble with it: it stays until a read holds
+                    // it filed or settled. A date filter that
+                    // excludes today keeps its span exact.
+                    let keeps_sending = thread
+                        .date_filter
+                        .is_none_or(|filter| filter.holds(chrono::Local::now().timestamp()));
+                    thread.items = match keeps_sending
+                        .then(|| keeping_sending(&thread.items, &items))
+                        .flatten()
+                    {
+                        Some(kept) => kept.into(),
+                        None => Arc::clone(&items),
+                    };
                     thread.pinned.clone_from(&pinned);
                     thread.older = older;
                     thread.settle_going_back();

@@ -88,6 +88,18 @@ pub enum Role {
 }
 
 pub(crate) async fn info(client: Arc<Client>, group: Jid) -> Result<GroupInfo, ActionError> {
+    // Warm the routing cache the send path reads, beside the
+    // metadata fetch: fetch_metadata does not populate it, so the
+    // first send after opening a group paid the routing IQ (and
+    // the device lookups behind it) inside the send, while the
+    // bubble sat sending. Cache-preferred: a warm group is free.
+    {
+        let client = Arc::clone(&client);
+        let group = group.clone();
+        tokio::spawn(async move {
+            let _ = client.groups().routing_info(&group).await;
+        });
+    }
     let groups = client.groups();
     let mut metadata = groups
         .fetch_metadata(&group)

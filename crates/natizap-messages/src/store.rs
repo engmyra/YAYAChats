@@ -370,6 +370,16 @@ const MIGRATIONS: &[&str] = &[
         attempts INTEGER NOT NULL,
         next_at INTEGER NOT NULL
      );",
+    // Message stanzas the server nacked after taking them: the
+    // send answered Ok (it returns on transport write, before the
+    // ack), so the nack is remembered here by real id. It can land
+    // before acceptance renames the local row onto that id; the
+    // rename then settles failed, not sent. Cleared once applied.
+    "CREATE TABLE IF NOT EXISTS nacked (
+        message_id TEXT PRIMARY KEY,
+        code TEXT NOT NULL,
+        at INTEGER NOT NULL
+     );",
 ];
 
 /// Every table holding one account's data: what a different
@@ -396,6 +406,7 @@ const ACCOUNT_TABLES: &[&str] = &[
     "translations",
     "media_gone",
     "media_retry",
+    "nacked",
 ];
 
 /// A migration whose table/column/index a differently numbered
@@ -719,6 +730,11 @@ impl MessageStore {
                 message_id TEXT PRIMARY KEY,
                 attempts INTEGER NOT NULL,
                 next_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS nacked (
+                message_id TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                at INTEGER NOT NULL
              );",
         )?;
         // The same skew, one column on: a store whose version ran past
@@ -875,12 +891,31 @@ impl MessageStore {
                          (SELECT 1 FROM messages WHERE id = ?2)",
                     )?
                     .execute(params![id, local_id])?;
+                    // A nack that landed before this rename (the
+                    // server refused the stanza after the send had
+                    // answered Ok) settles the row failed, not
+                    // sent, and is spent.
+                    let nacked: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM nacked WHERE message_id = ?1)",
+                        params![id],
+                        |row| row.get(0),
+                    )?;
+                    if nacked {
+                        tx.prepare_cached("DELETE FROM nacked WHERE message_id = ?1")?
+                            .execute(params![id])?;
+                    }
                     tx.prepare_cached(
-                        "UPDATE messages SET id = ?3, delivery = 'sent',
+                        "UPDATE messages SET id = ?3, delivery = ?5,
                              secret = coalesce(?4, secret)
                          WHERE id = ?2",
                     )?
-                    .execute(params![chat.as_str(), local_id, id, secret])?;
+                    .execute(params![
+                        chat.as_str(),
+                        local_id,
+                        id,
+                        secret,
+                        if nacked { "failed" } else { "sent" }
+                    ])?;
                     if let Some(media) = media {
                         record_upload(&tx, chat, id, media)?;
                     }
@@ -965,6 +1000,24 @@ impl MessageStore {
                     // stand under the chat's other address.
                     tx.prepare_cached("UPDATE messages SET delivery = 'failed' WHERE id = ?1")?
                         .execute(params![local_id])?;
+                }
+                MessageChange::Nacked { id, code, .. } => {
+                    // Remembered by real id: the nack can land
+                    // before acceptance renames the local row onto
+                    // it (then the rename settles failed), and the
+                    // row already standing under the real id (echo
+                    // or accepted) turns failed now. Only own
+                    // messages: a nack never names anyone else's.
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO nacked (message_id, code, at) \
+                         VALUES (?1, ?2, CAST(strftime('%s', 'now') AS INTEGER))",
+                    )?
+                    .execute(params![id, code])?;
+                    tx.prepare_cached(
+                        "UPDATE messages SET delivery = 'failed' \
+                         WHERE id = ?1 AND from_me = 1",
+                    )?
+                    .execute(params![id])?;
                 }
             }
         }
@@ -1637,6 +1690,19 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
         tx.prepare_cached("DELETE FROM messages WHERE id = ?1 AND chat <> ?2")?
             .execute(params![message.id, message.chat.as_str()])?;
     }
+    // An own message the server nacked stands failed however it
+    // is filed here (echo, history): the nack outranks the copy.
+    let delivery = if message.from_me
+        && tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM nacked WHERE message_id = ?1)",
+            params![message.id],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        Delivery::Failed
+    } else {
+        message.delivery
+    };
     let quote = message.quote.as_ref();
     let media = message.media.as_ref();
     let hd = media.and_then(|media| media.hd_thumbnail.as_ref());
@@ -1716,7 +1782,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
         message.text,
         message.edited,
         message.deleted,
-        message.delivery.name(),
+        delivery.name(),
         quote.map(|quote| &quote.id),
         quote
             .and_then(|quote| quote.sender.as_ref())

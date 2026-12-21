@@ -276,6 +276,48 @@ fn an_echo_under_the_alias_does_not_block_acceptance() -> rusqlite::Result<()> {
 }
 
 #[test]
+fn a_server_nack_turns_the_sent_bubble_failed_whenever_it_lands() -> rusqlite::Result<()> {
+    // The send answers Ok on transport write, before the server's
+    // ack: a group stanza nacked 479 stood sent and never arrived.
+    // The nack names the real id and can land before acceptance
+    // renames the local row onto it, or after; either way the row
+    // settles failed, never sent.
+    for nack_first in [true, false] {
+        let mut store = MessageStore::in_memory()?;
+        let group = ChatId::new("120363000000000000@g.us");
+        let mut outgoing = message(group.as_str(), "local-7", 10, "hey");
+        outgoing.from_me = true;
+        outgoing.delivery = Delivery::Sending;
+        store.apply(&[MessageChange::Sending(outgoing)])?;
+        let nacked = MessageChange::Nacked {
+            chat: group.clone(),
+            id: "3EB7".into(),
+            code: "479".into(),
+        };
+        let accepted = MessageChange::Accepted {
+            chat: group.clone(),
+            local_id: "local-7".into(),
+            id: "3EB7".into(),
+            media: None,
+            secret: None,
+        };
+        if nack_first {
+            store.apply(&[nacked, accepted])?;
+        } else {
+            store.apply(&[accepted, nacked])?;
+        }
+        let messages = store.latest(std::slice::from_ref(&group), 10)?;
+        assert_eq!(messages.len(), 1, "nack_first={nack_first}");
+        assert_eq!(
+            (messages[0].id.as_str(), messages[0].delivery),
+            ("3EB7", Delivery::Failed),
+            "nack_first={nack_first}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_sent_file_records_where_it_was_uploaded() -> rusqlite::Result<()> {
     let mut store = MessageStore::in_memory()?;
     let chat = ChatId::new("1@lid");

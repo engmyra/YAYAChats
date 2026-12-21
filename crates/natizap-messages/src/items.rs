@@ -598,7 +598,7 @@ mod sent;
 pub(crate) use link::LinkCard;
 use quote::quote_preview;
 pub(crate) use quote::{QuotePreview, Summary, summary};
-pub(crate) use sent::with_sent;
+pub(crate) use sent::{keeping_sending, with_sent};
 
 /// Whether `message` is a call, and how it went: the missed calls the
 /// phone's history marks carry no more than that they were missed.

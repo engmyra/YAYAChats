@@ -22,6 +22,7 @@ const MESSAGE_EVENTS: &[EventKind] = &[
     EventKind::Connected,
     EventKind::StarUpdate,
     EventKind::UndecryptableMessage,
+    EventKind::ServerAck,
 ];
 
 /// Translates protocol events, following calls between them to mark the
@@ -58,6 +59,7 @@ impl Sync {
             EventKind::LoggedOut,
             EventKind::PairSuccess,
             EventKind::Connected,
+            EventKind::ServerAck,
         ]
         .into_iter()
         .chain(Ringing::EVENTS.iter().copied())
@@ -127,6 +129,30 @@ fn changes(event: &Event) -> Vec<MessageChange> {
         Event::UndecryptableMessage(unavailable) => {
             kept_on_phone(unavailable).into_iter().collect()
         }
+        // The server's own answer to a stanza from here. A plain
+        // ack says nothing new; a nack (479 mixed addressing, 463,
+        // 400, 404, 503) means the message was refused after the
+        // send had already answered Ok, so the bubble must turn
+        // not-sent and the code must reach the log file, where a
+        // group that silently never arrives can be diagnosed.
+        Event::ServerAck(ack) => match &ack.error {
+            Some(code) if ack.class.as_deref().is_none_or(|class| class == "message") => {
+                let chat = ack
+                    .from
+                    .as_ref()
+                    .map_or_else(|| ChatId::new(""), |from| ChatId::new(&from.to_string()));
+                natizap_ui::log_note(&format!(
+                    "server nacked a sent message: code={code} group={}",
+                    chat.is_group()
+                ));
+                vec![MessageChange::Nacked {
+                    chat,
+                    id: ack.id.clone(),
+                    code: code.clone(),
+                }]
+            }
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     }
 }

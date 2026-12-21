@@ -365,9 +365,32 @@ impl MessageLog {
         if self.fetching.contains_key(&fetch.message_id) {
             return false;
         }
+        // Looked for and not found moments ago: the look walks
+        // every candidate folder on the UI thread, and every
+        // reading of the chat offers the same missing files, so
+        // without this a busy group re-walked its whole download
+        // tree on each refresh and stalled sending and painting.
+        // A file the index or a download has since named is not
+        // held back by the miss.
+        if !self.saved_files.contains_key(&fetch.message_id)
+            && !self.indexed_files.contains_key(&fetch.message_id)
+            && self
+                .reconcile_miss
+                .get(&fetch.message_id)
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60))
+        {
+            return false;
+        }
         let Some(file) = self.saved_file(fetch) else {
+            if self.reconcile_miss.len() > 4096 {
+                self.reconcile_miss
+                    .retain(|_, at| at.elapsed() < std::time::Duration::from_secs(60));
+            }
+            self.reconcile_miss
+                .insert(fetch.message_id.clone(), std::time::Instant::now());
             return false;
         };
+        self.reconcile_miss.remove(&fetch.message_id);
         let sound = self.sticker_sound_path(fetch);
         self.index_media(fetch, &file, cx);
         self.saved(fetch.kind, &fetch.message_id, &file, sound, None, cx);

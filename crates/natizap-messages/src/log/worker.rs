@@ -201,11 +201,15 @@ pub(super) async fn sync(
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
         for input in control {
+            // A sent/accepted/live message shows at once, not after
+            // the rest of this pass: filing the whole control batch
+            // (live messages, names, members) first left its bubble
+            // and ticks waiting however long the batch took.
+            let urgent = shows_at_once(&input);
             worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
-            // A chat just opened shows at once, not after the rest
-            // of this pass: filing the whole control batch (live
-            // messages, names, members) first left its header over
-            // a blank area however long the batch took.
+            if urgent && !worker.flush_shown(&mut arrived, &outputs) {
+                return;
+            }
             if !worker.flush_opened(&mut arrived, &outputs) {
                 return;
             }
@@ -227,11 +231,21 @@ pub(super) async fn sync(
             worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
             let mut waiting = Vec::new();
             drain(&lanes.control, CONTROL_PASS, &mut waiting);
+            // What the control lane carried (a message sent,
+            // accepted or received live) shows now, between backlog
+            // inputs: filing it promptly but reading its rows only
+            // after the whole history and bulk pass left the bubble
+            // and its ticks waiting behind receipts and sync chunks,
+            // longest in groups, whose receipts flood the bulk lane.
+            let urgent = waiting.iter().any(shows_at_once);
             for input in waiting {
                 worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
                 if !worker.flush_opened(&mut arrived, &outputs) {
                     return;
                 }
+            }
+            if urgent && !worker.flush_shown(&mut arrived, &outputs) {
+                return;
             }
         }
         shown.extend(worker.collect_shown(&mut arrived, false));
@@ -254,7 +268,42 @@ fn drain(lane: &async_channel::Receiver<Input>, most: usize, into: &mut Vec<Inpu
     }
 }
 
+/// Whether filing `input` can change what a seat shows in a way
+/// nobody should wait on: a message sent, accepted, rejected or
+/// received live, or a chat opened. Names, members and receipts
+/// refresh seats too, but their rows ride the next showing.
+fn shows_at_once(input: &Input) -> bool {
+    match input {
+        Input::Open(..) | Input::Apply(_) => true,
+        Input::Event(event) => matches!(**event, Event::Messages(_)),
+        _ => false,
+    }
+}
+
 impl Worker {
+    /// Sends the rows of every seat opened or touched since last
+    /// shown, now. `false` when the receiving end is gone.
+    fn flush_shown(
+        &mut self,
+        arrived: &mut Vec<(ChatId, Unread)>,
+        outputs: &async_channel::Sender<Output>,
+    ) -> bool {
+        if !self.seats.values().any(|seat| seat.opened || seat.refresh) {
+            return true;
+        }
+        // The screen has not taken the last readings yet: re-reading
+        // the window for every live message in a flood would stall
+        // filing behind readings nobody has painted. The refresh
+        // stands, and the next flush (or the pass end) reads the
+        // newest rows once.
+        if outputs.len() > 4 {
+            return true;
+        }
+        self.collect_shown(arrived, false)
+            .into_iter()
+            .all(|output| outputs.try_send(output).is_ok())
+    }
+
     /// Sends the rows of any seat just opened, now: the output
     /// channel is unbounded, so this never waits. `false` when the
     /// receiving end is gone and the worker should stop.
@@ -549,11 +598,18 @@ impl Worker {
                         // rest of the chunk.
                         let mut waiting = Vec::new();
                         drain(&lanes.control, CONTROL_PASS, &mut waiting);
+                        let urgent = waiting.iter().any(shows_at_once);
                         for input in waiting {
                             self.file(input, lanes, outputs, arrived, shown);
                             // A chat opened during this chunk shows
                             // between slices, not after the chunk.
                             self.flush_opened(arrived, outputs);
+                        }
+                        // And a message sent, accepted or received
+                        // live during the chunk shows between
+                        // slices too, not after the whole backlog.
+                        if urgent {
+                            self.flush_shown(arrived, outputs);
                         }
                     }
                     // Filed: the chunk's old media is the

@@ -299,6 +299,18 @@ pub(crate) enum MessageChange {
     },
     /// WhatsApp did not accept a message.
     Rejected { chat: ChatId, local_id: String },
+    /// The server nacked a message stanza it had taken from this
+    /// computer: the send itself answered Ok (it returns when the
+    /// stanza is written, before the server's ack), so without this
+    /// the bubble stood sent and the message simply never arrived,
+    /// group stanzas with mixed LID/phone addressing above all.
+    /// `id` is the real id; the nack can land before acceptance
+    /// renames the local row onto it, so the store remembers it.
+    Nacked {
+        chat: ChatId,
+        id: String,
+        code: String,
+    },
     /// Messages this account sent got further. Receipts can name the chat by
     /// a different address than the message was filed under, so they match
     /// by id alone; ids are unique.
@@ -400,6 +412,7 @@ impl MessageChange {
             | Self::Removed { chat, .. }
             | Self::Accepted { chat, .. }
             | Self::Rejected { chat, .. }
+            | Self::Nacked { chat, .. }
             | Self::Reacted { chat, .. }
             | Self::Pinned { chat, .. }
             | Self::Forgotten { chat, .. } => Some(chat),

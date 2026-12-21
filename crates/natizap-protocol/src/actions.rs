@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gpui::{App, AppContext as _, Task};
 use gpui_tokio::Tokio;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, MessageField, wa};
+use whatsapp_rust::wacore_binary::JidExt as _;
 use whatsapp_rust::{Jid, MessageId, MessageRef, PinDuration, RevokeType};
 
 use crate::ChatId;
@@ -173,10 +174,18 @@ pub(crate) async fn send_text(
         context.non_jid_mentions = mention_all.then_some(1);
         message.set_context_info(context);
     }
-    let sent = client
-        .send_message(to, message)
-        .await
-        .map_err(|error| ActionError::Rejected(error.to_string()))?;
+    // A slow or refused send names itself in the log (group or
+    // one-to-one, how long WhatsApp took to answer): a group send
+    // that stalls in sender-key distribution otherwise looks the
+    // same as one the screen was slow to show.
+    let group = to.is_group();
+    let started = std::time::Instant::now();
+    let sent = client.send_message(to, message).await;
+    let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if took_ms > 2_000 || sent.is_err() {
+        tracing::warn!(group, took_ms, ok = sent.is_ok(), "text send answered slowly");
+    }
+    let sent = sent.map_err(|error| ActionError::Rejected(error.to_string()))?;
     Ok(Sent {
         id: sent.message_id.into_string(),
         secret: None,

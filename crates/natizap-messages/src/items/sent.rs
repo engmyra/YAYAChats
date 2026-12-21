@@ -7,7 +7,7 @@ use chrono::{Local, TimeZone as _};
 
 use super::{BURST_GAP_SECONDS, Item, items};
 use crate::authors::Members;
-use crate::message::Message;
+use crate::message::{Delivery, Message};
 use crate::poll::Addons;
 
 /// `shown` with `message`, just sent, after it, laid out as [`items`]
@@ -52,10 +52,87 @@ pub(crate) fn with_sent(shown: &[Item], message: &Message, contact: &str) -> Vec
     shown.iter().cloned().chain(added).collect()
 }
 
+/// `incoming`, the chat read again, with any bubble still sending from
+/// this computer that the read does not hold yet kept after it; `None`
+/// when the read already holds everything shown. A read queued before
+/// the message was sent (a group's members landing, names refreshing)
+/// can reach the screen after the sent bubble did: replacing the rows
+/// whole made the bubble vanish until some later read brought it
+/// back, which in a group under a sync backlog looked like the
+/// message was never sent. A bubble the read holds under its real id
+/// (accepted, or its echo) settles the local one, matched by text and
+/// the minute it went; a failed one stands in the read under its
+/// local id and replaces the sending bubble as it should.
+pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<Item>> {
+    let held: Vec<_> = incoming
+        .iter()
+        .filter_map(|item| match item {
+            Item::Bubble(bubble) => Some(bubble),
+            Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
+        })
+        .collect();
+    // Each settled bubble in the read answers for one local bubble.
+    let mut settled: Vec<bool> = held
+        .iter()
+        .map(|bubble| {
+            bubble.from_me
+                && !bubble.id.starts_with("local-")
+                && !matches!(bubble.delivery, Delivery::Sending | Delivery::Failed)
+        })
+        .collect();
+    let mut kept: Vec<Item> = Vec::new();
+    for item in shown {
+        let Item::Bubble(local) = item else { continue };
+        if !local.from_me
+            || !local.id.starts_with("local-")
+            || local.delivery != Delivery::Sending
+            || held.iter().any(|bubble| bubble.id == local.id)
+        {
+            continue;
+        }
+        let answered = held.iter().zip(&mut settled).any(|(bubble, free)| {
+            let answers = *free
+                && bubble.chat == local.chat
+                && bubble.source_text == local.source_text
+                && (bubble.sent_at - local.sent_at).abs() <= 120;
+            if answers {
+                *free = false;
+            }
+            answers
+        });
+        if !answered {
+            kept.push(item.clone());
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let mut rows: Vec<Item> = incoming.to_vec();
+    // The kept bubbles are the newest rows: they stand under their
+    // own day's heading when the read ends on an earlier day (or
+    // holds nothing yet, a group just opened).
+    let day = |sent_at: i64| {
+        Local
+            .timestamp_opt(sent_at, 0)
+            .single()
+            .map(|sent| sent.date_naive())
+    };
+    let last_day = held.last().and_then(|bubble| day(bubble.sent_at));
+    if let Some(Item::Bubble(first)) = kept.first()
+        && let Some(kept_day) = day(first.sent_at)
+        && last_day != Some(kept_day)
+    {
+        rows.push(Item::Day(kept_day));
+    }
+    rows.extend(kept);
+    Some(rows)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::with_sent;
+    use super::{keeping_sending, with_sent};
     use crate::items::Item;
+    use crate::message::Delivery;
     use crate::testing::{chat_items, text_message};
 
     /// Noon on some day, so a few minutes either way stay on that day.
@@ -88,6 +165,52 @@ mod tests {
                 "sent at {sent_at}"
             );
         }
+    }
+
+    fn ids(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Bubble(bubble) => Some(bubble.id.to_string()),
+                Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_read_queued_before_sending_keeps_the_sending_bubble() {
+        // The group read again for its members, queued before the
+        // message went, lands after the bubble showed: the bubble
+        // stays, not vanish until a later read.
+        let earlier = vec![text_message("a", NOON, false, "oi")];
+        let mut sent = text_message("local-1", NOON + 60, true, "olá");
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        let stale = chat_items(&earlier);
+        let kept = keeping_sending(&shown, &stale).expect("the sending bubble is kept");
+        assert_eq!(ids(&kept), ["a", "local-1"]);
+        // Once the read holds it filed, nothing is kept over it.
+        let mut filed = earlier.clone();
+        filed.push(sent);
+        assert!(keeping_sending(&shown, &chat_items(&filed)).is_none());
+    }
+
+    #[test]
+    fn an_accepted_bubble_settles_the_local_one() {
+        let earlier = vec![text_message("a", NOON, false, "oi")];
+        let mut sent = text_message("local-1", NOON + 60, true, "olá");
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        // Accepted: same row under its real id, delivery sent.
+        let mut accepted = earlier.clone();
+        accepted.push(text_message("3EB1", NOON + 60, true, "olá"));
+        assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
+        // Rejected: the local id stands failed in the read.
+        let mut failed = earlier;
+        let mut rejected = sent;
+        rejected.delivery = Delivery::Failed;
+        failed.push(rejected);
+        assert!(keeping_sending(&shown, &chat_items(&failed)).is_none());
     }
 
     #[test]
