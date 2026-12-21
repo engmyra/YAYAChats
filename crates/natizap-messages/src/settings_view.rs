@@ -388,10 +388,21 @@ impl ChatSettings {
                 )
                 .child(
                     Button::new("export-hashed")
-                        .label(cx.tr("Export to download folder"))
+                        .label(cx.tr("Export copy to download folder (hashed stays)"))
                         .variant(ButtonVariant::Secondary)
+                        .on_click({
+                            let log = log.clone();
+                            move |_, _, cx| {
+                                log.update(cx, |log, cx| log.export_hashed(false, cx));
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("export-hashed-remove")
+                        .label(cx.tr("Export and remove hashed copies"))
+                        .variant(ButtonVariant::Ghost)
                         .on_click(move |_, _, cx| {
-                            log.update(cx, |log, cx| log.export_hashed(false, cx));
+                            log.update(cx, |log, cx| log.export_hashed(true, cx));
                         }),
                 )
         });
@@ -401,7 +412,7 @@ impl ChatSettings {
             .child(setting_stacked(
                 cx.tr("Media storage"),
                 SharedString::from(fill(
-                    cx.tr("Download folder keeps normal chat/date folders. Hashed app cache hides names and extensions in {cache} — hidden names, not encrypted; never auto-cleaned. Export makes normal folders again"),
+                    cx.tr("Download folder keeps normal chat/date folders. Hashed app cache hides names and extensions in {cache} — hidden names, not encrypted; never auto-cleaned. Export copy makes normal account/chat/date folders and the hashed files stay; Export and remove, or Convert all when switching to folders, removes each hashed copy after its normal copy is verified"),
                     &[("cache", &cache.display().to_string())],
                 )),
                 chips,

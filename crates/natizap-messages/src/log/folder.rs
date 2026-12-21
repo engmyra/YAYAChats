@@ -170,8 +170,15 @@ impl MessageLog {
     /// Exports every indexed hashed-cache file to the normal
     /// download-folder layout (account/chat/date/Download|Sent,
     /// normal name), in the background with progress in the log.
-    /// The cache stays, unless `convert` — then each exported
-    /// hashed copy is removed once its copy is verified by size.
+    /// Grouping is by chat, not by the title stored when each file
+    /// landed: the chat's current title names the one folder all
+    /// its media of a date share, so a rename, a LID pairing or
+    /// an "Unknown contact" start never splits a chat into a
+    /// folder per file. A sender subfolder is a group-only level,
+    /// exactly as a normal download lays it out.
+    /// Export is a copy: the hashed file stays. Only `convert`
+    /// (Convert all, or Export and remove hashed) removes each
+    /// hashed copy once its exported copy is verified by size.
     pub(crate) fn export_hashed(&mut self, convert: bool, cx: &mut Context<Self>) {
         let cache = self.cache_root();
         let Some(root) = self.download_root() else {
@@ -184,6 +191,8 @@ impl MessageLog {
             .cloned()
             .unwrap_or_else(|| "account".to_owned());
         let store_path = self.store_path.clone();
+        let titles = self.titles.clone();
+        let names = self.names.clone();
         let work = cx.background_spawn(async move {
             // Legacy index lines carry no direction and sender is
             // empty in one-to-one chats both ways (received was
@@ -193,6 +202,7 @@ impl MessageLog {
             let total = entries.len();
             let mut done = 0usize;
             let mut copied = 0usize;
+            let mut removed = 0usize;
             for entry in entries {
                 done += 1;
                 let from = cache.join(&entry.path);
@@ -215,15 +225,29 @@ impl MessageLog {
                 } else {
                     "Download"
                 };
-                // Same layout as a normal download: group sender
-                // folder and sticker folder included.
-                let sender_folder = (!entry.sender.is_empty()).then(|| {
+                // One folder per chat and date: the title the
+                // chat has now, resolved by chat id, not the
+                // title stored when this file landed.
+                let chat = ChatId::new(&entry.chat);
+                let chat_title = titles
+                    .get(&chat)
+                    .filter(|title| !title.is_empty())
+                    .map(|title| title.to_string())
+                    .or_else(|| {
+                        names
+                            .get(&chat)
+                            .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
+                    })
+                    .unwrap_or_else(|| entry.chat_title.clone());
+                // Same layout as a normal download: a sender
+                // folder only inside a group, never one-to-one.
+                let sender_folder = (chat.is_group() && !entry.sender.is_empty()).then(|| {
                     number_folder_name(&ChatId::new(&entry.sender), None)
                 });
                 let folder = kind_folder(
                     &root,
                     &account,
-                    &entry.chat_title,
+                    &chat_title,
                     entry.sent_at,
                     direction == "Sent",
                     ContentKind::from_label(&entry.kind).unwrap_or(ContentKind::Document),
@@ -261,7 +285,7 @@ impl MessageLog {
                             kind_folder(
                                 &root,
                                 &account,
-                                &entry.chat_title,
+                                &chat_title,
                                 entry.sent_at,
                                 direction != "Sent",
                                 ContentKind::from_label(&entry.kind)
@@ -279,6 +303,29 @@ impl MessageLog {
                             let _ = std::fs::remove_file(wrong);
                         }
                     }
+                    // A copy an older export left under the title
+                    // stored at download time (a split folder of
+                    // its own) goes once the grouped copy stands.
+                    if chat_title != entry.chat_title {
+                        let split = kind_folder(
+                            &root,
+                            &account,
+                            &entry.chat_title,
+                            entry.sent_at,
+                            direction == "Sent",
+                            ContentKind::from_label(&entry.kind)
+                                .unwrap_or(ContentKind::Document),
+                            sender_folder.as_deref(),
+                        )
+                        .join(&name);
+                        if split != target
+                            && split
+                                .metadata()
+                                .is_ok_and(|meta| meta.len() == size && size > 0)
+                        {
+                            let _ = std::fs::remove_file(split);
+                        }
+                    }
                     copied += 1;
                     // The exported copy joins the folder index, so
                     // it relinks on any device like a download.
@@ -294,8 +341,13 @@ impl MessageLog {
                         })
                         .unwrap_or_default();
                     super::media_index::append(&root, &line);
-                    if convert {
-                        let _ = std::fs::remove_file(&from);
+                    if convert && std::fs::remove_file(&from).is_ok() {
+                        removed += 1;
+                        // An emptied hash-prefix folder goes too,
+                        // so a converted cache leaves no shells.
+                        if let Some(prefix) = from.parent() {
+                            let _ = std::fs::remove_dir(prefix);
+                        }
                     }
                 }
                 if done % 50 == 0 || done == total {
@@ -309,13 +361,18 @@ impl MessageLog {
                     ));
                 }
             }
-            (total, copied)
+            (total, copied, removed)
         });
         cx.spawn(async move |this, cx| {
-            let (total, copied) = work.await;
+            let (total, copied, removed) = work.await;
             let _ = this.update(cx, |log, cx| {
                 natizap_ui::log_note(&format!(
-                    "hashed export done: {copied} of {total} files in normal folders"
+                    "hashed export done: {copied} of {total} files in normal folders{}",
+                    if removed > 0 {
+                        format!(", {removed} hashed copies removed")
+                    } else {
+                        ", hashed copies kept (export is a copy)".to_owned()
+                    }
                 ));
                 log.restore_media_index(cx);
                 cx.notify();
