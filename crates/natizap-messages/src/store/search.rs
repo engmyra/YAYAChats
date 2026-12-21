@@ -5,7 +5,7 @@ use natizap_protocol::ChatId;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 
-use super::{MessageStore, message_from_row};
+use super::{MessageStore, dedupe_by_id, message_from_row};
 use crate::message::Message;
 use crate::text_search::{Case, Kind, folded};
 
@@ -112,6 +112,8 @@ impl MessageStore {
             }
         }
         found.sort_by_key(|message| std::cmp::Reverse(message.sent_at));
+        // Copies under both addresses found once.
+        let mut found = dedupe_by_id(found);
         found.truncate(limit);
         Ok(found)
     }

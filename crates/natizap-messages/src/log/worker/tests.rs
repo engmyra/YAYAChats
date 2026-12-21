@@ -133,7 +133,10 @@ fn a_blank_chat_is_filled_back_from_just_after_its_latest_message() {
     seat.older = Older::OnPhone;
     match go_back(&mut seat) {
         Some(Output::Resend { before, count, .. }) => {
-            assert_eq!(before.sent_at, 1_700_000_000, "exact latest, no +1");
+            assert_eq!(
+                before.sent_at, 1_700_000_001,
+                "just after the latest, so the page includes it"
+            );
             assert_eq!(count, PHONE_PAGE);
         }
         _ => panic!("the phone should be asked"),
@@ -191,10 +194,13 @@ fn a_date_filtered_chat_reads_only_its_span() -> rusqlite::Result<()> {
 #[test]
 fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<()> {
     // A sent message lost to a rolled-back batch, with newer
-    // messages after it: neither the preview-newer ask nor Load
-    // earlier reaches the gap, so opening asks for the recent
-    // page ending at the chat list's latest message, once per
-    // chat per launch. What is kept dedupes on filing.
+    // messages after it: Load earlier never reaches the gap,
+    // so opening asks for the recent page ending at the chat
+    // list's latest message, once per chat per launch. What
+    // is kept dedupes on filing. The worker is the single
+    // asker: a preview standing newer than anything filed
+    // re-asks on a later opening, where the UI once asked
+    // beside it and the duplicate chunk met the chain.
     let (store, mut seat) = chat_of(3)?;
     seat.chat.last_id = Some("m2".into());
     seat.chat.last_at = Some(1_002);
@@ -233,6 +239,23 @@ fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<
             .iter()
             .any(|output| matches!(output, Output::Resend { .. })),
         "asked once per chat per launch"
+    );
+    // Preview newer than anything filed: opening asks again.
+    seat.chat.last_at = Some(2_000);
+    seat.opened = true;
+    let shown = show(
+        &store,
+        &mut seat,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut recovered,
+        &mut HashMap::new(),
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|output| matches!(output, Output::Resend { .. })),
+        "preview newer than filed re-asks"
     );
     Ok(())
 }

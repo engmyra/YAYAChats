@@ -1296,10 +1296,114 @@ fn apply_one(
     Ok(())
 }
 
+/// One bubble per message, oldest first as read: copies of
+/// one message filed under both of a chat's addresses before
+/// filing merged them by id (or restored that way) read
+/// twice through the per-address UNION ALL, and the
+/// duplicates crowded older messages out of the window. The
+/// first copy stands, filled from a later one where it lacks
+/// the file, words or media details the other carries.
+///
+/// A recovered media bubble doubles the same way with a
+/// different id: the index rebuild files the file on disk
+/// under the id the index recorded, the phone's history
+/// files the same media under its own id, and opening or
+/// recovering the chat showed each recovered file twice.
+/// That pair collapses here too, on evidence it is one
+/// media message: same second, kind, direction, caption and
+/// sender, and either the same file on disk or one
+/// index-shaped copy (file present, no media link — only a
+/// rebuild stands that way) whose size matches the history
+/// copy. Two history copies, or a forward of the same file
+/// at another second, stand as the distinct sends they are.
+fn dedupe_by_id(messages: Vec<Message>) -> Vec<Message> {
+    fn index_shaped(message: &Message) -> bool {
+        message.media_file.is_some()
+            && message
+                .media
+                .as_ref()
+                .is_none_or(|media| media.direct_path.is_empty())
+    }
+    fn media_double(a: &Message, b: &Message) -> bool {
+        if a.sent_at != b.sent_at
+            || a.from_me != b.from_me
+            || a.kind != b.kind
+            || a.deleted != b.deleted
+            || (a.text.is_some() && b.text.is_some() && a.text != b.text)
+            || (a.sender.is_some() && b.sender.is_some() && a.sender != b.sender)
+        {
+            return false;
+        }
+        if index_shaped(a) == index_shaped(b) {
+            return false;
+        }
+        let same_file = a
+            .media_file
+            .as_ref()
+            .zip(b.media_file.as_ref())
+            .is_some_and(|(a, b)| a == b);
+        if same_file {
+            return true;
+        }
+        let size = |message: &Message| message.media.as_ref().and_then(|media| media.size);
+        size(a).zip(size(b)).is_some_and(|(a, b)| a == b && a > 0)
+    }
+    let mut kept: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let duplicate = kept.iter().position(|standing| {
+            (!message.id.is_empty() && standing.id == message.id)
+                || media_double(standing, &message)
+        });
+        match duplicate {
+            Some(index) => {
+                let standing_index = index_shaped(&kept[index]);
+                let message_index = index_shaped(&message);
+                let standing = &mut kept[index];
+                if standing.media_file.is_none() {
+                    standing.media_file = message.media_file;
+                }
+                if standing.text.is_none() {
+                    standing.text = message.text;
+                }
+                // The history copy's media details (link, key)
+                // outrank a rebuild's name-and-size alone.
+                if standing.media.is_none() || (standing_index && !message_index) {
+                    if message.media.is_some() {
+                        standing.media = message.media;
+                    }
+                }
+                if standing.sender.is_none() {
+                    standing.sender = message.sender;
+                }
+            }
+            None => kept.push(message),
+        }
+    }
+    kept
+}
+
 impl MessageStore {
     /// The newest `limit` messages filed under any of `chats`, oldest first.
     pub(crate) fn latest(&self, chats: &[ChatId], limit: usize) -> rusqlite::Result<Vec<Message>> {
         self.history(chats, None, limit)
+    }
+
+    /// The newest `sent_at` filed under any of `chats`.
+    pub(crate) fn latest_sent_at(&self, chats: &[ChatId]) -> Option<i64> {
+        let mut newest: Option<i64> = None;
+        for chat in chats {
+            let at: Option<i64> = self
+                .connection
+                .query_row(
+                    "SELECT MAX(sent_at) FROM messages WHERE chat = ?1",
+                    params![chat.as_str()],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            newest = newest.max(at);
+        }
+        newest
     }
 
     /// The newest `limit` messages filed under any of `chats` and sent
@@ -1313,6 +1417,16 @@ impl MessageStore {
         if chats.is_empty() {
             return Ok(Vec::new());
         }
+        // One branch per distinct address: a repeated address
+        // (a healed chat naming itself as its own alias) UNION
+        // ALLed every message twice.
+        let mut distinct: Vec<&ChatId> = Vec::new();
+        for chat in chats {
+            if !distinct.contains(&chat) {
+                distinct.push(chat);
+            }
+        }
+        let chats = distinct.as_slice();
         // Per address, each limited, then merged: one
         // `chat IN (?, ?)` with ORDER BY made SQLite scan every
         // row under both aliases (wide rows, thumbnails and all)
@@ -1337,7 +1451,7 @@ impl MessageStore {
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
         messages.reverse();
-        Ok(messages)
+        Ok(dedupe_by_id(messages))
     }
 
     /// The newest `limit` messages filed under any of `chats` and
@@ -1354,6 +1468,13 @@ impl MessageStore {
         if chats.is_empty() {
             return Ok(Vec::new());
         }
+        let mut distinct: Vec<&ChatId> = Vec::new();
+        for chat in chats {
+            if !distinct.contains(&chat) {
+                distinct.push(chat);
+            }
+        }
+        let chats = distinct.as_slice();
         // Per address limited then merged, as `history`.
         let branch = "SELECT * FROM (SELECT * FROM messages \
                       WHERE chat = ? AND sent_at >= ? AND sent_at < ? \
@@ -1376,7 +1497,7 @@ impl MessageStore {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         messages.reverse();
-        Ok(messages)
+        Ok(dedupe_by_id(messages))
     }
 
     /// How many photos, videos and documents `chats` hold, and the newest
@@ -1390,7 +1511,7 @@ impl MessageStore {
         let addresses = || params_from_iter(chats.iter().map(ChatId::as_str));
         let count: i64 = self.connection.query_row(
             &format!(
-                "SELECT COUNT(*) FROM messages WHERE chat IN ({placeholders})
+                "SELECT COUNT(DISTINCT id) FROM messages WHERE chat IN ({placeholders})
                  AND deleted = 0 AND kind IN ('Photo', 'Video', 'Document')
                  AND view_once IS NULL"
             ),
@@ -1406,7 +1527,10 @@ impl MessageStore {
             ))?
             .query_map(addresses(), message_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok((usize::try_from(count).unwrap_or_default(), newest))
+        Ok((
+            usize::try_from(count).unwrap_or_default(),
+            dedupe_by_id(newest),
+        ))
     }
 
     /// The newest `limit` messages whose attachment was never
@@ -1710,7 +1834,7 @@ impl MessageStore {
             "SELECT chat, id, sender FROM messages WHERE chat IN ({placeholders}) AND from_me = 0
              ORDER BY sent_at DESC LIMIT {count}"
         ))?;
-        statement
+        let rows: Vec<(ChatId, Unread)> = statement
             .query_map(params_from_iter(chats.iter().map(ChatId::as_str)), |row| {
                 Ok((
                     ChatId::new(&row.get::<_, String>(0)?),
@@ -1722,7 +1846,13 @@ impl MessageStore {
                     },
                 ))
             })?
-            .collect()
+            .collect::<rusqlite::Result<_>>()?;
+        // Copies under both addresses acknowledge once.
+        let mut seen = std::collections::HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|(_, unread)| seen.insert(unread.id.clone()))
+            .collect())
     }
 
     /// Forgets everything the account kept here — every account
@@ -1773,11 +1903,7 @@ impl MessageStore {
     /// Direction of one message, for hashed-cache export of
     /// index lines written before they carried `from_me`:
     /// sender is empty in one-to-one chats both ways.
-    pub(crate) fn message_from_me(
-        &self,
-        chat: &str,
-        id: &str,
-    ) -> rusqlite::Result<Option<bool>> {
+    pub(crate) fn message_from_me(&self, chat: &str, id: &str) -> rusqlite::Result<Option<bool>> {
         self.connection
             .query_row(
                 "SELECT from_me FROM messages WHERE chat = ?1 AND id = ?2",
@@ -1958,7 +2084,11 @@ fn star(tx: &rusqlite::Transaction<'_>, message_id: &str, starred: bool) -> rusq
 /// a live echo settles at once, and the Accepted that
 /// follows lands its secret and uploaded-media record on
 /// the real row by id alone. Matched by kind, words and
-/// the send's own second (±5s, PC vs server clock), media
+/// the send's own second (same chat: local click up to five
+/// minutes before the server second on a slow send; the alias
+/// address, which this store cannot pair to a chat, only at
+/// the exact second, so another chat's same words at nearly
+/// the same time are never eaten), media
 /// by a fact of the file itself; the same chat first, then
 /// its LID/phone alias shape. One local row per real copy,
 /// so sending the same words twice still stands twice.
@@ -1977,7 +2107,7 @@ fn settle_stale_local(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusq
         let rows = statement.query_map(
             params![
                 message.kind.label(),
-                message.sent_at - 5,
+                message.sent_at - 300,
                 message.sent_at + 5
             ],
             |row| {
@@ -2052,13 +2182,181 @@ fn settle_stale_local(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusq
                 (candidate.2 - message.sent_at).abs(),
             )
         })
-        .filter(|candidate| candidate.0 == message.chat.as_str() || alias_shaped(&candidate.0));
+        .filter(|candidate| {
+            candidate.0 == message.chat.as_str()
+                || (alias_shaped(&candidate.0) && candidate.2 == message.sent_at)
+        });
     if let Some((chat, local_id, ..)) = chosen {
         tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
             .execute(params![chat, local_id])?;
         natizap_ui::log_note("recovered sent message settled its stale local row");
     }
     Ok(())
+}
+
+/// A copy of `message` already filed under another address
+/// (the chat's LID vs phone alias): merge what this copy
+/// carries — media file and details above all — into the
+/// standing row and report it handled, so the caller files
+/// no second row. Own echoes already stood once this way;
+/// received copies filed twice, once per address, and both
+/// bubbles showed, crowding the window — recover asked the
+/// phone again and every message duplicated. A received
+/// copy matches by id and direction, as edits and deletions
+/// already match by id alone: the second is not required,
+/// so a copy whose timestamp rounds differently still lands
+/// on the standing row and repeated recover/open files
+/// nothing new. An own copy matches by id alone, as
+/// before, its standing row possibly carrying the click
+/// second where the echo carries the server's. The merge
+/// mirrors the insert conflict below: standing values win,
+/// this copy only fills what the standing row lacks (a
+/// rebuilt-from-index row gains the real media key and link;
+/// a real row gains the rebuilt copy's file on disk).
+fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result<bool> {
+    if message.id.is_empty() {
+        return Ok(false);
+    }
+    let elsewhere: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages \
+         WHERE id = ?1 AND chat <> ?2 \
+           AND (?3 = 1 OR from_me = ?3))",
+        params![
+            message.id,
+            message.chat.as_str(),
+            message.from_me,
+            message.sent_at
+        ],
+        |row| row.get(0),
+    )?;
+    if !elsewhere {
+        return Ok(false);
+    }
+    let quote = message.quote.as_ref();
+    let media = message.media.as_ref();
+    let hd = media.and_then(|media| media.hd_thumbnail.as_ref());
+    let sound = media.and_then(|media| media.sound.as_deref());
+    let link = message.link.as_ref();
+    tx.prepare_cached(&format!(
+        "UPDATE messages SET
+             text = coalesce(text, ?5),
+             sender = coalesce(sender, ?6),
+             author = coalesce(author, ?7),
+             quoted_id = coalesce(quoted_id, ?8),
+             quoted_sender = coalesce(quoted_sender, ?9),
+             quoted_summary = coalesce(quoted_summary, ?10),
+             media_mime = coalesce(media_mime, ?11),
+             media_name = coalesce(media_name, ?12),
+             media_size = coalesce(media_size, ?13),
+             media_width = coalesce(media_width, ?14),
+             media_height = coalesce(media_height, ?15),
+             media_seconds = coalesce(media_seconds, ?16),
+             media_thumbnail = coalesce(media_thumbnail, ?17),
+             media_direct_path = coalesce(media_direct_path, ?18),
+             media_key = coalesce(media_key, ?19),
+             media_sha256 = coalesce(media_sha256, ?20),
+             media_enc_sha256 = coalesce(media_enc_sha256, ?21),
+             media_waveform = coalesce(media_waveform, ?22),
+             media_hd_thumbnail_path = coalesce(media_hd_thumbnail_path, ?23),
+             media_hd_thumbnail_sha256 = coalesce(media_hd_thumbnail_sha256, ?24),
+             media_hd_thumbnail_enc_sha256 = coalesce(media_hd_thumbnail_enc_sha256, ?25),
+             sender_phone = coalesce(sender_phone, ?26),
+             extra = coalesce(extra, ?27),
+             forwarding = coalesce(forwarding, ?28),
+             media_pages = coalesce(media_pages, ?29),
+             link_url = coalesce(link_url, ?30),
+             link_title = coalesce(link_title, ?31),
+             link_description = coalesce(link_description, ?32),
+             link_thumbnail = coalesce(link_thumbnail, ?33),
+             secret = coalesce(secret, ?34),
+             view_once = CASE
+                 WHEN (CASE ?35
+                           WHEN {opened} THEN 4 WHEN {sent} THEN 3
+                           WHEN {sealed} THEN 2 WHEN {on_phone} THEN 1
+                           ELSE 0 END)
+                    > (CASE view_once
+                           WHEN {opened} THEN 4 WHEN {sent} THEN 3
+                           WHEN {sealed} THEN 2 WHEN {on_phone} THEN 1
+                           ELSE 0 END)
+                 THEN ?35 ELSE view_once END,
+             media_file = CASE WHEN deleted = 0
+                THEN coalesce(media_file, ?36) ELSE media_file END,
+             media_gif = coalesce(media_gif, ?37),
+             media_round = coalesce(media_round, ?38),
+             sound_mime = coalesce(sound_mime, ?39),
+             sound_size = coalesce(sound_size, ?40),
+             sound_seconds = coalesce(sound_seconds, ?41),
+             sound_direct_path = coalesce(sound_direct_path, ?42),
+             sound_key = coalesce(sound_key, ?43),
+             sound_sha256 = coalesce(sound_sha256, ?44),
+             sound_enc_sha256 = coalesce(sound_enc_sha256, ?45)
+         WHERE id = ?1 AND chat <> ?2
+           AND (?3 = 1 OR from_me = ?3)",
+        sealed = ViewOnce::Sealed.code(),
+        opened = ViewOnce::Opened.code(),
+        on_phone = ViewOnce::OnPhone.code(),
+        sent = ViewOnce::Sent.code(),
+    ))?
+    .execute(params![
+        message.id,
+        message.chat.as_str(),
+        message.from_me,
+        message.sent_at,
+        message.text,
+        message.sender.as_ref().map(ChatId::as_str),
+        message.author,
+        quote.map(|quote| &quote.id),
+        quote
+            .and_then(|quote| quote.sender.as_ref())
+            .map(ChatId::as_str),
+        quote.and_then(|quote| quote.summary.as_ref()),
+        media.and_then(|media| media.mime.as_ref()),
+        media.and_then(|media| media.file_name.as_ref()),
+        media
+            .and_then(|media| media.size)
+            .and_then(|size| i64::try_from(size).ok()),
+        media.and_then(|media| media.width),
+        media.and_then(|media| media.height),
+        media.and_then(|media| media.seconds),
+        media.and_then(|media| media.thumbnail.as_ref()),
+        media.map(|media| &media.direct_path),
+        media.map(|media| &media.media_key),
+        media.map(|media| &media.file_sha256),
+        media.map(|media| &media.file_enc_sha256),
+        media.and_then(|media| media.waveform.as_ref()),
+        hd.map(|hd| &hd.direct_path),
+        hd.map(|hd| &hd.sha256),
+        hd.map(|hd| &hd.enc_sha256),
+        message.sender_phone.as_ref().map(ChatId::as_str),
+        message.extra.as_ref().map(extra::encode),
+        message.forwarding.map(|forwarding| match forwarding {
+            Forwarding::Once => 1,
+            Forwarding::Often => 2,
+        }),
+        media.and_then(|media| media.pages),
+        link.and_then(|link| link.url.as_ref()),
+        link.and_then(|link| link.title.as_ref()),
+        link.and_then(|link| link.description.as_ref()),
+        link.and_then(|link| link.thumbnail.as_ref()),
+        message.secret,
+        message.view_once.map(ViewOnce::code),
+        message
+            .media_file
+            .as_ref()
+            .map(|file| file.to_string_lossy()),
+        media.map(|media| media.gif).filter(|gif| *gif),
+        media.map(|media| media.round).filter(|round| *round),
+        sound.and_then(|sound| sound.mime.as_ref()),
+        sound
+            .and_then(|sound| sound.size)
+            .and_then(|size| i64::try_from(size).ok()),
+        sound.and_then(|sound| sound.seconds),
+        sound.map(|sound| &sound.direct_path),
+        sound.map(|sound| &sound.media_key),
+        sound.map(|sound| &sound.file_sha256),
+        sound.map(|sound| &sound.file_enc_sha256),
+    ])?;
+    Ok(true)
 }
 
 /// Files a message. A copy already there keeps what it holds, and only
@@ -2100,24 +2398,279 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
         }
         _ => {}
     }
-    if message.from_me && !message.id.starts_with("local-") {
-        settle_stale_local(tx, message)?;
+    // A recovered media bubble and the phone's history copy
+    // of the same media, under different ids in the same
+    // chat: the index rebuild files the file on disk under
+    // the id the index recorded, history files it under its
+    // own, and each recovered file in an old chat doubled.
+    // One index-shaped copy (file present, no media link)
+    // beside a history copy of the same second, kind,
+    // caption, direction and sender, with the same file or
+    // the same size, is that one media message: merge the
+    // file into the standing row and file no second bubble.
+    // Existing doubles filed before this collapse at read
+    // (dedupe_by_id), so opening or recovering shows one.
+    {
+        let media = message.media.as_ref();
+        let index_copy =
+            message.media_file.is_some() && media.is_none_or(|media| media.direct_path.is_empty());
+        let history_copy = media.is_some_and(|media| !media.direct_path.is_empty());
+        let size = media
+            .and_then(|media| media.size)
+            .and_then(|size| i64::try_from(size).ok())
+            .filter(|size| *size > 0);
+        if (index_copy || history_copy) && !message.id.is_empty() {
+            let candidates = {
+                let mut statement = tx.prepare_cached(
+                    "SELECT id, sender, media_file, media_direct_path, media_size \
+                     FROM messages WHERE chat = ?1 AND id <> ?2 \
+                       AND id NOT LIKE 'local-%' AND from_me = ?3 \
+                       AND kind = ?4 AND sent_at = ?5 \
+                       AND coalesce(text, '') = coalesce(?6, '') \
+                       AND deleted = ?7",
+                )?;
+                let rows = statement.query_map(
+                    params![
+                        message.chat.as_str(),
+                        message.id,
+                        message.from_me,
+                        message.kind.label(),
+                        message.sent_at,
+                        message.text,
+                        message.deleted
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, Option<i64>>(4)?,
+                        ))
+                    },
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let file = message
+                .media_file
+                .as_ref()
+                .map(|file| file.to_string_lossy().into_owned());
+            let twin = candidates.into_iter().find(
+                |(_, sender, standing_file, direct_path, standing_size)| {
+                    let sender_ok = sender
+                        .as_deref()
+                        .zip(message.sender.as_ref().map(ChatId::as_str))
+                        .is_none_or(|(standing, incoming)| standing == incoming);
+                    if !sender_ok {
+                        return false;
+                    }
+                    let standing_index =
+                        standing_file.as_ref().is_some_and(|file| !file.is_empty())
+                            && direct_path.as_ref().is_none_or(|path| path.is_empty());
+                    let same_file = standing_file
+                        .as_ref()
+                        .zip(file.as_ref())
+                        .is_some_and(|(standing, incoming)| standing == incoming);
+                    let same_size = standing_size
+                        .zip(size)
+                        .is_some_and(|(standing, incoming)| standing == incoming);
+                    (index_copy
+                        && direct_path.as_ref().is_some_and(|path| !path.is_empty())
+                        && (same_file || same_size))
+                        || (history_copy && standing_index && same_size)
+                },
+            );
+            if let Some((twin_id, ..)) = twin {
+                tx.prepare_cached(
+                    "UPDATE messages SET \
+                         media_file = CASE WHEN deleted = 0 \
+                            THEN coalesce(media_file, ?3) ELSE media_file END, \
+                         media_name = coalesce(media_name, ?4), \
+                         media_size = coalesce(media_size, ?5), \
+                         text = coalesce(text, ?6) \
+                     WHERE chat = ?1 AND id = ?2",
+                )?
+                .execute(params![
+                    message.chat.as_str(),
+                    twin_id,
+                    file,
+                    media.and_then(|media| media.file_name.as_ref()),
+                    size,
+                    message.text
+                ])?;
+                natizap_ui::log_note("recovered media copy merged into the standing bubble");
+                return Ok(());
+            }
+        }
     }
-    if message.from_me {
-        // Own echo under the chat's other address (LID vs phone):
-        // one message, one row, and it never moves. Deleting the
-        // accepted row and re-filing under the echo address took
-        // the bubble out of the open chat whenever that alias was
-        // not among the seat's addresses, while the list preview
-        // (its own subscription) still showed it.
-        let elsewhere: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND chat <> ?2)",
-            params![message.id, message.chat.as_str()],
+    if message.from_me && !message.id.starts_with("local-") {
+        // A copy already stored (history re-filing it) settles
+        // nothing: it ate a legit new local row of the same
+        // words sent near the old copy's second.
+        let stored: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+            params![message.id],
             |row| row.get(0),
         )?;
-        if elsewhere {
-            return Ok(());
+        if !stored {
+            // Accepted under one id, echo/history under another
+            // (some chats): two settled rows, both ticked, phone
+            // one. But same chat, kind, words and exact second
+            // under a different settled id is also a legit
+            // repeat — "ok" sent twice in one second, the same
+            // file sent again — and merging on words alone ate
+            // the second send. Merge only with evidence it is
+            // the same message, and keep both when both stand
+            // fully settled distinct:
+            // - a local Sending row this copy would settle is
+            //   a send of its own in flight (its Accepted may
+            //   be the lost one): never twin-merge over it;
+            // - an index-rebuilt copy (file on disk, no media
+            //   link) that reaches here matched no standing
+            //   media by file or size above, so it is a
+            //   distinct send, never merged on words alone;
+            // - differing secret, upload link, file hash,
+            //   size, name or quote prove distinct sends,
+            //   while an equal secret or upload link proves
+            //   the same one;
+            // - both delivered/read is two receipt-proven
+            //   messages; one still only 'sent' beside the
+            //   other is the accepted/echo pair.
+            let local_pending: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages \
+                 WHERE chat = ?1 AND id LIKE 'local-%' AND from_me = 1 \
+                   AND delivery = 'sending' AND kind = ?2 \
+                   AND coalesce(text, '') = coalesce(?3, '') \
+                   AND sent_at BETWEEN ?4 AND ?5)",
+                params![
+                    message.chat.as_str(),
+                    message.kind.label(),
+                    message.text,
+                    message.sent_at - 300,
+                    message.sent_at + 5
+                ],
+                |row| row.get(0),
+            )?;
+            let index_copy = message.media_file.is_some()
+                && message
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.direct_path.is_empty());
+            let twin = if local_pending || index_copy {
+                None
+            } else {
+                let candidates = {
+                    let mut statement = tx.prepare_cached(
+                        "SELECT id, delivery, secret, media_direct_path, \
+                                media_sha256, media_size, media_name, quoted_id \
+                         FROM messages WHERE chat = ?1 \
+                         AND id <> ?2 AND id NOT LIKE 'local-%' AND from_me = 1 \
+                         AND kind = ?3 AND sent_at = ?4 \
+                         AND coalesce(text, '') = coalesce(?5, '') \
+                         AND delivery IN ('sent', 'delivered', 'read')",
+                    )?;
+                    let rows = statement.query_map(
+                        params![
+                            message.chat.as_str(),
+                            message.id,
+                            message.kind.label(),
+                            message.sent_at,
+                            message.text
+                        ],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, Option<Vec<u8>>>(2)?,
+                                row.get::<_, Option<String>>(3)?,
+                                row.get::<_, Option<Vec<u8>>>(4)?,
+                                row.get::<_, Option<i64>>(5)?,
+                                row.get::<_, Option<String>>(6)?,
+                                row.get::<_, Option<String>>(7)?,
+                            ))
+                        },
+                    )?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                let media = message.media.as_ref();
+                candidates.into_iter().find_map(
+                    |(id, delivery, secret, direct_path, sha256, size, name, quoted_id)| {
+                        let both = |a: &Option<Vec<u8>>, b: &Option<Vec<u8>>| {
+                            a.as_ref()
+                                .filter(|v| !v.is_empty())
+                                .zip(b.as_ref().filter(|v| !v.is_empty()))
+                        };
+                        if let Some((standing, incoming)) = both(&secret, &message.secret) {
+                            return (standing == incoming).then_some((id, delivery));
+                        }
+                        if let Some((standing, incoming)) =
+                            direct_path.as_ref().filter(|path| !path.is_empty()).zip(
+                                media
+                                    .map(|media| &media.direct_path)
+                                    .filter(|path| !path.is_empty()),
+                            )
+                        {
+                            return (standing == incoming).then_some((id, delivery));
+                        }
+                        if both(&sha256, &media.map(|media| media.file_sha256.clone()))
+                            .is_some_and(|(standing, incoming)| standing != incoming)
+                        {
+                            return None;
+                        }
+                        if size
+                            .zip(
+                                media
+                                    .and_then(|media| media.size)
+                                    .and_then(|size| i64::try_from(size).ok()),
+                            )
+                            .is_some_and(|(standing, incoming)| standing != incoming)
+                        {
+                            return None;
+                        }
+                        if name
+                            .as_ref()
+                            .zip(media.and_then(|media| media.file_name.as_ref()))
+                            .is_some_and(|(standing, incoming)| standing != incoming)
+                        {
+                            return None;
+                        }
+                        if quoted_id
+                            .as_ref()
+                            .zip(message.quote.as_ref().map(|quote| &quote.id))
+                            .is_some_and(|(standing, incoming)| standing != incoming)
+                        {
+                            return None;
+                        }
+                        let standing_settled = matches!(delivery.as_str(), "delivered" | "read");
+                        let incoming_settled =
+                            matches!(message.delivery, Delivery::Delivered | Delivery::Read);
+                        (!standing_settled || !incoming_settled).then_some((id, delivery))
+                    },
+                )
+            };
+            if let Some((twin_id, twin_delivery)) = twin {
+                let furthest = Delivery::from_name(&twin_delivery)
+                    .unwrap_or(Delivery::Sent)
+                    .max(message.delivery);
+                tx.prepare_cached("UPDATE messages SET delivery = ?2 WHERE chat = ?1 AND id = ?3")?
+                    .execute(params![message.chat.as_str(), furthest.name(), twin_id])?;
+                natizap_ui::log_note("own copy under a second id merged into the standing row");
+                return Ok(());
+            }
+            settle_stale_local(tx, message)?;
         }
+    }
+    // A copy under the chat's other address (LID vs phone),
+    // own echo or received: one message, one row, and it
+    // never moves. Deleting the standing row and re-filing
+    // under the other address took the bubble out of the
+    // open chat whenever that alias was not among the seat's
+    // addresses, while the list preview (its own
+    // subscription) still showed it; filing both showed the
+    // bubble twice. Merge this copy's details into the
+    // standing row instead.
+    if merge_elsewhere(tx, message)? {
+        return Ok(());
     }
     // An own message the server nacked stands failed however it
     // is filed here (echo, history): the nack outranks the copy.
@@ -2186,7 +2739,9 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                                WHEN {sealed} THEN 2 WHEN {on_phone} THEN 1
                                ELSE 0 END)
                      THEN excluded.view_once ELSE view_once END,
-                 media_gif = coalesce(media_gif, excluded.media_gif), media_round = coalesce(media_round, excluded.media_round),
+                 media_file = CASE WHEN deleted = 0
+                    THEN coalesce(media_file, excluded.media_file) ELSE media_file END,
+                media_gif = coalesce(media_gif, excluded.media_gif), media_round = coalesce(media_round, excluded.media_round),
                  sound_mime = coalesce(sound_mime, excluded.sound_mime),
                  sound_size = coalesce(sound_size, excluded.sound_size),
                  sound_seconds = coalesce(sound_seconds, excluded.sound_seconds),

@@ -1023,13 +1023,27 @@ fn thumbnail_cleanup_keeps_recent_previews_and_clears_dead_ones() -> rusqlite::R
     std::fs::write(&file, [0]).unwrap();
     let rows: [(&str, &str, i64, i64, Option<String>, Option<String>); 5] = [
         // Downloaded photo, file here.
-        ("a", "Photo", now - day, 0, Some(file.to_string_lossy().into_owned()), None),
+        (
+            "a",
+            "Photo",
+            now - day,
+            0,
+            Some(file.to_string_lossy().into_owned()),
+            None,
+        ),
         // Old, never downloaded, link long expired.
         ("b", "Photo", now - 200 * day, 0, None, Some(expired_link)),
         // Recent, never downloaded, link still live: preview kept.
         ("c", "Photo", now - day, 0, None, Some(live_link)),
         // Old but link still live: preview kept.
-        ("d", "Video", now - 200 * day, 0, None, Some(format!("/v/t62/x.enc?oe={:x}", now + day))),
+        (
+            "d",
+            "Video",
+            now - 200 * day,
+            0,
+            None,
+            Some(format!("/v/t62/x.enc?oe={:x}", now + day)),
+        ),
         // Deleted for everyone.
         ("e", "Photo", now - day, 1, None, None),
     ];
@@ -1041,14 +1055,12 @@ fn thumbnail_cleanup_keeps_recent_previews_and_clears_dead_ones() -> rusqlite::R
             params![id, sent_at, kind, deleted, media_file, direct_path],
         )?;
     }
-    store
-        .connection
-        .execute_batch("DELETE FROM thumb_trim;")?;
+    store.connection.execute_batch("DELETE FROM thumb_trim;")?;
     trim_thumbnails(&mut store.connection)?;
     let kept: Vec<String> = {
-        let mut statement = store.connection.prepare(
-            "SELECT id FROM messages WHERE media_thumbnail IS NOT NULL ORDER BY id",
-        )?;
+        let mut statement = store
+            .connection
+            .prepare("SELECT id FROM messages WHERE media_thumbnail IS NOT NULL ORDER BY id")?;
         let kept = statement
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1244,5 +1256,243 @@ fn a_live_echo_settles_the_local_row_and_acceptance_lands_on_it() -> rusqlite::R
         ("3EB1", Delivery::Sent)
     );
     assert_eq!(messages[0].secret, Some(vec![7, 8, 9]));
+    // A healed chat naming itself as its own alias repeats its
+    // address in the reading list; each message still reads once.
+    let repeated = [
+        ChatId::new("1@s.whatsapp.net"),
+        ChatId::new("1@s.whatsapp.net"),
+        ChatId::new("1@lid"),
+    ];
+    assert_eq!(store.latest(&repeated, 10)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_received_copy_under_the_alias_merges_its_file_into_one_row() -> rusqlite::Result<()> {
+    // The same received photo filed under the LID and then the
+    // phone address (history under one, index rebuild under
+    // the other): one bubble, carrying the file and details
+    // either copy brought — not two bubbles crowding the chat.
+    let mut store = MessageStore::in_memory()?;
+    let mut photo = message("1@lid", "p1", 10, "beach");
+    photo.kind = ContentKind::Photo;
+    photo.media = Some(Media {
+        direct_path: "/v/1".into(),
+        media_key: vec![1],
+        ..Media::default()
+    });
+    store.apply(&[MessageChange::Received(photo)])?;
+    let mut rebuilt = message("1@s.whatsapp.net", "p1", 10, "beach");
+    rebuilt.kind = ContentKind::Photo;
+    rebuilt.media = Some(Media {
+        file_name: Some("beach.jpg".into()),
+        size: Some(123),
+        ..Media::default()
+    });
+    rebuilt.media_file = Some(PathBuf::from("/tmp/beach.jpg"));
+    store.apply(&[MessageChange::Received(rebuilt)])?;
+
+    let both = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 1, "one row for both addresses");
+    assert_eq!(
+        messages[0].media_file,
+        Some(PathBuf::from("/tmp/beach.jpg"))
+    );
+    let media = messages[0].media.as_ref().expect("media details");
+    assert_eq!(media.direct_path, "/v/1");
+    assert_eq!(media.file_name.as_deref(), Some("beach.jpg"));
+    Ok(())
+}
+
+#[test]
+fn a_legit_repeat_same_second_stands_beside_the_first() -> rusqlite::Result<()> {
+    // "ok" sent twice in one second, both receipt-proven:
+    // the second is its own message, not a twin to merge away.
+    let mut store = MessageStore::in_memory()?;
+    let chat = ChatId::new("1@lid");
+    let mut first = message("1@lid", "a1", 10, "ok");
+    first.from_me = true;
+    first.delivery = Delivery::Read;
+    store.apply(&[MessageChange::Received(first)])?;
+    let mut second = message("1@lid", "a2", 10, "ok");
+    second.from_me = true;
+    second.delivery = Delivery::Read;
+    store.apply(&[MessageChange::Received(second)])?;
+    assert_eq!(store.latest(std::slice::from_ref(&chat), 10)?.len(), 2);
+
+    // The accepted/echo pair still merges: standing row only
+    // 'sent' (accepted, no receipt proof), echo under a
+    // second id with the same words and second.
+    let mut store = MessageStore::in_memory()?;
+    let mut accepted = message("1@lid", "b1", 10, "ok");
+    accepted.from_me = true;
+    accepted.delivery = Delivery::Sent;
+    store.apply(&[MessageChange::Received(accepted)])?;
+    let mut echo = message("1@lid", "b2", 10, "ok");
+    echo.from_me = true;
+    echo.delivery = Delivery::Read;
+    store.apply(&[MessageChange::Received(echo)])?;
+    let messages = store.latest(std::slice::from_ref(&chat), 10)?;
+    assert_eq!(messages.len(), 1, "accepted/echo pair merges");
+    assert_eq!(messages[0].delivery, Delivery::Read);
+
+    // A repeat still sending from this computer: its echo
+    // settles the local row and stands, never twin-merged
+    // into the earlier send.
+    let mut store = MessageStore::in_memory()?;
+    let mut first = message("1@lid", "c1", 10, "ok");
+    first.from_me = true;
+    first.delivery = Delivery::Sent;
+    store.apply(&[MessageChange::Received(first)])?;
+    let mut local = message("1@lid", "local-2", 10, "ok");
+    local.from_me = true;
+    local.delivery = Delivery::Sending;
+    store.apply(&[MessageChange::Sending(local)])?;
+    let mut echo = message("1@lid", "c2", 10, "ok");
+    echo.from_me = true;
+    store.apply(&[MessageChange::Received(echo)])?;
+    let messages = store.latest(std::slice::from_ref(&chat), 10)?;
+    assert_eq!(messages.len(), 2, "the repeat stands as its own row");
+    Ok(())
+}
+
+#[test]
+fn recovered_media_and_history_copy_show_one_bubble() -> rusqlite::Result<()> {
+    // Boss's old chat: each recovered lost file doubled —
+    // the index rebuild under the id the index recorded,
+    // the phone's history under its own id, same media.
+    let both = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    let history = |chat: &str, id: &str| {
+        let mut photo = message(chat, id, 10, "beach");
+        photo.kind = ContentKind::Photo;
+        photo.media = Some(Media {
+            direct_path: "/v/1".into(),
+            media_key: vec![1],
+            size: Some(123),
+            ..Media::default()
+        });
+        photo
+    };
+    let rebuilt = |chat: &str, id: &str| {
+        let mut photo = message(chat, id, 10, "beach");
+        photo.kind = ContentKind::Photo;
+        photo.media = Some(Media {
+            file_name: Some("2026-12-01-beach.jpg".into()),
+            size: Some(123),
+            ..Media::default()
+        });
+        photo.media_file = Some(PathBuf::from("/tmp/beach.jpg"));
+        photo
+    };
+
+    // History first, rebuild second: one bubble with the file.
+    let mut store = MessageStore::in_memory()?;
+    store.apply(&[MessageChange::Received(history("1@lid", "h1"))])?;
+    store.apply(&[MessageChange::Received(rebuilt("1@lid", "r1"))])?;
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 1, "rebuild merges into history bubble");
+    assert_eq!(
+        messages[0].media_file,
+        Some(PathBuf::from("/tmp/beach.jpg"))
+    );
+
+    // Rebuild first, history second: still one bubble.
+    let mut store = MessageStore::in_memory()?;
+    store.apply(&[MessageChange::Received(rebuilt("1@lid", "r1"))])?;
+    store.apply(&[MessageChange::Received(history("1@lid", "h1"))])?;
+    assert_eq!(
+        store.latest(&both, 10)?.len(),
+        1,
+        "history merges into rebuild"
+    );
+
+    // Doubles already filed under the two addresses before
+    // this collapse on reading — opening or recovering the
+    // chat shows one bubble, with file and history details.
+    let mut store = MessageStore::in_memory()?;
+    store.apply(&[MessageChange::Received(history("1@lid", "h1"))])?;
+    store.apply(&[MessageChange::Received(rebuilt("1@s.whatsapp.net", "r1"))])?;
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 1, "existing alias double collapses on open");
+    assert_eq!(
+        messages[0].media_file,
+        Some(PathBuf::from("/tmp/beach.jpg"))
+    );
+    assert_eq!(
+        messages[0]
+            .media
+            .as_ref()
+            .map(|media| media.direct_path.as_str()),
+        Some("/v/1")
+    );
+
+    // The same file forwarded at another second is its own
+    // bubble, never collapsed into the first.
+    let mut store = MessageStore::in_memory()?;
+    store.apply(&[MessageChange::Received(rebuilt("1@lid", "r1"))])?;
+    let mut forward = rebuilt("1@lid", "r2");
+    forward.sent_at = 20;
+    store.apply(&[MessageChange::Received(forward)])?;
+    assert_eq!(store.latest(&both, 10)?.len(), 2, "forward stands");
+    Ok(())
+}
+
+#[test]
+fn repeated_recover_files_nothing_new() -> rusqlite::Result<()> {
+    // Recover asks the phone for the recent page and rebuilds
+    // indexed media; pressing it again, or reopening, must
+    // not duplicate what already stands — under either
+    // address, and however the copy's second rounds.
+    let mut store = MessageStore::in_memory()?;
+    let both = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    let page = |chat: &str, at: i64| {
+        vec![
+            MessageChange::Received(message(chat, "m1", at, "one")),
+            MessageChange::Received(message(chat, "m2", at + 10, "two")),
+            MessageChange::Received({
+                let mut own = message(chat, "m3", at + 20, "mine");
+                own.from_me = true;
+                own
+            }),
+            MessageChange::Received({
+                let mut photo = message(chat, "m4", at + 30, "beach");
+                photo.kind = ContentKind::Photo;
+                photo.media = Some(Media {
+                    direct_path: "/v/1".into(),
+                    media_key: vec![1],
+                    size: Some(123),
+                    ..Media::default()
+                });
+                photo
+            }),
+        ]
+    };
+    store.apply(&page("1@s.whatsapp.net", 100))?;
+    assert_eq!(store.latest(&both, 10)?.len(), 4);
+    // Recover again: same page, then the same page filed
+    // under the other address, then with rounded seconds.
+    store.apply(&page("1@s.whatsapp.net", 100))?;
+    store.apply(&page("1@lid", 100))?;
+    store.apply(&page("1@lid", 101))?;
+    // Index rebuild of the photo, twice, under its other id.
+    for _ in 0..2 {
+        let mut rebuilt = message("1@lid", "r4", 130, "beach");
+        rebuilt.kind = ContentKind::Photo;
+        rebuilt.media = Some(Media {
+            file_name: Some("beach.jpg".into()),
+            size: Some(123),
+            ..Media::default()
+        });
+        rebuilt.media_file = Some(PathBuf::from("/tmp/beach.jpg"));
+        store.apply(&[MessageChange::Received(rebuilt)])?;
+    }
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 4, "recover is idempotent, no duplicates");
+    assert_eq!(
+        messages[3].media_file,
+        Some(PathBuf::from("/tmp/beach.jpg")),
+        "the rebuilt file lands on the standing bubble"
+    );
     Ok(())
 }

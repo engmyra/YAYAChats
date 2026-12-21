@@ -418,6 +418,10 @@ pub(crate) struct Dirty {
     pub(crate) chats: HashSet<ChatId>,
     /// New `(alias, chat)` pairs.
     pub(crate) aliases: Vec<(ChatId, ChatId)>,
+    /// Alias rows to delete: a survivor naming itself is not an
+    /// alias, and keeping the row let a restored or relinked
+    /// cache carry the duplicate-reading state forward.
+    pub(crate) removed_aliases: Vec<ChatId>,
     /// People whose names changed.
     pub(crate) people: HashSet<ChatId>,
 }
@@ -459,10 +463,15 @@ impl ChatBook {
             // a status poster's alternate was once linked to
             // `status@broadcast`, which then swallowed that
             // person's chat whole. Drop such aliases on the way
-            // in, healing a cache that already holds one.
+            // in, healing a cache that already holds one. A
+            // self-alias is dropped too: an old backup can carry
+            // survivor -> survivor, and it must not re-enter the
+            // book on restore/relink.
             aliases: aliases
                 .into_iter()
-                .filter(|(alias, chat)| alias.is_conversation() && chat.is_conversation())
+                .filter(|(alias, chat)| {
+                    alias != chat && alias.is_conversation() && chat.is_conversation()
+                })
                 .collect(),
             people: people.into_iter().collect(),
             open: None,
@@ -566,19 +575,22 @@ impl ChatBook {
                 .iter()
                 .map(|(old, survivor)| (old.clone(), survivor.clone())),
         );
-        // The survivor's own entry can still name the LID it came from:
-        // left there it points back at the survivor's new entry, and the
-        // two chase each other round the bound. It names itself instead.
-        for survivor in survivors.values() {
-            let stale = self.aliases.get(survivor).is_some_and(|target| {
-                let end = final_chat(&self.aliases, target);
-                survivors.contains_key(&end)
-            });
-            if stale {
-                rewrites.push((survivor.clone(), survivor.clone()));
-            }
-        }
         for (alias, survivor) in rewrites {
+            if alias == survivor {
+                // The survivor's own entry can still name the
+                // address it came from. Delete it instead of
+                // rewriting it to survivor -> survivor: that
+                // self-alias persisted, was backed up/restored,
+                // and made readings ask for the survivor twice.
+                // No entry is the correct state for a chat's own
+                // address; resolve() then stops there naturally.
+                if self.aliases.remove(&alias).is_some()
+                    && !self.dirty.removed_aliases.contains(&alias)
+                {
+                    self.dirty.removed_aliases.push(alias);
+                }
+                continue;
+            }
             if self.aliases.get(&alias) == Some(&survivor) {
                 continue;
             }
@@ -621,7 +633,9 @@ impl ChatBook {
         addresses.extend(
             self.aliases
                 .iter()
-                .filter(|(_, target)| final_chat(&self.aliases, target) == chat.id)
+                .filter(|(alias, target)| {
+                    **alias != chat.id && final_chat(&self.aliases, target) == chat.id
+                })
                 .map(|(alias, _)| alias.clone()),
         );
         let after = covered_until.max(chat.read_until.unwrap_or(0));
@@ -1218,7 +1232,27 @@ impl ChatBook {
     pub(crate) fn addresses(&self) -> HashMap<&ChatId, Vec<&ChatId>> {
         let mut addresses: HashMap<&ChatId, Vec<&ChatId>> = HashMap::new();
         for (alias, chat) in &self.aliases {
-            addresses.entry(chat).or_default().push(alias);
+            // Key by where the chain ends, not the next hop: a
+            // two-hop alias (older merge, then a later one)
+            // keyed under the middle address, which is no
+            // listed chat, so readings of the survivor never
+            // asked for messages filed under the first address.
+            let mut end = chat;
+            for _ in 0..ALIAS_HOPS {
+                match self.aliases.get(end) {
+                    Some(next) if next != end => end = next,
+                    _ => break,
+                }
+            }
+            // A healed row's survivor entry names itself; listing
+            // it as its own alias made every reading ask for that
+            // address twice and UNION ALL filed each message
+            // twice — sent bubbles duplicated in healed (LID/bot)
+            // chats, and the duplicates crowded older and
+            // received messages out of the shown window.
+            if alias != end {
+                addresses.entry(end).or_default().push(alias);
+            }
         }
         addresses
     }
@@ -1440,14 +1474,27 @@ impl ChatBook {
         // chat now, and each such pair is what persistence has
         // to write: naming the alias instead left the other
         // addresses pointing at it on disk, a chain the next
-        // start had to follow to find the chat at all.
+        // start had to follow to find the chat at all. The
+        // whole chain, not only direct pointers: a two-hop
+        // address repointed only at its middle hop stayed a
+        // chain readings keyed by the middle address missed.
         let leading: Vec<ChatId> = self
             .aliases
             .iter()
-            .filter(|(_, target)| **target == alias)
+            .filter(|(address, target)| {
+                **address != alias && final_chat(&self.aliases, target) == alias
+            })
             .map(|(address, _)| address.clone())
             .collect();
         for address in leading {
+            if address == keep {
+                if self.aliases.remove(&address).is_some()
+                    && !self.dirty.removed_aliases.contains(&address)
+                {
+                    self.dirty.removed_aliases.push(address);
+                }
+                continue;
+            }
             self.aliases.insert(address.clone(), keep.clone());
             self.dirty.aliases.push((address, keep.clone()));
         }
@@ -1640,6 +1687,80 @@ mod tests {
             &id("123@bot")
         );
         assert!(book.heal_lid_rows().is_empty());
+        // The number stays an alias (old messages filed under it
+        // still read); the bot address has no alias row at all,
+        // so backup/restore/relink cannot carry a self-alias.
+        assert!(!book.aliases.contains_key(&id("123@bot")));
+        assert!(book
+            .take_dirty()
+            .removed_aliases
+            .contains(&id("123@bot")));
+        let addresses = book.addresses();
+        let aliases = addresses.get(&id("123@bot")).expect("bot aliases");
+        assert!(aliases.contains(&&id("13135550002@s.whatsapp.net")));
+        assert!(!aliases.contains(&&id("123@bot")));
+    }
+
+    #[test]
+    fn restore_drops_a_self_alias_from_an_old_backup() {
+        let book = ChatBook::restore(
+            [Chat::new(id("123@bot"))],
+            [
+                (id("123@bot"), id("123@bot")),
+                (id("13135550002@s.whatsapp.net"), id("123@bot")),
+            ],
+            [],
+        );
+        assert!(!book.aliases.contains_key(&id("123@bot")));
+        assert_eq!(
+            book.resolve(&id("13135550002@s.whatsapp.net")),
+            &id("123@bot")
+        );
+        let addresses = book.addresses();
+        assert_eq!(
+            addresses.get(&id("123@bot")).map(Vec::len),
+            Some(1),
+            "only the number is an alias"
+        );
+    }
+
+    #[test]
+    fn a_two_hop_alias_reads_under_the_survivor_and_link_flattens_it() {
+        // An older merge left 444@lid -> 333@lid -> 222@lid, and
+        // the survivor is the phone number: both hops are the
+        // survivor's addresses, or messages filed under 444@lid
+        // never read.
+        let mut book = book_with(
+            &["111@s.whatsapp.net", "222@lid"],
+            &[("444@lid", "333@lid"), ("333@lid", "222@lid")],
+        );
+        // Before the link, the chain ends at 222@lid and both
+        // hops key under it, not under the middle address.
+        let addresses = book.addresses();
+        let aliases = addresses.get(&id("222@lid")).expect("chain aliases");
+        assert!(aliases.contains(&&id("444@lid")));
+        assert!(aliases.contains(&&id("333@lid")));
+        assert!(!addresses.contains_key(&id("333@lid")));
+        // Linking flattens the whole chain onto the survivor,
+        // persisted pair by pair, not only the direct hop.
+        book.link(&id("222@lid"), &id("111@s.whatsapp.net"));
+        assert_eq!(
+            book.aliases.get(&id("444@lid")),
+            Some(&id("111@s.whatsapp.net"))
+        );
+        assert_eq!(
+            book.aliases.get(&id("333@lid")),
+            Some(&id("111@s.whatsapp.net"))
+        );
+        assert_eq!(
+            book.aliases.get(&id("222@lid")),
+            Some(&id("111@s.whatsapp.net"))
+        );
+        let addresses = book.addresses();
+        let aliases = addresses
+            .get(&id("111@s.whatsapp.net"))
+            .expect("survivor aliases");
+        assert_eq!(aliases.len(), 3);
     }
 
     #[test]

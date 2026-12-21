@@ -54,6 +54,29 @@ use crate::shell::Shell;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// Claims the data folder, waiting for the previous copy to exit
+/// when this launch is a restart's new copy. The lock is released
+/// by the system when that process dies, however it dies; the wait
+/// is bounded so a hung predecessor cannot hide this copy forever
+/// — after it, the ordinary already-running path applies.
+fn claim_instance(data_dir: &Path, restart_wait: bool) -> std::io::Result<Claim> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut noted = false;
+    loop {
+        match Instance::claim(data_dir)? {
+            Claim::First(instance) => return Ok(Claim::First(instance)),
+            Claim::Running if restart_wait && std::time::Instant::now() < deadline => {
+                if !noted {
+                    noted = true;
+                    startup::phase("restart: waiting for the previous copy to exit");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Claim::Running => return Ok(Claim::Running),
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // The transcribe helper first, before logging, the data folder or
     // the single-instance claim: a voice note is heard by this same
@@ -80,6 +103,13 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let data_dir = data_dir()?;
+    // A restart spawns this copy before the old one exits; it waits
+    // for the single-instance lock instead of asking the dying copy
+    // to show itself and leaving (the close-without-reopen after a
+    // restore). The flag is ours alone: stripped from every later
+    // use of argv, so it never reaches mcp/headless or the next
+    // restart's arguments.
+    let restart_wait = std::env::args_os().any(|arg| arg == "--yayachats-restart-wait");
     // The log file is named first, so the remote switches can
     // note the answer they start from in yayachats.log.
     startup::begin(&data_dir);
@@ -92,7 +122,8 @@ fn main() -> anyhow::Result<()> {
     let headless = command
         .as_deref()
         .is_some_and(|command| command == "headless");
-    let instance = match Instance::claim(&data_dir).context("could not claim the data folder")? {
+    let claimed = claim_instance(&data_dir, restart_wait).context("could not claim the data folder")?;
+    let instance = match claimed {
         Claim::First(instance) => instance,
         Claim::Running if headless => {
             anyhow::bail!("YAYAChats runs already from {}", data_dir.display())
@@ -133,7 +164,12 @@ fn main() -> anyhow::Result<()> {
     }
     let app = gpui_platform::application()
         .with_assets(Assets)
-        .with_restart_arguments(std::env::args_os().skip(1).collect());
+        .with_restart_arguments(
+            std::env::args_os()
+                .skip(1)
+                .filter(|arg| arg != "--yayachats-restart-wait")
+                .collect(),
+        );
     // macOS asks this of the running natizap when its Dock icon is clicked.
     let (reopen, reopened) = async_channel::unbounded();
     app.on_reopen(move |_| {

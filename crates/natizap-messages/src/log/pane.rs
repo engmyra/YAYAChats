@@ -295,8 +295,12 @@ impl MessageLog {
                     thread.open.last_from_me = chat.last_from_me;
                 }
                 let filter = self.thread(pane).and_then(|thread| thread.date_filter);
+                self.send_input(Input::Open(pane, chat.clone(), filter));
+                // Entries filed under an address just learned
+                // match now; a rebuilt mark from before it was
+                // known must not skip them.
+                self.rebuilt_chats.remove(&chat.id);
                 self.rebuild_indexed(&chat);
-                self.send_input(Input::Open(pane, chat, filter));
                 cx.notify();
             }
             return;
@@ -357,8 +361,8 @@ impl MessageLog {
                 date_filter: filter,
             },
         );
+        self.send_input(Input::Open(pane, chat.clone(), filter));
         self.rebuild_indexed(&chat);
-        self.send_input(Input::Open(pane, chat, filter));
         cx.notify();
     }
 

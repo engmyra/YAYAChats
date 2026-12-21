@@ -174,12 +174,20 @@ impl MessageLog {
         let pane = self
             .threads
             .iter()
-            .find(|(_, thread)| thread.open.id == *chat)
+            .find(|(_, thread)| thread.open.id == *chat || thread.open.addresses.contains(chat))
             .map(|(pane, _)| *pane);
+        if pane.is_none() {
+            // Never silent: a recover that finds no open thread
+            // did nothing, and the log must say so.
+            natizap_ui::log_note(&format!(
+                "history recovery: manual recover found no open chat for {}",
+                chat.as_str()
+            ));
+        }
         if let Some(pane) = pane {
             if let Some(thread) = self.threads.get(&pane) {
                 let open = thread.open.clone();
-                self.rebuild_indexed(&open);
+                self.rebuild_indexed_forced(&open, true);
             }
             natizap_ui::log_note(&format!(
                 "history recovery: manual recover chat={}",

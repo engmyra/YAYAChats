@@ -1050,21 +1050,42 @@ impl MessageLog {
             }
             let _ = this.update(cx, |log, cx| {
                 let count = kept.len();
+                // One batched input, not one per file: thousands of
+                // single MediaSaved inputs overflowed the bounded
+                // bulk lane and most relinks were dropped, so the
+                // database never learned the files the viewer could
+                // already open and bubbles stayed placeholders. The
+                // dedupe is a set, not a scan per entry.
+                let mut known: std::collections::HashSet<String> = log
+                    .indexed_entries
+                    .iter()
+                    .map(|(entry, _)| entry.message_id.clone())
+                    .collect();
+                let mut relinked = Vec::with_capacity(kept.len());
+                let mut landed = false;
                 for (entry, file) in kept {
                     log.indexed_files
                         .insert(entry.message_id.clone(), file.clone());
-                    if !log
-                        .indexed_entries
-                        .iter()
-                        .any(|(known, _)| known.message_id == entry.message_id)
-                    {
+                    if known.insert(entry.message_id.clone()) {
+                        landed = true;
                         log.indexed_entries.push((entry.clone(), file.clone()));
                     }
-                    log.send_input(Input::from(MessageChange::MediaSaved {
+                    relinked.push(MessageChange::MediaSaved {
                         message_id: entry.message_id,
                         file,
                         direct_path: None,
-                    }));
+                    });
+                }
+                // Files named since a miss was cached settle now,
+                // not after the miss minute runs out.
+                log.reconcile_miss.clear();
+                log.send_input(Input::ApplyBatch(relinked));
+                if landed {
+                    // New entries can name chats already marked
+                    // rebuilt against the old (or still empty)
+                    // index: that mark must not stand, or their
+                    // lost bubbles never rebuild this launch.
+                    log.rebuilt_chats.clear();
                 }
                 // A chat already open (restored tab) gets its
                 // lost bubbles rebuilt from disk now; a chat
@@ -1096,7 +1117,22 @@ impl MessageLog {
     /// chat being opened or recovered, never every indexed chat,
     /// so a cleared chat's files do not resurrect unasked.
     pub(super) fn rebuild_indexed(&mut self, chat: &OpenChat) {
-        let mut rebuilt = 0;
+        self.rebuild_indexed_forced(chat, false);
+    }
+
+    pub(super) fn rebuild_indexed_forced(&mut self, chat: &OpenChat, force: bool) {
+        // No entries yet is not "rebuilt": the index loads in
+        // the background, and a chat opened before it lands
+        // was marked here and never rebuilt once it did.
+        // Scanning an empty index on each open costs nothing;
+        // entries landing also clear the marks (above).
+        if self.indexed_entries.is_empty() {
+            return;
+        }
+        if !force && !self.rebuilt_chats.insert(chat.id.clone()) {
+            return;
+        }
+        let mut changes = Vec::new();
         for (entry, file) in &self.indexed_entries {
             if entry.sent_at <= 0
                 || entry.message_id.is_empty()
@@ -1116,8 +1152,7 @@ impl MessageLog {
                 continue;
             };
             let from_me = entry.from_me.unwrap_or(false);
-            rebuilt += 1;
-            self.send_input(Input::from(MessageChange::Received(Message {
+            changes.push(MessageChange::Received(Message {
                 chat: ChatId::new(&entry.chat),
                 id: entry.message_id.clone(),
                 from_me,
@@ -1146,13 +1181,18 @@ impl MessageLog {
                 edited: false,
                 deleted: false,
                 delivery: Delivery::Sent,
-            })));
+            }));
         }
-        if rebuilt > 0 {
+        if !changes.is_empty() {
             natizap_ui::log_note(&format!(
-                "history recovery: {rebuilt} indexed media bubbles rebuilt from disk for chat={}",
+                "history recovery: {} indexed media bubbles rebuilt from disk for chat={}",
+                changes.len(),
                 chat.id.as_str()
             ));
+            // Bulk lane, one transaction: filing these ahead of
+            // the chat's own Open, one transaction each, blanked
+            // the pane for hundreds of writes after a restore.
+            self.send_input(Input::ApplyBatch(changes));
         }
     }
 

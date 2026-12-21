@@ -119,18 +119,22 @@ impl Fetch {
     }
 }
 
-/// Every attachment on screen is a candidate to fetch on sight; whether
-/// it starts is the automatic download decision's to make (the chat's
-/// switch, the account's, the archived hold, the age window and the
-/// size limit), where the thread is shown. Files whose link expired are
-/// not tried: they would fail, and each failure makes the client ask
-/// WhatsApp for a new media connection, which it rate-limits for the
-/// account. What opens only once waits for its click.
+/// Every attachment on screen is a candidate to settle on sight;
+/// whether it downloads is the automatic download decision's to
+/// make (the chat's switch, the account's, the archived hold, the
+/// age window and the size limit), where the thread is shown.
+/// Expired links are included for the disk look alone: a file
+/// already in the media folder settles its bubble without any
+/// network, and the download itself still refuses an expired link
+/// (`fetch` with `Then::Keep`), so nothing asks WhatsApp for a new
+/// media connection. Excluding them here left restored/old media
+/// as a placeholder bubble forever while the viewer, which looks
+/// on disk, opened the same file normally. What opens only once
+/// waits for its click.
 pub(crate) fn fetch_on_sight(messages: &[Message]) -> Vec<Fetch> {
     messages
         .iter()
         .filter(|message| message.view_once.is_none())
-        .filter(|message| !message.media.as_ref().is_some_and(Media::link_expired))
         .filter(|message| {
             matches!(
                 message.kind,
@@ -405,7 +409,7 @@ mod tests {
             .into_iter()
             .map(|fetch| fetch.message_id)
             .collect();
-        assert_eq!(ids, ["small-bare"]);
+        assert_eq!(ids, ["small-bare", "expired"]);
     }
 
     #[test]

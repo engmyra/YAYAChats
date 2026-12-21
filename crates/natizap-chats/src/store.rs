@@ -139,10 +139,18 @@ impl ChatStore {
         // migration list numbered differently (e.g. with an extra
         // column migration before `owner`) can carry a
         // user_version past these tables without having them.
-        // Creating them if missing never touches chat data.
+        // Creating them if missing never touches chat data. The
+        // self-alias delete heals a restored old backup before
+        // load: survivor -> survivor is not an alias and made
+        // readings duplicate every message in that chat.
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS owner (jid TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS owner_blocked (jid TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS aliases (
+                 alias TEXT PRIMARY KEY,
+                 chat TEXT NOT NULL
+             );
+             DELETE FROM aliases WHERE alias = chat;",
         )?;
         // Same skew guard for the read marker: a cache whose
         // version ran ahead without the column would fail every
@@ -417,8 +425,19 @@ impl ChatStore {
                 }
             }
             let mut alias = tx.prepare_cached("INSERT OR REPLACE INTO aliases VALUES (?1, ?2)")?;
+            let mut remove_alias =
+                tx.prepare_cached("DELETE FROM aliases WHERE alias = ?1")?;
+            for from in &dirty.removed_aliases {
+                remove_alias.execute(params![from.as_str()])?;
+            }
             for (from, to) in &dirty.aliases {
-                alias.execute(params![from.as_str(), to.as_str()])?;
+                if from == to {
+                    // Never persist a self-alias, whatever path
+                    // produced it; delete any restored row instead.
+                    remove_alias.execute(params![from.as_str()])?;
+                } else {
+                    alias.execute(params![from.as_str(), to.as_str()])?;
+                }
             }
             let mut person =
                 tx.prepare_cached("INSERT OR REPLACE INTO people VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
@@ -612,6 +631,50 @@ mod tests {
 
         store.clear()?;
         assert_eq!(store.load()?.listed(0).len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn self_aliases_are_deleted_on_open_and_never_saved() -> rusqlite::Result<()> {
+        // A restored old backup can carry survivor -> survivor.
+        // Opening the cache deletes it before load, and save
+        // refuses to write one back.
+        let path = std::env::temp_dir().join(format!(
+            "yayachats-chats-self-alias-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let store = ChatStore::open(&path)?;
+            store.connection.execute_batch(
+                "INSERT INTO aliases VALUES ('123@bot', '123@bot');
+                 INSERT INTO aliases VALUES ('13135550002@s.whatsapp.net', '123@bot');",
+            )?;
+        }
+        let mut store = ChatStore::open(&path)?;
+        let count: i64 = store.connection.query_row(
+            "SELECT COUNT(*) FROM aliases WHERE alias = chat",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 0);
+        let book = ChatBook::default();
+        let dirty = Dirty {
+            aliases: vec![(
+                ChatId::new("123@bot"),
+                ChatId::new("123@bot"),
+            )],
+            ..Dirty::default()
+        };
+        store.save(&book, &dirty)?;
+        let count: i64 = store.connection.query_row(
+            "SELECT COUNT(*) FROM aliases WHERE alias = chat",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 0);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
         Ok(())
     }
 

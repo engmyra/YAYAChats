@@ -99,10 +99,10 @@ struct Worker {
     recovered: HashSet<ChatId>,
     /// Recovery pages still to ask for, by the address asked:
     /// each history chunk that answers pages back one more,
-    /// anchored at its oldest message, until these run out or
-    /// a short page says the phone has no more. The last anchor
-    /// asked from stands beside the count, so a repeated chunk
-    /// cannot loop the chain.
+    /// anchored at its oldest message, until these run out.
+    /// The last anchor asked from stands beside the count, so
+    /// a repeated chunk is ignored — it neither loops the
+    /// chain nor kills it.
     recovering: HashMap<ChatId, (u8, String)>,
     translating: Sync,
     account: Account,
@@ -446,7 +446,7 @@ impl Worker {
                     // Manual: whatever the automatic ask did
                     // this launch, ask again and page deeper.
                     self.recovered.insert(seat.chat.id.clone());
-                    let page = recent_page(seat);
+                    let page = recent_page(seat, &self.store);
                     if let Output::Resend { chat, .. } = &page {
                         self.recovering
                             .insert(chat.clone(), (pages.saturating_sub(1), String::new()));
@@ -692,9 +692,12 @@ impl Worker {
                     shown.push(Output::HistoryFiled);
                     // A recovery chain in progress pages back
                     // one more from this chunk's oldest message
-                    // in the chat asked for, until its pages run
-                    // out, a short page says the phone has no
-                    // more, or the same anchor repeats.
+                    // in the chat asked for, while pages remain
+                    // and the chunk brought messages: a short
+                    // page is not proof the phone has no more
+                    // (it filters what it sends), so only an
+                    // empty answer or the pages running out
+                    // ends the chain.
                     if !self.recovering.is_empty() {
                         let mut oldest: HashMap<ChatId, (usize, Anchor)> = HashMap::new();
                         for change in &changes {
@@ -741,7 +744,18 @@ impl Worker {
                             let Some((left, last)) = self.recovering.remove(&asked) else {
                                 continue;
                             };
-                            if left == 0 || count < usize::from(PHONE_PAGE) || last == anchor.id {
+                            if last == anchor.id {
+                                // The same page again — a second
+                                // asker, a resent chunk, or the
+                                // phone answering the next ask
+                                // with nothing older. It must not
+                                // kill the chain: keep the pages
+                                // left and wait for a chunk that
+                                // actually pages back.
+                                self.recovering.insert(asked, (left, last));
+                                continue;
+                            }
+                            if left == 0 || count == 0 {
                                 natizap_ui::log_note(&format!(
                                     "history recovery: chain done chat={} page_messages={count}",
                                     asked.as_str()
@@ -780,6 +794,33 @@ impl Worker {
                     seat.refresh |= touches(&seat.chat, std::slice::from_ref(&change));
                 }
                 log_error(self.store.apply(&[*change]), "could not store a message");
+            }
+            Input::ApplyBatch(changes) => {
+                if self.blocked || changes.is_empty() {
+                    return;
+                }
+                for seat in self.seats.values_mut() {
+                    seat.refresh |= touches(&seat.chat, &changes);
+                }
+                // Sliced like a history chunk: one transaction
+                // of thousands of relinks/rebuilt bubbles held
+                // the worker while a chat opening queued in
+                // control behind it, and the pane stood blank
+                // for the whole batch. Between slices the
+                // control lane files and an opened chat shows.
+                for slice in changes.chunks(HISTORY_SLICE) {
+                    log_error(self.store.apply(slice), "could not store messages");
+                    let mut waiting = Vec::new();
+                    drain(&lanes.control, CONTROL_PASS, &mut waiting);
+                    let urgent = waiting.iter().any(shows_at_once);
+                    for input in waiting {
+                        self.file(input, lanes, outputs, arrived, shown);
+                        self.flush_opened(arrived, outputs);
+                    }
+                    if urgent {
+                        self.flush_shown(arrived, outputs);
+                    }
+                }
             }
         }
     }
@@ -848,6 +889,21 @@ fn show(
         seat.oldest = oldest;
         shown.push(rows);
         shown.extend(resend.filter(|_| asked.insert(chat.id.clone())));
+        // The chat list's preview is newer than anything filed
+        // here: its latest message itself is missing. This was
+        // the UI's own preview ask, a second asker beside this
+        // one whose duplicate chunk then met the chain; the
+        // worker is the single asker now, and a preview still
+        // newer on a later opening asks again even though the
+        // once-per-launch ask already ran.
+        let preview_newer = seat.opened
+            && seat.filter.is_none()
+            && chat.id.is_conversation()
+            && chat.last_at.is_some_and(|at| {
+                store
+                    .latest_sent_at(&chat.addresses)
+                    .is_none_or(|newest| at > newest)
+            });
         // Nothing kept here and the phone has more: ask it for the
         // newest messages once, rather than leave the chat blank until
         // someone presses for older ones. `go_back` counts back from
@@ -859,15 +915,16 @@ fn show(
         } else if seat.opened
             && seat.filter.is_none()
             && chat.id.is_conversation()
-            && recovered.insert(chat.id.clone())
+            && (recovered.insert(chat.id.clone()) || preview_newer)
         {
             // Recover what a rolled-back store batch lost (the
             // constraint-failed rounds): a sent message whose
             // Sending, Accepted and echo all rolled back left
             // no row here, and newer messages after it mean
-            // neither the preview-newer ask nor Load earlier
-            // (which pages before the oldest shown) ever
-            // reaches the gap. Once per chat per launch, on
+            // Load earlier (which pages before the oldest
+            // shown) never reaches the gap. Once per chat per
+            // launch — and again whenever the preview stands
+            // newer than anything filed — on
             // opening, ask the phone for the recent page
             // ending at the chat list's latest message; what
             // is already kept dedupes on filing, a stale local
@@ -878,7 +935,7 @@ fn show(
             // messages), so the ask chains: each answering
             // chunk pages back one more, AUTO_RECOVERY_PAGES
             // pages in all, then stops.
-            let page = recent_page(seat);
+            let page = recent_page(seat, store);
             if let Output::Resend { chat, .. } = &page {
                 recovering.insert(chat.clone(), (AUTO_RECOVERY_PAGES - 1, String::new()));
                 natizap_ui::log_note(&format!(
@@ -916,8 +973,14 @@ const AUTO_RECOVERY_PAGES: u8 = 4;
 /// The recent page of `seat`'s chat, asked of the phone to
 /// recover any message this computer lost: counting back from
 /// the chat list's latest message, exact anchor when known.
-fn recent_page(seat: &Seat) -> Output {
-    let (chat, before) = recent_anchor(seat);
+fn recent_page(seat: &Seat, store: &MessageStore) -> Output {
+    let (chat, mut before) = recent_anchor(seat);
+    // The preview's last_at can lag the messages actually
+    // missing; counting back from before them never includes
+    // them. Anchor just after the newest of preview and store.
+    if let Some(stored) = store.latest_sent_at(&seat.chat.addresses) {
+        before.sent_at = before.sent_at.max(stored + 1);
+    }
     Output::Resend {
         chat,
         before,

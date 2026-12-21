@@ -201,6 +201,12 @@ enum Input {
     /// whatever was already asked this launch.
     Recover(Pane, u8),
     Apply(Box<MessageChange>),
+    /// Many changes filed in the bulk lane, in slices with the
+    /// control lane drained between them: index relinks and
+    /// rebuilt bubbles after a restore, which nobody waits on
+    /// and which must never queue ahead of a chat opening,
+    /// one transaction each or as one blocking whole.
+    ApplyBatch(Vec<MessageChange>),
     /// What the open group says about its members.
     Members(ChatId, Members),
     /// What people are called.
@@ -266,6 +272,7 @@ impl Input {
             Input::Apply(change) if matches!(&**change, MessageChange::MediaSaved { .. }) => {
                 Lane::Bulk
             }
+            Input::ApplyBatch(_) => Lane::Bulk,
             _ => Lane::Control,
         }
     }
@@ -451,6 +458,11 @@ pub struct MessageLog {
     /// batch) can have its bubble rebuilt from the file already
     /// on disk, without asking the phone.
     indexed_entries: Vec<(media_index::Entry, PathBuf)>,
+    /// Chats whose indexed bubbles were already rebuilt this
+    /// launch: rebuilding on every open flooded the worker ahead
+    /// of the open itself and blanked the pane after a restore.
+    /// A manual Recover rebuilds again regardless.
+    rebuilt_chats: HashSet<ChatId>,
     /// Attachments looked for on disk and not found, by message id
     /// and when: the look walks every candidate folder (in a group,
     /// every sender subfolder too) on the UI thread, and every
@@ -869,6 +881,7 @@ impl MessageLog {
             saved_files: HashMap::new(),
             indexed_files: HashMap::new(),
             indexed_entries: Vec::new(),
+            rebuilt_chats: HashSet::new(),
             reconcile_miss: HashMap::new(),
             posters: HashSet::new(),
             failed,
@@ -1186,9 +1199,26 @@ impl MessageLog {
     }
 
     fn send_input(&self, input: Input) {
-        // Local inputs are control lane, unbounded, and the worker
-        // lives as long as `self`.
-        self.inputs.try_send(input);
+        // Most local inputs are control lane, unbounded, and
+        // the worker lives as long as `self` — but ApplyBatch
+        // and MediaSaved ride the bounded bulk lane, and a
+        // full lane drops the whole batch: thousands of index
+        // relinks or rebuilt bubbles gone with only a generic
+        // lane-full line to show for it. Name what was dropped.
+        let dropped = match &input {
+            Input::ApplyBatch(changes) => Some(format!("apply batch of {} changes", changes.len())),
+            Input::Apply(change) if matches!(&**change, MessageChange::MediaSaved { .. }) => {
+                Some("media-saved relink".to_owned())
+            }
+            _ => None,
+        };
+        if !self.inputs.try_send(input)
+            && let Some(dropped) = dropped
+        {
+            natizap_ui::log_note(&format!(
+                "message worker: dropped {dropped} (bulk lane full or stopped)"
+            ));
+        }
     }
 
     fn receive(&mut self, output: Output, cx: &mut Context<Self>) {
@@ -1336,66 +1366,12 @@ impl MessageLog {
                             self.make_poster(job, cx);
                         }
                     }
-                    // Preview newer than newest shown: ask phone
-                    // once for the recent page, exact anchor.
-                    let newest = items.iter().rev().find_map(|item| match item {
-                        Item::Bubble(bubble) => Some(bubble.sent_at),
-                        Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
-                    });
-                    if let Some(newest) = newest {
-                        let mut ask = None;
-                        for thread in self.threads_of(&chat) {
-                            // Preview id wins as the exact anchor;
-                            // without it fall back to `last_at + 1`
-                            // with an empty id, never both anchors.
-                            if thread.date_filter.is_none()
-                                && thread.auto_asked == 0
-                                && thread.open.last_at.is_some_and(|at| at > newest)
-                            {
-                                thread.auto_asked = 1;
-                                ask = Some((
-                                    if thread.open.id.is_bot() {
-                                        thread.open.id.clone()
-                                    } else {
-                                        thread
-                                            .open
-                                            .addresses
-                                            .iter()
-                                            .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
-                                            .cloned()
-                                            .unwrap_or_else(|| thread.open.id.clone())
-                                    },
-                                    // Count back from just after
-                                    // the latest message, empty id:
-                                    // anchoring at the latest
-                                    // message itself pages before
-                                    // it and excludes it, so a
-                                    // missing latest (the preview
-                                    // itself) could never return.
-                                    Anchor {
-                                        id: String::new(),
-                                        from_me: thread.open.last_from_me,
-                                        sent_at: thread
-                                            .open
-                                            .last_at
-                                            .map_or(newest + 1, |at| at + 1),
-                                    },
-                                ));
-                            }
-                        }
-                        if let Some((address, anchor)) = ask {
-                            let asking = self
-                                .protocol
-                                .read(cx)
-                                .resend_history(&address, &anchor, 50, cx);
-                            cx.spawn(async move |_, _| {
-                                if let Err(error) = asking.await {
-                                    tracing::warn!(%error, "recent history ask failed");
-                                }
-                            })
-                            .detach();
-                        }
-                    }
+                    // No preview-newer ask here: the worker's
+                    // opening ask is the single asker (it also
+                    // re-asks while the preview stands newer
+                    // than anything filed). A second asker here
+                    // sent a duplicate page whose chunk met
+                    // the recovery chain as a repeated anchor.
                 }
             }
             Output::Resend {
