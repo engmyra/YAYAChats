@@ -156,6 +156,11 @@ pub const PT_BR: Catalog = &[
     ("Speaker", "Alto-falante"),
     ("Camera", "Câmera"),
     ("Ringtone", "Toque"),
+    ("Captions language (CC)", "Idioma das legendas (CC)"),
+    (
+        "The language the other end speaks, by exact code. Auto follows the interface language.",
+        "O idioma que o outro lado fala, pelo código exato. Automático segue o idioma da interface.",
+    ),
     (
         "What a call coming in rings with. Choosing one plays it.",
         "O som de uma chamada recebida. Escolher um toque o reproduz.",

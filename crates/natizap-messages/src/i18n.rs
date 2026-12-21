@@ -728,6 +728,11 @@ pub const PT_BR: Catalog = &[
     ("Copy link", "Copiar link"),
     // Settings.
     ("Typing", "Digitação"),
+    ("Show typing and recording", "Mostrar digitando e gravando"),
+    (
+        "In the chat list, the header and above the composer",
+        "Na lista de conversas, no cabeçalho e acima do campo de mensagem",
+    ),
     ("Names while typing", "Nomes ao digitar"),
     (
         "Say who is typing beside their pictures",

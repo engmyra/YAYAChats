@@ -34,10 +34,23 @@ impl ChatList {
         })
     }
 
+    /// Shows who is typing or recording in the rows from now on,
+    /// or not: off, each row keeps its last-message preview.
+    /// Tracking itself never stops.
+    pub fn set_show_typing(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.show_typing != on {
+            self.show_typing = on;
+            cx.notify();
+        }
+    }
+
     /// What `row` says in place of its last message while someone types or
     /// records in it: "typing…" alone, "Ana is typing…" in a group.
     #[must_use]
     pub fn typing_line(&self, row: &ChatRow, cx: &App) -> Option<SharedString> {
+        if !self.show_typing {
+            return None;
+        }
         let typers = self.typing.in_chat(&row.addresses);
         let (who, activity) = typers.first()?;
         if !row.id.is_group() {

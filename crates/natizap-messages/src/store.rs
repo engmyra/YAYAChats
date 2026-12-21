@@ -1915,6 +1915,129 @@ fn star(tx: &rusqlite::Transaction<'_>, message_id: &str, starred: bool) -> rusq
     Ok(())
 }
 
+/// A real copy of an own message (its echo, or the phone's
+/// history asked back on opening the chat) settles a stale
+/// local clock row left by a rolled-back batch: the Sending
+/// row landed, its Accepted and echo rolled back with their
+/// batch, and the bubble stood on its clock — or, once the
+/// recovered copy filed beside it, showed twice. Only a row
+/// still sending minutes after it went: a live echo beating
+/// acceptance must not delete the local row, or the Accepted
+/// that follows would have nowhere to put its secret and
+/// uploaded-media record. Matched by kind, words and the
+/// send's own second, media by a fact of the file itself;
+/// the same chat first, then its LID/phone alias shape. One
+/// local row per real copy, so sending the same words twice
+/// still stands twice. Nothing is resent: this only removes
+/// the local placeholder the real copy replaces.
+fn settle_stale_local(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result<()> {
+    let stale_before: i64 = tx.query_row(
+        "SELECT CAST(strftime('%s', 'now') AS INTEGER) - 120",
+        [],
+        |row| row.get(0),
+    )?;
+    if message.sent_at > stale_before {
+        return Ok(());
+    }
+    let candidates = {
+        let mut statement = tx.prepare_cached(
+            "SELECT chat, id, sent_at, text, media_name, media_size, \
+                    media_width, media_height, media_seconds \
+             FROM messages \
+             WHERE from_me = 1 AND delivery = 'sending' \
+               AND id LIKE 'local-%' AND kind = ?1 \
+               AND sent_at BETWEEN ?2 AND ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                message.kind.label(),
+                message.sent_at - 5,
+                message.sent_at + 5
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                ))
+            },
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let media = message.media.as_ref();
+    let same = |candidate: &(
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    )| {
+        if candidate.3 != message.text {
+            return false;
+        }
+        match media {
+            // Words (or a wordless kind: location, contact,
+            // poll) and the second are the match.
+            None => true,
+            Some(media) => {
+                matches!(
+                    (candidate.5, media.size.and_then(|size| i64::try_from(size).ok())),
+                    (Some(a), Some(b)) if a == b
+                ) || matches!(
+                    (&candidate.4, &media.file_name),
+                    (Some(a), Some(b)) if a == b
+                ) || matches!(
+                    (
+                        candidate.6,
+                        candidate.7,
+                        media.width.map(i64::from),
+                        media.height.map(i64::from),
+                    ),
+                    (Some(a), Some(b), Some(c), Some(d)) if a == c && b == d
+                ) || matches!(
+                    (candidate.8, media.seconds.map(i64::from)),
+                    (Some(a), Some(b)) if a == b
+                )
+            }
+        }
+    };
+    let alias_shaped = |chat: &str| {
+        let lid = |chat: &str| chat.ends_with("@lid");
+        let phone = |chat: &str| chat.ends_with("@s.whatsapp.net");
+        (lid(chat) && phone(message.chat.as_str())) || (phone(chat) && lid(message.chat.as_str()))
+    };
+    let chosen = candidates
+        .iter()
+        .filter(|candidate| same(candidate))
+        .min_by_key(|candidate| {
+            (
+                candidate.0 != message.chat.as_str(),
+                !alias_shaped(&candidate.0),
+                (candidate.2 - message.sent_at).abs(),
+            )
+        })
+        .filter(|candidate| {
+            candidate.0 == message.chat.as_str()
+                || (alias_shaped(&candidate.0) && candidate.2 == message.sent_at)
+        });
+    if let Some((chat, local_id, ..)) = chosen {
+        tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
+            .execute(params![chat, local_id])?;
+        natizap_ui::log_note("recovered sent message settled its stale local row");
+    }
+    Ok(())
+}
+
 /// Files a message. A copy already there keeps what it holds, and only
 /// gains the media details it lacks: messages filed before natizap read
 /// media come again when the phone resends their history. Where a
@@ -1953,6 +2076,9 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
             ])?;
         }
         _ => {}
+    }
+    if message.from_me && !message.id.starts_with("local-") {
+        settle_stale_local(tx, message)?;
     }
     if message.from_me {
         // Own echo under the chat's other address (LID vs phone):

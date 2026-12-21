@@ -93,6 +93,10 @@ struct Worker {
     names: Arc<HashMap<ChatId, PersonName>>,
     /// Chats whose missing media was asked for, once per launch.
     asked: HashSet<ChatId>,
+    /// Chats whose recent page was asked of the phone this
+    /// launch, to recover any message a rolled-back store
+    /// batch lost: once per chat, on its first opening.
+    recovered: HashSet<ChatId>,
     translating: Sync,
     account: Account,
     /// When rows were last read for the screen, so a flood of
@@ -161,6 +165,7 @@ pub(super) async fn sync(
         seats: HashMap::new(),
         names: Arc::default(),
         asked: HashSet::new(),
+        recovered: HashSet::new(),
         translating: Sync::new(ringing),
         account,
         last_shown: None,
@@ -385,7 +390,13 @@ impl Worker {
                 }
                 continue;
             }
-            shown.extend(show(&self.store, seat, arrived, &mut self.asked));
+            shown.extend(show(
+                &self.store,
+                seat,
+                arrived,
+                &mut self.asked,
+                &mut self.recovered,
+            ));
         }
         shown
     }
@@ -682,6 +693,7 @@ fn show(
     seat: &mut Seat,
     arrived: &mut Vec<(ChatId, Unread)>,
     asked: &mut HashSet<ChatId>,
+    recovered: &mut HashSet<ChatId>,
 ) -> Vec<Output> {
     let chat = &seat.chat;
     let mut shown = Vec::new();
@@ -742,7 +754,27 @@ fn show(
         // just after the chat's latest message then.
         if blank && seat.filter.is_none() && seat.older == Older::OnPhone && !seat.asked_recent {
             seat.asked_recent = true;
+            recovered.insert(chat.id.clone());
             shown.extend(go_back(seat));
+        } else if seat.opened
+            && seat.filter.is_none()
+            && chat.id.is_conversation()
+            && recovered.insert(chat.id.clone())
+        {
+            // Recover what a rolled-back store batch lost (the
+            // constraint-failed rounds): a sent message whose
+            // Sending, Accepted and echo all rolled back left
+            // no row here, and newer messages after it mean
+            // neither the preview-newer ask nor Load earlier
+            // (which pages before the oldest shown) ever
+            // reaches the gap. Once per chat per launch, on
+            // opening, ask the phone for the recent page
+            // ending at the chat list's latest message; what
+            // is already kept dedupes on filing, a stale local
+            // clock row settles against its real copy in the
+            // store, and nothing is ever resent. Paced by the
+            // user opening chats, one page each.
+            shown.push(recent_page(seat));
         }
     }
     seat.opened = false;
@@ -763,6 +795,64 @@ const ACKNOWLEDGED: u32 = 50;
 /// The messages the phone sends back at a time.
 const PHONE_PAGE: u8 = 50;
 
+/// The recent page of `seat`'s chat, asked of the phone to
+/// recover any message this computer lost: counting back from
+/// the chat list's latest message, exact anchor when known.
+fn recent_page(seat: &Seat) -> Output {
+    let (chat, before) = recent_anchor(seat);
+    Output::Resend {
+        chat,
+        before,
+        count: PHONE_PAGE,
+    }
+}
+
+/// Where a recent-page ask counts back from: just after the
+/// chat's latest message as the chat list knows it (`last_at`),
+/// not from now: an anchor at now can page past the end of a
+/// quiet chat and come back with nothing, or with a window
+/// that does not meet the chat's last message. Only a chat
+/// whose latest message is unknown counts back from now. The
+/// preview id, when known, is the exact anchor and wins:
+/// count back from that message itself. Without it, fall back
+/// to just after the latest message (`last_at + 1`) so the
+/// page neither repeats the last message nor skips the one
+/// before it.
+fn recent_anchor(seat: &Seat) -> (ChatId, Anchor) {
+    let now = Local::now().timestamp();
+    let exact = seat
+        .chat
+        .last_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty());
+    let sent_at = seat.chat.last_at.map_or(now, |at| {
+        if exact {
+            at.min(now)
+        } else {
+            (at + 1).min(now + 1)
+        }
+    });
+    let address = seat
+        .chat
+        .addresses
+        .iter()
+        .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
+        .cloned()
+        .unwrap_or_else(|| seat.chat.id.clone());
+    (
+        address,
+        Anchor {
+            id: if exact {
+                seat.chat.last_id.clone().unwrap_or_default()
+            } else {
+                String::new()
+            },
+            from_me: seat.chat.last_from_me,
+            sent_at,
+        },
+    )
+}
+
 /// Shows `seat` the messages before those it shows: the next ones kept
 /// here, or else asks the phone for some, which arrive as a history sync.
 fn go_back(seat: &mut Seat) -> Option<Output> {
@@ -773,55 +863,12 @@ fn go_back(seat: &mut Seat) -> Option<Output> {
             None
         }
         Older::OnPhone => {
-            // Nothing shown yet: there is no oldest message to count back
-            // from, so ask for the newest ones there are, counting back
-            // from just after the chat's latest message as the chat
-            // list knows it (`last_at`), not from now: an anchor at
-            // now can page past the end of a quiet chat and come back
-            // with nothing, or with a window that does not meet the
-            // chat's last message. Only a chat whose latest message is
-            // unknown counts back from now. Without this a chat with
-            // nothing kept on this computer could never be filled from
-            // the phone at all.
-            let (chat, before) = seat.oldest.clone().unwrap_or_else(|| {
-                let now = Local::now().timestamp();
-                // The preview id, when known, is the exact anchor and
-                // wins: count back from that message itself. Without
-                // it, fall back to just after the latest message
-                // (`last_at + 1`) so the page neither repeats the
-                // last message nor skips the one before it.
-                let exact = seat
-                    .chat
-                    .last_id
-                    .as_deref()
-                    .is_some_and(|id| !id.is_empty());
-                let sent_at = seat.chat.last_at.map_or(now, |at| {
-                    if exact {
-                        at.min(now)
-                    } else {
-                        (at + 1).min(now + 1)
-                    }
-                });
-                let address = seat
-                    .chat
-                    .addresses
-                    .iter()
-                    .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
-                    .cloned()
-                    .unwrap_or_else(|| seat.chat.id.clone());
-                (
-                    address,
-                    Anchor {
-                        id: if exact {
-                            seat.chat.last_id.clone().unwrap_or_default()
-                        } else {
-                            String::new()
-                        },
-                        from_me: seat.chat.last_from_me,
-                        sent_at,
-                    },
-                )
-            });
+            // Nothing shown yet: there is no oldest message to
+            // count back from, so ask for the newest ones
+            // there are (see `recent_anchor`). Without this a
+            // chat with nothing kept on this computer could
+            // never be filled from the phone at all.
+            let (chat, before) = seat.oldest.clone().unwrap_or_else(|| recent_anchor(seat));
             seat.extra += usize::from(PHONE_PAGE);
             Some(Output::Resend {
                 chat,

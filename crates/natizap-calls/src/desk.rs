@@ -17,6 +17,7 @@ use std::sync::Arc;
 use natizap_speech::SpeechModel;
 use natizap_translate::TranslationModels;
 
+pub use crate::choices::CaptionsLanguage;
 use crate::choices::Choices;
 use crate::log::CallLog;
 use crate::quality::{Quality, QualityWatch};
@@ -378,6 +379,20 @@ impl CallDesk {
     #[must_use]
     pub fn ringtone(&self) -> Ringtone {
         self.choices.ringtone
+    }
+
+    /// The language live captions listen in, by exact code.
+    #[must_use]
+    pub fn captions_language(&self) -> CaptionsLanguage {
+        self.choices.captions_language
+    }
+
+    /// Listens to captions in `language` from the next time they start,
+    /// keeping the choice.
+    pub fn set_captions_language(&mut self, language: CaptionsLanguage, cx: &mut Context<Self>) {
+        self.choices.captions_language = language;
+        self.choices.write(self.settings.clone(), cx);
+        cx.notify();
     }
 
     /// The user's own ringtone file, when one is chosen instead

@@ -11,6 +11,7 @@ use natizap_chats::ChatList;
 use natizap_mcp::{AgentAsked, McpServer};
 use natizap_messages::{
     ArchivedHold, DownloadFolderChanged, MessageLog, MessageSent, StoredStatus,
+    TypingIndicatorsChanged,
 };
 use natizap_protocol::Protocol;
 use natizap_session::Session;
@@ -61,6 +62,19 @@ impl Stores {
                 cx,
             )
         });
+        // The chat list follows the typing/recording setting,
+        // kept with the messages: its kept choice first, then
+        // every change from the settings page.
+        chats.update(cx, |list, cx| {
+            list.set_show_typing(messages.read(cx).typing_indicators(), cx)
+        });
+        cx.subscribe(&messages, {
+            let chats = chats.clone();
+            move |_, changed: &TypingIndicatorsChanged, cx| {
+                chats.update(cx, |list, cx| list.set_show_typing(changed.0, cx));
+            }
+        })
+        .detach();
         let session = cx.new(|cx| Session::new(protocol.clone(), cx));
         // Favorite stickers live in the account's Stickers folder
         // inside the download folder, like every other file; the

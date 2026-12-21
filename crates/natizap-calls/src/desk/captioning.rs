@@ -86,7 +86,7 @@ impl CallDesk {
     /// Translates the captions into the interface's language, or stops,
     /// asking first when the models have to be downloaded.
     pub(crate) fn toggle_caption_translation(&mut self, cx: &mut Context<Self>) {
-        let into = tongue(cx);
+        let into = self.tongue(cx);
         let Some(captions) = self.call.as_mut().and_then(|call| call.captions.as_mut()) else {
             return;
         };
@@ -115,7 +115,7 @@ impl CallDesk {
         match self.caption_question.take() {
             Some(CaptionQuestion::Speech) => self.start_captions(cx),
             Some(CaptionQuestion::Translation) => {
-                let into = tongue(cx);
+                let into = self.tongue(cx);
                 if let Some(captions) = self.call.as_mut().and_then(|call| call.captions.as_mut()) {
                     captions.translating = Translating::Fetching;
                     captions.listening.translate(Some(into));
@@ -135,7 +135,7 @@ impl CallDesk {
     /// How large the download asked about is, in megabytes.
     pub(crate) fn caption_download_megabytes(&self, cx: &App) -> u32 {
         match self.caption_question {
-            Some(CaptionQuestion::Translation) => self.translation.megabytes(tongue(cx)),
+            Some(CaptionQuestion::Translation) => self.translation.megabytes(self.tongue(cx)),
             Some(CaptionQuestion::Speech) | None => natizap_speech::MODEL_MEGABYTES,
         }
     }
@@ -173,9 +173,13 @@ impl CallDesk {
     }
 
     fn start_captions(&mut self, cx: &mut Context<Self>) {
-        // The interface's language is the one to expect, unless the
-        // captions are translated.
-        let language = cx.language().code().split('-').next();
+        // The exact code chosen for captions (Settings, Calls) wins;
+        // Auto expects the interface's language (`en`, `pt` for pt-BR).
+        let language = self
+            .choices
+            .captions_language
+            .code()
+            .or_else(|| cx.language().code().split('-').next());
         let Some(call) = self.call.as_mut() else {
             return;
         };
@@ -256,10 +260,21 @@ impl CallDesk {
     }
 }
 
-/// The language captions are translated into: the interface's.
-fn tongue(cx: &App) -> Tongue {
-    match cx.language() {
-        Language::Portuguese => Tongue::Portuguese,
-        Language::English => Tongue::English,
+impl CallDesk {
+    /// The language captions are translated into: the exact code
+    /// chosen for captions when it has translation models (`ar`,
+    /// `en`, `pt`), else the interface's. So العربية (ar) both
+    /// hears Arabic with translation off and shows Arabic
+    /// captions, from any spoken language, with it on.
+    fn tongue(&self, cx: &App) -> Tongue {
+        match self.choices.captions_language.code() {
+            Some("ar") => Tongue::Arabic,
+            Some("en") => Tongue::English,
+            Some("pt") => Tongue::Portuguese,
+            _ => match cx.language() {
+                Language::Portuguese => Tongue::Portuguese,
+                Language::English => Tongue::English,
+            },
+        }
     }
 }

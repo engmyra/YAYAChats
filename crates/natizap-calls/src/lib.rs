@@ -34,8 +34,9 @@ mod window;
 
 pub use bar::{CallBar, CallPoppedOut};
 pub use desk::{
-    CallDesk, CallLayout, CallRang, CallShown, CameraState, DeviceKind, Phase, RecordingAnnounced,
-    RecordingShown, RingMessageRequested, ShareChoice, ShareChoices, Sharing, VideoShown,
+    CallDesk, CallLayout, CallRang, CallShown, CameraState, CaptionsLanguage, DeviceKind, Phase,
+    RecordingAnnounced, RecordingShown, RingMessageRequested, ShareChoice, ShareChoices, Sharing,
+    VideoShown,
 };
 pub use group::CallGroup;
 pub use i18n::PT_BR;

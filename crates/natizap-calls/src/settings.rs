@@ -12,6 +12,7 @@ use natizap_playback::{Device, Recorder, cameras, microphones, speakers};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon, Switch, Tr as _, fill, separator};
 
+use crate::choices::CaptionsLanguage;
 use crate::desk::{CallDesk, DeviceKind};
 use crate::ringtone::Ringtone;
 
@@ -182,6 +183,38 @@ impl CallSettings {
                     .text_color(rgb(tint)),
             )
             .child(cx.tr(ringtone.name()))
+    }
+
+    /// A captions (CC) language to choose, by its exact code.
+    fn captions_chip(
+        &self,
+        language: CaptionsLanguage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = *cx.theme();
+        let selected = self.desk.read(cx).captions_language() == language;
+        let tint = if selected { theme.accent } else { theme.text };
+        div()
+            .id(SharedString::from(format!(
+                "captions-language-{}",
+                language.code().unwrap_or("auto")
+            )))
+            .flex()
+            .items_center()
+            .px_3()
+            .py_1p5()
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(if selected { theme.accent } else { theme.line }))
+            .text_size(px(13.0))
+            .text_color(rgb(tint))
+            .cursor_pointer()
+            .hover(|chip| chip.bg(rgb(theme.raised)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.desk
+                    .update(cx, |desk, cx| desk.set_captions_language(language, cx));
+            }))
+            .child(language.label())
     }
 
     /// The `kind` of device to choose from `devices`, the system's own
@@ -453,6 +486,22 @@ impl Render for CallSettings {
                 }),
                 theme,
             ));
+        let captions = section(cx.tr("Captions language (CC)"), theme)
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(
+                        "The language the other end speaks, by exact code. Auto follows the interface language.",
+                    )),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    CaptionsLanguage::ALL
+                        .into_iter()
+                        .map(|language| self.captions_chip(language, cx).into_any_element()),
+                ),
+            );
         let devices = match self.listed.take() {
             Some(listed) => {
                 let sections = [
@@ -478,6 +527,8 @@ impl Render for CallSettings {
             .flex()
             .flex_col()
             .child(ringtone)
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(captions)
             .children(recording.map(|recording| {
                 div()
                     .flex()

@@ -1178,3 +1178,61 @@ fn one_refused_change_does_not_roll_back_the_batch() -> rusqlite::Result<()> {
     assert_eq!(kept[2].delivery, Delivery::Sent);
     Ok(())
 }
+
+#[test]
+fn a_recovered_sent_copy_settles_its_stale_local_row() -> rusqlite::Result<()> {
+    // The rolled-back rounds: the local Sending row landed, its
+    // Accepted and echo rolled back, and the bubble stood on its
+    // clock. The phone's history, asked back on opening the
+    // chat, files the real copy under the chat's other address:
+    // one row stands, sent, and nothing is resent. A previous
+    // same-text message a minute earlier is not the match.
+    let mut store = MessageStore::in_memory()?;
+    let mut earlier = message("1@lid", "3EB0", 9_940, "test");
+    earlier.from_me = true;
+    store.apply(&[MessageChange::Received(earlier)])?;
+    let mut outgoing = message("1@lid", "local-1", 10_000, "test");
+    outgoing.from_me = true;
+    outgoing.delivery = Delivery::Sending;
+    store.apply(&[MessageChange::Sending(outgoing)])?;
+    let mut recovered = message("1@s.whatsapp.net", "3EB1", 10_000, "test");
+    recovered.from_me = true;
+    recovered.delivery = Delivery::Delivered;
+    store.apply(&[MessageChange::Received(recovered)])?;
+
+    let both = [ChatId::new("1@lid"), ChatId::new("1@s.whatsapp.net")];
+    let messages = store.latest(&both, 10)?;
+    assert_eq!(messages.len(), 2, "earlier copy plus recovered copy");
+    assert_eq!(
+        (messages[1].id.as_str(), messages[1].delivery),
+        ("3EB1", Delivery::Delivered)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_live_echo_leaves_the_local_row_for_acceptance() -> rusqlite::Result<()> {
+    // Minutes-old is stale; seconds-old is a live send whose
+    // Accepted still has to land its secret and media record
+    // on the local row, so the echo must not delete it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or_default()
+        });
+    let mut store = MessageStore::in_memory()?;
+    let mut outgoing = message("1@lid", "local-1", now, "hey");
+    outgoing.from_me = true;
+    outgoing.delivery = Delivery::Sending;
+    store.apply(&[MessageChange::Sending(outgoing)])?;
+    let mut echo = message("1@lid", "3EB1", now, "hey");
+    echo.from_me = true;
+    store.apply(&[MessageChange::Received(echo)])?;
+    let chat = ChatId::new("1@lid");
+    assert_eq!(
+        store.latest(std::slice::from_ref(&chat), 10)?.len(),
+        2,
+        "local row stands until Accepted renames it"
+    );
+    Ok(())
+}

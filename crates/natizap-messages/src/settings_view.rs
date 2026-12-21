@@ -541,6 +541,8 @@ impl Render for ChatSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let names = self.log.read(cx).typing_look() == TypingLook::NamesAndFaces;
+        let indicators = self.log.read(cx).typing_indicators();
+        let showing = self.log.clone();
         let dots = self.log.read(cx).backdrop() == Backdrop::Dots;
         let undo = self.log.read(cx).undo_send();
         let spelling = self.log.read(cx).spell_check();
@@ -552,6 +554,14 @@ impl Render for ChatSettings {
             .flex()
             .flex_col()
             .child(heading(cx.tr("Typing"), theme))
+            .child(setting(
+                cx.tr("Show typing and recording"),
+                cx.tr("In the chat list, the header and above the composer"),
+                Switch::new("typing-indicators", indicators).on_toggle(move |on, _, cx| {
+                    showing.update(cx, |log, cx| log.set_typing_indicators(on, cx));
+                }),
+                theme,
+            ))
             .child(setting(
                 cx.tr("Names while typing"),
                 cx.tr("Say who is typing beside their pictures"),

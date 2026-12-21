@@ -61,7 +61,13 @@ fn read(store: &MessageStore, seat: &mut Seat) -> usize {
     // opening seat is its own test below.
     seat.opened = false;
     seat.refresh = true;
-    let shown = show(store, seat, &mut Vec::new(), &mut HashSet::new());
+    let shown = show(
+        store,
+        seat,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+    );
     shown
         .iter()
         .find_map(|output| match output {
@@ -138,7 +144,13 @@ fn an_opening_chat_first_paints_a_screenful_then_asks_for_the_full_window() -> r
 {
     let (store, mut seat) = chat_of(SHOWN_MESSAGES + 10)?;
     assert!(seat.opened);
-    let shown = show(&store, &mut seat, &mut Vec::new(), &mut HashSet::new());
+    let shown = show(
+        &store,
+        &mut seat,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+    );
     let painted = shown
         .iter()
         .find_map(|output| match output {
@@ -171,5 +183,49 @@ fn a_date_filtered_chat_reads_only_its_span() -> rusqlite::Result<()> {
     assert_eq!(seat.older, Older::Stored);
     seat.filter = None;
     assert_eq!(read(&store, &mut seat), 10);
+    Ok(())
+}
+
+#[test]
+fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<()> {
+    // A sent message lost to a rolled-back batch, with newer
+    // messages after it: neither the preview-newer ask nor Load
+    // earlier reaches the gap, so opening asks for the recent
+    // page ending at the chat list's latest message, once per
+    // chat per launch. What is kept dedupes on filing.
+    let (store, mut seat) = chat_of(3)?;
+    seat.chat.last_id = Some("m2".into());
+    seat.chat.last_at = Some(1_002);
+    let mut recovered = HashSet::new();
+    let shown = show(
+        &store,
+        &mut seat,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut recovered,
+    );
+    let asks: Vec<_> = shown
+        .iter()
+        .filter_map(|output| match output {
+            Output::Resend { before, count, .. } => Some((before.id.clone(), *count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks, [("m2".to_owned(), PHONE_PAGE)]);
+    // Reopening the same chat this launch does not ask again.
+    seat.opened = true;
+    let shown = show(
+        &store,
+        &mut seat,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut recovered,
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|output| matches!(output, Output::Resend { .. })),
+        "asked once per chat per launch"
+    );
     Ok(())
 }

@@ -351,6 +351,9 @@ pub struct ChatList {
     pub(crate) crm_path: PathBuf,
     /// Who is typing or recording, in every chat.
     pub(crate) typing: Typing,
+    /// Whether who is typing or recording shows in the rows:
+    /// the chat settings' choice, pushed in by the shell.
+    pub(crate) show_typing: bool,
     /// Everyone this account blocked, by every address they go by.
     pub(crate) blocked: HashSet<ChatId>,
     inputs: async_channel::Sender<Input>,
@@ -502,6 +505,7 @@ impl ChatList {
             crm,
             crm_path,
             typing: Typing::default(),
+            show_typing: true,
             blocked: HashSet::new(),
             inputs: inputs_tx,
             _tasks: [

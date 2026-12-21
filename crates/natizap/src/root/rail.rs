@@ -434,7 +434,10 @@ impl Root {
                 cx.new(|cx| ChatSettings::new(messages.clone(), archived_hold, cx)),
             )
             .searchable(&[
-                ("Typing", "names while typing"),
+                (
+                    "Typing",
+                    "show typing recording indicator names while typing hide",
+                ),
                 ("Check spelling", ""),
                 ("Undo send", ""),
                 (

@@ -16,6 +16,63 @@ use crate::volume::Loudness;
 /// Where a person's loudness is kept: this, then their address.
 const LOUDNESS: &str = "loudness.";
 
+/// The language live captions (CC) listen in, by its exact ISO 639-1
+/// code. `Auto` keeps the old behaviour: the interface language's code
+/// (`en`, or `pt` for `pt-BR`). An explicit code wins, so an Arabic call
+/// is heard as Arabic (`ar`) even with an English interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CaptionsLanguage {
+    #[default]
+    Auto,
+    Arabic,
+    English,
+    Portuguese,
+    Spanish,
+}
+
+impl CaptionsLanguage {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Arabic,
+        Self::English,
+        Self::Portuguese,
+        Self::Spanish,
+    ];
+
+    /// The exact code kept in `calls.conf` and handed to the speech
+    /// model; `None` for Auto, which follows the interface.
+    #[must_use]
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Arabic => Some("ar"),
+            Self::English => Some("en"),
+            Self::Portuguese => Some("pt"),
+            Self::Spanish => Some("es"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        self.code().unwrap_or("auto")
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|language| language.key() == key)
+    }
+
+    /// How the settings name it, in its own language, code shown.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (interface language)",
+            Self::Arabic => "العربية (ar)",
+            Self::English => "English (en)",
+            Self::Portuguese => "Português (pt)",
+            Self::Spanish => "Español (es)",
+        }
+    }
+}
+
 /// The user's choices for calls.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Choices {
@@ -72,6 +129,8 @@ pub(crate) struct Choices {
     /// the user picked and ones recorded here. The one above is
     /// the one played; it is always in this list when set.
     pub(crate) recorded_message_files: Vec<PathBuf>,
+    /// The language live captions listen in, by exact code.
+    pub(crate) captions_language: CaptionsLanguage,
 }
 
 impl Default for Choices {
@@ -97,6 +156,7 @@ impl Default for Choices {
             recorded_message: false,
             recorded_message_file: None,
             recorded_message_files: Vec::new(),
+            captions_language: CaptionsLanguage::default(),
         }
     }
 }
@@ -139,6 +199,11 @@ impl Choices {
             .filter(|(_, value)| !value.is_empty())
         {
             match key {
+                "captions_language" => {
+                    if let Some(language) = CaptionsLanguage::from_key(value) {
+                        choices.captions_language = language;
+                    }
+                }
                 "floating_ring" => choices.floating_ring = value == "yes",
                 "block_calls" => choices.block_calls = value == "yes",
                 "ringtone" => {
@@ -194,6 +259,7 @@ impl Choices {
 
     fn format(&self) -> String {
         let mut text = format!("ringtone={}\n", self.ringtone.key());
+        let _ = writeln!(text, "captions_language={}", self.captions_language.key());
         if let Some(file) = &self.ringtone_file {
             let _ = writeln!(text, "ringtone_file={}", file.display());
         }
@@ -337,6 +403,7 @@ mod tests {
             recording_announcement: Some("Recording = on".into()),
             recorded_message: true,
             recorded_message_file: Some("/home/ana/message.ogg".into()),
+            captions_language: super::CaptionsLanguage::Arabic,
             recorded_message_files: vec![
                 "/home/ana/message.ogg".into(),
                 "/home/ana/busy.mp3".into(),

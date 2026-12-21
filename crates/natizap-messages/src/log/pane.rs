@@ -379,7 +379,7 @@ impl MessageLog {
     pub(crate) fn presence_line(&self, pane: Pane, cx: &App) -> Option<String> {
         let thread = self.thread(pane)?;
         let doing = Some(&thread.open)
-            .filter(|open| !open.id.is_group())
+            .filter(|open| !open.id.is_group() && self.prefs.typing_indicators)
             .and_then(|open| {
                 self.typing
                     .in_chat(&open.addresses)

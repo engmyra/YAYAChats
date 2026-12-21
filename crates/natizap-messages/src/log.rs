@@ -167,6 +167,11 @@ pub struct DownloadFolderChanged {
     pub account: Option<String>,
 }
 
+/// Whether who is typing or recording shows, changed in settings:
+/// the chat list, in its own crate, follows it from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypingIndicatorsChanged(pub bool);
+
 /// A file, voice note or video note could not be prepared to send, with
 /// the real reason, so the view can show it instead of dropping it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,6 +523,7 @@ pub struct MessageLog {
 
 impl EventEmitter<MessageSent> for MessageLog {}
 impl EventEmitter<DownloadFolderChanged> for MessageLog {}
+impl EventEmitter<TypingIndicatorsChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
 impl EventEmitter<DocumentReady> for MessageLog {}

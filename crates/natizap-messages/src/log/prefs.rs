@@ -39,10 +39,17 @@ pub(crate) enum SpeechLanguage {
     Portuguese,
     English,
     Spanish,
+    Arabic,
 }
 
 impl SpeechLanguage {
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Portuguese, Self::English, Self::Spanish];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Portuguese,
+        Self::English,
+        Self::Spanish,
+        Self::Arabic,
+    ];
 
     fn key(self) -> &'static str {
         self.code().unwrap_or("auto")
@@ -55,6 +62,7 @@ impl SpeechLanguage {
             Self::Portuguese => Some("pt"),
             Self::English => Some("en"),
             Self::Spanish => Some("es"),
+            Self::Arabic => Some("ar"),
         }
     }
 
@@ -65,6 +73,7 @@ impl SpeechLanguage {
             Self::Portuguese => "Português",
             Self::English => "English",
             Self::Spanish => "Español",
+            Self::Arabic => "العربية",
         }
     }
 }
@@ -293,6 +302,8 @@ fn default_smart_templates() -> Vec<SmartTemplate> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ChatPrefs {
     pub(super) typing: TypingLook,
+    /// Who is typing or recording shows in the list, header and chat.
+    pub(super) typing_indicators: bool,
     pub(super) backdrop: Backdrop,
     /// Messages wait a moment before going, so they can be taken back.
     pub(super) undo_send: bool,
@@ -362,6 +373,7 @@ impl Default for ChatPrefs {
     fn default() -> Self {
         Self {
             typing: TypingLook::default(),
+            typing_indicators: true,
             backdrop: Backdrop::default(),
             undo_send: false,
             speech: SpeechLanguage::default(),
@@ -415,6 +427,8 @@ impl ChatPrefs {
             typing: value("typing")
                 .and_then(|value| TypingLook::ALL.into_iter().find(|look| look.key() == value))
                 .unwrap_or_default(),
+            // On unless turned off, files written before it existed too.
+            typing_indicators: value("typing_indicators").is_none_or(|value| value != "off"),
             backdrop: value("backdrop")
                 .and_then(|value| Backdrop::ALL.into_iter().find(|look| look.key() == value))
                 .unwrap_or_default(),
@@ -501,8 +515,9 @@ impl ChatPrefs {
             chats.join(",")
         };
         let mut text = format!(
-            "typing={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_folder_chosen={}\nrestore_done={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
+            "typing={}\ntyping_indicators={}\nbackdrop={}\nundo={}\nspeech={}\nspelling={}\ntyping_suggestions={}\nphoto_text={}\nautodownload={}\nautodownload_age={}\nmedia_copies={}\nmedia_folder_chosen={}\nrestore_done={}\nkeep_view_once_sent={}\ntranslate_target={}\nonline_translate={}\nonline_translate_google_seen={}\nauto_translate={}\nsmart_replies={}\nsmart_replies_off={}\n",
             self.typing.key(),
+            if self.typing_indicators { "on" } else { "off" },
             self.backdrop.key(),
             if self.undo_send { "on" } else { "off" },
             self.speech.key(),
@@ -569,6 +584,7 @@ mod tests {
     fn reads_back_what_it_writes_and_defaults_the_rest() {
         let prefs = ChatPrefs {
             typing: TypingLook::FacesOnly,
+            typing_indicators: false,
             backdrop: Backdrop::Dots,
             undo_send: true,
             speech: SpeechLanguage::Portuguese,
@@ -614,6 +630,7 @@ mod tests {
             ChatPrefs::parse("typing=faces\n"),
             ChatPrefs {
                 typing: TypingLook::FacesOnly,
+                typing_indicators: true,
                 backdrop: Backdrop::Plain,
                 undo_send: false,
                 speech: SpeechLanguage::Auto,

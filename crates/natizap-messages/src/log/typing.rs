@@ -5,9 +5,9 @@ use gpui::{App, AppContext as _, Context, SharedString};
 use natizap_protocol::ChatId;
 use natizap_ui::Tr as _;
 
-use super::MessageLog;
 use super::Pane;
 use super::prefs::{AutoDownload, Backdrop, SpeechLanguage};
+use super::{MessageLog, TypingIndicatorsChanged};
 use natizap_protocol::Activity;
 
 /// How the conversation shows who is typing.
@@ -44,6 +44,9 @@ pub(crate) struct Typer {
 impl MessageLog {
     /// Who is typing or recording in the open chat, this account left out.
     pub(crate) fn typers(&self, pane: Pane, cx: &App) -> Vec<Typer> {
+        if !self.prefs.typing_indicators {
+            return Vec::new();
+        }
         let protocol = self.protocol.read(cx);
         let Some(open) = self.open_chat(pane) else {
             return Vec::new();
@@ -89,6 +92,23 @@ impl MessageLog {
     /// Shows who is typing as `look` from now on, and keeps the choice.
     pub fn set_typing_look(&mut self, look: TypingLook, cx: &mut Context<Self>) {
         self.prefs.typing = look;
+        self.keep_prefs(cx);
+    }
+
+    /// Whether who is typing or recording shows anywhere.
+    #[must_use]
+    pub fn typing_indicators(&self) -> bool {
+        self.prefs.typing_indicators
+    }
+
+    /// Shows who is typing or recording from now on, or hides it
+    /// in the chat list, the header and above the composer, and
+    /// keeps the choice. Tracking itself never stops, so turning
+    /// it back on shows whoever is typing at once. This computer
+    /// never sends its own typing or recording presence either way.
+    pub fn set_typing_indicators(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.typing_indicators = on;
+        cx.emit(TypingIndicatorsChanged(on));
         self.keep_prefs(cx);
     }
 
