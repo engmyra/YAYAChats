@@ -315,6 +315,10 @@ pub(crate) enum MessageChange {
     /// a different address than the message was filed under, so they match
     /// by id alone; ids are unique.
     Progressed {
+        /// The chat the receipt names: filing matches by id
+        /// alone, but only this chat's seat refreshes — without
+        /// it every group receipt refreshed every open chat.
+        chat: ChatId,
         ids: Vec<String>,
         delivery: Delivery,
         /// Whose phone said so.
@@ -415,9 +419,9 @@ impl MessageChange {
             | Self::Nacked { chat, .. }
             | Self::Reacted { chat, .. }
             | Self::Pinned { chat, .. }
-            | Self::Forgotten { chat, .. } => Some(chat),
-            Self::Progressed { .. }
-            | Self::MediaSaved { .. }
+            | Self::Forgotten { chat, .. }
+            | Self::Progressed { chat, .. } => Some(chat),
+            Self::MediaSaved { .. }
             | Self::PosterSaved { .. }
             | Self::Starred { .. }
             | Self::Voted { .. }

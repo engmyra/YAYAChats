@@ -910,18 +910,44 @@ impl MessageStore {
                         tx.prepare_cached("DELETE FROM nacked WHERE message_id = ?1")?
                             .execute(params![id])?;
                     }
-                    tx.prepare_cached(
-                        "UPDATE messages SET id = ?3, delivery = ?5,
-                             secret = coalesce(?4, secret)
-                         WHERE id = ?2",
-                    )?
-                    .execute(params![
-                        chat.as_str(),
-                        local_id,
-                        id,
-                        secret,
-                        if nacked { "failed" } else { "sent" }
-                    ])?;
+                    // A receipt can beat acceptance here (group
+                    // delivery is fast, the send future slow):
+                    // it was kept by real id, so settle to what
+                    // it proved, not back to a single tick.
+                    let receipted: Option<String> = if nacked {
+                        None
+                    } else {
+                        tx.query_row(
+                            "SELECT CASE WHEN MAX(read_at) IS NOT NULL THEN 'read' \
+                             WHEN MAX(delivered_at) IS NOT NULL THEN 'delivered' END \
+                             FROM receipts WHERE message_id = ?1",
+                            params![id],
+                            |row| row.get(0),
+                        )?
+                    };
+                    let renamed = tx
+                        .prepare_cached(
+                            "UPDATE messages SET id = ?3, delivery = ?5,
+                                 secret = coalesce(?4, secret)
+                             WHERE id = ?2",
+                        )?
+                        .execute(params![
+                            chat.as_str(),
+                            local_id,
+                            id,
+                            secret,
+                            if nacked {
+                                "failed"
+                            } else {
+                                receipted.as_deref().unwrap_or("sent")
+                            }
+                        ])?;
+                    if renamed == 0 {
+                        // Silent before: acceptance for a local
+                        // row that is not here leaves the clock
+                        // bubble with no trace in the log.
+                        natizap_ui::log_note("accepted message had no local row to settle");
+                    }
                     if let Some(media) = media {
                         record_upload(&tx, chat, id, media)?;
                     }

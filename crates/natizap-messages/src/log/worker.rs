@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use futures::FutureExt;
@@ -94,6 +95,10 @@ struct Worker {
     asked: HashSet<ChatId>,
     translating: Sync,
     account: Account,
+    /// When rows were last read for the screen, so a flood of
+    /// urgent inputs cannot make the worker re-read the whole
+    /// window between every filing and starve the filing itself.
+    last_shown: Option<Instant>,
 }
 
 /// How many inputs one pass takes from each lane before the rows on
@@ -158,6 +163,7 @@ pub(super) async fn sync(
         asked: HashSet::new(),
         translating: Sync::new(ringing),
         account,
+        last_shown: None,
     };
 
     loop {
@@ -200,19 +206,25 @@ pub(super) async fn sync(
 
         let mut arrived: Vec<(ChatId, Unread)> = Vec::new();
         let mut shown = Vec::new();
+        // File the whole control batch, then read the rows once.
+        // Reading after every urgent input (fix215) made a busy
+        // pass re-read the full window — 120 wide rows, reactions,
+        // votes, pins, notes, download jobs — hundreds of times,
+        // and the filing of live messages queued behind readings
+        // nobody had painted yet: received bubbles and ticks
+        // minutes late, worst in groups, recovering when the
+        // backlog drained. Filing itself is cheap; one reading
+        // after the batch holds everything the batch brought.
+        let mut urgent = false;
         for input in control {
-            // A sent/accepted/live message shows at once, not after
-            // the rest of this pass: filing the whole control batch
-            // (live messages, names, members) first left its bubble
-            // and ticks waiting however long the batch took.
-            let urgent = shows_at_once(&input);
+            urgent |= shows_at_once(&input);
             worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
-            if urgent && !worker.flush_shown(&mut arrived, &outputs) {
-                return;
-            }
-            if !worker.flush_opened(&mut arrived, &outputs) {
-                return;
-            }
+        }
+        if urgent && !worker.flush_shown(&mut arrived, &outputs) {
+            return;
+        }
+        if !worker.flush_opened(&mut arrived, &outputs) {
+            return;
         }
         shown.extend(worker.collect_shown(&mut arrived, false));
         for output in shown.drain(..) {
@@ -227,8 +239,10 @@ pub(super) async fn sync(
         // an open filed between a history chunk's slices still had
         // its rows read only after every remaining chunk and bulk
         // event, so the chat stayed blank for the whole backlog.
+        let mut since_shown = 0usize;
         for input in history.into_iter().chain(bulk) {
             worker.file(input, &lanes, &outputs, &mut arrived, &mut shown);
+            since_shown += 1;
             let mut waiting = Vec::new();
             drain(&lanes.control, CONTROL_PASS, &mut waiting);
             // What the control lane carried (a message sent,
@@ -246,6 +260,19 @@ pub(super) async fn sync(
             }
             if urgent && !worker.flush_shown(&mut arrived, &outputs) {
                 return;
+            }
+            // A segment of the backlog, then the rows: ticks,
+            // Refresh and Members paint after at most a segment,
+            // never after four whole history chunks and 64 bulk
+            // inputs filed as one pass.
+            if since_shown >= 16 {
+                since_shown = 0;
+                shown.extend(worker.collect_shown(&mut arrived, false));
+                for output in shown.drain(..) {
+                    if outputs.send(output).await.is_err() {
+                        return;
+                    }
+                }
             }
         }
         shown.extend(worker.collect_shown(&mut arrived, false));
@@ -274,7 +301,7 @@ fn drain(lane: &async_channel::Receiver<Input>, most: usize, into: &mut Vec<Inpu
 /// refresh seats too, but their rows ride the next showing.
 fn shows_at_once(input: &Input) -> bool {
     match input {
-        Input::Open(..) | Input::Apply(_) => true,
+        Input::Open(..) | Input::Apply(_) | Input::Refresh | Input::Members(..) => true,
         Input::Event(event) => matches!(**event, Event::Messages(_)),
         _ => false,
     }
@@ -291,12 +318,20 @@ impl Worker {
         if !self.seats.values().any(|seat| seat.opened || seat.refresh) {
             return true;
         }
-        // No output-queue throttle: deferring to the pass end
-        // meant deferring behind the whole history+bulk backlog
-        // whenever readings queued up, which is exactly when a
-        // sent bubble's ticks and a received bubble were
-        // waiting. Coalescing on the UI side drops superseded
-        // readings, so a flood costs one applied reading.
+        // Load-shed, never lose: while the screen still holds
+        // unread readings and the last reading went out moments
+        // ago, skip this one — the refresh stands and the segment
+        // end (or the next flush past the interval) reads the
+        // newest rows once. Without this, every receipt-flood
+        // pass re-read the window per urgent input and filing
+        // starved behind its own readings.
+        if !outputs.is_empty()
+            && self
+                .last_shown
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
+        {
+            return true;
+        }
         self.collect_shown(arrived, false)
             .into_iter()
             .all(|output| outputs.try_send(output).is_ok())
@@ -326,6 +361,9 @@ impl Worker {
         arrived: &mut Vec<(ChatId, Unread)>,
         only_opened: bool,
     ) -> Vec<Output> {
+        if self.seats.values().any(|seat| seat.opened || seat.refresh) {
+            self.last_shown = Some(Instant::now());
+        }
         let mut shown = Vec::new();
         for seat in self.seats.values_mut() {
             if only_opened && !seat.opened {
@@ -1303,6 +1341,10 @@ fn open_store(path: &Path) -> Option<(MessageStore, bool)> {
 
 fn log_error(result: rusqlite::Result<()>, context: &str) {
     if let Err(error) = result {
+        // Into the log file too: a rolled-back batch is a
+        // received message that never shows, and tracing alone
+        // left Copy diagnostics with nothing to prove it.
+        natizap_ui::log_note(&format!("{context}: {error}"));
         tracing::error!(%error, "{context}");
     }
 }

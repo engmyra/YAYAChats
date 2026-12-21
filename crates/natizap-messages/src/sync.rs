@@ -126,6 +126,7 @@ fn changes(event: &Event) -> Vec<MessageChange> {
                 .collect();
             tracing::debug!(?ids, ?delivery, "receipt");
             vec![MessageChange::Progressed {
+                chat: ChatId::new(&receipt.source.chat.to_string()),
                 ids,
                 delivery,
                 by: ChatId::new(&receipt.source.sender.to_string()),

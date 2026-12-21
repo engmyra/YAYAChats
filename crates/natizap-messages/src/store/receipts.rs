@@ -75,6 +75,7 @@ mod tests {
 
     fn receipt(id: &str, by: &str, delivery: Delivery, at: i64) -> MessageChange {
         MessageChange::Progressed {
+            chat: ChatId::new("1@g.us"),
             ids: vec![id.into()],
             delivery,
             by: ChatId::new(by),

@@ -108,6 +108,14 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         caption: Option<&'a str>,
         media: Option<&'a MediaView>,
         free: bool,
+        /// Already on screen beside the local bubble: the echo
+        /// was read before acceptance filed, both stood shown
+        /// and cached, and excluding this candidate (fix216's
+        /// previous-message guard) then kept the clock bubble
+        /// beside its settled copy forever. It may still answer,
+        /// but only at the local bubble's own minute (below), so
+        /// a previous same-text message a minute earlier cannot.
+        shown_before: bool,
     }
     fn media_of(bubble: &Bubble) -> Option<&MediaView> {
         bubble.media.as_ref().or(bubble.sealed.as_ref())
@@ -120,9 +128,10 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         {
             continue;
         }
-        if !shown_ids.contains(bubble.id.as_ref()) {
+        {
             let media = media_of(bubble);
             settled.push(Settled {
+                shown_before: shown_ids.contains(bubble.id.as_ref()),
                 sent_at: bubble.sent_at,
                 // An album head carries the last picture's caption
                 // as its text; its own picture's caption is the
@@ -135,10 +144,9 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
             });
         }
         for media in &bubble.album {
-            if !shown_ids.contains(media.fetch.message_id.as_str())
-                && !media.fetch.message_id.starts_with("local-")
-            {
+            if !media.fetch.message_id.starts_with("local-") {
                 settled.push(Settled {
+                    shown_before: shown_ids.contains(media.fetch.message_id.as_str()),
                     sent_at: media.fetch.sent_at,
                     caption: media.fetch.caption.as_deref(),
                     media: Some(media),
@@ -197,15 +205,18 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         }
     }
     let mut kept: Vec<Item> = Vec::new();
+    // Local rows the incoming read itself holds beside their
+    // settled copy (echo read before acceptance): dropped from
+    // the read, or both bubbles enter the screen and the cache
+    // and the clock one can never settle again.
+    let mut dropped: Vec<&str> = Vec::new();
     for item in shown {
         let Item::Bubble(local) = item else { continue };
-        if !local.from_me
-            || !local.id.starts_with("local-")
-            || local.delivery != Delivery::Sending
-            || held.iter().any(|bubble| bubble.id == local.id)
+        if !local.from_me || !local.id.starts_with("local-") || local.delivery != Delivery::Sending
         {
             continue;
         }
+        let in_read = held.iter().any(|bubble| bubble.id == local.id);
         // No chat equality and no upper time bound: the reading
         // is this thread's own, so a settled copy in it belongs
         // here even filed under the chat's other address (LID
@@ -219,22 +230,39 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         // still excluded by its old id and by standing before
         // the send.
         let answered = settled.iter_mut().any(|candidate| {
-            let answers = candidate.free
-                && same_content(local, candidate)
-                && candidate.sent_at >= local.sent_at - 5;
+            // A candidate already shown beside the local bubble
+            // answers only at its own minute: the echo carries
+            // the send's own second, a previous same-text
+            // message stands a minute or more before it.
+            let timely = if candidate.shown_before && !in_read {
+                (candidate.sent_at - local.sent_at).abs() <= 2
+            } else {
+                candidate.sent_at >= local.sent_at - 5
+            };
+            let answers = candidate.free && same_content(local, candidate) && timely;
             if answers {
                 candidate.free = false;
             }
             answers
         });
-        if !answered {
+        if in_read {
+            if answered {
+                dropped.push(local.id.as_ref());
+            }
+        } else if !answered {
             kept.push(item.clone());
         }
     }
-    if kept.is_empty() {
+    if kept.is_empty() && dropped.is_empty() {
         return None;
     }
-    let mut rows: Vec<Item> = incoming.to_vec();
+    let mut rows: Vec<Item> = incoming
+        .iter()
+        .filter(
+            |item| !matches!(item, Item::Bubble(bubble) if dropped.contains(&bubble.id.as_ref())),
+        )
+        .cloned()
+        .collect();
     // The kept bubbles are the newest rows: they stand under their
     // own day's heading when the read ends on an earlier day (or
     // holds nothing yet, a group just opened).
@@ -443,6 +471,33 @@ mod tests {
         row.chat = natizap_protocol::ChatId::new("123@lid");
         accepted.push(row);
         assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
+    }
+
+    #[test]
+    fn an_echo_read_before_acceptance_never_traps_the_clock() {
+        // The echo is filed and read before acceptance renames
+        // the local row, so one reading holds both. The local
+        // clock row drops out of that reading, and if both
+        // already stood shown, the settled copy at the send's
+        // own second still settles the clock one.
+        let earlier = vec![text_message("a", NOON, false, "oi")];
+        let mut sent = text_message("local-1", NOON + 60, true, "test");
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        let mut both = earlier.clone();
+        both.push(sent.clone());
+        both.push(text_message("3EB1", NOON + 61, true, "test"));
+        let merged =
+            keeping_sending(&shown, &chat_items(&both)).expect("the duplicate local row drops");
+        assert_eq!(ids(&merged), ["a", "3EB1"]);
+        // Trapped state from before this fix: both shown, then a
+        // settled-only reading arrives.
+        let shown_both = chat_items(&both);
+        let mut settled_only = earlier;
+        settled_only.push(text_message("3EB1", NOON + 61, true, "test"));
+        let healed = keeping_sending(&shown_both, &chat_items(&settled_only))
+            .expect("the trapped clock bubble drops");
+        assert_eq!(ids(&healed), ["a", "3EB1"]);
     }
 
     #[test]
