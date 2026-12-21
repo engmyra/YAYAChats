@@ -305,11 +305,14 @@ impl MessageLog {
             self.load_group(chat.id.clone(), cx);
         } else {
             // The phone-number address: presence is not sent for LIDs.
-            let person = chat
-                .addresses
-                .iter()
-                .find(|address| address.phone_number().is_some())
-                .unwrap_or(&chat.id);
+            let person = if chat.id.is_bot() {
+                &chat.id
+            } else {
+                chat.addresses
+                    .iter()
+                    .find(|address| address.phone_number().is_some())
+                    .unwrap_or(&chat.id)
+            };
             let watching = self.protocol.read(cx).watch_presence(person, cx);
             cx.background_spawn(async move {
                 if let Err(error) = watching.await {

@@ -473,7 +473,9 @@ impl ChatBook {
     }
 
     /// Moves chats an earlier run merged under a LID address onto the
-    /// phone number the same person is known by, once per start, and
+    /// phone number the same person is known by (and a bot chat
+    /// merged under its phone-number alias back onto its `@bot`
+    /// address), once per start, and
     /// returns each move as `(from, to)` for the log. It is the same
     /// chat either way; what changes is which address names it, so the
     /// list can title it, search can match its digits, and the messages
@@ -483,9 +485,19 @@ impl ChatBook {
         let mut repairs: Vec<(ChatId, ChatId)> = self
             .aliases
             .iter()
-            .filter(|(alias, _)| alias.phone_number().is_some())
-            .map(|(alias, keep)| (alias.clone(), final_chat(&self.aliases, keep)))
-            .filter(|(_, old)| old.phone_number().is_none())
+            .filter_map(|(alias, keep)| {
+                let old = final_chat(&self.aliases, keep);
+                // A bot chat merged under its phone-number alias
+                // by an earlier run moves back onto its `@bot`
+                // address, the only one it receives on; a
+                // person's chat merged under a LID moves onto
+                // the phone number, as before.
+                let repair = (alias.is_bot() && !old.is_bot())
+                    || (alias.phone_number().is_some()
+                        && old.phone_number().is_none()
+                        && !old.is_bot());
+                repair.then(|| (alias.clone(), old))
+            })
             .collect();
         // A fixed order, so two starts repair the same way.
         repairs.sort();
@@ -805,11 +817,9 @@ impl ChatBook {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
                 self.update(&id, |chat| {
                     let current = chat.preview.as_ref();
-                    let same_call = current.is_some_and(|current| {
-                        current.id.is_some() && current.id == preview.id
-                    });
-                    let latest = current
-                        .is_none_or(|current| preview.sent_at >= current.sent_at);
+                    let same_call = current
+                        .is_some_and(|current| current.id.is_some() && current.id == preview.id);
+                    let latest = current.is_none_or(|current| preview.sent_at >= current.sent_at);
                     if !same_call && latest {
                         let missed = matches!(
                             preview.kind,
@@ -817,9 +827,7 @@ impl ChatBook {
                         );
                         if missed
                             && !on_screen
-                            && chat
-                                .read_until
-                                .is_none_or(|until| preview.sent_at > until)
+                            && chat.read_until.is_none_or(|until| preview.sent_at > until)
                         {
                             chat.unread = chat.unread.saturating_add(1);
                         }
@@ -1404,11 +1412,21 @@ impl ChatBook {
         // survived instead left a row titled "Unknown contact" that
         // neither the name nor the number found, while message search
         // still named it from the people map.
-        let (keep, alias) = match (a.phone_number().is_some(), b.phone_number().is_some()) {
+        // A bot is the exception: its phone number is only an
+        // alias, and a message sent to that number is not
+        // received by the bot (Meta AI under its saved number
+        // neither received nor answered, and its echo under
+        // `@bot` stood beside the sent bubble as a duplicate).
+        // The `@bot` address survives, the number follows it.
+        let (keep, alias) = match (a.is_bot(), b.is_bot()) {
             (true, false) => (a, b),
             (false, true) => (b, a),
-            _ if self.chats.contains_key(&b) && !self.chats.contains_key(&a) => (b, a),
-            _ => (a, b),
+            _ => match (a.phone_number().is_some(), b.phone_number().is_some()) {
+                (true, false) => (a, b),
+                (false, true) => (b, a),
+                _ if self.chats.contains_key(&b) && !self.chats.contains_key(&a) => (b, a),
+                _ => (a, b),
+            },
         };
         if let Some(merged) = self.chats.remove(&alias) {
             self.chats
@@ -1585,6 +1603,43 @@ mod tests {
         // rather than looping for ever.
         let resolved = book.resolve(&id("a@s.whatsapp.net")).clone();
         assert!(resolved == id("a@s.whatsapp.net") || resolved == id("b@s.whatsapp.net"));
+    }
+
+    #[test]
+    fn a_bot_chat_survives_under_its_bot_address_not_its_number() {
+        // Meta AI: the saved number is only an alias. Merged
+        // under it, sent messages were not received by the bot
+        // and its echo under `@bot` duplicated the sent bubble;
+        // the no-number `@bot` chat sent and received fine.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Message(
+            id("13135550002@s.whatsapp.net"),
+            message("old", 10, true),
+        ));
+        book.apply(ChatChange::SameChat(
+            id("123@bot"),
+            id("13135550002@s.whatsapp.net"),
+        ));
+        assert!(book.chats.contains_key(&id("123@bot")));
+        assert!(!book.chats.contains_key(&id("13135550002@s.whatsapp.net")));
+        assert_eq!(
+            book.resolve(&id("13135550002@s.whatsapp.net")),
+            &id("123@bot")
+        );
+        // And a row an earlier run already merged under the
+        // number heals back onto `@bot` at start.
+        let mut book = book_with(
+            &["13135550002@s.whatsapp.net"],
+            &[("123@bot", "13135550002@s.whatsapp.net")],
+        );
+        let moved = book.heal_lid_rows();
+        assert_eq!(moved, [(id("13135550002@s.whatsapp.net"), id("123@bot"))]);
+        assert!(book.chats.contains_key(&id("123@bot")));
+        assert_eq!(
+            book.resolve(&id("13135550002@s.whatsapp.net")),
+            &id("123@bot")
+        );
+        assert!(book.heal_lid_rows().is_empty());
     }
 
     #[test]

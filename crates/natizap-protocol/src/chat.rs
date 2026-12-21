@@ -42,6 +42,18 @@ impl ChatId {
         Some(phone::format(user).unwrap_or_else(|| format!("+{user}")))
     }
 
+    /// Whether this is an AI bot chat (Meta AI and kin), addressed
+    /// by its `@bot` JID. A bot also goes by a phone-number
+    /// address, but that number is only an alias: messages sent
+    /// to it are not received by the bot, while the `@bot`
+    /// address sends and receives. The bot address is therefore
+    /// the chat's real name, the number its alias — the reverse
+    /// of a person's LID and phone number.
+    #[must_use]
+    pub fn is_bot(&self) -> bool {
+        self.0.ends_with("@bot")
+    }
+
     /// Whether this is a conversation with people. Status updates and
     /// channels are not: they have their own screens.
     #[must_use]

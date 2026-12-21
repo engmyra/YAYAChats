@@ -1354,13 +1354,17 @@ impl MessageLog {
                             {
                                 thread.auto_asked = 1;
                                 ask = Some((
-                                    thread
-                                        .open
-                                        .addresses
-                                        .iter()
-                                        .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
-                                        .cloned()
-                                        .unwrap_or_else(|| thread.open.id.clone()),
+                                    if thread.open.id.is_bot() {
+                                        thread.open.id.clone()
+                                    } else {
+                                        thread
+                                            .open
+                                            .addresses
+                                            .iter()
+                                            .find(|a| a.as_str().ends_with("@s.whatsapp.net"))
+                                            .cloned()
+                                            .unwrap_or_else(|| thread.open.id.clone())
+                                    },
                                     // Count back from just after
                                     // the latest message, empty id:
                                     // anchoring at the latest

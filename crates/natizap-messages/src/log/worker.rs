@@ -945,7 +945,7 @@ fn recent_anchor(seat: &Seat) -> (ChatId, Anchor) {
     // A group is asked by its group address; a one-to-one chat
     // by its phone-number address when known (the LID alias is
     // not where the phone keeps the conversation).
-    let address = if seat.chat.id.is_group() {
+    let address = if seat.chat.id.is_group() || seat.chat.id.is_bot() {
         seat.chat.id.clone()
     } else {
         seat.chat
