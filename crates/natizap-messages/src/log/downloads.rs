@@ -482,7 +482,20 @@ impl MessageLog {
         // A sticker whose sound is still missing downloads for the
         // sound, as before: the sticker alone does not settle it.
         let sound_missing = then == Then::PlaySound && !sound.as_deref().is_some_and(Path::exists);
+        // The reconcile look moments ago already walked every
+        // candidate folder and found nothing: walking again here
+        // (and on every re-reading while the download waits its
+        // turn) froze the UI on opening a media-heavy chat. A
+        // press (not Keep) always looks again.
+        let looked_recently = then == Then::Keep
+            && !self.saved_files.contains_key(&fetch.message_id)
+            && !self.indexed_files.contains_key(&fetch.message_id)
+            && self
+                .reconcile_miss
+                .get(&fetch.message_id)
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60));
         if !sound_missing
+            && !looked_recently
             && !self.fetching.contains_key(&fetch.message_id)
             && let Some(file) = self.saved_file(&fetch)
         {

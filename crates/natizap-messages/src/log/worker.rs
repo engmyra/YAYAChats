@@ -342,6 +342,7 @@ impl Worker {
                         posters: Vec::new(),
                         pinned: Vec::new(),
                         older: Older::Stored,
+                        quick: false,
                     });
                     seat.opened = false;
                     seat.refresh = false;
@@ -966,6 +967,7 @@ fn thread(
         posters,
         pinned,
         older,
+        quick,
     };
     (thread, resend, oldest)
 }

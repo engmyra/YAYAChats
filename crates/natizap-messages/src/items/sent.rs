@@ -71,12 +71,27 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
             Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
         })
         .collect();
-    // Each settled bubble in the read answers for one local bubble.
+    // Each settled bubble in the read answers for one local bubble,
+    // but only a bubble the screen did not already hold: the echo or
+    // the accepted row stands under a new real id, while a stale
+    // reading queued before sending holds the previous same-text
+    // message ("test" sent again a minute later) under its old id.
+    // Counting that old bubble as the answer dropped the new sending
+    // bubble the moment the stale reading landed, in chats and
+    // groups alike, until a later reading brought it back.
+    let shown_ids: std::collections::HashSet<&str> = shown
+        .iter()
+        .filter_map(|item| match item {
+            Item::Bubble(bubble) => Some(bubble.id.as_ref()),
+            Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
+        })
+        .collect();
     let mut settled: Vec<bool> = held
         .iter()
         .map(|bubble| {
             bubble.from_me
                 && !bubble.id.starts_with("local-")
+                && !shown_ids.contains(bubble.id.as_ref())
                 && !matches!(bubble.delivery, Delivery::Sending | Delivery::Failed)
         })
         .collect();
@@ -93,7 +108,9 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         let answered = held.iter().zip(&mut settled).any(|(bubble, free)| {
             let answers = *free
                 && bubble.chat == local.chat
+                && local.source_text.is_some()
                 && bubble.source_text == local.source_text
+                && bubble.sent_at >= local.sent_at - 5
                 && (bubble.sent_at - local.sent_at).abs() <= 120;
             if answers {
                 *free = false;
@@ -211,6 +228,23 @@ mod tests {
         rejected.delivery = Delivery::Failed;
         failed.push(rejected);
         assert!(keeping_sending(&shown, &chat_items(&failed)).is_none());
+    }
+
+    #[test]
+    fn a_previous_same_text_message_does_not_answer_for_the_new_one() {
+        // "test" sent again a minute after the last "test": a stale
+        // reading holding only the first must keep the new bubble.
+        let earlier = vec![text_message("3EB0", NOON, true, "test")];
+        let mut sent = text_message("local-2", NOON + 60, true, "test");
+        sent.delivery = Delivery::Sending;
+        let shown = with_sent(&chat_items(&earlier), &sent, "Ana");
+        let stale = chat_items(&earlier);
+        let kept = keeping_sending(&shown, &stale).expect("the new bubble is kept");
+        assert_eq!(ids(&kept), ["3EB0", "local-2"]);
+        // The accepted row under its new id settles it.
+        let mut accepted = earlier;
+        accepted.push(text_message("3EB1", NOON + 60, true, "test"));
+        assert!(keeping_sending(&shown, &chat_items(&accepted)).is_none());
     }
 
     #[test]

@@ -380,6 +380,12 @@ const MIGRATIONS: &[&str] = &[
         code TEXT NOT NULL,
         at INTEGER NOT NULL
      );",
+    // Id-alone lookups are everywhere (accepted/rejected/nacked
+    // settle, edits, deletions, reactions, forgotten check): with
+    // only the (chat, id) primary key each one scanned the whole
+    // messages table, on the worker that also reads the open
+    // chat, so a busy store delayed opening and sending alike.
+    "CREATE INDEX IF NOT EXISTS messages_by_id ON messages (id);",
 ];
 
 /// Every table holding one account's data: what a different
@@ -1039,23 +1045,32 @@ impl MessageStore {
         before: Option<i64>,
         limit: usize,
     ) -> rusqlite::Result<Vec<Message>> {
-        let placeholders = vec!["?"; chats.len()].join(", ");
-        let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT * FROM messages WHERE chat IN ({placeholders}) AND sent_at < ?
-             ORDER BY sent_at DESC, id DESC LIMIT {limit}"
-        ))?;
+        if chats.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Per address, each limited, then merged: one
+        // `chat IN (?, ?)` with ORDER BY made SQLite scan every
+        // row under both aliases (wide rows, thumbnails and all)
+        // and sort, twice per opening (first paint + full
+        // window) and on every refresh of a LID+phone chat.
         let before = before.unwrap_or(i64::MAX);
-        let mut messages = statement
-            .query_map(
-                params_from_iter(
-                    chats
-                        .iter()
-                        .map(|chat| Value::from(chat.as_str().to_owned()))
-                        .chain([Value::from(before)]),
-                ),
-                message_from_row,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let branch = "SELECT * FROM (SELECT * FROM messages \
+                      WHERE chat = ? AND sent_at < ? \
+                      ORDER BY sent_at DESC, id DESC LIMIT {limit})";
+        let sql = format!(
+            "SELECT * FROM ({}) ORDER BY sent_at DESC, id DESC LIMIT {limit}",
+            vec![branch.replace("{limit}", &limit.to_string()); chats.len()].join(" UNION ALL ")
+        );
+        let mut statement = self.connection.prepare_cached(&sql)?;
+        let mut messages =
+            statement
+                .query_map(
+                    params_from_iter(chats.iter().flat_map(|chat| {
+                        [Value::from(chat.as_str().to_owned()), Value::from(before)]
+                    })),
+                    message_from_row,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
         messages.reverse();
         Ok(messages)
     }
@@ -1071,20 +1086,27 @@ impl MessageStore {
         until: i64,
         limit: usize,
     ) -> rusqlite::Result<Vec<Message>> {
-        let placeholders = vec!["?"; chats.len()].join(", ");
-        let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT * FROM messages WHERE chat IN ({placeholders})
-             AND sent_at >= ? AND sent_at < ?
-             ORDER BY sent_at DESC, id DESC LIMIT {limit}"
-        ))?;
+        if chats.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Per address limited then merged, as `history`.
+        let branch = "SELECT * FROM (SELECT * FROM messages \
+                      WHERE chat = ? AND sent_at >= ? AND sent_at < ? \
+                      ORDER BY sent_at DESC, id DESC LIMIT {limit})";
+        let sql = format!(
+            "SELECT * FROM ({}) ORDER BY sent_at DESC, id DESC LIMIT {limit}",
+            vec![branch.replace("{limit}", &limit.to_string()); chats.len()].join(" UNION ALL ")
+        );
+        let mut statement = self.connection.prepare_cached(&sql)?;
         let mut messages = statement
             .query_map(
-                params_from_iter(
-                    chats
-                        .iter()
-                        .map(|chat| Value::from(chat.as_str().to_owned()))
-                        .chain([Value::from(from), Value::from(until)]),
-                ),
+                params_from_iter(chats.iter().flat_map(|chat| {
+                    [
+                        Value::from(chat.as_str().to_owned()),
+                        Value::from(from),
+                        Value::from(until),
+                    ]
+                })),
                 message_from_row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1686,9 +1708,19 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
     }
     if message.from_me {
         // Own echo under the chat's other address (LID vs phone):
-        // one message, one row, under the address it arrived by.
-        tx.prepare_cached("DELETE FROM messages WHERE id = ?1 AND chat <> ?2")?
-            .execute(params![message.id, message.chat.as_str()])?;
+        // one message, one row, and it never moves. Deleting the
+        // accepted row and re-filing under the echo address took
+        // the bubble out of the open chat whenever that alias was
+        // not among the seat's addresses, while the list preview
+        // (its own subscription) still showed it.
+        let elsewhere: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND chat <> ?2)",
+            params![message.id, message.chat.as_str()],
+            |row| row.get(0),
+        )?;
+        if elsewhere {
+            return Ok(());
+        }
     }
     // An own message the server nacked stands failed however it
     // is filed here (echo, history): the nack outranks the copy.

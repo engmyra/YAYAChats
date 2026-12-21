@@ -97,12 +97,12 @@ const FIRST_PAINT_MESSAGES: usize = 24;
 
 /// How many chats' rows are kept ready to paint the moment the
 /// chat is opened again, most recently shown first.
-const CACHED_CHATS: usize = 2;
+const CACHED_CHATS: usize = 4;
 
 /// How many more chats keep only their newest rows ready, previews
 /// stripped, so opening beyond the full cache still paints at once
 /// without holding twelve full windows in RAM (fix169's lesson).
-const LIGHT_CACHED_CHATS: usize = 6;
+const LIGHT_CACHED_CHATS: usize = 24;
 
 /// Rows a light-kept chat holds: a screenful and a little above it.
 const LIGHT_ROWS: usize = 16;
@@ -292,10 +292,12 @@ impl Inputs {
 
     /// Queues `input` in its lane without waiting. A full bounded lane
     /// drops it with an error in the log rather than blocking the UI.
-    fn try_send(&self, input: Input) {
+    fn try_send(&self, input: Input) -> bool {
         if self.sender(input.lane()).try_send(input).is_err() {
             tracing::error!("message worker lane full or stopped");
+            return false;
         }
+        true
     }
 
     /// Queues `input` in its lane, waiting while a bounded lane is
@@ -343,6 +345,10 @@ enum Output {
         pinned: Vec<Pinned>,
         /// Where the messages before these are.
         older: Older,
+        /// The opening chat's first screenful only; the full
+        /// window reading follows behind it and must never
+        /// replace it before it has painted.
+        quick: bool,
     },
     Unread {
         chat: ChatId,
@@ -772,17 +778,47 @@ impl MessageLog {
                         latest.insert(chat.clone(), at);
                     }
                 }
+                // A first-paint (quick) reading is never dropped
+                // for the full reading queued behind it: applying
+                // only the full one in this same turn made the
+                // opening chat wait for the whole window and its
+                // disk checks, which is the open delay. The quick
+                // rows paint now; the full window is asked for
+                // again and lands in a later turn.
+                let mut quick_at: HashMap<ChatId, usize> = HashMap::new();
+                for (at, output) in queued.iter().enumerate() {
+                    if let Output::Thread {
+                        chat, quick: true, ..
+                    } = output
+                    {
+                        quick_at.entry(chat.clone()).or_insert(at);
+                    }
+                }
+                let mut refresh_after: Vec<ChatId> = Vec::new();
                 let mut gone = false;
                 for (at, output) in queued.into_iter().enumerate() {
-                    if let Output::Thread { chat, .. } = &output
-                        && latest.get(chat) != Some(&at)
-                    {
-                        continue;
+                    if let Output::Thread { chat, quick, .. } = &output {
+                        let superseded = latest.get(chat) != Some(&at);
+                        if *quick {
+                            if quick_at.get(chat) != Some(&at) {
+                                continue;
+                            }
+                            if superseded && !refresh_after.contains(chat) {
+                                refresh_after.push(chat.clone());
+                            }
+                        } else if superseded || quick_at.contains_key(chat) {
+                            continue;
+                        }
                     }
                     if this.update(cx, |log, cx| log.receive(output, cx)).is_err() {
                         gone = true;
                         break;
                     }
+                }
+                if !gone && !refresh_after.is_empty() {
+                    let _ = this.update(cx, |log, _cx| {
+                        log.send_input(Input::Refresh);
+                    });
                 }
                 if gone {
                     break;
@@ -1099,7 +1135,12 @@ impl MessageLog {
             return;
         }
         self.prefetching.insert(chat.id.clone());
-        self.send_input(Input::Prefetch(chat));
+        // A full bulk lane drops the hover prefetch; forget it was
+        // asked, or this chat never prefetches again this run and
+        // every opening starts blank.
+        if !self.inputs.try_send(Input::Prefetch(chat.clone())) {
+            self.prefetching.remove(&chat.id);
+        }
     }
 
     /// Keeps `items`' newest rows in the light cache, previews
@@ -1170,7 +1211,10 @@ impl MessageLog {
                 posters,
                 pinned,
                 older,
+                quick,
             } => {
+                let receive_started = std::time::Instant::now();
+                let fetch_count = fetch.len();
                 // Keep these rows ready for the next opening of
                 // this chat, newest shown first, capped. A
                 // date-filtered showing is not kept: reopening
@@ -1180,25 +1224,8 @@ impl MessageLog {
                     .threads
                     .values()
                     .any(|thread| thread.open.id == chat && thread.date_filter.is_some());
-                if !filtered {
-                    self.recent_order.retain(|kept| kept != &chat);
-                    self.recent_order.push_front(chat.clone());
-                    while self.recent_order.len() > CACHED_CHATS {
-                        if let Some(oldest) = self.recent_order.pop_back() {
-                            self.recent.remove(&oldest);
-                        }
-                    }
-                    self.recent.insert(
-                        chat.clone(),
-                        CachedThread {
-                            items: Arc::clone(&items),
-                            pinned: pinned.clone(),
-                            older,
-                        },
-                    );
-                    self.keep_light(chat.clone(), &items, pinned.clone(), older);
-                }
                 let mut shown = false;
+                let mut merged: Option<Arc<[Item]>> = None;
                 for thread in self.threads_of(&chat) {
                     thread.loaded = true;
                     // A read queued before a message was sent from
@@ -1220,7 +1247,34 @@ impl MessageLog {
                     thread.pinned.clone_from(&pinned);
                     thread.older = older;
                     thread.settle_going_back();
+                    if merged.is_none() {
+                        merged = Some(Arc::clone(&thread.items));
+                    }
                     shown = true;
+                }
+                // Cache the rows as shown (sending bubble kept
+                // over a stale reading included), never the raw
+                // reading: reopening painted the raw cache and
+                // the just-sent bubble was gone until the worker
+                // re-read, if it re-read at all.
+                if !filtered {
+                    let kept_items = merged.unwrap_or_else(|| Arc::clone(&items));
+                    self.recent_order.retain(|kept| kept != &chat);
+                    self.recent_order.push_front(chat.clone());
+                    while self.recent_order.len() > CACHED_CHATS {
+                        if let Some(oldest) = self.recent_order.pop_back() {
+                            self.recent.remove(&oldest);
+                        }
+                    }
+                    self.recent.insert(
+                        chat.clone(),
+                        CachedThread {
+                            items: Arc::clone(&kept_items),
+                            pinned: pinned.clone(),
+                            older,
+                        },
+                    );
+                    self.keep_light(chat.clone(), &kept_items, pinned.clone(), older);
                 }
                 if shown {
                     // The rows paint first: starting the downloads
@@ -1241,6 +1295,14 @@ impl MessageLog {
                     }
                     for fetch in starting {
                         self.fetch(fetch, Then::Keep, cx);
+                    }
+                    let receive_ms = receive_started.elapsed().as_millis();
+                    if receive_ms > 300 {
+                        natizap_ui::log_note(&format!(
+                            "chat rows applied slowly: group={} quick={quick} rows={} fetch={fetch_count} took_ms={receive_ms}",
+                            chat.is_group(),
+                            items.len()
+                        ));
                     }
                     for job in posters {
                         // A still taken from a file already here is
