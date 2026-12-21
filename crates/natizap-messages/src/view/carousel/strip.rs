@@ -4,8 +4,8 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, SharedString, div, img, px, rgb, svg};
 use natizap_protocol::ContentKind;
-use natizap_ui::Icon;
 use natizap_ui::theme::ActiveTheme as _;
+use natizap_ui::{Icon, PictureSize, pictures};
 
 use crate::carousel::Carousel;
 use crate::view::ConversationView;
@@ -118,16 +118,18 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
         .flex()
         .justify_center()
         .child(
-            div()
-                .id("carousel-strip")
-                .max_w_full()
-                .h_full()
-                .px_4()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .overflow_x_scroll()
-                .track_scroll(&carousel.strip)
-                .children(tiles),
+            pictures(PictureSize::Tile).size_full().child(
+                div()
+                    .id("carousel-strip")
+                    .max_w_full()
+                    .h_full()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .overflow_x_scroll()
+                    .track_scroll(&carousel.strip)
+                    .children(tiles),
+            ),
         )
 }

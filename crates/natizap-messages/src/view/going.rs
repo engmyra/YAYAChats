@@ -59,7 +59,11 @@ impl ConversationView {
             cx.emit(MediaBrowserChanged);
         }
         self.viewing = None;
-        self.carousel = None;
+        if self.carousel.take().is_some() {
+            natizap_ui::release_pictures(natizap_ui::PictureSize::Full, cx);
+            natizap_ui::release_pictures(natizap_ui::PictureSize::Tile, cx);
+            natizap_ui::trim_memory_now();
+        }
         let open = self
             .log
             .read(cx)

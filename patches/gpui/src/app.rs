@@ -972,6 +972,10 @@ pub struct App {
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
 
     pub(crate) window_update_stack: Vec<WindowUpdateEntry>,
+    /// Atlas drops owed to a window that was mid-update (out of the
+    /// windows map) when `drop_image` ran without it: drained at that
+    /// window's next draw, so its tiles do not orphan per close.
+    pub(crate) pending_image_drops: Vec<(WindowId, Arc<RenderImage>)>,
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
@@ -1051,6 +1055,7 @@ impl App {
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
                 window_update_stack: Vec::new(),
+                pending_image_drops: Vec::new(),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(FocusMap::default())),
                 keymap: Rc::new(RefCell::new(Keymap::default())),
@@ -3331,6 +3336,10 @@ impl App {
         // remove the texture from the current window
         if let Some(window) = current_window {
             _ = window.drop_image(image);
+        } else if let Some(entry) = self.window_update_stack.last() {
+            // The current window is out of the windows map above, so
+            // it was not reached: owe it the drop at its next draw.
+            self.pending_image_drops.push((entry.window_id, image));
         }
     }
 

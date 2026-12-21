@@ -18,7 +18,7 @@ use natizap_ui::i18n::month_name;
 use natizap_ui::motion::{fade_in, slide_in};
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, TextInput, fill};
-use natizap_ui::{PictureSize, Zoom, pictures, preload_picture, release_pictures};
+use natizap_ui::{PictureSize, Zoom, pictures, preload_picture, release_pictures, trim_memory_now};
 
 use super::ConversationView;
 use crate::carousel::{Carousel, Moved, Scan, ScanState, Toward};
@@ -264,6 +264,8 @@ impl ConversationView {
     pub(super) fn close_carousel(&mut self, cx: &mut Context<Self>) {
         if let Some(carousel) = self.carousel.take() {
             release_pictures(PictureSize::Full, cx);
+            release_pictures(PictureSize::Tile, cx);
+            trim_memory_now();
             if carousel.view_once {
                 let fetch = carousel.current().fetch.clone();
                 self.log.update(cx, |log, cx| log.opened_once(fetch, cx));

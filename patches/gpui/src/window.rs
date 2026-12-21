@@ -1036,6 +1036,10 @@ pub(crate) struct DeferredDraw {
     parent_node: DispatchNodeId,
     element_id_stack: ElementIdStack,
     text_style_stack: Vec<TextStyleRefinement>,
+    /// The image caches in scope where the element was deferred, so a
+    /// picture painted later still goes through its cache instead of
+    /// GPUI's retain-forever asset cache at native size.
+    image_cache_stack: Vec<AnyImageCache>,
     content_mask: Option<ContentMask<Pixels>>,
     rem_size: Pixels,
     element: Option<AnyElement>,
@@ -3818,6 +3822,17 @@ impl Window {
                 self.rendered_frame.input_handlers.push(Some(input_handler));
             }
         }
+        // Atlas drops owed from while this window was mid-update.
+        let owed: Vec<Arc<RenderImage>> = cx
+            .pending_image_drops
+            .extract_if(.., |(window, _)| {
+                *window == self.window_handle().window_id()
+            })
+            .map(|(_, image)| image)
+            .collect();
+        for image in owed {
+            _ = self.drop_image(image);
+        }
         if !cx.mode.skip_drawing() {
             self.draw_roots(cx);
             #[cfg(feature = "profiler")]
@@ -4261,6 +4276,8 @@ impl Window {
                         .clone_from(&deferred_draw.element_id_stack);
                     self.text_style_stack
                         .clone_from(&deferred_draw.text_style_stack);
+                    self.image_cache_stack
+                        .clone_from(&deferred_draw.image_cache_stack);
                     (
                         deferred_draw.element.take(),
                         deferred_draw.parent_node,
@@ -4302,6 +4319,7 @@ impl Window {
 
             self.element_id_stack.clear();
             self.text_style_stack.clear();
+            self.image_cache_stack.clear();
             round_start = round_end;
         }
     }
@@ -4321,6 +4339,8 @@ impl Window {
             let deferred_draw = &mut deferred_draws[deferred_draw_ix];
             self.element_id_stack
                 .clone_from(&deferred_draw.element_id_stack);
+            self.image_cache_stack
+                .clone_from(&deferred_draw.image_cache_stack);
             self.next_frame
                 .dispatch_tree
                 .set_active_node(deferred_draw.parent_node);
@@ -4346,6 +4366,7 @@ impl Window {
         }
         self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
+        self.image_cache_stack.clear();
     }
 
     fn deferred_draw_traversal_order(&mut self) -> SmallVec<[usize; 8]> {
@@ -4889,6 +4910,7 @@ impl Window {
             parent_node,
             element_id_stack: self.element_id_stack.clone(),
             text_style_stack: self.text_style_stack.clone(),
+            image_cache_stack: self.image_cache_stack.clone(),
             content_mask,
             rem_size: self.rem_size(),
             priority,

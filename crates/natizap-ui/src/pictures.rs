@@ -42,6 +42,10 @@ pub enum PictureSize {
     /// One picture over the window: the carousel, a status, a profile
     /// photo opened.
     Full,
+    /// Viewer filmstrip tiles: a few dozen pixels, hundreds of them.
+    Tile,
+    /// One rendered PDF page, kept sharp at zoom.
+    Page,
 }
 
 impl PictureSize {
@@ -53,6 +57,8 @@ impl PictureSize {
             Self::Sticker => 256,
             Self::Inline => 768,
             Self::Full => 1600,
+            Self::Tile => 128,
+            Self::Page => 3600,
         }
     }
 
@@ -69,6 +75,9 @@ impl PictureSize {
             // so stepping to a neighbour is instant: three decoded
             // photos at the size they are drawn.
             Self::Full => 10 * MB,
+            Self::Tile => MB,
+            // The page showing and the last one at another zoom.
+            Self::Page => 24 * MB,
         }
     }
 }
@@ -130,6 +139,8 @@ impl Caches {
             PictureSize::Sticker,
             PictureSize::Inline,
             PictureSize::Full,
+            PictureSize::Tile,
+            PictureSize::Page,
         ];
         let frames = cx.new(|cx| Frames {
             this: cx.weak_entity(),
@@ -630,6 +641,13 @@ fn bgra(mut image: RgbaImage) -> RgbaImage {
 /// because this workspace forbids unsafe code.
 fn trim_process_memory() {
     gpui::process_memory::trim_process_memory();
+}
+
+/// Hands freed heap pages back to Windows now: a viewer closing calls
+/// this so the process number falls at once instead of holding its
+/// high-water mark until the minute trim.
+pub fn trim_memory_now() {
+    trim_process_memory();
 }
 
 /// This process's private and working-set megabytes, for the

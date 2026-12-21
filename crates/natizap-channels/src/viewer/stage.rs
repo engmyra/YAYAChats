@@ -212,17 +212,19 @@ impl ChannelFeed {
             .flex()
             .justify_center()
             .child(
-                div()
-                    .id("channel-viewer-strip")
-                    .max_w_full()
-                    .h_full()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .overflow_x_scroll()
-                    .track_scroll(&viewer.strip)
-                    .children(tiles),
+                pictures(PictureSize::Tile).size_full().child(
+                    div()
+                        .id("channel-viewer-strip")
+                        .max_w_full()
+                        .h_full()
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .overflow_x_scroll()
+                        .track_scroll(&viewer.strip)
+                        .children(tiles),
+                ),
             )
     }
 }

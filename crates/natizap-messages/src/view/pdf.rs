@@ -15,7 +15,8 @@ use image::codecs::jpeg::JpegEncoder;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{
-    Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, Tooltip, dialog_viewer,
+    Button, ButtonSize, ButtonVariant, Icon, PictureSize, Submitted, TextInput, Tooltip,
+    dialog_viewer, pictures, release_pictures, trim_memory_now,
 };
 
 use super::ConversationView;
@@ -71,6 +72,8 @@ impl ConversationView {
     pub(crate) fn close_pdf(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.pdf.take() {
             delete_pages_dir(view.dir.clone(), cx);
+            release_pictures(PictureSize::Page, cx);
+            trim_memory_now();
             cx.notify();
         }
     }
@@ -650,10 +653,12 @@ impl ConversationView {
                     .h(px(shown_height))
                     .bg(rgb(0xffffff))
                     .child(
-                        img(file)
-                            .id("pdf-page")
-                            .size_full()
-                            .object_fit(ObjectFit::Fill),
+                        pictures(PictureSize::Page).size_full().child(
+                            img(file)
+                                .id("pdf-page")
+                                .size_full()
+                                .object_fit(ObjectFit::Fill),
+                        ),
                     )
                     .children(highlights)
                     .child(
