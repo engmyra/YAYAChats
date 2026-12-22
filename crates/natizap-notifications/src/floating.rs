@@ -11,7 +11,7 @@ use gpui::{
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tr as _, avatar, bare_window_frame};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tr as _, avatar};
 
 use crate::popup::{AWAY_TAG, HIDDEN_TAG, MARK_READ, REPLY};
 use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
@@ -49,7 +49,14 @@ impl Card {
                     .any(|action| action.id.as_ref() == REPLY),
             chat,
             tag,
-            title: unescaped(&popup.title),
+            title: {
+                let title = unescaped(&popup.title);
+                if title.trim().is_empty() {
+                    "YAYAChats".to_owned()
+                } else {
+                    title
+                }
+            },
             body: unescaped(&popup.body),
         }
     }
@@ -77,6 +84,14 @@ pub(crate) enum CardAction {
 /// chat's card where it stands.
 pub(crate) struct FloatView {
     notifier: WeakEntity<Notifier>,
+    /// The cards to draw, handed over by the notifier whenever they
+    /// change. The view never reads the notifier back while
+    /// rendering: the window is opened from inside the notifier's
+    /// own update, so a render that reached back into it could
+    /// paint an empty stack and never be told to paint again --
+    /// the blank transparent card of fix250's first live test.
+    cards: Vec<Card>,
+    movable: bool,
     /// A press on a card, which a drag turns into moving the stack
     /// where the user allows moving it.
     armed: bool,
@@ -85,12 +100,11 @@ pub(crate) struct FloatView {
 impl FloatView {
     pub(crate) fn new(
         notifier: WeakEntity<Notifier>,
+        cards: Vec<Card>,
+        movable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        if let Some(notifier) = notifier.upgrade() {
-            cx.observe(&notifier, |_, _, cx| cx.notify()).detach();
-        }
         // Where the stack rests is remembered as it moves, as the
         // ringing call's box remembers its place; it is kept on
         // disk when the press lets go, not on every step.
@@ -104,8 +118,17 @@ impl FloatView {
         .detach();
         Self {
             notifier,
+            cards,
+            movable,
             armed: false,
         }
+    }
+
+    /// Takes the notifier's newest cards and repaints.
+    pub(crate) fn set_cards(&mut self, cards: Vec<Card>, movable: bool, cx: &mut Context<Self>) {
+        self.cards = cards;
+        self.movable = movable;
+        cx.notify();
     }
 
     fn act(&self, seq: u64, action: CardAction, cx: &mut gpui::App) {
@@ -116,29 +139,26 @@ impl FloatView {
 }
 
 impl Render for FloatView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let cards = self
-            .notifier
-            .upgrade()
-            .map(|notifier| notifier.read(cx).float_cards())
-            .unwrap_or_default();
-        let movable = self
-            .notifier
-            .upgrade()
-            .is_some_and(|notifier| notifier.read(cx).preferences().float_movable);
+        // No window frame around the stack: the frame's pane and
+        // client inset left the cards clipped inside a transparent
+        // window on Windows. Each card is its own opaque surface,
+        // as the azkar pill is, and the gaps and rounded corners
+        // stay see-through to the desktop.
         let mut stack = div()
             .id("floating-notifications")
             .size_full()
             .flex()
             .flex_col()
             .gap(px(CARD_GAP))
+            .opacity(1.0)
             .font(base_font())
             .text_color(rgb(theme.text));
-        for card in cards {
-            stack = stack.child(self.card(&card, movable, theme, cx));
+        for card in &self.cards {
+            stack = stack.child(self.card(card, self.movable, theme, cx));
         }
-        bare_window_frame(window, stack, theme).into_any_element()
+        stack.into_any_element()
     }
 }
 
@@ -158,7 +178,10 @@ impl FloatView {
         };
         let mut body = div()
             .id(SharedString::from(format!("floating-card-{seq}")))
+            .w_full()
             .h(px(CARD_HEIGHT))
+            .flex_none()
+            .opacity(1.0)
             .flex()
             .items_center()
             .gap_3()
@@ -183,6 +206,7 @@ impl FloatView {
                             .truncate()
                             .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.text))
                             .child(card.title.clone()),
                     )
                     .child(
@@ -348,6 +372,17 @@ mod tests {
             Some("5511@s.whatsapp.net".to_owned())
         );
         assert_eq!(unescaped("&amp;lt;"), "&lt;");
+        let nameless = Card::of(
+            2,
+            &SystemNotification {
+                tag: "".into(),
+                title: "  ".into(),
+                body: "Task due".into(),
+                actions: Vec::new(),
+            },
+        );
+        assert_eq!(nameless.title, "YAYAChats");
+        assert!(!nameless.actions);
         let _ = SharedString::default();
     }
 }

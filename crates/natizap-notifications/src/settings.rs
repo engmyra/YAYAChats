@@ -268,6 +268,9 @@ impl NotificationSettings {
                 .rounded_full()
                 .border_1()
                 .border_color(rgb(if selected { theme.accent } else { theme.line }))
+                .when(selected, |chip| {
+                    chip.bg(rgb(theme.accent)).text_color(rgb(theme.accent_ink))
+                })
                 .text_size(px(13.0))
                 .text_color(rgb(tint))
                 .cursor_pointer()
@@ -299,7 +302,7 @@ impl NotificationSettings {
                     .child(chip(PopupStyle::System, "System notifications", cx))
                     .child(chip(PopupStyle::Off, "Off", cx)),
             );
-        if preferences.popup_style == PopupStyle::Floating {
+        {
             section = section
                 .child(
                     div()
@@ -337,16 +340,14 @@ impl NotificationSettings {
                             }),
                         ),
                 )
-                .when(preferences.float_place.is_some(), |section| {
-                    section.child(
-                        Button::new("float-place-reset")
-                            .label(cx.tr("Back to bottom-right"))
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change(|preferences| preferences.float_place = None, cx);
-                            })),
-                    )
-                });
+                .child(
+                    Button::new("float-place-reset")
+                        .label(cx.tr("Back to bottom-right"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.change(|preferences| preferences.float_place = None, cx);
+                        })),
+                );
         }
         section
     }
@@ -481,6 +482,10 @@ impl Render for NotificationSettings {
         div()
             .flex()
             .flex_col()
+            // First on the page, where it is found: fix250 buried it
+            // below the sounds and Boss's live test could not see it.
+            .child(self.popup_style(&preferences, cx))
+            .child(div().px_5().py_1().child(separator(theme)))
             .child(Self::alert(Kind::Messages, preferences.messages, cx))
             .child(Self::alert(Kind::Groups, preferences.groups, cx))
             .child(self.custom_sound(&preferences, cx))
@@ -490,8 +495,6 @@ impl Render for NotificationSettings {
                 preferences.other_chats,
                 cx,
             ))
-            .child(div().px_5().py_1().child(separator(theme)))
-            .child(self.popup_style(&preferences, cx))
             .when(preferences.popup_style != PopupStyle::Off, |panel| {
                 panel
                     .child(Self::switch_row(

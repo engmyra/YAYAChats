@@ -420,6 +420,10 @@ impl Root {
                 cx.new(|cx| NotificationSettings::new(notifier, cx)),
             )
             .searchable(&[
+                (
+                    "Notifications show as",
+                    "floating cards system notifications off movable bottom-right",
+                ),
                 ("Play a sound", "ring chime"),
                 ("Alert words", "notify even in muted chats"),
                 ("Notifications", "message alerts"),

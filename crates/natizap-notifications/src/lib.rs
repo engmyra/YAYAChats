@@ -202,6 +202,8 @@ impl Notifier {
         if self.preferences.popup_style != PopupStyle::Floating {
             self.cards.clear();
             self.close_float(cx);
+        } else if self.float_window.is_some() {
+            self.show_float(cx);
         }
         self.keep(cx);
     }
@@ -516,8 +518,14 @@ impl Notifier {
         let count = self.cards.len() as f32;
         let height = count * floating::CARD_HEIGHT + (count - 1.0) * floating::CARD_GAP;
         let stack = size(px(floating::CARD_WIDTH), px(height));
+        let cards = self.float_cards();
+        let movable = self.preferences.float_movable;
         if let Some(window) = self.float_window {
-            let _ = window.update(cx, |_, window, _| window.resize(stack));
+            let _ = window.update(cx, |view, window, cx| {
+                view.set_cards(cards, movable, cx);
+                window.resize(stack);
+                window.refresh();
+            });
             return;
         }
         let mut options = gpui::WindowOptions {
@@ -559,7 +567,7 @@ impl Notifier {
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, stack)));
         let notifier = cx.weak_entity();
         match cx.open_window(options, |window, cx| {
-            cx.new(|cx| floating::FloatView::new(notifier, window, cx))
+            cx.new(|cx| floating::FloatView::new(notifier, cards, movable, window, cx))
         }) {
             Ok(window) => self.float_window = Some(window),
             Err(error) => {
