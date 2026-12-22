@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{App, Context, SharedString};
+use gpui::{Context, ListOffset, SharedString, px};
 use natizap_protocol::ChatId;
 
 use super::{ChatRequested, ConversationView, MediaBrowserChanged};
@@ -23,7 +23,7 @@ pub(super) struct GoingTo {
 impl ConversationView {
     /// Scrolls to the message `id`, when it is among those loaded.
     pub(crate) fn go_to_message(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(index) = self.position_of(id, cx) {
+        if let Some(index) = self.position_of(id) {
             self.reveal(index, id, cx);
         }
     }
@@ -32,7 +32,7 @@ impl ConversationView {
     /// scrolls to it when it shows, and when it is older than the
     /// messages shown, shows the chat back to it first.
     pub(crate) fn go_to_pinned(&mut self, id: &str, sent_at: Option<i64>, cx: &mut Context<Self>) {
-        if let Some(index) = self.position_of(id, cx) {
+        if let Some(index) = self.position_of(id) {
             self.reveal(index, id, cx);
         } else if let Some(sent_at) = sent_at
             && let Some(chats) = self
@@ -100,7 +100,7 @@ impl ConversationView {
             return;
         }
         let (id, sent_at, reached) = (going.id.clone(), going.sent_at, going.reached);
-        if let Some(index) = self.position_of(&id, cx) {
+        if let Some(index) = self.position_of(&id) {
             self.going_to = None;
             self.reveal(index, &id, cx);
         } else if !reached {
@@ -111,22 +111,53 @@ impl ConversationView {
         }
     }
 
-    fn position_of(&self, id: &str, cx: &App) -> Option<usize> {
-        self.log
-            .read(cx)
-            .items(self.pane)
+    /// Where message `id` stands among the rows as drawn, so the
+    /// index names the same row the list scrolls to: the log's
+    /// rows unfiltered put it elsewhere while a contact filter
+    /// narrows a group.
+    fn position_of(&self, id: &str) -> Option<usize> {
+        self.shown_items
             .iter()
             .position(|item| matches!(item, Item::Bubble(bubble) if bubble.holds(id)))
     }
 
     /// Scrolls to the message at `index` and lights it up for a moment.
     fn reveal(&mut self, index: usize, id: &str, cx: &mut Context<Self>) {
-        self.messages.scroll_to_reveal_item(index);
+        // Anchor the message itself at the top, never a minimal
+        // reveal: revealing downward works out where the message's
+        // bottom falls from the heights of the rows above it, and
+        // rows never drawn yet count as no height at all, so going
+        // to a message newer than the one on screen landed above
+        // it, short of it, or did not move at all. Anchoring by
+        // row needs no heights and lands on it every time. One
+        // already wholly on screen stays where it is and only
+        // lights up, as a quoted message tapped in sight should.
+        let viewport = self.messages.viewport_bounds();
+        let in_sight = self.messages.bounds_for_item(index).is_some_and(|bounds| {
+            bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
+        });
+        if !in_sight {
+            self.messages.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.0),
+            });
+        }
+        // The landing is a place scrolled up to, not the end: the
+        // next reread (a download landing, a receipt, the full
+        // window behind a first paint) then keeps this message at
+        // the top by its id instead of splicing the anchor to
+        // wherever its changed span starts, and the way back to
+        // the latest messages shows.
+        self.away_from_end = index + 1 < self.shown_items.len();
         // A picture folded into an album lights its album up.
-        let lit = match self.log.read(cx).items(self.pane).get(index) {
+        let lit = match self.shown_items.get(index) {
             Some(Item::Bubble(bubble)) => bubble.id.clone(),
             _ => SharedString::from(id.to_owned()),
         };
+        natizap_ui::log_note(&format!(
+            "go to message: id={id} row={index} of {} in_sight={in_sight}",
+            self.shown_items.len()
+        ));
         self.flash = Some((lit, Instant::now()));
         cx.notify();
     }
