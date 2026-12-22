@@ -215,6 +215,18 @@ pub(crate) struct Root {
     /// answering Close quits natizap instead of only closing or hiding
     /// this window.
     quit_pending: bool,
+    /// Whether the main window is being presented: not minimized
+    /// and not fully behind another window, as the platform
+    /// reports its visibility.
+    main_visible: bool,
+    /// Whether the main window is the active one. Minimized or
+    /// behind another app, an azkar due shows as the floating
+    /// pill over the desktop instead of at the window's top.
+    main_active: bool,
+    /// The floating azkar pill over the desktop, while an azkar
+    /// shows and the main window is away. It exists only for the
+    /// azkar's five seconds.
+    azkar_float: Option<extras::AzkarFloat>,
     /// The last account logged out and its private data is being
     /// deleted: restart or close is the only way on, so relinking
     /// or adding an account cannot mix new data with the old.
@@ -406,6 +418,8 @@ impl Root {
         // An inactive window reads nothing: arrivals in the open
         // chat stay unread until the window is active again.
         cx.observe_window_activation(window, |root, window, cx| {
+            root.main_active = window.is_window_active();
+            root.reconcile_azkar_float(cx);
             if window.is_window_active() {
                 if root.place == Place::Chats {
                     root.messages
@@ -417,6 +431,26 @@ impl Root {
                 root.messages
                     .update(cx, |messages, cx| messages.set_reading(false, cx));
             }
+        })
+        .detach();
+        // Minimizing and restoring arrive as visibility: hidden
+        // while minimized or fully behind another window, visible
+        // again once presented. An azkar showing then moves
+        // between the window's top and the floating pill.
+        cx.observe_window_visibility(window, |root, visibility, _, cx| {
+            root.main_visible = visibility.is_visible();
+            root.reconcile_azkar_float(cx);
+        })
+        .detach();
+        // Do Not Disturb or the app lock turning on takes the
+        // floating pill down; turning off never shows one by
+        // itself, the next azkar due decides.
+        cx.observe(&shared.focus, |root, _, cx| {
+            root.reconcile_azkar_float(cx);
+        })
+        .detach();
+        cx.observe(&shared.lock, |root, _, cx| {
+            root.reconcile_azkar_float(cx);
         })
         .detach();
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
@@ -489,7 +523,11 @@ impl Root {
                             cx,
                         )
                     });
-                    cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+                    cx.observe(&pane, |root, _, cx| {
+                        root.reconcile_azkar_float(cx);
+                        cx.notify();
+                    })
+                    .detach();
                     places.prayer = Some(pane);
                 }
                 places
@@ -512,6 +550,9 @@ impl Root {
             close_confirm: None,
             close_confirmed: false,
             quit_pending: false,
+            main_visible: window.visibility().is_visible(),
+            main_active: window.is_window_active(),
+            azkar_float: None,
             logout_restart: false,
         }
     }

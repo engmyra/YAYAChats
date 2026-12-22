@@ -2,11 +2,14 @@
 //! remote switch is false.
 
 use gpui::prelude::*;
-use gpui::{AppContext as _, Context, Div, FontWeight, SharedString, div, px, rgb, svg};
+use gpui::{
+    AppContext as _, Bounds, Context, Div, FontWeight, SharedString, Window, WindowBounds,
+    WindowHandle, WindowKind, div, point, px, rgb, size, svg,
+};
 use natizap_extras::{ExtrasMode, ExtrasPane};
 use natizap_ui::motion::{fade_in, rise_in};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, bare_window_frame};
 
 use super::{Place, Root};
 
@@ -32,7 +35,11 @@ impl Root {
             // to be drawn again when the pane has news. The azan card
             // below is read from the prayer pane the same way, so it
             // shows over any place the moment the reminder fires.
-            cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+            cx.observe(&pane, |root, _, cx| {
+                root.reconcile_azkar_float(cx);
+                cx.notify();
+            })
+            .detach();
             *slot = Some(pane);
         }
         self.own_shown = false;
@@ -46,7 +53,9 @@ impl Root {
     /// Nothing while no azkar shows or the remote prayer switch
     /// is false.
     pub(super) fn azkar_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !natizap_ui::prayer_enabled() {
+        // While the floating pill shows over the desktop, the
+        // in-window one stays down: never both at once.
+        if self.azkar_float.is_some() || !natizap_ui::prayer_enabled() {
             return None;
         }
         let pane = self.places.prayer.clone()?;
@@ -250,6 +259,152 @@ impl Root {
                     -12.0,
                 )),
         )
+    }
+}
+
+/// How big the floating azkar pill is: one or two lines of Arabic
+/// in a pill over the desktop's corner.
+const AZKAR_FLOAT_SIZE: gpui::Size<gpui::Pixels> = size(px(400.0), px(64.0));
+/// How far from the screen's corner it sits, clear of the taskbar
+/// through the display's visible bounds.
+const AZKAR_FLOAT_CORNER: gpui::Pixels = px(24.0);
+
+/// The floating azkar pill while it is open, and which showing it
+/// carries, so a newer azkar replaces it and the same one is not
+/// opened twice.
+pub(super) struct AzkarFloat {
+    window: WindowHandle<AzkarFloatView>,
+    seq: u64,
+}
+
+/// The azkar pill in a window of its own, over the desktop while
+/// the main window is minimized or behind another. It exists only
+/// for the azkar's five seconds: the root opens it when an azkar
+/// comes due away from the window and removes it when the azkar
+/// ends, is dismissed, or the window comes back. A click dismisses
+/// the azkar, as a click on the in-window pill does.
+pub(super) struct AzkarFloatView {
+    text: String,
+    seq: u64,
+    pane: gpui::Entity<ExtrasPane>,
+}
+
+impl Render for AzkarFloatView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let pane = self.pane.clone();
+        let content = fade_in(
+            SharedString::from(format!("azkar-float-{}", self.seq)),
+            theme
+                .glass(div())
+                .id("azkar-float-pill")
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_5()
+                .py_2()
+                .rounded_full()
+                .bg(rgb(theme.raised))
+                .border_1()
+                .border_color(rgb(theme.accent))
+                .text_size(px(16.0))
+                .text_color(rgb(theme.text))
+                .cursor_pointer()
+                .child(div().text_center().child(self.text.clone()))
+                .on_click(move |_, window, cx| {
+                    pane.update(cx, |pane, cx| {
+                        pane.dismiss_azkar();
+                        cx.notify();
+                    });
+                    window.remove_window();
+                }),
+        );
+        bare_window_frame(window, content, theme).into_any_element()
+    }
+}
+
+impl Root {
+    /// Shows or removes the floating azkar pill as the window and
+    /// the azkar now stand. Event-driven only: heard from the
+    /// prayer pane (an azkar due, ended or dismissed), the main
+    /// window's visibility and activation, and Do Not Disturb and
+    /// the app lock turning. No timer or polling of its own; the
+    /// pane's existing five-second timer ends the showing, which
+    /// is heard here and removes the window. While the main window
+    /// is presented the in-window pill shows instead, never both.
+    pub(super) fn reconcile_azkar_float(&mut self, cx: &mut Context<Self>) {
+        let away = !self.main_visible || !self.main_active;
+        let showing = (away
+            && natizap_ui::prayer_enabled()
+            && !self.shared.focus.read(cx).is_on()
+            && !self.shared.lock.read(cx).is_locked())
+        .then(|| self.places.prayer.clone())
+        .flatten()
+        .and_then(|pane| pane.read(cx).azkar().map(|(text, seq)| (pane, text, seq)));
+        let Some((pane, text, seq)) = showing else {
+            self.close_azkar_float(cx);
+            return;
+        };
+        if self
+            .azkar_float
+            .as_ref()
+            .is_some_and(|float| float.seq == seq)
+        {
+            return;
+        }
+        self.close_azkar_float(cx);
+        // Above every other window, out of the taskbar, taking no
+        // focus: on Windows a popup is a topmost tool window, as
+        // the floating call's is, so it never steals the keyboard
+        // from what the user minimized natizap to do.
+        let mut options =
+            crate::window_options("YAYAChats azkar", AZKAR_FLOAT_SIZE, AZKAR_FLOAT_SIZE, cx);
+        options.kind = WindowKind::PopUp;
+        options.focus = false;
+        options.is_resizable = false;
+        options.is_minimizable = false;
+        // The primary display's bottom-right corner, inside its
+        // visible bounds so the taskbar stays clear; GPUI sizes
+        // and places in logical pixels, so the pill keeps its
+        // size on any display scaling.
+        let origin =
+            cx.primary_display()
+                .map_or(point(AZKAR_FLOAT_CORNER, AZKAR_FLOAT_CORNER), |display| {
+                    let area = display.visible_bounds();
+                    point(
+                        area.right() - AZKAR_FLOAT_SIZE.width - AZKAR_FLOAT_CORNER,
+                        area.bottom() - AZKAR_FLOAT_SIZE.height - AZKAR_FLOAT_CORNER,
+                    )
+                });
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(
+            origin,
+            AZKAR_FLOAT_SIZE,
+        )));
+        match cx.open_window(options, |_, cx| {
+            cx.new(|_| AzkarFloatView { text, seq, pane })
+        }) {
+            Ok(window) => self.azkar_float = Some(AzkarFloat { window, seq }),
+            Err(error) => {
+                tracing::error!(?error, "could not open the floating azkar pill");
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_azkar_float(&mut self, cx: &mut Context<Self>) {
+        let Some(float) = self.azkar_float.take() else {
+            return;
+        };
+        // As the floating call closes: from inside the root's own
+        // update, removing it at once would update the root again.
+        cx.defer(move |cx| {
+            // Already closed by a click on it, when this fails.
+            let _ = float
+                .window
+                .update(cx, |_, window, _| window.remove_window());
+        });
+        cx.notify();
     }
 }
 

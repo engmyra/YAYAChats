@@ -79,7 +79,15 @@ the last good list in the data folder, notes only the count in
 window's top; with no good list yet, or GitHub unreachable, the
 twelve azkar built into the app show instead. Never rename the
 file or the branch in its URL without shipping that change
-first, or the list stops reaching copies already out.
+first, or the list stops reaching copies already out. While the
+main window is minimized or behind another app, an azkar due
+shows instead as a small floating pill over the desktop's corner
+for its five seconds (a click dismisses it; it takes no focus,
+and Do Not Disturb or the app lock keeps it down) — never both
+pills at once, and restoring the window moves a showing azkar
+back to the window's top. The floating pill is event-driven
+only, reusing the pane's existing timer: no polling, and its
+window exists only while an azkar shows away from the window.
 
 ## Language
 
