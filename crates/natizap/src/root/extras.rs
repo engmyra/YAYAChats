@@ -9,7 +9,7 @@ use gpui::{
 use natizap_extras::{ExtrasMode, ExtrasPane};
 use natizap_ui::motion::{fade_in, rise_in};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, bare_window_frame};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
 
 use super::{Place, Root};
 
@@ -290,37 +290,51 @@ pub(super) struct AzkarFloatView {
 }
 
 impl Render for AzkarFloatView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let pane = self.pane.clone();
-        let content = fade_in(
-            SharedString::from(format!("azkar-float-{}", self.seq)),
-            theme
-                .glass(div())
-                .id("azkar-float-pill")
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px_5()
-                .py_2()
-                .rounded_full()
-                .bg(rgb(theme.raised))
-                .border_1()
-                .border_color(rgb(theme.accent))
-                .text_size(px(16.0))
-                .text_color(rgb(theme.text))
-                .cursor_pointer()
-                .child(div().text_center().child(self.text.clone()))
-                .on_click(move |_, window, cx| {
-                    pane.update(cx, |pane, cx| {
-                        pane.dismiss_azkar();
-                        cx.notify();
-                    });
-                    window.remove_window();
-                }),
-        );
-        bare_window_frame(window, content, theme).into_any_element()
+        // No window frame around the pill: the frame drew its own
+        // rounded rectangle (pane, line border, client inset)
+        // around the pill's oval, so the showing carried two
+        // borders with the desktop shut out between them. The
+        // pill is its own surface in a transparent window, as
+        // the floating notification cards are: one accent border
+        // following the oval, the corners and the small margin
+        // around it see-through to the desktop, which also gives
+        // the glass shadow room to fall instead of clipping at
+        // the window's edge.
+        div()
+            .size_full()
+            .p(px(6.0))
+            .child(fade_in(
+                SharedString::from(format!("azkar-float-{}", self.seq)),
+                theme
+                    .glass(div())
+                    .id("azkar-float-pill")
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_5()
+                    .py_1()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgb(theme.raised))
+                    .border_1()
+                    .border_color(rgb(theme.accent))
+                    .text_size(px(16.0))
+                    .text_color(rgb(theme.text))
+                    .cursor_pointer()
+                    .child(div().text_center().child(self.text.clone()))
+                    .on_click(move |_, window, cx| {
+                        pane.update(cx, |pane, cx| {
+                            pane.dismiss_azkar();
+                            cx.notify();
+                        });
+                        window.remove_window();
+                    }),
+            ))
+            .into_any_element()
     }
 }
 
