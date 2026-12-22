@@ -374,7 +374,7 @@ impl Notifier {
         let popup = self
             .directory
             .reminder(chat, summary, &self.preferences, &|text| cx.tr(text));
-        self.deliver(popup, cx);
+        self.deliver(popup, None, cx);
         let alert = if chat.is_group() {
             self.preferences.groups
         } else {
@@ -404,7 +404,7 @@ impl Notifier {
             },
             actions: Vec::new(),
         };
-        self.deliver(popup, cx);
+        self.deliver(popup, None, cx);
         let alert = self.preferences.messages;
         if alert.sound {
             self.play(alert.tone);
@@ -428,7 +428,7 @@ impl Notifier {
             },
             actions: Vec::new(),
         };
-        self.deliver(popup, cx);
+        self.deliver(popup, None, cx);
         let alert = self.preferences.messages;
         if alert.sound && sound {
             self.play(alert.tone);
@@ -438,13 +438,18 @@ impl Notifier {
     /// Shows `popup` where the user chose popups to show: YAYAChats'
     /// floating cards instead of the system's toast, the system's
     /// notifications as before, or nowhere. Never both.
-    fn deliver(&mut self, popup: SystemNotification, cx: &mut Context<Self>) {
+    fn deliver(
+        &mut self,
+        popup: SystemNotification,
+        thumbnail: Option<Option<Arc<[u8]>>>,
+        cx: &mut Context<Self>,
+    ) {
         match self.preferences.popup_style {
             PopupStyle::Off => {}
             PopupStyle::System => {
                 cx.show_system_notification(responses::tagged(self.number, popup));
             }
-            PopupStyle::Floating => self.float(popup, cx),
+            PopupStyle::Floating => self.float(popup, thumbnail, cx),
         }
     }
 
@@ -453,9 +458,14 @@ impl Notifier {
     /// each card goes by itself after a few seconds. The window is
     /// opened for the first card and removed with the last; nothing
     /// polls and nothing stays resident between notifications.
-    fn float(&mut self, popup: SystemNotification, cx: &mut Context<Self>) {
+    fn float(
+        &mut self,
+        popup: SystemNotification,
+        thumbnail: Option<Option<Arc<[u8]>>>,
+        cx: &mut Context<Self>,
+    ) {
         self.card_seq += 1;
-        let card = floating::Card::of(self.card_seq, &popup);
+        let card = floating::Card::of(self.card_seq, &popup, thumbnail);
         let seq = card.seq;
         self.cards.retain(|kept| kept.tag != card.tag);
         self.cards.push_back(card);
@@ -749,11 +759,24 @@ impl Notifier {
                         .breaks_through(arrival, self.preferences.archived_mentions)
             });
         self.remember(&live, cx);
+        // Each chat's newest arrival carries its card's photo
+        // preview, gated as its words are; a locked chat's popup
+        // is the nameless one, whose tag matches no chat here.
+        let mut thumbnails: HashMap<String, Option<Option<Arc<[u8]>>>> = HashMap::new();
+        for arrival in &live {
+            if let Some(chat) = arrival.chat.first() {
+                thumbnails.insert(
+                    chat.as_str().to_owned(),
+                    self.directory.thumbnail(arrival, &self.preferences),
+                );
+            }
+        }
         for popup in self
             .directory
             .popups(&live, &self.preferences, &|text| cx.tr(text))
         {
-            self.deliver(popup, cx);
+            let thumbnail = thumbnails.remove(popup.tag.as_ref()).flatten();
+            self.deliver(popup, thumbnail, cx);
         }
         let now = Instant::now();
         let told = self
@@ -761,7 +784,7 @@ impl Notifier {
             .is_some_and(|told| now.duration_since(told) < QUIET_AFTER_AWAY);
         if !offline.is_empty() && !told {
             self.told_away = Some(now);
-            self.deliver(popup::away(&|text| cx.tr(text)), cx);
+            self.deliver(popup::away(&|text| cx.tr(text)), None, cx);
         }
     }
 

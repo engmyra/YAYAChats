@@ -2,6 +2,7 @@
 //! notification given what is on screen.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::whatsapp_rust::types::events::InboundMessage;
@@ -24,6 +25,11 @@ pub(crate) struct Arrival {
     pub(crate) summary: String,
     /// It is a photo, so its preview is the image choice's to show.
     pub(crate) image: bool,
+    /// The small preview WhatsApp sent with the photo itself, for
+    /// the floating card to draw: no download is started for a
+    /// notification, and a view-once photo never carries one here,
+    /// however the message itself arrived.
+    pub(crate) thumbnail: Option<Arc<[u8]>>,
     /// Queued while this device was offline, rather than sent just now.
     pub(crate) offline: bool,
     /// The alert word it holds, as the user wrote it: it then notifies
@@ -70,12 +76,32 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
         push_name: inbound.info.push_name.to_string(),
         summary: content.summary(),
         image: content.kind == ContentKind::Photo,
+        thumbnail: thumbnail(&content),
         offline: inbound.info.is_offline,
         alert: None,
         mentions_me: false,
         mentioned: content.mentions.clone(),
         quoted_sender: content.quote.as_ref().and_then(|q| q.sender.clone()),
     })
+}
+
+/// The preview bytes a notification may draw for `content`: the
+/// thumbnail WhatsApp sent with a photo, bounded so a card never
+/// holds a whole picture. A view-once photo's preview is never
+/// taken, and nothing is downloaded to make one.
+fn thumbnail(content: &Content) -> Option<Arc<[u8]>> {
+    /// WhatsApp's own thumbnails are a few kilobytes; anything
+    /// larger is not one, and a notification does not carry it.
+    const MOST_THUMBNAIL: usize = 128 * 1024;
+    if content.kind != ContentKind::Photo || content.view_once {
+        return None;
+    }
+    content
+        .media
+        .as_ref()
+        .and_then(|media| media.thumbnail.as_deref())
+        .filter(|bytes| !bytes.is_empty() && bytes.len() <= MOST_THUMBNAIL)
+        .map(Arc::from)
 }
 
 /// What is on screen, and the chats that stay silent.
@@ -205,6 +231,7 @@ pub(crate) mod tests {
             push_name: String::new(),
             summary: "Hi".into(),
             image: false,
+            thumbnail: None,
             offline: false,
             alert: None,
             mentions_me: false,

@@ -4,14 +4,16 @@
 //! where the user allows it, and gone by themselves. The window
 //! exists only while a card shows; nothing polls.
 
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::{
-    Context, CursorStyle, FontWeight, MouseButton, SharedString, SystemNotification, WeakEntity,
-    Window, WindowControlArea, div, px, rgb,
+    Context, CursorStyle, FontWeight, Image, ImageFormat, MouseButton, ObjectFit, SharedString,
+    SystemNotification, WeakEntity, Window, WindowControlArea, div, img, px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tr as _, avatar};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, PictureSize, Tr as _, avatar, pictures};
 
 use crate::popup::{AWAY_TAG, HIDDEN_TAG, MARK_READ, REPLY};
 use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
@@ -75,10 +77,23 @@ pub(crate) struct Card {
     pub(crate) body: String,
     pub(crate) chat: Option<ChatId>,
     pub(crate) actions: bool,
+    /// The photo preview to draw at the card's right edge, where
+    /// the image-preview choice let it show: the thumbnail
+    /// WhatsApp sent with the photo, decoded at tile size through
+    /// the picture cache, so a card holds no whole picture and
+    /// nothing was downloaded for it. `photo` without bytes draws
+    /// the camera mark instead. Both stay off where the preview
+    /// is hidden, so the card leaks neither picture nor kind.
+    pub(crate) photo: bool,
+    pub(crate) thumbnail: Option<Arc<Image>>,
 }
 
 impl Card {
-    pub(crate) fn of(seq: u64, popup: &SystemNotification) -> Self {
+    pub(crate) fn of(
+        seq: u64,
+        popup: &SystemNotification,
+        thumbnail: Option<Option<Arc<[u8]>>>,
+    ) -> Self {
         let tag = popup.tag.to_string();
         let chat = (![AWAY_TAG, HIDDEN_TAG, ""].contains(&tag.as_str())).then(|| ChatId::new(&tag));
         Self {
@@ -99,6 +114,15 @@ impl Card {
                 }
             },
             body: preview(&unescaped(&popup.body)),
+            photo: thumbnail.is_some(),
+            thumbnail: thumbnail.flatten().map(|bytes| {
+                let format = if bytes.starts_with(b"\x89PNG") {
+                    ImageFormat::Png
+                } else {
+                    ImageFormat::Jpeg
+                };
+                Arc::new(Image::from_bytes(format, bytes.to_vec()))
+            }),
         }
     }
 }
@@ -341,6 +365,7 @@ impl FloatView {
                         )
                     }),
             )
+            .when(card.photo, |body| body.child(self.thumbnail(card, theme)))
             .child(
                 div()
                     .flex_none()
@@ -419,6 +444,36 @@ impl FloatView {
         body
     }
 
+    /// The photo at the card's right edge: its thumbnail where
+    /// WhatsApp sent one, else the camera mark on the same tile,
+    /// so a photo card reads as a photo either way and the text
+    /// column keeps its width beside it.
+    fn thumbnail(&self, card: &Card, theme: natizap_ui::theme::Theme) -> gpui::Div {
+        let tile = div()
+            .flex_none()
+            .size(px(56.0))
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .bg(rgb(theme.deep));
+        match &card.thumbnail {
+            Some(image) => tile.child(
+                pictures(PictureSize::Tile).size_full().child(
+                    img(image.clone())
+                        .id(SharedString::from(format!("floating-thumb-{}", card.seq)))
+                        .size_full()
+                        .rounded(px(10.0))
+                        .object_fit(ObjectFit::Cover),
+                ),
+            ),
+            None => tile.flex().items_center().justify_center().child(
+                svg()
+                    .path(Icon::Camera.path())
+                    .size(px(24.0))
+                    .text_color(rgb(theme.muted)),
+            ),
+        }
+    }
+
     fn button(
         &self,
         seq: u64,
@@ -485,7 +540,8 @@ mod tests {
                 label: "Reply".into(),
             }],
         };
-        let card = Card::of(1, &popup);
+        let card = Card::of(1, &popup, None);
+        assert!(!card.photo && card.thumbnail.is_none());
         assert_eq!(card.title, "Ana & Co");
         assert_eq!(card.body, "a < b && c");
         assert!(card.actions);
@@ -502,6 +558,7 @@ mod tests {
                 body: "Task due".into(),
                 actions: Vec::new(),
             },
+            None,
         );
         assert_eq!(nameless.title, "YAYAChats");
         assert!(!nameless.actions);
@@ -542,7 +599,9 @@ mod tests {
                     label: "Reply".into(),
                 }],
             },
+            Some(Some(std::sync::Arc::from(&[0xff, 0xd8][..]))),
         );
+        assert!(card.photo && card.thumbnail.is_some());
         assert_eq!(card.title, "Ana");
         assert!(card.body.chars().count() <= PREVIEW_CHARS);
         assert!(card.actions);

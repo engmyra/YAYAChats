@@ -153,6 +153,29 @@ impl Directory {
         }
     }
 
+    /// The photo preview a floating card may draw for `arrival`:
+    /// `Some` only where the image-preview choice for its kind of
+    /// chat shows it and the chat is no exception, and never for a
+    /// locked chat or while YAYAChats is locked -- the same gate
+    /// the card's words pass, so the picture shows no more than
+    /// the caption beside it. The bytes inside are `None` where
+    /// WhatsApp sent no thumbnail; the card then draws its photo
+    /// mark instead. Do Not Disturb and muting are decided before
+    /// a popup exists at all, so they need no second gate here.
+    pub(crate) fn thumbnail(
+        &self,
+        arrival: &Arrival,
+        preferences: &Preferences,
+    ) -> Option<Option<Arc<[u8]>>> {
+        if !arrival.image
+            || self.is_hidden(&arrival.chat)
+            || !preferences.shows_preview(arrival.group, true, &arrival.chat)
+        {
+            return None;
+        }
+        Some(arrival.thumbnail.clone())
+    }
+
     /// `arrival` as the reply window quotes it, under its chat's title;
     /// `None` for a chat whose notifications say nothing. The line is
     /// `None` where `preferences` keep this message's preview hidden,
@@ -583,6 +606,49 @@ mod tests {
             reminder.body.as_ref(),
             "A message you asked to be reminded of"
         );
+    }
+
+    #[test]
+    fn a_photo_thumbnail_shows_only_where_its_preview_may() {
+        let mut photo = arrival(&[PERSON]);
+        photo.image = true;
+        photo.summary = "Photo: beach".into();
+        photo.thumbnail = Some(std::sync::Arc::from(&[0xff, 0xd8][..]));
+        // Shown where contacts' image preview is on, bytes and all.
+        let shown = directory().thumbnail(&photo, &showing()).expect("shown");
+        assert_eq!(shown.as_deref(), Some(&[0xff, 0xd8][..]));
+        // No thumbnail sent: still a photo card, with its mark.
+        photo.thumbnail = None;
+        assert_eq!(directory().thumbnail(&photo, &showing()), Some(None));
+        photo.thumbnail = Some(std::sync::Arc::from(&[0xff, 0xd8][..]));
+        // Image preview off for contacts, a per-chat exception, a
+        // locked chat, and a locked app each keep it hidden, as
+        // they keep the caption hidden.
+        let image_off = Preferences {
+            contacts_preview: Preview {
+                text: true,
+                image: false,
+            },
+            ..Preferences::default()
+        };
+        assert_eq!(directory().thumbnail(&photo, &image_off), None);
+        let exception = Preferences {
+            preview_hidden: vec![ChatId::new(PERSON)],
+            ..Preferences::default()
+        };
+        assert_eq!(directory().thumbnail(&photo, &exception), None);
+        let locked = Directory {
+            hidden: HashSet::from([ChatId::new(PERSON)]),
+            ..directory()
+        };
+        assert_eq!(locked.thumbnail(&photo, &showing()), None);
+        let private = Directory {
+            private: true,
+            ..directory()
+        };
+        assert_eq!(private.thumbnail(&photo, &showing()), None);
+        // A text message never carries one.
+        assert_eq!(directory().thumbnail(&arrival(&[PERSON]), &showing()), None);
     }
 
     #[test]
