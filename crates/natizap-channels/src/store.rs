@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use natizap_protocol::{Channel, ChannelPost, ChatId, ContentKind, Media};
+use natizap_protocol::{Channel, ChannelPost, ChatId, ContentKind, Forwarding, Media};
 use rusqlite::{Connection, params};
 
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
@@ -43,6 +43,9 @@ const MIGRATIONS: &[&str] = &[
     // not no followers; -1 says unknown, so a zero read from
     // WhatsApp from now on is a real zero.
     "UPDATE channels SET followers = -1 WHERE followers = 0;",
+    // Whether the post was forwarded into the channel, and how often:
+    // 1 forwarded, 2 forwarded many times, NULL not forwarded.
+    "ALTER TABLE posts ADD COLUMN forwarding INTEGER;",
 ];
 
 /// How many posts of each channel are kept.
@@ -62,13 +65,20 @@ pub(crate) struct Post {
     /// The reaction this account chose, remembered locally.
     pub(crate) own_reaction: Option<String>,
     pub(crate) edited: bool,
+    /// Forwarded into the channel, and how often.
+    pub(crate) forwarding: Option<Forwarding>,
 }
 
 impl Post {
     pub(crate) fn of(post: ChannelPost) -> Self {
-        let (kind, text, media) = match post.content {
-            Some(content) => (Some(content.kind), content.text, content.media),
-            None => (None, None, None),
+        let (kind, text, media, forwarding) = match post.content {
+            Some(content) => (
+                Some(content.kind),
+                content.text,
+                content.media,
+                content.forwarding,
+            ),
+            None => (None, None, None, None),
         };
         Self {
             server_id: post.server_id,
@@ -79,6 +89,7 @@ impl Post {
             reactions: post.reactions,
             own_reaction: None,
             edited: post.edited,
+            forwarding,
         }
     }
 }
@@ -232,13 +243,13 @@ impl Store {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO posts
                     (channel, server_id, sent_at, kind, text, thumbnail,
-                     reactions, edited, media)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     reactions, edited, media, forwarding)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(channel, server_id) DO UPDATE SET
                     sent_at = excluded.sent_at, kind = excluded.kind,
                     text = excluded.text, thumbnail = excluded.thumbnail,
                     reactions = excluded.reactions, edited = excluded.edited,
-                    media = excluded.media",
+                    media = excluded.media, forwarding = excluded.forwarding",
             )?;
             for post in posts {
                 insert.execute(params![
@@ -253,6 +264,10 @@ impl Store {
                     reactions(&post.reactions),
                     post.edited,
                     post.media.as_ref().map(encode_media),
+                    post.forwarding.map(|forwarding| match forwarding {
+                        Forwarding::Once => 1,
+                        Forwarding::Often => 2,
+                    }),
                 ])?;
             }
         }
@@ -314,6 +329,13 @@ impl Store {
                     reactions: parse_reactions(&row.get::<_, String>("reactions")?),
                     own_reaction: row.get("own_reaction")?,
                     edited: row.get("edited")?,
+                    forwarding: row
+                        .get::<_, Option<i64>>("forwarding")?
+                        .and_then(|forwarding| match forwarding {
+                            1 => Some(Forwarding::Once),
+                            2 => Some(Forwarding::Often),
+                            _ => None,
+                        }),
                 })
             })?
             .collect()
@@ -467,6 +489,7 @@ mod tests {
             reactions: vec![("❤️".into(), 40), ("👍".into(), 7)],
             own_reaction: None,
             edited: server_id == 2,
+            forwarding: (server_id == 2).then_some(Forwarding::Once),
         }
     }
 

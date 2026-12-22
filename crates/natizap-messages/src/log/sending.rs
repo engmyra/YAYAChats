@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::Local;
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use natizap_protocol::{
-    ActionError, Answer, ChatId, ContentKind, Extra, Forward, Quote, Reply, Sent, Sticker,
+    ActionError, Answer, ChatId, ContentKind, Extra, Forward, Forwarding, Quote, Reply, Sent,
+    Sticker,
 };
 
 use super::Pane;
@@ -312,6 +313,10 @@ impl MessageLog {
                 message.text.clone_from(&forwarded.forward.text);
                 message.media.clone_from(&forwarded.forward.media);
                 message.media_file.clone_from(&forwarded.file);
+                // The copy wears the forwarded sign from the moment it
+                // shows, as WhatsApp marks it; the added note is the
+                // user's own words and stays unmarked.
+                message.forwarding = (!is_note).then_some(Forwarding::Once);
                 self.file_sending(message, cx);
                 cx.emit(MessageSent {
                     chat: chat.clone(),

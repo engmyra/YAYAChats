@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use chrono::{DateTime, Local, TimeZone as _};
-use natizap_protocol::ContentKind;
+use natizap_protocol::{ContentKind, Forwarding};
 
 use super::{Body, Bubble, Senders, Text, media_view};
 use crate::message::Message;
@@ -54,6 +54,13 @@ pub(super) fn fold(
     // A picture of the album pinned is the album pinned, for the
     // pin mark its bubble wears.
     bubble.pinned |= message.is_pinned(Local::now().timestamp());
+    // A forwarded picture anywhere in the album marks the whole album,
+    // with the strongest mark any of its pictures carries.
+    bubble.forwarding = match (bubble.forwarding, message.forwarding) {
+        (Some(Forwarding::Often), _) | (_, Some(Forwarding::Often)) => Some(Forwarding::Often),
+        (Some(forwarding), _) => Some(forwarding),
+        (None, forwarding) => forwarding,
+    };
     bubble.time = sent.format("%H:%M").to_string().into();
     bubble.delivery = message.delivery;
     if let (Some(text), Body::Content { text: caption, .. }) = (&message.text, &mut bubble.body) {

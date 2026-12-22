@@ -832,21 +832,31 @@ fn forwarded(bubble: &Bubble, theme: Theme, cx: &App) -> Option<Div> {
         Forwarding::Once => "Forwarded",
         Forwarding::Often => "Forwarded many times",
     };
+    // A clear sign over the message, in its own line above the
+    // content: a small pill, so it never merges with the sender's
+    // name, a caption, or the time, and still reads on a sticker
+    // with no bubble behind it.
     Some(
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_size(px(12.5))
-            .italic()
-            .text_color(rgb(theme.muted))
-            .child(
-                svg()
-                    .path(Icon::Forward.path())
-                    .size(px(13.0))
-                    .text_color(rgb(theme.muted)),
-            )
-            .child(cx.tr(label)),
+        div().flex().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_full()
+                .bg(rgb(theme.raised))
+                .px(px(8.0))
+                .py(px(2.0))
+                .text_size(px(12.0))
+                .italic()
+                .text_color(rgb(theme.muted))
+                .child(
+                    svg()
+                        .path(Icon::Forward.path())
+                        .size(px(14.0))
+                        .text_color(rgb(theme.muted)),
+                )
+                .child(cx.tr(label)),
+        ),
     )
 }
 

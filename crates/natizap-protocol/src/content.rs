@@ -126,15 +126,13 @@ pub enum Forwarding {
 impl Forwarding {
     fn of(message: &wa::Message) -> Option<Self> {
         let context = context_info(message)?;
-        if context.is_forwarded != Some(true) {
+        let score = context.forwarding_score.unwrap_or_default();
+        // Some senders carry only the score; either mark means forwarded.
+        if context.is_forwarded != Some(true) && score == 0 {
             return None;
         }
         // WhatsApp counts each forward and warns from the fifth on.
-        Some(if context.forwarding_score.unwrap_or_default() >= 5 {
-            Self::Often
-        } else {
-            Self::Once
-        })
+        Some(if score >= 5 { Self::Often } else { Self::Once })
     }
 }
 
@@ -321,6 +319,26 @@ pub(crate) fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
             .as_option()
             .map(|m| &m.context_info),
         message.contact_message.as_option().map(|m| &m.context_info),
+        message
+            .contacts_array_message
+            .as_option()
+            .map(|m| &m.context_info),
+        message
+            .live_location_message
+            .as_option()
+            .map(|m| &m.context_info),
+        message
+            .poll_creation_message
+            .as_option()
+            .map(|m| &m.context_info),
+        message
+            .poll_creation_message_v2
+            .as_option()
+            .map(|m| &m.context_info),
+        message
+            .poll_creation_message_v3
+            .as_option()
+            .map(|m| &m.context_info),
     ];
     infos
         .into_iter()
@@ -549,6 +567,34 @@ mod tests {
             content.and_then(|c| c.extra),
             Some(Extra::Buttons(buttons)) if buttons.buttons.len() == 1
         ));
+    }
+
+    #[test]
+    fn reads_forwarded_mark_on_poll_and_by_score_alone() {
+        let mut context = wa::ContextInfo::default();
+        context.is_forwarded = Some(true);
+        context.forwarding_score = Some(6);
+        let mut poll = wa::message::PollCreationMessage::default();
+        poll.name = Some("Lunch?".into());
+        poll.context_info = MessageField::some(context);
+        let mut message = wa::Message::default();
+        message.poll_creation_message_v3 = MessageField::some(poll);
+        assert_eq!(
+            Content::of(&message).and_then(|content| content.forwarding),
+            Some(Forwarding::Often)
+        );
+
+        let mut context = wa::ContextInfo::default();
+        context.forwarding_score = Some(1);
+        let mut text = wa::message::ExtendedTextMessage::default();
+        text.text = Some("again".into());
+        text.context_info = MessageField::some(context);
+        let mut message = wa::Message::default();
+        message.extended_text_message = MessageField::some(text);
+        assert_eq!(
+            Content::of(&message).and_then(|content| content.forwarding),
+            Some(Forwarding::Once)
+        );
     }
 
     #[test]

@@ -492,6 +492,7 @@ mod tests {
             reactions: Vec::new(),
             own_reaction: None,
             edited: false,
+            forwarding: None,
         }
     }
 

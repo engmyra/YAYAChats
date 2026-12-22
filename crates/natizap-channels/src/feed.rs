@@ -9,8 +9,9 @@ use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     Context, Entity, FontWeight, Image, ImageFormat, ListAlignment, ListState, MouseButton,
-    SharedString, Window, div, list, px, rgb,
+    SharedString, Window, div, list, px, rgb, svg,
 };
+use natizap_protocol::Forwarding;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, PhotoEdit, Tr as _, verified_seal};
 
@@ -162,6 +163,31 @@ impl ChannelFeed {
                     card.px_3().py_2().gap_1p5()
                 }
             })
+            .children(post.forwarding.map(|forwarding| {
+                div().flex().when(picture, |row| row.px_2().pt_1()).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded_full()
+                        .bg(rgb(theme.pane))
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .text_size(px(12.0))
+                        .italic()
+                        .text_color(rgb(theme.muted))
+                        .child(
+                            svg()
+                                .path(Icon::Forward.path())
+                                .size(px(14.0))
+                                .text_color(rgb(theme.muted)),
+                        )
+                        .child(cx.tr(match forwarding {
+                            Forwarding::Once => "Forwarded",
+                            Forwarding::Often => "Forwarded many times",
+                        })),
+                )
+            }))
             .children(tile)
             .children(label.map(|label| {
                 div()
