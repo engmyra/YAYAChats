@@ -8,7 +8,7 @@ use natizap_protocol::ChatId;
 use crate::Tone;
 
 /// How natizap notifies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Preferences {
     /// Messages in chats with one person.
     pub messages: Alert,
