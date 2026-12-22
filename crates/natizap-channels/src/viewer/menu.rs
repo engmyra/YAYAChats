@@ -107,23 +107,17 @@ impl ChannelFeed {
     /// The button stepping `toward` a neighbour, at its side of the
     /// stage; nothing at the end of the channel's media.
     pub(super) fn side_button(&self, toward: Moved, cx: &mut Context<Self>) -> Div {
-        let Some(viewer) = self.viewer.as_ref() else {
+        if self.viewer.is_none() {
             return div();
+        }
+        let (id, icon, tooltip) = match toward {
+            Moved::Older => ("viewer-older", Icon::ChevronLeft, "Previous (←)"),
+            _ => ("viewer-newer", Icon::ChevronRight, "Next (→)"),
         };
-        let (id, icon, tooltip, can) = match toward {
-            Moved::Older => (
-                "viewer-older",
-                Icon::ChevronLeft,
-                "Previous (←)",
-                viewer.at > 0,
-            ),
-            _ => (
-                "viewer-newer",
-                Icon::ChevronRight,
-                "Next (→)",
-                viewer.at + 1 < viewer.ids.len(),
-            ),
-        };
+        // The arrow shows only where a downloaded post lies that
+        // way: stepping skips not-downloaded posts, so an arrow
+        // over only missing ones would lead nowhere.
+        let can = self.next_downloaded(toward, cx).is_some();
         let side = div().absolute().top_0().bottom_0().flex().items_center();
         let side = match toward {
             Moved::Older => side.left_4(),

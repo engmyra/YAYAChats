@@ -132,13 +132,27 @@ impl ChannelFeed {
     }
 
     /// The strip of small pictures under the stage: the channel's
-    /// media oldest first, what shows lit and kept in view.
+    /// downloaded media oldest first, what shows lit and kept in
+    /// view. Not-downloaded posts stay off it, as in the chat
+    /// carousel — a strip of camera placeholders beside the one
+    /// picture that opened — and stepping skips them too; what
+    /// shows always keeps its tile, downloaded or not.
     pub(super) fn viewer_strip(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let Some(viewer) = self.viewer.as_ref() else {
             return div();
         };
-        let tiles = viewer.ids.iter().enumerate().map(|(index, server_id)| {
+        let downloaded: Vec<bool> = viewer
+            .ids
+            .iter()
+            .map(|server_id| self.book.read(cx).file_of(*server_id).is_some())
+            .collect();
+        let tiles: Vec<_> = viewer
+            .ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index == viewer.at || downloaded[*index])
+            .map(|(index, server_id)| {
             let server_id = *server_id;
             let current = viewer.at == index;
             let post = self.shown.iter().find(|post| post.server_id == server_id);
@@ -205,7 +219,13 @@ impl ChannelFeed {
                             ),
                     )
                 })
-        });
+            })
+            .collect();
+        // One tile alone in the strip band is the black area the
+        // chat carousel hides; the stage takes the room instead.
+        if tiles.len() <= 1 {
+            return div().flex_none();
+        }
         div()
             .flex_none()
             .h(px(STRIP))

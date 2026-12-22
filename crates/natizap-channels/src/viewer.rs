@@ -128,8 +128,9 @@ impl ChannelFeed {
             focus: cx.focus_handle(),
             strip: ScrollHandle::new(),
         });
+        let place = self.strip_place(at, cx);
         if let Some(viewer) = &self.viewer {
-            viewer.strip.scroll_to_item(at);
+            viewer.strip.scroll_to_item(place);
         }
         self.settle_viewer(cx);
         cx.notify();
@@ -289,6 +290,7 @@ impl ChannelFeed {
 
     /// Moves the viewer to the item at `at`, if it is another one.
     fn go_viewer(&mut self, at: usize, cx: &mut Context<Self>) {
+        let place = self.strip_place(at, cx);
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
@@ -306,21 +308,44 @@ impl ChannelFeed {
         viewer.menu = None;
         viewer.player = None;
         viewer.asked = None;
-        viewer.strip.scroll_to_item(at);
+        viewer.strip.scroll_to_item(place);
         self.settle_viewer(cx);
         cx.notify();
     }
 
+    /// Where a step `toward` lands: the nearest downloaded post
+    /// that way. Not-downloaded posts between downloaded ones are
+    /// skipped, never landed on: stepping onto one only showed
+    /// its download banner between two pictures that open, as in
+    /// the chat carousel. Downloading one stays an explicit press
+    /// on its post in the feed, which opens it directly; what
+    /// shows now may itself be not downloaded yet, opened that
+    /// way. A pick from the all-chats media browser lands here on
+    /// a downloaded post and steps from there.
+    pub(super) fn next_downloaded(&self, toward: Moved, cx: &Context<Self>) -> Option<usize> {
+        let viewer = self.viewer.as_ref()?;
+        let book = self.book.read(cx);
+        step_to(viewer.at, viewer.ids.len(), toward, |index| {
+            book.file_of(viewer.ids[index]).is_some()
+        })
+    }
+
+    /// Where the post at `at` sits on the strip, which keeps
+    /// downloaded posts and what shows only: the downloaded posts
+    /// before it.
+    fn strip_place(&self, at: usize, cx: &Context<Self>) -> usize {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return 0;
+        };
+        let book = self.book.read(cx);
+        viewer.ids[..at.min(viewer.ids.len())]
+            .iter()
+            .filter(|server_id| book.file_of(**server_id).is_some())
+            .count()
+    }
+
     fn step_viewer(&mut self, toward: Moved, cx: &mut Context<Self>) {
-        let Some(viewer) = &self.viewer else {
-            return;
-        };
-        let at = match toward {
-            Moved::Older => viewer.at.checked_sub(1),
-            Moved::Newer => Some(viewer.at + 1).filter(|at| *at < viewer.ids.len()),
-            Moved::Opened => None,
-        };
-        if let Some(at) = at {
+        if let Some(at) = self.next_downloaded(toward, cx) {
             self.go_viewer(at, cx);
         }
     }
@@ -608,4 +633,49 @@ fn bar_button(id: &'static str, icon: Icon, tooltip: &'static str) -> Button {
         .variant(ButtonVariant::Ghost)
         .round()
         .tooltip(tooltip)
+}
+
+/// The index a step `toward` from `at` lands on: the nearest item
+/// that way for which `downloaded` holds, skipping the rest, if
+/// there is one.
+fn step_to(
+    at: usize,
+    len: usize,
+    toward: Moved,
+    downloaded: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let step = |index: usize| match toward {
+        Moved::Older => index.checked_sub(1),
+        Moved::Newer => Some(index + 1).filter(|next| *next < len),
+        Moved::Opened => None,
+    };
+    let mut index = step(at)?;
+    while !downloaded(index) {
+        index = step(index)?;
+    }
+    Some(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Moved, step_to};
+
+    #[test]
+    fn stepping_skips_not_downloaded_posts_between_downloaded_ones() {
+        // Oldest first: downloaded, missing, missing, downloaded.
+        let downloaded = [true, false, false, true];
+        let is_downloaded = |index: usize| downloaded[index];
+        assert_eq!(step_to(0, 4, Moved::Newer, is_downloaded), Some(3));
+        assert_eq!(step_to(3, 4, Moved::Older, is_downloaded), Some(0));
+    }
+
+    #[test]
+    fn stepping_stops_when_only_not_downloaded_posts_remain() {
+        let downloaded = [true, false, false];
+        let is_downloaded = |index: usize| downloaded[index];
+        assert_eq!(step_to(0, 3, Moved::Newer, is_downloaded), None);
+        // What shows may itself be not downloaded, opened by an
+        // explicit press: stepping away still finds downloaded.
+        assert_eq!(step_to(2, 3, Moved::Older, is_downloaded), Some(0));
+    }
 }
