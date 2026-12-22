@@ -12,7 +12,9 @@ use super::{
 };
 use crate::items::{Body, Bubble, MediaView, Text};
 use crate::log::Download;
-use crate::media_view::{CAPSULE_INSET, PICTURE_CORNER, capsule, render_media};
+use crate::media_view::{
+    CAPSULE_INSET, PICTURE_CORNER, capsule, gone_badge, render_album_media, render_media,
+};
 use crate::rich_text::{TextFocus, rich_text};
 use crate::selection::selectable;
 use crate::view::ConversationView;
@@ -244,7 +246,7 @@ pub(super) fn album_bubble(
             .top(px(place.y))
             .w(px(place.width))
             .h(px(place.height))
-            .child(render_media(
+            .child(render_album_media(
                 &cut,
                 view,
                 shown.download(media),
@@ -284,8 +286,18 @@ pub(super) fn album_bubble(
     // pictures already downloaded, copying those into a folder the
     // user picks. Once every picture is here, only Save all to…
     // remains.
-    let remaining = pictures.iter().filter(|media| !on_disk(media)).count();
-    let here = pictures.len() - remaining;
+    // Gone pictures count for neither pill: Download all cannot
+    // fetch them again, and Save all has no file of theirs to copy.
+    // Save all shows only while at least one picture is downloaded
+    // (`here`), so an album with nothing saveable shows no save
+    // icon at all; a partly downloaded album keeps it for the
+    // pictures that did arrive.
+    let gone = pictures.iter().filter(|media| shown.is_gone(media)).count();
+    let remaining = pictures
+        .iter()
+        .filter(|media| !on_disk(media) && !shown.is_gone(media))
+        .count();
+    let here = pictures.iter().filter(|media| on_disk(media)).count();
     // Percent only while every downloading picture's size is known;
     // an unknown size falls back to the remaining count rather than
     // inflating the percent with bytes against no size.
@@ -335,7 +347,7 @@ pub(super) fn album_bubble(
                 theme,
             ))
         });
-    let album = div()
+    let mosaic_div = div()
         .relative()
         .w(px(mosaic::WIDTH))
         .max_w_full()
@@ -348,6 +360,26 @@ pub(super) fn album_bubble(
                 .map(|(index, (place, media))| tile(index, *place, media)),
         )
         .child(pills);
+    // One gone badge for the whole album, in the flow under the
+    // mosaic and above the caption `framed` adds, so the three
+    // never overlap: per-tile badges spilled out of the
+    // fixed-height mosaic onto the caption text.
+    let album = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w(px(mosaic::WIDTH))
+        .max_w_full()
+        .child(mosaic_div)
+        .when(gone > 0, |album| {
+            album.child(
+                div()
+                    .flex()
+                    .px(px(12.0))
+                    .pt(px(6.0))
+                    .child(gone_badge(gone, theme, cx)),
+            )
+        });
     framed(bubble, album, mosaic::WIDTH, meta, view, focus, cx)
 }
 

@@ -35,11 +35,45 @@ pub(crate) fn render_media(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
+    render_media_badge(media, view, downloading, gone, true, corners, theme, cx)
+}
+
+/// One tile of an album: as [`render_media`], but a gone tile carries
+/// no badge of its own. Album tiles sit in a fixed-height mosaic, so
+/// the in-flow badge under a tile spilled out of the mosaic and over
+/// the caption below it; the album shows one badge under the whole
+/// mosaic instead (see `album_bubble`).
+pub(crate) fn render_album_media(
+    media: &MediaView,
+    view: &WeakEntity<ConversationView>,
+    downloading: Option<Download>,
+    gone: bool,
+    corners: Corners<Pixels>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
+    render_media_badge(media, view, downloading, gone, false, corners, theme, cx)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the attachment, its state, and whether it badges itself"
+)]
+fn render_media_badge(
+    media: &MediaView,
+    view: &WeakEntity<ConversationView>,
+    downloading: Option<Download>,
+    gone: bool,
+    badge: bool,
+    corners: Corners<Pixels>,
+    theme: Theme,
+    cx: &App,
+) -> AnyElement {
     let shown = attachment(media, view, corners, theme, cx, !gone);
     // A gone file offers no press at all: its media is gone from
     // WhatsApp's servers, so the badge says so instead of a download
     // that would fail the same way again.
-    if gone {
+    if gone && badge {
         // Under the attachment, never over it: centred on a document
         // card the badge hid the file's name and size.
         return div()
@@ -48,7 +82,7 @@ pub(crate) fn render_media(
             .items_start()
             .gap(px(6.0))
             .child(shown)
-            .child(gone_badge(theme, cx))
+            .child(gone_badge(1, theme, cx))
             .into_any_element();
     }
     let picture = matches!(
@@ -453,7 +487,7 @@ fn sticker(
 /// WhatsApp's servers and nothing will fetch it again, so it says so
 /// rather than offering a download that cannot work. Below, in the
 /// flow, so it never covers the file's name, size or play button.
-fn gone_badge(theme: Theme, cx: &App) -> Div {
+pub(crate) fn gone_badge(count: usize, theme: Theme, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
@@ -464,7 +498,11 @@ fn gone_badge(theme: Theme, cx: &App) -> Div {
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(theme.muted))
-        .child(cx.tr("Media no longer available"))
+        .child(if count > 1 {
+            format!("{} ({count})", cx.tr("Media no longer available"))
+        } else {
+            cx.tr("Media no longer available").to_string()
+        })
 }
 
 /// Whether `media`'s file is downloaded.
