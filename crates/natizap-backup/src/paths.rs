@@ -18,7 +18,7 @@ pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), Backu
     let started = std::time::Instant::now();
     let (from, to) = (folder(from), folder(to));
     let fail = |error| BackupError::database(database, error);
-    let mut connection = Connection::open(database).map_err(fail)?;
+    let connection = Connection::open(database).map_err(fail)?;
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' \

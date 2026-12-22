@@ -1009,10 +1009,21 @@ pub(crate) fn finish_reporting(
         Some("default") | None => default_download_root(),
         Some(folder) => Some(PathBuf::from(folder)),
     };
-    let last = std::cell::Cell::new(RestoreProgress::default());
+    // A Mutex, not a Cell: `finish_into` takes the reporting
+    // closure as `Sync`, and a Cell cannot be shared between
+    // threads. The lock is uncontended in practice; it only
+    // remembers the latest counts for the stages after placing.
+    let last = std::sync::Mutex::new(RestoreProgress::default());
     let reporting = |update: RestoreProgress| {
-        last.set(update);
+        *last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = update;
         progress(update);
+    };
+    let last = || {
+        *last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let done = finish_into(data_dir, downloads.clone(), chosen, &reporting)?;
     if done {
@@ -1025,7 +1036,7 @@ pub(crate) fn finish_reporting(
         clear_logout_marks(data_dir);
         progress(RestoreProgress {
             stage: "Checking restored account",
-            ..last.get()
+            ..last()
         });
         seed_restored_owners(data_dir);
         tracing::info!(
@@ -1041,7 +1052,7 @@ pub(crate) fn finish_reporting(
     // of megabytes do not sit beside the live stores forever.
     progress(RestoreProgress {
         stage: "Merging recovered stores",
-        ..last.get()
+        ..last()
     });
     recover_bak_stores(data_dir);
     Ok(done)
@@ -1517,7 +1528,7 @@ fn finish_into(
     stage("Merging media index");
     let mut index_lines: Vec<String> = Vec::new();
     let mut index_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut note_index =
+    let note_index =
         |text: &str, lines: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
             for line in text.lines().filter(|line| !line.is_empty()) {
                 if seen.insert(line.to_owned()) {
@@ -1694,7 +1705,7 @@ fn place_excluding(
     }
     // Everything the swap sets aside, as (aside, original) pairs.
     let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut set_aside = |path: &Path, aside: &mut Vec<(PathBuf, PathBuf)>| {
+    let set_aside = |path: &Path, aside: &mut Vec<(PathBuf, PathBuf)>| {
         if !path.exists() {
             return Ok(());
         }
