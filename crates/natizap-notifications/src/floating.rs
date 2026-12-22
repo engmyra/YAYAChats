@@ -17,8 +17,17 @@ use crate::popup::{AWAY_TAG, HIDDEN_TAG, MARK_READ, REPLY};
 use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
 
 /// How wide a card is, and how tall each one stands in the stack.
+/// The height is fixed whatever the message says: title, a preview
+/// of at most two lines, and the buttons always fit inside it, so
+/// a long message can never push the name or buttons out of the
+/// card. The stack window is sized from this same height.
 pub(crate) const CARD_WIDTH: f32 = 380.0;
-pub(crate) const CARD_HEIGHT: f32 = 88.0;
+pub(crate) const CARD_HEIGHT: f32 = 104.0;
+/// The most preview characters a card carries. Two lines at the
+/// card's width show far fewer; the cap only bounds what layout
+/// ever sees, so a very long message, one unbroken word, or a
+/// wall of newlines cannot grow the card.
+const PREVIEW_CHARS: usize = 160;
 /// The gap between stacked cards, and the stack's own padding.
 pub(crate) const CARD_GAP: f32 = 8.0;
 /// The most cards shown at once; older ones make way.
@@ -50,14 +59,14 @@ impl Card {
             chat,
             tag,
             title: {
-                let title = unescaped(&popup.title);
-                if title.trim().is_empty() {
+                let title = preview(&unescaped(&popup.title));
+                if title.is_empty() {
                     "YAYAChats".to_owned()
                 } else {
                     title
                 }
             },
-            body: unescaped(&popup.body),
+            body: preview(&unescaped(&popup.body)),
         }
     }
 }
@@ -68,6 +77,21 @@ fn unescaped(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
+}
+
+/// A card's words on at most two lines: every run of whitespace --
+/// newlines above all, which `truncate` does not stop -- folds to
+/// one space, and the result is capped, so layout only ever sees a
+/// short paragraph however long the message was. The two-line
+/// clamp in the card draws the ellipsis where even this overflows.
+fn preview(text: &str) -> String {
+    let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if folded.chars().count() <= PREVIEW_CHARS {
+        return folded;
+    }
+    let mut capped: String = folded.chars().take(PREVIEW_CHARS - 1).collect();
+    capped.push('…');
+    capped
 }
 
 /// What a press on a card asks for.
@@ -195,6 +219,7 @@ impl FloatView {
             .w_full()
             .h(px(CARD_HEIGHT))
             .flex_none()
+            .overflow_hidden()
             .opacity(1.0)
             .flex()
             .items_center()
@@ -207,16 +232,25 @@ impl FloatView {
             .border_color(rgb(theme.line))
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| view.act(seq, CardAction::Open, cx)))
-            .child(avatar(&seed, &card.title, None, px(40.0)))
+            .child(
+                div()
+                    .flex_none()
+                    .child(avatar(&seed, &card.title, None, px(40.0))),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
+                    .justify_center()
                     .gap_0p5()
                     .child(
                         div()
+                            .flex_none()
                             .truncate()
                             .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -225,7 +259,8 @@ impl FloatView {
                     )
                     .child(
                         div()
-                            .truncate()
+                            .flex_none()
+                            .line_clamp(2)
                             .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
                             .child(card.body.clone()),
@@ -233,6 +268,7 @@ impl FloatView {
                     .when(card.actions, |text| {
                         text.child(
                             div()
+                                .flex_none()
                                 .flex()
                                 .gap_1p5()
                                 .pt_1()
@@ -262,6 +298,7 @@ impl FloatView {
             )
             .child(
                 div()
+                    .flex_none()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Button::new(SharedString::from(format!("floating-dismiss-{seq}")))
@@ -366,7 +403,7 @@ pub(crate) fn raise(
 
 #[cfg(test)]
 mod tests {
-    use super::{Card, unescaped};
+    use super::{Card, PREVIEW_CHARS, preview, unescaped};
     use gpui::{SharedString, SystemNotification, SystemNotificationAction};
 
     #[test]
@@ -401,5 +438,45 @@ mod tests {
         assert_eq!(nameless.title, "YAYAChats");
         assert!(!nameless.actions);
         let _ = SharedString::default();
+    }
+
+    #[test]
+    fn a_long_message_folds_to_a_bounded_preview() {
+        // Newlines fold away: they are what pushed the name and
+        // buttons out of the fixed-height card.
+        assert_eq!(
+            preview("one\ntwo\r\n\r\n  three\tfour"),
+            "one two three four"
+        );
+        assert_eq!(preview("  \n  "), "");
+        // Long text, one unbroken word, Arabic, and emoji all cap
+        // at the same bound, ending in an ellipsis.
+        for long in [
+            "word ".repeat(200),
+            "x".repeat(500),
+            "سلام ".repeat(200),
+            "🙂".repeat(500),
+        ] {
+            let capped = preview(&long);
+            assert_eq!(capped.chars().count(), PREVIEW_CHARS);
+            assert!(capped.ends_with('…'));
+            assert!(!capped.contains('\n'));
+        }
+        // A card built from a long popup carries the bounded body.
+        let card = Card::of(
+            3,
+            &SystemNotification {
+                tag: "5511@s.whatsapp.net".into(),
+                title: "Ana\n".into(),
+                body: "line\n".repeat(100),
+                actions: vec![SystemNotificationAction {
+                    id: "reply".into(),
+                    label: "Reply".into(),
+                }],
+            },
+        );
+        assert_eq!(card.title, "Ana");
+        assert!(card.body.chars().count() <= PREVIEW_CHARS);
+        assert!(card.actions);
     }
 }
