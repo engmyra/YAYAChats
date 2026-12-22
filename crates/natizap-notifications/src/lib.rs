@@ -13,6 +13,7 @@
 //! [`FocusBadge`].
 
 mod alert_words;
+mod floating;
 mod focus;
 mod heard;
 mod i18n;
@@ -30,7 +31,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, SharedString, Task};
+use gpui::{
+    Bounds, Context, Entity, EventEmitter, SharedString, SystemNotification, Task, WindowBounds,
+    WindowHandle, WindowKind, point, px, size,
+};
 use natizap_playback::{Clip, sound_samples};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
 use natizap_protocol::{ChatId, PersonName, Protocol};
@@ -43,7 +47,7 @@ pub use alert_words::AlertWords;
 pub use focus::{Allowed, Clock, Focus, FocusBadge, FocusSettings, Lasting, Schedule};
 pub use i18n::PT_BR;
 pub use keys::{ToggleDoNotDisturb, hotkeys};
-pub use preferences::{Alert, Preferences, Preview};
+pub use preferences::{Alert, PopupStyle, Preferences, Preview};
 pub use reply::{QuickReply, QuickReplyDismissed, QuickReplySent, ReplyLine, ReplyRequested};
 pub use settings::NotificationSettings;
 pub use tone::Tone;
@@ -92,6 +96,12 @@ pub struct Notifier {
     number: usize,
     /// Each notified chat's title and latest lines, for its reply window.
     recent: HashMap<ChatId, (String, VecDeque<ReplyLine>)>,
+    /// The floating cards now showing, oldest first, and the window
+    /// they stack in; both empty while none shows.
+    cards: VecDeque<floating::Card>,
+    card_seq: u64,
+    float_window: Option<WindowHandle<floating::FloatView>>,
+    _card_tasks: HashMap<u64, Task<()>>,
     _tasks: [Task<()>; 2],
 }
 
@@ -167,6 +177,10 @@ impl Notifier {
                 .collect(),
             number,
             recent: HashMap::new(),
+            cards: VecDeque::new(),
+            card_seq: 0,
+            float_window: None,
+            _card_tasks: HashMap::new(),
             _tasks: [hearing, loading],
         }
     }
@@ -179,10 +193,16 @@ impl Notifier {
 
     /// Changes how natizap notifies, and keeps the change on disk.
     pub fn set_preferences(&mut self, preferences: Preferences, cx: &mut Context<Self>) {
+        let mut preferences = preferences;
+        preferences.popups = preferences.popup_style != PopupStyle::Off;
         if self.preferences == preferences {
             return;
         }
         self.preferences = preferences;
+        if self.preferences.popup_style != PopupStyle::Floating {
+            self.cards.clear();
+            self.close_float(cx);
+        }
         self.keep(cx);
     }
 
@@ -338,7 +358,7 @@ impl Notifier {
         let popup = self
             .directory
             .reminder(chat, summary, &self.preferences, &|text| cx.tr(text));
-        cx.show_system_notification(responses::tagged(self.number, popup));
+        self.deliver(popup, cx);
         let alert = if chat.is_group() {
             self.preferences.groups
         } else {
@@ -368,7 +388,7 @@ impl Notifier {
             },
             actions: Vec::new(),
         };
-        cx.show_system_notification(responses::tagged(self.number, popup));
+        self.deliver(popup, cx);
         let alert = self.preferences.messages;
         if alert.sound {
             self.play(alert.tone);
@@ -379,7 +399,7 @@ impl Notifier {
     /// system's notifications are turned off, and a private app shows no
     /// score, as it shows no message.
     pub fn goal(&mut self, summary: &str, sound: bool, cx: &mut Context<Self>) {
-        if self.quiet.focused || !self.preferences.popups {
+        if self.quiet.focused || self.preferences.popup_style == PopupStyle::Off {
             return;
         }
         let popup = gpui::SystemNotification {
@@ -392,11 +412,173 @@ impl Notifier {
             },
             actions: Vec::new(),
         };
-        cx.show_system_notification(responses::tagged(self.number, popup));
+        self.deliver(popup, cx);
         let alert = self.preferences.messages;
         if alert.sound && sound {
             self.play(alert.tone);
         }
+    }
+
+    /// Shows `popup` where the user chose popups to show: YAYAChats'
+    /// floating cards instead of the system's toast, the system's
+    /// notifications as before, or nowhere. Never both.
+    fn deliver(&mut self, popup: SystemNotification, cx: &mut Context<Self>) {
+        match self.preferences.popup_style {
+            PopupStyle::Off => {}
+            PopupStyle::System => {
+                cx.show_system_notification(responses::tagged(self.number, popup));
+            }
+            PopupStyle::Floating => self.float(popup, cx),
+        }
+    }
+
+    /// Stacks `popup` as a floating card: a chat's newer card takes
+    /// its older one's place, the stack holds the newest few, and
+    /// each card goes by itself after a few seconds. The window is
+    /// opened for the first card and removed with the last; nothing
+    /// polls and nothing stays resident between notifications.
+    fn float(&mut self, popup: SystemNotification, cx: &mut Context<Self>) {
+        self.card_seq += 1;
+        let card = floating::Card::of(self.card_seq, &popup);
+        let seq = card.seq;
+        self.cards.retain(|kept| kept.tag != card.tag);
+        self.cards.push_back(card);
+        while self.cards.len() > floating::MOST_CARDS {
+            self.cards.pop_front();
+        }
+        self.show_float(cx);
+        let expiry = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            let _ = this.update(cx, |notifier, cx| notifier.float_expire(seq, cx));
+        });
+        self._card_tasks.insert(seq, expiry);
+        cx.notify();
+    }
+
+    fn float_expire(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self._card_tasks.remove(&seq);
+        let before = self.cards.len();
+        self.cards.retain(|card| card.seq != seq);
+        if self.cards.len() != before {
+            self.show_float(cx);
+            cx.notify();
+        }
+    }
+
+    /// The cards now showing, for the floating window to draw.
+    pub(crate) fn float_cards(&self) -> Vec<floating::Card> {
+        self.cards.iter().cloned().collect()
+    }
+
+    /// A press on the card `seq`: its event raised, and the card
+    /// taken down, as a system notification goes when answered.
+    pub(crate) fn float_act(
+        &mut self,
+        seq: u64,
+        action: floating::CardAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.cards.iter().find(|card| card.seq == seq).cloned() else {
+            return;
+        };
+        self._card_tasks.remove(&seq);
+        floating::raise(self, &card, action, cx);
+        self.cards.retain(|kept| kept.seq != seq);
+        self.show_float(cx);
+        cx.notify();
+    }
+
+    /// The stack was dragged to `place`: remembered at once, kept
+    /// on disk when the press lets go ([`Self::float_place_kept`]).
+    pub(crate) fn float_moved(&mut self, place: (f32, f32)) {
+        if self.preferences.float_movable {
+            self.preferences.float_place = Some(place);
+        }
+    }
+
+    pub(crate) fn float_place_kept(&mut self, cx: &mut Context<Self>) {
+        if self.preferences.float_movable {
+            self.keep(cx);
+        }
+    }
+
+    /// Opens, resizes or removes the floating window as the cards
+    /// now stand. Bottom-right above the taskbar by default, in a
+    /// lane above the floating azkar pill's corner so the two never
+    /// overlap there; a dragged place is used where moving is
+    /// allowed. Above every other window, out of the taskbar,
+    /// taking no focus, as the azkar pill and the ringing call are.
+    fn show_float(&mut self, cx: &mut Context<Self>) {
+        if self.cards.is_empty() {
+            self.close_float(cx);
+            return;
+        }
+        let count = self.cards.len() as f32;
+        let height = count * floating::CARD_HEIGHT + (count - 1.0) * floating::CARD_GAP;
+        let stack = size(px(floating::CARD_WIDTH), px(height));
+        if let Some(window) = self.float_window {
+            let _ = window.update(cx, |_, window, _| window.resize(stack));
+            return;
+        }
+        let mut options = gpui::WindowOptions {
+            window_bounds: None,
+            titlebar: Some(natizap_ui::titlebar_options("YAYAChats notifications")),
+            app_id: Some("natizap".into()),
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            window_background: if cfg!(target_os = "macos") {
+                gpui::WindowBackgroundAppearance::Opaque
+            } else {
+                gpui::WindowBackgroundAppearance::Transparent
+            },
+            window_min_size: Some(stack),
+            ..Default::default()
+        };
+        options.kind = WindowKind::PopUp;
+        options.focus = false;
+        options.is_resizable = false;
+        options.is_minimizable = false;
+        let corner = px(24.0);
+        // The azkar pill's lane at the very corner stays clear.
+        let azkar_lane = px(64.0 + 12.0);
+        let origin = match (self.preferences.float_movable, self.preferences.float_place) {
+            (true, Some((x, y))) => point(px(x), px(y)),
+            _ => cx
+                .primary_display()
+                .map_or(point(corner, corner), |display| {
+                    let area = display.visible_bounds();
+                    point(
+                        area.right() - stack.width - corner,
+                        area.bottom()
+                            - stack.height
+                            - corner
+                            - azkar_lane
+                            - px(self.number as f32 * 12.0),
+                    )
+                }),
+        };
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, stack)));
+        let notifier = cx.weak_entity();
+        match cx.open_window(options, |window, cx| {
+            cx.new(|cx| floating::FloatView::new(notifier, window, cx))
+        }) {
+            Ok(window) => self.float_window = Some(window),
+            Err(error) => {
+                tracing::error!(?error, "could not open the floating notifications");
+                self.cards.clear();
+            }
+        }
+    }
+
+    fn close_float(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.float_window.take() else {
+            return;
+        };
+        // From inside the notifier's own update, removing it at
+        // once would update the notifier again, as the azkar float
+        // closes.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        });
     }
 
     fn hear(&mut self, arrivals: &[Arrival], cx: &mut Context<Self>) {
@@ -472,7 +654,7 @@ impl Notifier {
             .directory
             .popups(&live, &self.preferences, &|text| cx.tr(text))
         {
-            cx.show_system_notification(responses::tagged(self.number, popup));
+            self.deliver(popup, cx);
         }
         let now = Instant::now();
         let told = self
@@ -480,10 +662,7 @@ impl Notifier {
             .is_some_and(|told| now.duration_since(told) < QUIET_AFTER_AWAY);
         if !offline.is_empty() && !told {
             self.told_away = Some(now);
-            cx.show_system_notification(responses::tagged(
-                self.number,
-                popup::away(&|text| cx.tr(text)),
-            ));
+            self.deliver(popup::away(&|text| cx.tr(text)), cx);
         }
     }
 

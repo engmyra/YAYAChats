@@ -516,7 +516,14 @@ to `ProfilePanel::add_members`. `Notifier` hears
 new messages itself; the binary tells it whether the window is focused,
 which chat `MessageLog` has open and which chats `ChatList` has muted or
 archived, and it chimes for messages anywhere else. While the window is in the
-background it also posts system notifications, showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings), its mentions named as the bubble and the chat list's preview name them (the saved name, else the chosen one, else the number as its country writes it, unknown digits kept), in the reply window's quoted lines and in reminders too; clicking one emits
+background it also posts notifications — by default YAYAChats' own
+floating cards stacked over the desktop's bottom-right corner (in a
+lane above the floating azkar pill, draggable where the Movable
+setting allows and remembered there, at most three, each gone by
+itself in eight seconds, Reply/Mark as read/Open on the card, no
+focus taken, the window existing only while a card shows), or the
+system's notifications, or no popup, as the Notifications settings
+choose; never both — showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings), its mentions named as the bubble and the chat list's preview name them (the saved name, else the chosen one, else the number as its country writes it, unknown digits kept), in the reply window's quoted lines and in reminders too; clicking one emits
 `NotificationOpened`, which the binary answers by opening that chat. Its
 Mark as read button emits `NotificationMarkedRead`, which the binary
 answers through `ChatList`; its Reply button emits `ReplyRequested`,

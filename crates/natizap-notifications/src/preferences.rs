@@ -19,6 +19,15 @@ pub struct Preferences {
     /// Whether messages show in the system's notifications while natizap
     /// is in the background.
     pub popups: bool,
+    /// Where a popup shows: YAYAChats' floating cards, the system's
+    /// notifications, or nowhere. `popups` above stays in step for
+    /// older versions reading the file.
+    pub popup_style: PopupStyle,
+    /// Whether the floating cards may be dragged from their corner;
+    /// where they rest is remembered either way.
+    pub float_movable: bool,
+    /// Where the floating stack rests, once dragged there.
+    pub float_place: Option<(f32, f32)>,
     /// What a notification about a chat with one person may show.
     pub contacts_preview: Preview,
     /// What a notification about a group may show.
@@ -43,11 +52,47 @@ impl Default for Preferences {
             groups: Alert::default(),
             other_chats: true,
             popups: true,
+            popup_style: PopupStyle::default(),
+            float_movable: true,
+            float_place: None,
             contacts_preview: Preview::default(),
             groups_preview: Preview::default(),
             preview_hidden: Vec::new(),
             archived_mentions: false,
             custom_sound: None,
+        }
+    }
+}
+
+/// Where a popup shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopupStyle {
+    /// YAYAChats' own floating cards over the desktop's corner,
+    /// instead of the system's toast.
+    #[default]
+    Floating,
+    /// The system's notifications, as before.
+    System,
+    /// No popup at all; the chime still sounds as chosen.
+    Off,
+}
+
+impl PopupStyle {
+    /// The file's word for it.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Floating => "floating",
+            Self::System => "system",
+            Self::Off => "off",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "floating" => Some(Self::Floating),
+            "system" => Some(Self::System),
+            "off" => Some(Self::Off),
+            _ => None,
         }
     }
 }
@@ -128,7 +173,30 @@ impl Preferences {
                 ("messages", Some(on)) => preferences.messages.sound = on,
                 ("groups", Some(on)) => preferences.groups.sound = on,
                 ("other_chats", Some(on)) => preferences.other_chats = on,
-                ("popups", Some(on)) => preferences.popups = on,
+                ("popups", Some(on)) => {
+                    preferences.popups = on;
+                    // The one switch older versions kept: off meant
+                    // no popup. The finer line below, written after
+                    // it, wins where it is present.
+                    if !on {
+                        preferences.popup_style = PopupStyle::Off;
+                    }
+                }
+                ("popup_style", _) => {
+                    if let Some(style) = PopupStyle::from_key(value) {
+                        preferences.popup_style = style;
+                        preferences.popups = style != PopupStyle::Off;
+                    }
+                }
+                ("float_movable", Some(on)) => preferences.float_movable = on,
+                ("float_place", _) => {
+                    let mut parts = value.split(',');
+                    if let (Some(x), Some(y)) = (parts.next(), parts.next()) {
+                        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                            preferences.float_place = Some((x, y));
+                        }
+                    }
+                }
                 // The one preview choice older versions kept: it sets
                 // all four, and the finer lines below, written after
                 // it, win where they are present.
@@ -185,13 +253,13 @@ impl Preferences {
         let mut text = format!(
             "messages={}\nmessages_tone={}\ngroups={}\ngroups_tone={}\nother_chats={}\n\
              popups={}\npreviews={}\ncontacts_text={}\ncontacts_image={}\n\
-             groups_text={}\ngroups_image={}\narchived_mentions={}\ncustom_sound={}\n",
+             groups_text={}\ngroups_image={}\narchived_mentions={}\ncustom_sound={}\n             popup_style={}\nfloat_movable={}\nfloat_place={}\n",
             on(self.messages.sound),
             self.messages.tone.key(),
             on(self.groups.sound),
             self.groups.tone.key(),
             on(self.other_chats),
-            on(self.popups),
+            on(self.popup_style != PopupStyle::Off),
             on(previews),
             on(self.contacts_preview.text),
             on(self.contacts_preview.image),
@@ -201,6 +269,10 @@ impl Preferences {
             self.custom_sound
                 .as_deref()
                 .map_or_else(String::new, |file| file.display().to_string()),
+            self.popup_style.key(),
+            on(self.float_movable),
+            self.float_place
+                .map_or_else(String::new, |(x, y)| format!("{x},{y}")),
         );
         for chat in &self.preview_hidden {
             text.push_str("preview_hidden=");
@@ -231,6 +303,9 @@ mod tests {
             },
             other_chats: false,
             popups: true,
+            popup_style: PopupStyle::default(),
+            float_movable: true,
+            float_place: None,
             contacts_preview: Preview {
                 text: true,
                 image: false,
@@ -245,6 +320,9 @@ mod tests {
             ],
             archived_mentions: true,
             custom_sound: Some("/home/ana/chime.ogg".into()),
+            popup_style: super::PopupStyle::System,
+            float_movable: false,
+            float_place: Some((120.5, 640.0)),
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
     }

@@ -12,7 +12,7 @@ use gpui::{
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonVariant, Icon, Submitted, Switch, TextInput, Tr as _, separator};
 
-use crate::{Alert, Notifier, Preferences, Tone};
+use crate::{Alert, Notifier, PopupStyle, Preferences, Tone};
 
 /// Changes a [`Notifier`]'s preferences: the notifications page of the
 /// settings window.
@@ -253,6 +253,104 @@ impl NotificationSettings {
         section
     }
 
+    /// Where popups show: YAYAChats' floating cards instead of the
+    /// system's toast, the system's notifications, or nowhere; and
+    /// whether the floating stack may be dragged from its corner.
+    fn popup_style(&self, preferences: &Preferences, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let chip = |style: PopupStyle, label: &'static str, cx: &mut Context<Self>| {
+            let selected = preferences.popup_style == style;
+            let tint = if selected { theme.accent } else { theme.text };
+            div()
+                .id(SharedString::from(format!("popup-style-{}", style.key())))
+                .px_3()
+                .py_1p5()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if selected { theme.accent } else { theme.line }))
+                .text_size(px(13.0))
+                .text_color(rgb(tint))
+                .cursor_pointer()
+                .hover(|chip| chip.bg(rgb(theme.raised)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change(|preferences| preferences.popup_style = style, cx);
+                }))
+                .child(cx.tr(label))
+        };
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_5()
+            .py_3()
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Notifications show as")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(chip(PopupStyle::Floating, "Floating cards", cx))
+                    .child(chip(PopupStyle::System, "System notifications", cx))
+                    .child(chip(PopupStyle::Off, "Off", cx)),
+            );
+        if preferences.popup_style == PopupStyle::Floating {
+            section = section
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(cx.tr("Movable"))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.muted))
+                                        .child(
+                                            cx.tr("Drag the cards; off keeps them bottom-right"),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Switch::new("float-movable", preferences.float_movable).on_toggle({
+                                let this = cx.weak_entity();
+                                move |on, _, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.change(
+                                            |preferences| preferences.float_movable = on,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }),
+                        ),
+                )
+                .when(preferences.float_place.is_some(), |section| {
+                    section.child(
+                        Button::new("float-place-reset")
+                            .label(cx.tr("Back to bottom-right"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change(|preferences| preferences.float_place = None, cx);
+                            })),
+                    )
+                });
+        }
+        section
+    }
+
     /// A setting that is on or off, with what it does below its name.
     fn switch_row(setting: Setting, on: bool, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
@@ -291,7 +389,6 @@ impl NotificationSettings {
 #[derive(Debug, Clone, Copy)]
 enum Setting {
     OtherChats,
-    Popups,
     ContactsText,
     ContactsImage,
     GroupsText,
@@ -304,7 +401,6 @@ impl Setting {
     fn text(self) -> (&'static str, &'static str) {
         match self {
             Self::OtherChats => ("Sounds for other chats", "Chime for other chats"),
-            Self::Popups => ("System notifications", "System notifications"),
             Self::ContactsText => ("Contacts: show message text", "In notifications"),
             Self::ContactsImage => (
                 "Contacts: show image preview",
@@ -325,7 +421,6 @@ impl Setting {
     fn value(self, preferences: &mut Preferences) -> &mut bool {
         match self {
             Self::OtherChats => &mut preferences.other_chats,
-            Self::Popups => &mut preferences.popups,
             Self::ContactsText => &mut preferences.contacts_preview.text,
             Self::ContactsImage => &mut preferences.contacts_preview.image,
             Self::GroupsText => &mut preferences.groups_preview.text,
@@ -338,7 +433,6 @@ impl Setting {
     fn id(self) -> &'static str {
         match self {
             Self::OtherChats => "other-chats",
-            Self::Popups => "popups",
             Self::ContactsText => "contacts-text",
             Self::ContactsImage => "contacts-image",
             Self::GroupsText => "groups-text",
@@ -397,8 +491,8 @@ impl Render for NotificationSettings {
                 cx,
             ))
             .child(div().px_5().py_1().child(separator(theme)))
-            .child(Self::switch_row(Setting::Popups, preferences.popups, cx))
-            .when(preferences.popups, |panel| {
+            .child(self.popup_style(&preferences, cx))
+            .when(preferences.popup_style != PopupStyle::Off, |panel| {
                 panel
                     .child(Self::switch_row(
                         Setting::ContactsText,

@@ -8,7 +8,7 @@ use natizap_protocol::whatsapp_rust::types::events::InboundMessage;
 use natizap_protocol::whatsapp_rust::wacore_binary::JidExt as _;
 use natizap_protocol::{ChatId, Content, ContentKind};
 
-use crate::{Preferences, Tone};
+use crate::{PopupStyle, Preferences, Tone};
 
 /// A message someone else sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +127,7 @@ impl Quiet {
     /// box, not only the chime. The chat on screen never boxes, and
     /// silent chats never do.
     pub(crate) fn shows(&self, arrival: &Arrival, preferences: &Preferences) -> bool {
-        preferences.popups
+        preferences.popup_style != PopupStyle::Off
             && !self.is_silent(arrival, preferences.archived_mentions)
             && (!self.focused
                 || (!self.is_open(arrival)
@@ -342,6 +342,7 @@ pub(crate) mod tests {
     fn shows_no_notifications_for_muted_chats_or_when_turned_off() {
         let off = Preferences {
             popups: false,
+            popup_style: crate::PopupStyle::Off,
             ..Preferences::default()
         };
         assert!(!quiet(false, &[], &[GROUP]).shows(&arrival(&[GROUP]), &Preferences::default()));
