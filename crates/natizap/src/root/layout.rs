@@ -100,16 +100,30 @@ impl Root {
         .detach();
     }
 
-    /// The pairing screen. Before linking, when no media choice
-    /// or restore is done, the choice window stands instead of
-    /// the QR code: existing folder, new folder, default folder,
-    /// or restore backup. The QR code is not drawn until Continue.
+    /// The pairing screen. Before every linking the media choice
+    /// window stands instead of the QR code: existing folder, new
+    /// folder, default folder, or restore backup. An existing
+    /// choice only preselects its option; the QR code is not
+    /// drawn until Continue in this run. A restored backup is
+    /// the one exception: after its restart the QR shows direct.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let restored = self.messages.read(cx).restore_done();
         let chosen = self.messages.read(cx).media_folder_chosen();
+        // Preselect what stands: a kept/existing folder, or the
+        // default where that was the choice. Nothing preselects
+        // where no choice stands (fresh, or remove-media logout
+        // cleared it), so the user chooses first.
+        if self.pre_qr_kind == 0 && !self.pre_qr_done {
+            if let Some(folder) = self.messages.read(cx).download_folder() {
+                self.pre_qr_kind = 1;
+                self.pre_qr_folder = Some(folder.to_owned());
+            } else if chosen {
+                self.pre_qr_kind = 3;
+            }
+        }
         let shown = self.backup_shown && !restored;
-        let needs_choice = !restored && !chosen && !shown;
+        let needs_choice = !restored && !self.pre_qr_done && !shown;
         let media = self
             .messages
             .read(cx)
@@ -152,10 +166,13 @@ impl Root {
                 cx.subscribe(
                     &settings,
                     |root, _, picked: &natizap_backup::MediaFolderPicked, cx| {
-                        let folder = picked.0.clone();
-                        root.messages.update(cx, |log, cx| {
-                            log.set_download_folder(folder, cx);
-                        });
+                        // Back to the choice window with this folder
+                        // preselected; Continue still gates the QR.
+                        root.pre_qr_kind = 1;
+                        root.pre_qr_folder = picked.0.clone();
+                        if root.pre_qr_folder.is_none() {
+                            root.pre_qr_kind = 3;
+                        }
                         root.backup_shown = false;
                         cx.notify();
                     },
@@ -278,6 +295,7 @@ impl Root {
                                             root.messages.update(cx, |log, cx| {
                                                 log.set_download_folder(folder, cx);
                                             });
+                                            root.pre_qr_done = true;
                                             cx.notify();
                                         })),
                                 ),
@@ -454,6 +472,11 @@ impl Root {
                 .child(div().flex_1().min_w_0().h_full().child(main));
             return under_strip(strip, row).into_any_element();
         }
+        // Linked: the next pairing in this run (log out, add
+        // account) stands behind the media window again.
+        self.pre_qr_done = false;
+        self.pre_qr_kind = 0;
+        self.pre_qr_folder = None;
         // Linking spends the one-time restored state. Clearing
         // it here also covers a restore placed while this account
         // stayed linked, so no later pairing can claim it again.

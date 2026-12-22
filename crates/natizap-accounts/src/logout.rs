@@ -346,7 +346,8 @@ pub(crate) fn delete_logged_out(dir: &Path, first: bool) -> bool {
 /// rest before any store opens — the caller asks restart-or-
 /// close when no linked account remains, so that start is the
 /// restart, or the next open after Close. The media-folder
-/// choice lines of `conversation.conf` survive, as always.
+/// choice lines of `conversation.conf` survive only where the
+/// media is kept; remove-media clears them.
 pub fn delete_logged_out_now(dir: &AccountDir, first: bool) -> bool {
     let done = delete_logged_out_inner(&dir.path, first).1;
     if done {
@@ -452,13 +453,13 @@ fn delete_logged_out_inner(dir: &Path, first: bool) -> (bool, bool) {
             let gone = if name == "media" {
                 delete_media(&path, delete_downloads, protected)
             } else if name == "conversation.conf" {
-                // The media-folder choice is not the account's
-                // private settings: it survives log out (as it
-                // already did after a relink), so restored/existing
-                // media in the chosen folder stays found instead
-                // of the root falling back to Downloads and every
-                // old file downloading again. Every other line goes.
-                trim_conversation_conf(&path)
+                // Keeping the media keeps its folder choice, so
+                // existing files stay found. Removing the media
+                // clears the choice with it: the next linking
+                // stands behind the media window with nothing
+                // preselected, instead of quietly reusing a
+                // folder whose downloads were just deleted.
+                trim_conversation_conf(&path, !choice.delete_downloads)
             } else if account_owns(name, delete_downloads) {
                 remove_tree_except(&path, protected)
             } else {
@@ -541,26 +542,32 @@ fn delete_relinked_leftovers(dir: &Path) -> bool {
             tracing::warn!(%error, path = %path.display(), "could not delete a logged-out account's leftovers");
         }
     }
-    if let Err(error) = trim_conversation_conf(&dir.join("conversation.conf")) {
+    // After a relink the choice lines may be the new account's
+    // own, made at the media window before scanning: they stay.
+    if let Err(error) = trim_conversation_conf(&dir.join("conversation.conf"), true) {
         done = false;
         tracing::warn!(%error, "could not clear a logged-out account's settings");
     }
     done
 }
 
-/// `conversation.conf` keeps only its media-folder choice lines
-/// (`media_copies`, `media_folder_chosen`); every other line is
-/// the logged-out account's settings and goes. No choice lines,
-/// no file.
-fn trim_conversation_conf(conf: &Path) -> std::io::Result<()> {
+/// `conversation.conf` keeps only its media lines; every other
+/// line is the logged-out account's settings and goes. With
+/// `keep_choice` the folder choice (`media_copies`,
+/// `media_folder_chosen`) stays with the kept media; without it
+/// (remove-media log out) the choice goes too, so nothing
+/// preselects at the next linking. The storage mode lines stay
+/// either way: they name how media is kept, not where the
+/// deleted downloads were. No kept lines, no file.
+fn trim_conversation_conf(conf: &Path, keep_choice: bool) -> std::io::Result<()> {
     let Ok(text) = fs::read_to_string(conf) else {
         return Ok(());
     };
     let kept: Vec<&str> = text
         .lines()
         .filter(|line| {
-            line.starts_with("media_copies=")
-                || line.starts_with("media_folder_chosen=")
+            (keep_choice
+                && (line.starts_with("media_copies=") || line.starts_with("media_folder_chosen=")))
                 || line.starts_with("media_storage=")
                 || line.starts_with("media_cache=")
         })

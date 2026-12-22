@@ -79,9 +79,9 @@ pub(crate) enum CardAction {
     Dismiss,
 }
 
-/// The stack of cards in a window of its own. It reads the cards
-/// from its notifier, so a newer message in a chat replaces that
-/// chat's card where it stands.
+/// The stack of cards in a window of its own. The notifier hands
+/// it a snapshot whenever the cards change, so a newer message in
+/// a chat replaces that chat's card where it stands.
 pub(crate) struct FloatView {
     notifier: WeakEntity<Notifier>,
     /// The cards to draw, handed over by the notifier whenever they
@@ -111,8 +111,15 @@ impl FloatView {
         let told = notifier.clone();
         cx.observe_window_bounds(window, move |_, window, cx| {
             let origin = window.bounds().origin;
-            let _ = told.update(cx, |notifier, _| {
-                notifier.float_moved((f32::from(origin.x), f32::from(origin.y)));
+            let place = (f32::from(origin.x), f32::from(origin.y));
+            // Deferred: bounds also change when the notifier itself
+            // resizes the stack from inside its own update, and
+            // updating it back from there is re-entrant -- the
+            // likely kill behind the blank box of the first live
+            // test. A beat later is soon enough to remember a drag.
+            let told = told.clone();
+            cx.defer(move |cx| {
+                let _ = told.update(cx, |notifier, _| notifier.float_moved(place));
             });
         })
         .detach();
@@ -132,8 +139,15 @@ impl FloatView {
     }
 
     fn act(&self, seq: u64, action: CardAction, cx: &mut gpui::App) {
-        let _ = self.notifier.update(cx, |notifier, cx| {
-            notifier.float_act(seq, action, cx);
+        // Deferred for the same reason as the bounds observer:
+        // a press runs inside this view's update, and the
+        // notifier answering it updates this view back.
+        let notifier = self.notifier.clone();
+        cx.defer(move |cx| {
+            tracing::info!(seq, ?action, "floating notification action");
+            let _ = notifier.update(cx, |notifier, cx| {
+                notifier.float_act(seq, action, cx);
+            });
         });
     }
 }
@@ -278,8 +292,11 @@ impl FloatView {
                     MouseButton::Left,
                     cx.listener(|view, _, _, cx| {
                         view.armed = false;
-                        let _ = view.notifier.update(cx, |notifier, cx| {
-                            notifier.float_place_kept(cx);
+                        let notifier = view.notifier.clone();
+                        cx.defer(move |cx| {
+                            let _ = notifier.update(cx, |notifier, cx| {
+                                notifier.float_place_kept(cx);
+                            });
                         });
                     }),
                 )

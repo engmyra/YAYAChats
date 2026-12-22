@@ -307,6 +307,41 @@ fn keep_media_off_prunes_only_this_accounts_index_lines() -> Result<(), AccountE
 }
 
 #[test]
+fn remove_media_log_out_clears_the_folder_choice() -> Result<(), AccountError> {
+    let root = root("logout-remove-choice");
+    let chosen = root.join("chosen-downloads");
+    write(&chosen.join("+111").join("Ana").join("photo.jpg"), "mine");
+    let first = accounts(&root).remove(0);
+    fill_account(&first.path);
+    write(
+        &first.path.join("conversation.conf"),
+        "media_copies=D:\\WA_Data\nmedia_folder_chosen=on\nmedia_storage=folders\nsecret_setting=1\n",
+    );
+    let choice = LogOutChoice {
+        delete_downloads: true,
+        download_folders: vec![chosen.clone()],
+        account_folders: vec!["+111".into()],
+        ..LogOutChoice::default()
+    };
+    mark_logged_out(&first, &choice)?;
+    assert!(delete_logged_out_now(&first, true));
+    assert!(!chosen.join("+111").exists(), "own downloads go");
+    // The choice goes with the removed media, so the next
+    // linking's media window preselects nothing; the storage
+    // mode line is not a folder choice and stays.
+    let conf = fs::read_to_string(first.path.join("conversation.conf")).expect("read conf");
+    assert!(!conf.contains("media_copies="), "choice cleared: {conf}");
+    assert!(
+        !conf.contains("media_folder_chosen="),
+        "choice cleared: {conf}"
+    );
+    assert!(conf.contains("media_storage="), "mode stays: {conf}");
+    assert!(!conf.contains("secret_setting"), "settings go: {conf}");
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn temp_previews_are_cleaned_and_nothing_else() {
     let root = root("temp-previews");
     write(

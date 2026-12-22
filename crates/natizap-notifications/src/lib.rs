@@ -458,6 +458,11 @@ impl Notifier {
     }
 
     fn float_expire(&mut self, seq: u64, cx: &mut Context<Self>) {
+        tracing::info!(
+            seq,
+            cards = self.cards.len(),
+            "floating notification expired"
+        );
         self._card_tasks.remove(&seq);
         let before = self.cards.len();
         self.cards.retain(|card| card.seq != seq);
@@ -521,10 +526,16 @@ impl Notifier {
         let cards = self.float_cards();
         let movable = self.preferences.float_movable;
         if let Some(window) = self.float_window {
-            let _ = window.update(cx, |view, window, cx| {
-                view.set_cards(cards, movable, cx);
-                window.resize(stack);
-                window.refresh();
+            // Deferred: show_float runs inside the notifier's own
+            // update, and the view must never be updated back
+            // from inside a press or render of itself.
+            tracing::info!(cards = cards.len(), "floating notifications updated");
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |view, window, cx| {
+                    view.set_cards(cards, movable, cx);
+                    window.resize(stack);
+                    window.refresh();
+                });
             });
             return;
         }
@@ -569,7 +580,10 @@ impl Notifier {
         match cx.open_window(options, |window, cx| {
             cx.new(|cx| floating::FloatView::new(notifier, cards, movable, window, cx))
         }) {
-            Ok(window) => self.float_window = Some(window),
+            Ok(window) => {
+                tracing::info!(cards = self.cards.len(), "floating notifications opened");
+                self.float_window = Some(window);
+            }
             Err(error) => {
                 tracing::error!(?error, "could not open the floating notifications");
                 self.cards.clear();
@@ -581,6 +595,7 @@ impl Notifier {
         let Some(window) = self.float_window.take() else {
             return;
         };
+        tracing::info!("floating notifications closing");
         // From inside the notifier's own update, removing it at
         // once would update the notifier again, as the azkar float
         // closes.
