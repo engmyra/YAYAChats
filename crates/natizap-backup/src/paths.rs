@@ -12,9 +12,13 @@ use crate::BackupError;
 /// folder `from` to start with `to`. Every ordinary table is read, so no
 /// store's layout is assumed; full-text indexes follow their tables.
 pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), BackupError> {
+    if from == to {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
     let (from, to) = (folder(from), folder(to));
     let fail = |error| BackupError::database(database, error);
-    let connection = Connection::open(database).map_err(fail)?;
+    let mut connection = Connection::open(database).map_err(fail)?;
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' \
@@ -35,6 +39,7 @@ pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), Backu
                 .collect::<Result<_, _>>()
         })
         .map_err(fail)?;
+    connection.execute_batch("BEGIN").map_err(fail)?;
     for table in tables.iter().filter(|table| {
         !virtuals
             .iter()
@@ -52,6 +57,9 @@ pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), Backu
             if !kind.eq_ignore_ascii_case("TEXT") && !kind.is_empty() {
                 continue;
             }
+            if !matches!(column.as_str(), "media_file" | "media_poster" | "file") {
+                continue;
+            }
             let column = quoted(&column);
             connection
                 .execute(
@@ -65,6 +73,8 @@ pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), Backu
                 .map_err(fail)?;
         }
     }
+    connection.execute_batch("COMMIT").map_err(fail)?;
+    tracing::info!(database = %database.display(), elapsed_ms = started.elapsed().as_millis(), "stored paths updated");
     Ok(())
 }
 
@@ -114,7 +124,7 @@ mod tests {
             [
                 (
                     Some("/home/b/data/natizap/media/x.jpg".into()),
-                    Some("/home/b/data/natizap/ is mine".into())
+                    Some("/home/a/natizap/ is mine".into())
                 ),
                 (None, Some("hello".into())),
                 (Some("/home/ab/natizap/media/y.jpg".into()), None),

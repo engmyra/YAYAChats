@@ -966,6 +966,7 @@ impl Manifest {
 /// window that shows it instead of a silent start.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RestoreProgress {
+    pub stage: &'static str,
     pub files_done: u64,
     pub files_total: u64,
     pub bytes_done: u64,
@@ -1008,7 +1009,12 @@ pub(crate) fn finish_reporting(
         Some("default") | None => default_download_root(),
         Some(folder) => Some(PathBuf::from(folder)),
     };
-    let done = finish_into(data_dir, downloads.clone(), chosen, progress)?;
+    let last = std::cell::Cell::new(RestoreProgress::default());
+    let reporting = |update: RestoreProgress| {
+        last.set(update);
+        progress(update);
+    };
+    let done = finish_into(data_dir, downloads.clone(), chosen, &reporting)?;
     if done {
         let _ = fs::remove_file(data_dir.join(RESTORE_MEDIA));
         // Restoring at the pairing screen after a log out: the
@@ -1017,6 +1023,10 @@ pub(crate) fn finish_reporting(
         // media-folder choice included) when accounts() runs
         // later this start. The restore supersedes that log out.
         clear_logout_marks(data_dir);
+        progress(RestoreProgress {
+            stage: "Checking restored account",
+            ..last.get()
+        });
         seed_restored_owners(data_dir);
         tracing::info!(
             media_folder = downloads.as_deref().map_or_else(
@@ -1029,6 +1039,10 @@ pub(crate) fn finish_reporting(
     // A `.bak` left by an earlier claim that cleared a restored
     // same-account store: merge it back and delete it, so hundreds
     // of megabytes do not sit beside the live stores forever.
+    progress(RestoreProgress {
+        stage: "Merging recovered stores",
+        ..last.get()
+    });
     recover_bak_stores(data_dir);
     Ok(done)
 }
@@ -1057,7 +1071,12 @@ fn recover_bak_stores(data_dir: &Path) {
                 conf.lines()
                     .find_map(|line| line.strip_prefix("phone=").map(str::to_owned))
             })
-            .map(|phone| phone.chars().filter(char::is_ascii_digit).collect::<String>())
+            .map(|phone| {
+                phone
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .collect::<String>()
+            })
             .filter(|digits: &String| !digits.is_empty());
         for name in ["messages.db", "chats.db"] {
             let live = dir.join(name);
@@ -1442,6 +1461,7 @@ fn finish_into(
         let (files, done) = placed.get();
         placed.set((files + 1, done + bytes));
         progress(RestoreProgress {
+            stage: "Placing restored files",
             files_done: files + 1,
             files_total,
             bytes_done: done + bytes,
@@ -1449,11 +1469,23 @@ fn finish_into(
         });
     };
     progress(RestoreProgress {
+        stage: "Placing restored files",
         files_done: 0,
         files_total,
         bytes_done: 0,
         bytes_total,
     });
+    let stage = |stage: &'static str| {
+        let (files, bytes) = placed.get();
+        tracing::info!(stage, "restore placement stage");
+        progress(RestoreProgress {
+            stage,
+            files_done: files,
+            files_total,
+            bytes_done: bytes,
+            bytes_total,
+        });
+    };
     let mut databases = Vec::new();
     let entries = fs::read_dir(&pending).map_err(|error| BackupError::io(&pending, error))?;
     for entry in entries {
@@ -1482,17 +1514,21 @@ fn finish_into(
     // survive: placing root after root, the last index file
     // would otherwise overwrite the earlier roots' lines and
     // their bubbles would not find files that did land.
+    stage("Merging media index");
     let mut index_lines: Vec<String> = Vec::new();
-    let mut note_index = |text: &str, lines: &mut Vec<String>| {
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            if !lines.iter().any(|kept| kept == line) {
-                lines.push(line.to_owned());
+    let mut index_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut note_index =
+        |text: &str, lines: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+            for line in text.lines().filter(|line| !line.is_empty()) {
+                if seen.insert(line.to_owned()) {
+                    lines.push(line.to_owned());
+                }
             }
-        }
-    };
+        };
     note_index(
         &fs::read_to_string(target.join("yayachats-media-index.json")).unwrap_or_default(),
         &mut index_lines,
+        &mut index_seen,
     );
     // An old backup can hold the data folder inside a download
     // root; never place that subtree over the live data folder.
@@ -1507,6 +1543,7 @@ fn finish_into(
                     &fs::read_to_string(from.join("yayachats-media-index.json"))
                         .unwrap_or_default(),
                     &mut index_lines,
+                    &mut index_seen,
                 );
                 let mut ignored = Vec::new();
                 place_excluding(&from, &target, &mut ignored, skip_data, &report)?;
@@ -1539,6 +1576,7 @@ fn finish_into(
             }
         }
     }
+    stage("Updating stored paths");
     if manifest.data_dir != data_dir {
         for database in &databases {
             crate::paths::moved(database, &manifest.data_dir, data_dir)?;
@@ -1570,6 +1608,7 @@ fn finish_into(
             "restore placed no media: the backup held no download folders"
         );
     }
+    stage("Finishing restore");
     if media_chosen {
         // The picked folder (or the default, clearing the old
         // choice the backup carried) is where coming media goes.

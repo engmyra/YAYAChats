@@ -28,6 +28,10 @@ use crate::settings_zip::Summary;
 #[derive(Debug)]
 pub struct MediaFolderPicked(pub Option<PathBuf>);
 
+/// Restore failed or was skipped before linking: back to media choice.
+#[derive(Debug)]
+pub struct RestoreSkipped;
+
 /// Changes how [`Backups`] are kept, and restores one: the backups page
 /// of the settings window.
 pub struct BackupSettings {
@@ -74,6 +78,7 @@ pub struct BackupSettings {
 }
 
 impl gpui::EventEmitter<MediaFolderPicked> for BackupSettings {}
+impl gpui::EventEmitter<RestoreSkipped> for BackupSettings {}
 
 impl std::fmt::Debug for BackupSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -930,7 +935,7 @@ impl BackupSettings {
                     .gap_2()
                     .child(
                         Button::new("backup-restore-media-default")
-                            .label(cx.tr("Use default media folder"))
+                            .label(cx.tr("Use default folder"))
                             .variant(if chosen.is_none() {
                                 ButtonVariant::Primary
                             } else {
@@ -957,7 +962,7 @@ impl BackupSettings {
                     .gap_2()
                     .child(
                         Button::new("backup-restore-media-another")
-                            .label(cx.tr("Choose another path"))
+                            .label(cx.tr("Use existing Media folder"))
                             .variant(if chosen.is_some() {
                                 ButtonVariant::Primary
                             } else {
@@ -965,6 +970,18 @@ impl BackupSettings {
                             })
                             .on_click(cx.listener(|_, _, _, cx| {
                                 Self::pick(false, cx, |this, folder, cx| {
+                                    this.restore_media = Some(folder);
+                                    cx.notify();
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("backup-restore-media-new")
+                            .label(cx.tr("Use new Media folder"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                Self::pick(false, cx, |this, folder, cx| {
+                                    let _ = std::fs::create_dir_all(&folder);
                                     this.restore_media = Some(folder);
                                     cx.notify();
                                 });
@@ -1358,12 +1375,44 @@ impl BackupSettings {
                     .text_size(px(13.0))
                     .child(div().flex_1().min_w_0().child(self.key_field.clone())),
             )
-            .children(problem.map(|problem| {
+            .children(problem.clone().map(|problem| {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.alert))
                     .child(cx.tr_text(&problem).to_owned())
             }))
+            .when(self.restore_only && problem.is_some(), |section| {
+                section.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("backup-restore-retry")
+                                .label(cx.tr("Retry"))
+                                .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                        )
+                        .child(
+                            Button::new("backup-restore-another")
+                                .label(cx.tr("Choose another backup"))
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restoring = None;
+                                    this.restoring_cloud = None;
+                                    this.key_problem = None;
+                                    this.confirming = false;
+                                    this.pending_opener = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("backup-restore-skip")
+                                .label(cx.tr("Continue without restore"))
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(RestoreSkipped))),
+                        ),
+                )
+            })
             .children(progress.map(|progress| {
                 div()
                     .flex()

@@ -261,6 +261,23 @@ upstream app itself, please also consider
 [natizap](https://github.com/Murilinho145SG/natizap). Note that upstream
 requires signing its CLA before contributions can be merged there.
 
+## Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Only Windows binaries built by GitHub Actions from tagged releases of this
+repository are submitted for signing; locally built binaries are never signed.
+Team roles: Author, Reviewer and Approver — engmyra (project maintainer).
+Each signing request is manually approved by the Approver before release.
+Release checksums (SHA256SUMS) are generated after code signing and signed
+with the project's minisign release key for the in-app updater.
+
+Privacy: YAYAChats is local-first and has no telemetry or ads. It connects to
+WhatsApp as a companion device; optional Google Drive backup uses your own
+Drive; optional football data comes from ESPN; remote switches and azkar text
+are fetched from this GitHub repository. See the privacy policy linked from
+this page.
+
 ## Licence and credit
 
 YAYAChats is free software under the

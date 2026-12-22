@@ -2,9 +2,7 @@
 //! and a profile beside or over it, and what floats above them.
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Div, PathPromptOptions, Pixels, SharedString, div, px, rgb,
-};
+use gpui::{AnyElement, Context, Div, PathPromptOptions, Pixels, SharedString, div, px, rgb};
 use natizap_calls::CallLayout;
 use natizap_session::SessionState;
 use natizap_ui::Tr as _;
@@ -80,76 +78,72 @@ impl Root {
         }
     }
 
-    /// The pairing screen, or the backups page over it while restoring
-    /// before linking, with the way between them at the top.
+    fn pick_pre_qr(&mut self, kind: u8, cx: &mut Context<Self>) {
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Use this media folder").into()),
+        });
+        cx.spawn(async move |root, cx| {
+            let folder = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = root.update(cx, |root, cx| {
+                root.pre_qr_kind = kind;
+                root.pre_qr_folder = Some(folder);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The pairing screen. Before linking, when no media choice
+    /// or restore is done, the choice window stands instead of
+    /// the QR code: existing folder, new folder, default folder,
+    /// or restore backup. The QR code is not drawn until Continue.
     fn pairing_or_backup(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        // Only a restore actually put in place hides the restore
-        // options and leaves the QR code alone. A media folder
-        // kept through log out is not a restore: the ordinary
-        // restore/media button stands again, with that folder
-        // still named under the explanation.
         let restored = self.messages.read(cx).restore_done();
+        let chosen = self.messages.read(cx).media_folder_chosen();
         let shown = self.backup_shown && !restored;
+        let needs_choice = !restored && !chosen && !shown;
         let media = self
             .messages
             .read(cx)
             .download_folder()
             .map(|folder| folder.display().to_string());
-        // The options sit on top, above the QR code, with what
-        // they mean above them: choose first, then link.
-        let mut bar = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_5()
-            .py_3()
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(rgb(theme.muted))
-                    .child(if restored {
-                        cx.tr("Backup restored. Scan the QR code to link; \
-                         your chats and media are already here.")
-                    } else {
-                        cx.tr("Before linking, choose first, then scan the QR code. \
-                         Restore a backup or use your existing media folder so old \
-                         downloads stay linked to their messages. Media default: \
-                         Downloads\\YAYAChats.")
-                    }),
-            )
-            .when_some(media, |bar, media| {
-                bar.child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(theme.muted))
-                        .child(format!("{} {media}", cx.tr("Media folder:"))),
-                )
-            });
-        let mut options = div().flex().flex_wrap().items_center().gap_3();
-        if restored {
-            // The restore is already in place: QR only.
-        } else if shown {
-            options = options.child(
-                Button::new("pairing-restore-first")
-                    .label(cx.tr("Back to linking"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(cx.listener(|root, _, _, cx| {
-                        root.backup_shown = false;
-                        cx.notify();
-                    })),
-            );
-        } else {
-            options = options.child(
-                Button::new("pairing-restore-first")
-                    .label(cx.tr("Restore backup or media folder"))
-                    .on_click(cx.listener(|root, _, _, cx| {
-                        root.backup_shown = true;
-                        cx.notify();
-                    })),
+        let default_path = natizap_backup::default_media_folder().map_or_else(
+            || "Downloads\\YAYAChats".to_owned(),
+            |folder| folder.display().to_string(),
+        );
+        let mut bar = div().flex().flex_col().gap_2().px_5().py_3()
+            .child(div().text_size(px(12.5)).text_color(rgb(theme.muted))
+                .child(if restored {
+                    cx.tr("Backup restored. Scan the QR code to link; your chats and media are already here.")
+                } else if needs_choice {
+                    cx.tr("Choose media folder before linking. Downloads will go directly to this folder.")
+                } else {
+                    cx.tr("Scan the QR code to link.")
+                }))
+            .when_some(media, |bar, media| bar.child(
+                div().text_size(px(12.5)).text_color(rgb(theme.muted))
+                    .child(format!("{} {media}", cx.tr("Media folder:")))));
+        if shown {
+            bar = bar.child(
+                div().flex().gap_3().child(
+                    Button::new("pairing-restore-back")
+                        .label(cx.tr("Back to media choice"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|root, _, _, cx| {
+                            root.backup_shown = false;
+                            cx.notify();
+                        })),
+                ),
             );
         }
-        bar = bar.child(options);
         let body: AnyElement = if shown {
             let backups = self.shared.backups.clone();
             if self.backup_settings.is_none() {
@@ -167,6 +161,14 @@ impl Root {
                     },
                 )
                 .detach();
+                cx.subscribe(
+                    &settings,
+                    |root, _, _: &natizap_backup::RestoreSkipped, cx| {
+                        root.backup_shown = false;
+                        cx.notify();
+                    },
+                )
+                .detach();
                 self.backup_settings = Some(settings);
             }
             let settings = self.backup_settings.clone().unwrap();
@@ -176,6 +178,112 @@ impl Root {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(settings)
+                .into_any_element()
+        } else if needs_choice {
+            let kind = self.pre_qr_kind;
+            let folder = self.pre_qr_folder.clone();
+            let ready = kind == 3 || ((kind == 1 || kind == 2) && folder.is_some());
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(520.0))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_5()
+                        .rounded(px(16.0))
+                        .bg(rgb(theme.panel))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .child(cx.tr("Choose media folder")),
+                        )
+                        .child(
+                            Button::new("pre-qr-existing")
+                                .label(cx.tr("Use existing Media folder"))
+                                .variant(if kind == 1 {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .on_click(
+                                    cx.listener(move |root, _, _, cx| root.pick_pre_qr(1, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("pre-qr-new")
+                                .label(cx.tr("Use new Media folder"))
+                                .variant(if kind == 2 {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .on_click(
+                                    cx.listener(move |root, _, _, cx| root.pick_pre_qr(2, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("pre-qr-default")
+                                .label(format!("{} {default_path}", cx.tr("Use default folder")))
+                                .variant(if kind == 3 {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .on_click(cx.listener(|root, _, _, cx| {
+                                    root.pre_qr_kind = 3;
+                                    root.pre_qr_folder = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("pre-qr-restore")
+                                .label(cx.tr("Restore backup"))
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(cx.listener(|root, _, _, cx| {
+                                    root.backup_shown = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .children(folder.map(|folder| {
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(theme.muted))
+                                .child(folder.display().to_string())
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr("QR appears after you choose.")),
+                        )
+                        .when(ready, |card| {
+                            card.child(
+                                div().flex().justify_end().child(
+                                    Button::new("pre-qr-continue")
+                                        .label(cx.tr("Continue"))
+                                        .on_click(cx.listener(|root, _, _, cx| {
+                                            let folder = if root.pre_qr_kind == 3 {
+                                                None
+                                            } else {
+                                                root.pre_qr_folder.clone()
+                                            };
+                                            root.messages.update(cx, |log, cx| {
+                                                log.set_download_folder(folder, cx);
+                                            });
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                        }),
+                )
                 .into_any_element()
         } else {
             div()

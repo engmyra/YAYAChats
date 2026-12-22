@@ -122,7 +122,8 @@ fn main() -> anyhow::Result<()> {
     let headless = command
         .as_deref()
         .is_some_and(|command| command == "headless");
-    let claimed = claim_instance(&data_dir, restart_wait).context("could not claim the data folder")?;
+    let claimed =
+        claim_instance(&data_dir, restart_wait).context("could not claim the data folder")?;
     let instance = match claimed {
         Claim::First(instance) => instance,
         Claim::Running if headless => {
@@ -226,6 +227,10 @@ fn main() -> anyhow::Result<()> {
                         tracing::error!(%error, "could not finish restoring a backup")
                     }
                 }
+                let _ = send.try_send(natizap_backup::RestoreProgress {
+                    stage: "Updating old folder paths",
+                    ..Default::default()
+                });
                 point_old_paths(&placing_dir);
             });
             let data_dir = data_dir.clone();
@@ -233,18 +238,27 @@ fn main() -> anyhow::Result<()> {
             let asked = asked.clone();
             let reopened = reopened.clone();
             cx.spawn(async move |cx| {
+                let mut last_stage = "";
                 while let Ok(progress) = receive.recv().await {
+                    if progress.stage != last_stage && !progress.stage.is_empty() {
+                        last_stage = progress.stage;
+                        startup::phase(&format!("restore stage: {}", progress.stage));
+                    }
                     splash.update(cx, |splash, cx| {
                         splash.progress = progress;
                         cx.notify();
                     });
                 }
-                if let Some(window) = window {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
-                }
+                splash.update(cx, |splash, cx| {
+                    splash.progress.stage = "Opening YAYAChats";
+                    cx.notify();
+                });
                 cx.update(|cx| {
                     start_shell(&data_dir, &executable, asked, reopened, cx);
                 });
+                if let Some(window) = window {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
             })
             .detach();
             cx.activate(true);
@@ -367,12 +381,13 @@ impl gpui::Render for RestoreSplash {
                 "{percent}% — {} of {} files",
                 progress.files_done, progress.files_total
             ))
-            .child(
-                gpui::div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x8696a0))
-                    .child("Keep YAYAChats open; chats open when this finishes."),
-            )
+            .child(gpui::div().text_sm().text_color(gpui::rgb(0x8696a0)).child(
+                if progress.stage.is_empty() {
+                    "Keep YAYAChats open; chats open when this finishes."
+                } else {
+                    progress.stage
+                },
+            ))
     }
 }
 

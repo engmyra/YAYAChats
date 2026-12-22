@@ -130,6 +130,9 @@ pub(crate) struct Root {
     /// the existing folder browsed for, if any. Shown only when
     /// no media choice was made before linking.
     media_ask: Option<Option<std::path::PathBuf>>,
+    /// Pre-QR media choice: 0 none, 1 existing, 2 new, 3 default.
+    pre_qr_kind: u8,
+    pre_qr_folder: Option<std::path::PathBuf>,
     chat_list: Entity<ChatListView>,
     /// The chat area's panes, each a conversation.
     panes: Panes,
@@ -443,6 +446,8 @@ impl Root {
             backup_shown: false,
             saw_pairing: false,
             media_ask: None,
+            pre_qr_kind: 0,
+            pre_qr_folder: None,
             chat_list,
             panes,
             spaces,
