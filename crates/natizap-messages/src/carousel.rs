@@ -183,30 +183,43 @@ impl Carousel {
         self.shelf = Arc::from(items);
     }
 
-    /// The items a step each way from what shows, once the shelf is
-    /// read: preloaded so stepping to either is instant.
+    /// The downloaded items a step each way from what shows, once
+    /// the shelf is read: preloaded so stepping to either is
+    /// instant.
     pub(crate) fn neighbours(&self) -> Vec<MediaView> {
-        let Some(at) = self.at else {
-            return Vec::new();
-        };
-        [at.checked_sub(1), Some(at + 1)]
+        [Toward::Newer, Toward::Older]
             .into_iter()
-            .flatten()
+            .filter_map(|toward| self.next_downloaded(toward))
             .filter_map(|index| self.shelf.get(index))
             .map(|item| item.media.clone())
             .collect()
     }
 
-    /// Whether there is an item `toward` from what shows.
-    pub(crate) fn can_step(&self, toward: Toward) -> bool {
-        self.at
-            .and_then(|at| step(at, self.shelf.len(), toward))
-            .is_some()
+    /// Where a step `toward` lands: the nearest downloaded item
+    /// that way. Not-downloaded items between downloaded ones are
+    /// skipped, never landed on: stepping onto one only showed
+    /// its refusal banner ("This file could not be downloaded")
+    /// between two pictures that open. Downloading one stays an
+    /// explicit press on its bubble or Downloads row, which opens
+    /// it directly; what shows now may itself be not downloaded
+    /// yet, opened that way.
+    fn next_downloaded(&self, toward: Toward) -> Option<usize> {
+        let at = self.at?;
+        step_to(at, self.shelf.len(), toward, |index| {
+            self.shelf[index].downloaded
+        })
     }
 
-    /// Moves one item `toward`, if there is one. Returns whether it moved.
+    /// Whether there is a downloaded item `toward` from what shows.
+    pub(crate) fn can_step(&self, toward: Toward) -> bool {
+        self.next_downloaded(toward).is_some()
+    }
+
+    /// Moves to the nearest downloaded item `toward`, skipping
+    /// not-downloaded ones, if there is one. Returns whether it
+    /// moved.
     pub(crate) fn step(&mut self, toward: Toward) -> bool {
-        match self.at.and_then(|at| step(at, self.shelf.len(), toward)) {
+        match self.next_downloaded(toward) {
             Some(index) => self.go(index),
             None => false,
         }
@@ -272,9 +285,25 @@ fn step(at: usize, len: usize, toward: Toward) -> Option<usize> {
     }
 }
 
+/// The index a step `toward` from `at` lands on: the nearest item
+/// that way for which `downloaded` holds, skipping the rest, if
+/// there is one.
+fn step_to(
+    at: usize,
+    len: usize,
+    toward: Toward,
+    downloaded: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut index = step(at, len, toward)?;
+    while !downloaded(index) {
+        index = step(index, len, toward)?;
+    }
+    Some(index)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Toward, step};
+    use super::{Toward, step, step_to};
 
     #[test]
     fn newer_goes_toward_the_front_of_the_shelf() {
@@ -292,5 +321,24 @@ mod tests {
     fn a_lone_item_goes_nowhere() {
         assert_eq!(step(0, 1, Toward::Newer), None);
         assert_eq!(step(0, 1, Toward::Older), None);
+    }
+
+    #[test]
+    fn stepping_skips_not_downloaded_items_between_downloaded_ones() {
+        // Newest first: downloaded, missing, missing, downloaded.
+        let downloaded = [true, false, false, true];
+        let is_downloaded = |index: usize| downloaded[index];
+        assert_eq!(step_to(0, 4, Toward::Older, is_downloaded), Some(3));
+        assert_eq!(step_to(3, 4, Toward::Newer, is_downloaded), Some(0));
+    }
+
+    #[test]
+    fn stepping_stops_when_only_not_downloaded_items_remain() {
+        let downloaded = [true, false, false];
+        let is_downloaded = |index: usize| downloaded[index];
+        assert_eq!(step_to(0, 3, Toward::Older, is_downloaded), None);
+        // What shows may itself be not downloaded, opened by an
+        // explicit press: stepping away still finds downloaded.
+        assert_eq!(step_to(2, 3, Toward::Newer, is_downloaded), Some(0));
     }
 }

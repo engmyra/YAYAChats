@@ -1522,3 +1522,272 @@ fn repeated_recover_files_nothing_new() -> rusqlite::Result<()> {
     );
     Ok(())
 }
+
+fn downloaded_file(name: &str) -> PathBuf {
+    let file = std::env::temp_dir().join(format!(
+        "yayachats-library-page-{}-{name}",
+        std::process::id()
+    ));
+    std::fs::write(&file, b"downloaded").expect("write downloaded file");
+    file
+}
+
+fn shelved(
+    chat: &str,
+    id: &str,
+    sent_at: i64,
+    kind: ContentKind,
+    file: Option<PathBuf>,
+) -> Message {
+    let mut message = message(chat, id, sent_at, "");
+    message.kind = kind;
+    message.media = Some(Media {
+        direct_path: format!("/v/{id}"),
+        file_name: Some(format!("{id}.bin")),
+        ..Media::default()
+    });
+    message.media_file = file;
+    message
+}
+
+fn page_query(shelf: Shelf) -> LibraryQuery {
+    LibraryQuery {
+        shelf,
+        kind: None,
+        search: String::new(),
+        chats: Vec::new(),
+        from: None,
+        until: None,
+        page: 0,
+        page_size: 2,
+        index: true,
+    }
+}
+
+#[test]
+fn a_page_and_its_contacts_cover_all_dates_without_the_missing() -> rusqlite::Result<()> {
+    let file = downloaded_file("all-dates");
+    let mut store = MessageStore::in_memory()?;
+    let mut changes = vec![
+        // The older contact: downloaded, long before the rest.
+        MessageChange::Received(shelved(
+            "old@s.whatsapp.net",
+            "old-photo",
+            100,
+            ContentKind::Photo,
+            Some(file.clone()),
+        )),
+        MessageChange::Received(shelved(
+            "new@s.whatsapp.net",
+            "new-photo",
+            900,
+            ContentKind::Photo,
+            Some(file.clone()),
+        )),
+        MessageChange::Received(shelved(
+            "new@s.whatsapp.net",
+            "new-video",
+            950,
+            ContentKind::Video,
+            Some(file.clone()),
+        )),
+        // Locked and channel media never count or show.
+        MessageChange::Received(shelved(
+            "locked@s.whatsapp.net",
+            "locked-photo",
+            990,
+            ContentKind::Photo,
+            Some(file.clone()),
+        )),
+        MessageChange::Received(shelved(
+            "news@newsletter",
+            "channel-photo",
+            995,
+            ContentKind::Photo,
+            Some(file.clone()),
+        )),
+    ];
+    // Newer noise that used to crowd the older photo out of
+    // the one capped read: links, and media never downloaded
+    // or whose file is gone.
+    for at in 0..20 {
+        changes.push(MessageChange::Received(message(
+            "new@s.whatsapp.net",
+            &format!("link-{at}"),
+            1_000 + at,
+            "see example.com/page",
+        )));
+        changes.push(MessageChange::Received(shelved(
+            "new@s.whatsapp.net",
+            &format!("missing-{at}"),
+            2_000 + at,
+            ContentKind::Photo,
+            None,
+        )));
+        changes.push(MessageChange::Received(shelved(
+            "new@s.whatsapp.net",
+            &format!("gone-{at}"),
+            3_000 + at,
+            ContentKind::Photo,
+            Some(PathBuf::from("/no/such/downloaded/file.jpg")),
+        )));
+    }
+    store.apply(&changes)?;
+    let excluded = [ChatId::new("locked@s.whatsapp.net")];
+    let titles = |chat: &ChatId| match chat.as_str() {
+        "old@s.whatsapp.net" => Some("Old Contact".to_owned()),
+        _ => None,
+    };
+
+    let first = store.library_page(&excluded, &page_query(Shelf::Media), &titles)?;
+    assert_eq!(first.total, 3, "downloaded media only, all dates");
+    assert_eq!(ids(&first.messages), ["new-video", "new-photo"]);
+    let totals = first.totals.expect("index totals");
+    assert_eq!((totals.media, totals.links), (3, 20));
+    let contacts = first.contacts.expect("index contacts");
+    assert_eq!(contacts.len(), 2, "locked and channel contacts absent");
+    let old = contacts
+        .iter()
+        .find(|contact| contact.chat.as_str() == "old@s.whatsapp.net")
+        .expect("the older contact is listed from the first page");
+    assert_eq!(old.count, 1);
+
+    // The older photo is one page on, and ticking its contact
+    // reads it directly.
+    let mut second = page_query(Shelf::Media);
+    second.page = 1;
+    second.index = false;
+    let second = store.library_page(&excluded, &second, &titles)?;
+    assert_eq!(ids(&second.messages), ["old-photo"]);
+    assert!(second.contacts.is_none() && second.totals.is_none());
+    let mut ticked = page_query(Shelf::Media);
+    ticked.chats = vec![ChatId::new("old@s.whatsapp.net")];
+    ticked.index = false;
+    let ticked = store.library_page(&excluded, &ticked, &titles)?;
+    assert_eq!(
+        (ticked.total, ids(&ticked.messages)),
+        (1, vec!["old-photo"])
+    );
+
+    // Kind and dates narrow the contacts and totals too.
+    let mut videos = page_query(Shelf::Media);
+    videos.kind = Some(ContentKind::Video);
+    let videos = store.library_page(&excluded, &videos, &titles)?;
+    assert_eq!(videos.total, 1);
+    assert_eq!(videos.contacts.expect("contacts").len(), 1);
+    let mut recent = page_query(Shelf::Media);
+    recent.from = Some(500);
+    recent.until = Some(2_000);
+    let recent = store.library_page(&excluded, &recent, &titles)?;
+    assert_eq!(recent.total, 2);
+    assert!(
+        recent
+            .contacts
+            .expect("contacts")
+            .iter()
+            .all(|contact| contact.chat.as_str() != "old@s.whatsapp.net"),
+        "outside the dates, the older contact is not listed"
+    );
+    let _ = std::fs::remove_file(&file);
+    Ok(())
+}
+
+#[test]
+fn links_page_by_link_and_search_and_starred_and_status_page_too() -> rusqlite::Result<()> {
+    let file = downloaded_file("links");
+    let mut store = MessageStore::in_memory()?;
+    let mut starred = message("ana@s.whatsapp.net", "star", 500, "keep this");
+    starred.starred = true;
+    let mut status = shelved(
+        "status@broadcast",
+        "status-photo",
+        600,
+        ContentKind::Photo,
+        None,
+    );
+    status.sender = Some(ChatId::new("ana@s.whatsapp.net"));
+    status.author = Some("Ana".into());
+    let mut locked_status = shelved(
+        "status@broadcast",
+        "locked-status",
+        700,
+        ContentKind::Photo,
+        None,
+    );
+    locked_status.sender = Some(ChatId::new("locked@s.whatsapp.net"));
+    let mut caption = shelved(
+        "ana@s.whatsapp.net",
+        "beach",
+        800,
+        ContentKind::Photo,
+        Some(file.clone()),
+    );
+    caption.text = Some("Beach day".into());
+    store.apply(&[
+        MessageChange::Received(message(
+            "ana@s.whatsapp.net",
+            "two-links",
+            200,
+            "github.com/natizap and gpui.rs/docs",
+        )),
+        MessageChange::Received(message(
+            "bob@s.whatsapp.net",
+            "one-link",
+            100,
+            "example.com",
+        )),
+        MessageChange::Received(starred),
+        MessageChange::Received(status),
+        MessageChange::Received(locked_status),
+        MessageChange::Received(caption),
+    ])?;
+    let excluded = [ChatId::new("locked@s.whatsapp.net")];
+    let no_titles = |_: &ChatId| None;
+
+    // Three links in all; a one-link page can start among one
+    // message's links.
+    let mut links = page_query(Shelf::Links);
+    links.page_size = 1;
+    links.page = 1;
+    let links = store.library_page(&excluded, &links, &no_titles)?;
+    assert_eq!(links.total, 3);
+    assert_eq!(ids(&links.messages), ["two-links"]);
+    assert_eq!(links.skip_first, 1);
+    let contacts = links.contacts.expect("link contacts");
+    assert_eq!(contacts.len(), 2);
+    assert_eq!(
+        contacts
+            .iter()
+            .find(|contact| contact.chat.as_str() == "ana@s.whatsapp.net")
+            .map(|contact| contact.count),
+        Some(2)
+    );
+
+    // Search is applied in the store, by caption and by title.
+    let mut search = page_query(Shelf::Media);
+    search.search = "beach".into();
+    search.index = false;
+    let found = store.library_page(&excluded, &search, &no_titles)?;
+    assert_eq!(ids(&found.messages), ["beach"]);
+    search.search = "ana".into();
+    let by_title = store.library_page(&excluded, &search, &|chat: &ChatId| {
+        (chat.as_str() == "ana@s.whatsapp.net").then(|| "Ana".to_owned())
+    })?;
+    assert_eq!(by_title.total, 1);
+
+    let starred = store.library_page(&excluded, &page_query(Shelf::Starred), &no_titles)?;
+    assert_eq!((starred.total, ids(&starred.messages)), (1, vec!["star"]));
+    // Status shows downloaded or not, by sender; a locked
+    // sender's status stays out.
+    let status = store.library_page(&excluded, &page_query(Shelf::Status), &no_titles)?;
+    assert_eq!(
+        (status.total, ids(&status.messages)),
+        (1, vec!["status-photo"])
+    );
+    let contacts = status.contacts.expect("status contacts");
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].chat.as_str(), "ana@s.whatsapp.net");
+    assert_eq!(contacts[0].author.as_deref(), Some("Ana"));
+    let _ = std::fs::remove_file(&file);
+    Ok(())
+}

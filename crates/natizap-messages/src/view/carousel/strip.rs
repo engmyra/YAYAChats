@@ -2,9 +2,10 @@
 //! downloaded photos and videos, oldest on the left, what shows lit and
 //! kept in view. Not-downloaded items whose preview is gone used to sit
 //! here as camera placeholders with a download badge — a strip of blanks
-//! beside the one picture that opened — so they stay off the strip (the
-//! arrows still step onto them and download them); what shows always
-//! keeps its tile, downloaded or not.
+//! beside the one picture that opened — so they stay off the strip, and
+//! stepping skips them too, landing on the next downloaded item instead
+//! of their refusal banner; what shows always keeps its tile,
+//! downloaded or not.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, SharedString, div, img, px, rgb, svg};

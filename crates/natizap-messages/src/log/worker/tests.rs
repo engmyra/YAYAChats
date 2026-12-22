@@ -134,8 +134,8 @@ fn a_blank_chat_is_filled_back_from_just_after_its_latest_message() {
     match go_back(&mut seat) {
         Some(Output::Resend { before, count, .. }) => {
             assert_eq!(
-                before.sent_at, 1_700_000_001,
-                "just after the latest, so the page includes it"
+                before.sent_at, 1_700_000_000,
+                "exact latest: the anchor names a real message"
             );
             assert_eq!(count, PHONE_PAGE);
         }
@@ -223,7 +223,7 @@ fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<
     // Anchored just after the latest message, empty id, so
     // the page includes the latest itself: anchoring at "m2"
     // would page before it and exclude a missing latest.
-    assert_eq!(asks, [(String::new(), PHONE_PAGE)]);
+    assert_eq!(asks, [("m2".to_owned(), PHONE_PAGE)]);
     // Reopening the same chat this launch does not ask again.
     seat.opened = true;
     let shown = show(

@@ -1,12 +1,13 @@
 //! Opening photos, videos and stickers large, and the window of a chat's
 //! media, links and docs they can be opened from.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, AppContext as _, Context, SharedString, Window, anchored, deferred, div,
-    point, px, rgb,
+    Anchor, AnyElement, App, AppContext as _, Context, SharedString, Window, anchored, deferred,
+    div, point, px, rgb,
 };
 use natizap_protocol::{ChatId, ContentKind};
 use natizap_ui::Tr as _;
@@ -16,8 +17,10 @@ use natizap_ui::theme::ActiveTheme as _;
 use super::ConversationView;
 use crate::carousel::Carousel;
 use crate::items::MediaView;
+use crate::library::LibraryQuery;
 use crate::media_browser::{
-    BrowserClosed, MediaBatchChosen, MediaBrowser, MediaChosen, MediaUse, MessageWanted, Tab,
+    BrowserClosed, GlobalLoader, MediaBatchChosen, MediaBrowser, MediaChosen, MediaUse,
+    MessageWanted, Tab,
 };
 use crate::overview::MediaTile;
 
@@ -290,8 +293,10 @@ impl ConversationView {
 
     /// Opens the all-chats window: every chat's downloaded media,
     /// docs and links, the locked chats filed under `excluded` left
-    /// out. Select, Download selected and Save selected to… work as
-    /// in a chat's own window.
+    /// out, one page at a time — the window reads each page from
+    /// the store under its filters and never holds them all.
+    /// Select, Download selected and Save selected to… work as
+    /// in a chat's own window, on the page showing.
     pub fn browse_all_media(
         &mut self,
         excluded: Vec<ChatId>,
@@ -299,12 +304,19 @@ impl ConversationView {
         recordings_folder: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let library = self
-            .log
-            .read(cx)
-            .library_all(excluded, recordings_folder, cx);
+        let log = self.log.clone();
+        let loader: GlobalLoader =
+            Arc::new(move |query: LibraryQuery, recordings: bool, cx: &App| {
+                log.read(cx).library_page(
+                    excluded.clone(),
+                    recordings_folder.clone(),
+                    recordings,
+                    query,
+                    cx,
+                )
+            });
         let tab = if starred { Tab::Starred } else { Tab::Media };
-        let browser = cx.new(|cx| MediaBrowser::new_global("All chats".into(), library, tab, cx));
+        let browser = cx.new(|cx| MediaBrowser::new_global("All chats".into(), loader, tab, cx));
         self.open_browser(browser, cx);
     }
 

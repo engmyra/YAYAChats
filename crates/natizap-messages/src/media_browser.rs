@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike as _, Local, TimeZone as _};
+use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable as _, ListAlignment, ListState, Pixels, Point,
@@ -21,7 +21,11 @@ use natizap_ui::TextInput;
 use natizap_ui::Tr as _;
 
 use crate::items::MediaView;
-use crate::library::{Library, RecordingFile, SharedLink, Shelved, Starred};
+use crate::library::{
+    GlobalContact, GlobalPage, Library, LibraryQuery, RecordingFile, SharedLink, Shelf,
+    ShelfTotals, Shelved, Starred,
+};
+use crate::log::DateFilter;
 use crate::thumbs;
 use natizap_protocol::ChatId;
 
@@ -36,6 +40,18 @@ mod starred;
 
 /// Photos and videos in a row of the grid.
 const COLUMNS: usize = 6;
+/// Items on one page of the all-chats browser: twenty rows of
+/// the media grid, or a hundred rows of a list. The browser
+/// holds one page at a time, however long the history is, so
+/// opening it never loads every chat's media at once.
+const PAGE_MEDIA: usize = 120;
+const PAGE_LIST: usize = 100;
+
+/// Reads one page of the all-chats browser under a query; the
+/// second argument asks for the recordings folder too, which
+/// paging otherwise never rescans.
+pub(crate) type GlobalLoader = Arc<dyn Fn(LibraryQuery, bool, &App) -> Task<GlobalPage>>;
+
 /// The user chose a photo, video, document or audio file, what to do
 /// with it, and the chats its viewer's strip is read from (the
 /// item's own chat in the all-chats browser, `status@broadcast`
@@ -117,6 +133,26 @@ impl Tab {
         Self::Recordings,
     ];
 
+    /// The shelf the store pages for this tab; recordings are
+    /// files in a folder and page in the window instead.
+    fn shelf(self) -> Option<Shelf> {
+        match self {
+            Self::Media => Some(Shelf::Media),
+            Self::Docs => Some(Shelf::Docs),
+            Self::Links => Some(Shelf::Links),
+            Self::Status => Some(Shelf::Status),
+            Self::Starred => Some(Shelf::Starred),
+            Self::Recordings => None,
+        }
+    }
+
+    fn page_size(self) -> usize {
+        match self {
+            Self::Media => PAGE_MEDIA,
+            _ => PAGE_LIST,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Media => "Media",
@@ -189,6 +225,28 @@ pub(crate) struct MediaBrowser {
     contact_dismissed: Option<(Instant, Point<Pixels>)>,
     contact_search: Entity<TextInput>,
     kind_filter: KindFilter,
+    /// The all-chats page reader, and the page it last read:
+    /// which page shows, how much the filters hold in all, every
+    /// shelf's total in the chosen dates, and the chosen shelf's
+    /// contacts over those dates — every such contact, not only
+    /// the page's. `None` loader in a chat's own browser, which
+    /// holds that chat's whole library as before.
+    loader: Option<GlobalLoader>,
+    page: usize,
+    total: usize,
+    totals: ShelfTotals,
+    contacts: Vec<GlobalContact>,
+    recordings_read: bool,
+    loading: bool,
+    /// Which read is newest, so a slow page never lands over a
+    /// newer filter's page.
+    generation: u64,
+    /// The all-chats date filter: a quick range, or the fixed
+    /// From/To days typed beside it; neither keeps all dates.
+    date_quick: Option<DateFilter>,
+    date_custom: Option<(Option<NaiveDate>, Option<NaiveDate>)>,
+    date_from: Entity<TextInput>,
+    date_to: Entity<TextInput>,
     lines: Arc<[Line]>,
     list: ListState,
     /// Whether the search field took the keyboard yet: it does at the
@@ -200,6 +258,9 @@ pub(crate) struct MediaBrowser {
     /// they belong to (media and status items alike).
     made: Arc<HashMap<Pick, PathBuf>>,
     _reading: Task<()>,
+    /// Waiting to read the page a search settles on, so typing
+    /// does not read the store on every key.
+    searching: Task<()>,
     /// Making the small copies the grid lacks; dropped with the window.
     making: Task<()>,
 }
@@ -228,25 +289,27 @@ impl MediaBrowser {
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::showing(title, chats, false, library, tab, cx)
+        Self::showing(title, chats, false, Some(library), None, tab, cx)
     }
 
     /// Opens the all-chats browser: every chat's downloaded media,
-    /// docs and links in one window, each naming its chat.
+    /// docs and links in one window, each naming its chat, one
+    /// page at a time through `loader`.
     pub(crate) fn new_global(
         title: SharedString,
-        library: Task<Library>,
+        loader: GlobalLoader,
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::showing(title, Vec::new(), true, library, tab, cx)
+        Self::showing(title, Vec::new(), true, None, Some(loader), tab, cx)
     }
 
     fn showing(
         title: SharedString,
         chats: Vec<ChatId>,
         global: bool,
-        library: Task<Library>,
+        library: Option<Task<Library>>,
+        loader: Option<GlobalLoader>,
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -263,10 +326,16 @@ impl MediaBrowser {
             tab
         };
         let search = cx.new(|cx| TextInput::new("Search", cx));
-        cx.observe(&search, |this, _, cx| this.arrange(cx)).detach();
+        cx.observe(&search, |this, _, cx| this.on_search(cx))
+            .detach();
         let contact_search = cx.new(|cx| TextInput::new("Search contacts", cx));
         cx.observe(&contact_search, |_, _, cx| cx.notify()).detach();
+        let date_from = cx.new(|cx| TextInput::new("From YYYY-MM-DD", cx));
+        let date_to = cx.new(|cx| TextInput::new("To YYYY-MM-DD", cx));
         let reading = cx.spawn(async move |this, cx| {
+            let Some(library) = library else {
+                return;
+            };
             let mut library = library.await;
             // Channels are not chats: their posts never show here,
             // in a chat's browser or the all-chats one.
@@ -283,7 +352,7 @@ impl MediaBrowser {
                 this.make_small_copies(cx);
             });
         });
-        Self {
+        let mut this = Self {
             title,
             chats,
             global,
@@ -300,13 +369,207 @@ impl MediaBrowser {
             contact_dismissed: None,
             contact_search,
             kind_filter: KindFilter::All,
+            loader,
+            page: 0,
+            total: 0,
+            totals: ShelfTotals::default(),
+            contacts: Vec::new(),
+            recordings_read: false,
+            loading: false,
+            generation: 0,
+            date_quick: None,
+            date_custom: None,
+            date_from,
+            date_to,
             lines: Arc::from([]),
             list: ListState::new(0, ListAlignment::Top, px(800.0)),
             focused: false,
             entrance: None,
             made: Arc::default(),
             _reading: reading,
+            searching: Task::ready(()),
             making: Task::ready(()),
+        };
+        if this.global {
+            this.reload(true, cx);
+        }
+        this
+    }
+
+    /// The search words changed: a chat's own browser narrows
+    /// what it holds; the all-chats browser reads the first
+    /// page the words match, once typing settles, with the
+    /// search applied in the store.
+    fn on_search(&mut self, cx: &mut Context<Self>) {
+        if !self.global {
+            self.arrange(cx);
+            return;
+        }
+        if self.tab == Tab::Recordings {
+            self.page = 0;
+            self.selected.clear();
+            self.select_anchor = None;
+            self.arrange(cx);
+            return;
+        }
+        self.searching = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.page = 0;
+                this.reload(false, cx);
+            });
+        });
+    }
+
+    /// The Unix-second span the date filter covers, both ends
+    /// as the store takes them: from the first day's midnight,
+    /// before the day after the last.
+    fn date_bounds(&self) -> (Option<i64>, Option<i64>) {
+        if let Some(quick) = self.date_quick {
+            return match quick.range() {
+                Some((from, until)) => (Some(from), Some(until)),
+                None => (None, None),
+            };
+        }
+        match self.date_custom {
+            Some((from, to)) => (
+                from.and_then(midnight),
+                to.and_then(|to| midnight(to + chrono::Duration::days(1))),
+            ),
+            None => (None, None),
+        }
+    }
+
+    /// How many pages the filters hold, at least one.
+    pub(super) fn pages(&self) -> usize {
+        self.total.div_ceil(self.tab.page_size()).max(1)
+    }
+
+    /// Reads the page the filters now name, in the store.
+    /// `index` also recounts the tabs and the contacts list,
+    /// which only the tab, kind and dates can change. The
+    /// selection is spent: picks name places on the page that
+    /// was showing, so batch actions only ever act on the page
+    /// in front of the user.
+    pub(super) fn reload(&mut self, index: bool, cx: &mut Context<Self>) {
+        let Some(loader) = self.loader.clone() else {
+            return;
+        };
+        self.selected.clear();
+        self.select_anchor = None;
+        if self.tab == Tab::Recordings && self.recordings_read {
+            self.arrange(cx);
+            return;
+        }
+        let (from, until) = self.date_bounds();
+        let recordings = !self.recordings_read;
+        let query = LibraryQuery {
+            // Recordings not read yet ride on a one-item media
+            // read; its page is not shown on that tab.
+            shelf: self.tab.shelf().unwrap_or(Shelf::Media),
+            kind: match (self.tab, self.kind_filter) {
+                (Tab::Media | Tab::Status, KindFilter::Images) => {
+                    Some(natizap_protocol::ContentKind::Photo)
+                }
+                (Tab::Media | Tab::Status, KindFilter::Videos) => {
+                    Some(natizap_protocol::ContentKind::Video)
+                }
+                _ => None,
+            },
+            search: self.search.read(cx).text().trim().to_lowercase(),
+            chats: self.contact_filter.iter().cloned().collect(),
+            from,
+            until,
+            page: if self.tab == Tab::Recordings {
+                0
+            } else {
+                self.page
+            },
+            page_size: if self.tab == Tab::Recordings {
+                1
+            } else {
+                self.tab.page_size()
+            },
+            index,
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = true;
+        let reading = loader(query, recordings, &**cx);
+        self._reading = cx.spawn(async move |this, cx| {
+            let mut page = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                this.loading = false;
+                if page.recordings_read {
+                    this.recordings_read = true;
+                } else if let Some(old) = &this.library {
+                    page.library.recordings = old.recordings.clone();
+                }
+                // Channels are not chats, and no status item
+                // shows while status downloading is disabled,
+                // as on the first read.
+                page.library.drop_channels();
+                if !natizap_ui::status_download_enabled() {
+                    page.library.drop_status();
+                }
+                if let Some(contacts) = page.contacts {
+                    this.contacts = contacts;
+                }
+                if let Some(totals) = page.totals {
+                    this.totals = totals;
+                }
+                if this.tab != Tab::Recordings {
+                    this.total = page.total;
+                }
+                let first = this.library.is_none();
+                this.library = Some(Arc::new(page.library));
+                Arc::make_mut(&mut this.made).clear();
+                if this.tab != Tab::Recordings && this.page >= this.pages() {
+                    // The filters hold fewer pages than the one
+                    // asked for: show the last, not an empty
+                    // page past the end.
+                    this.page = this.pages() - 1;
+                    this.reload(false, cx);
+                    return;
+                }
+                this.arrange(cx);
+                if first {
+                    this.enter();
+                }
+                this.make_small_copies(cx);
+            });
+        });
+        cx.notify();
+    }
+
+    /// Shows page `page` of the filters, if it is another one.
+    pub(super) fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if page != self.page && page < self.pages() && !self.loading {
+            self.page = page;
+            self.reload(false, cx);
+        }
+    }
+
+    /// What a tab's label counts: a chat's own shelf, or every
+    /// shelf's total in the chosen dates in the all-chats
+    /// browser. Nothing until the first page lands.
+    pub(super) fn tab_count(&self, tab: Tab) -> Option<usize> {
+        if !self.global {
+            return self.library.as_ref().map(|library| library.count(tab));
+        }
+        match tab {
+            Tab::Recordings => self.library.as_ref().map(|library| library.count(tab)),
+            _ if self.library.is_none() => None,
+            Tab::Media => Some(self.totals.media),
+            Tab::Docs => Some(self.totals.docs),
+            Tab::Links => Some(self.totals.links),
+            Tab::Status => Some(self.totals.status),
+            Tab::Starred => Some(self.totals.starred),
         }
     }
 
@@ -339,17 +602,26 @@ impl MediaBrowser {
             }
         }
         let picks = Arc::new(picks);
+        // Picks name places on this page: a batch landing
+        // after the page changed would put its small copies
+        // under another page's places, so it is dropped and
+        // the making stops.
+        let generation = self.generation;
         self.making = cx.spawn(async move |this, cx| {
             thumbs::make_in_batches(wanted, cx, |made, cx| {
                 let made: Vec<(Pick, PathBuf)> = made
                     .into_iter()
                     .filter_map(|(index, path)| picks.get(index).map(|pick| (*pick, path)))
                     .collect();
-                this.update(cx, |this, cx| {
-                    Arc::make_mut(&mut this.made).extend(made);
-                    cx.notify();
-                })
-                .is_ok()
+                let mut current = false;
+                let updated = this.update(cx, |this, cx| {
+                    if this.generation == generation {
+                        Arc::make_mut(&mut this.made).extend(made);
+                        cx.notify();
+                        current = true;
+                    }
+                });
+                updated.is_ok() && current
             })
             .await;
         });
@@ -367,17 +639,91 @@ impl MediaBrowser {
     fn choose_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
-            self.arrange(cx);
+            if self.global {
+                self.page = 0;
+                self.reload(true, cx);
+            } else {
+                self.arrange(cx);
+            }
             self.enter();
             window.focus(&self.search.focus_handle(cx), cx);
         }
     }
 
     /// Lays out the chosen tab's items that match the search, by month.
+    /// In the all-chats browser the shelf already is the page the
+    /// store read under the search, contacts, kind and dates, so
+    /// it is laid out as it stands; recordings, read from their
+    /// folder, are searched and paged here.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
+        if self.global {
+            let lines = match self.tab {
+                Tab::Media => lay_out(
+                    &library.media,
+                    |item| item.downloaded,
+                    |items| {
+                        items
+                            .chunks(COLUMNS)
+                            .map(|row| Line::Tiles(row.to_vec()))
+                            .collect()
+                    },
+                ),
+                Tab::Docs => lay_out(
+                    &library.docs,
+                    |item| item.downloaded,
+                    |items| items.iter().map(|&index| Line::Doc(index)).collect(),
+                ),
+                Tab::Links => lay_out(
+                    &library.links,
+                    |_| true,
+                    |items| items.iter().map(|&index| Line::Link(index)).collect(),
+                ),
+                Tab::Status => lay_out(
+                    &library.status,
+                    |_| natizap_ui::status_download_enabled(),
+                    |items| items.iter().map(|&index| Line::Status(index)).collect(),
+                ),
+                Tab::Starred => lay_out(
+                    &library.starred,
+                    |_| true,
+                    |items| items.iter().map(|&index| Line::Starred(index)).collect(),
+                ),
+                Tab::Recordings => {
+                    let query = self.search.read(cx).text().trim().to_lowercase();
+                    let matching: Vec<usize> = library
+                        .recordings
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, recording)| {
+                            !recording.removed
+                                && (query.is_empty()
+                                    || recording.words.to_lowercase().contains(&query))
+                        })
+                        .map(|(index, _)| index)
+                        .collect();
+                    self.total = matching.len();
+                    if self.page >= self.pages() {
+                        self.page = self.pages() - 1;
+                    }
+                    let start = self.page * self.tab.page_size();
+                    let page: Vec<usize> = matching
+                        .into_iter()
+                        .skip(start)
+                        .take(self.tab.page_size())
+                        .collect();
+                    lay_out_picked(&library.recordings, &page, |items| {
+                        items.iter().map(|&index| Line::Recording(index)).collect()
+                    })
+                }
+            };
+            self.lines = lines.into();
+            self.list.reset(self.lines.len());
+            cx.notify();
+            return;
+        }
         let query = self.search.read(cx).text().trim().to_lowercase();
         let matches = |words: &str| query.is_empty() || words.to_lowercase().contains(&query);
         let lines = match self.tab {
@@ -513,6 +859,41 @@ fn lay_out<T: Dated>(
     lines
 }
 
+/// The lines for the picked `indices` of `items`, in that
+/// order, each month headed once: one page of the recordings.
+fn lay_out_picked<T: Dated>(
+    items: &[T],
+    indices: &[usize],
+    lines_of: impl Fn(&[usize]) -> Vec<Line>,
+) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut month: Option<Option<(i32, u32)>> = None;
+    let mut batch: Vec<usize> = Vec::new();
+    for &index in indices {
+        let Some(item) = items.get(index) else {
+            continue;
+        };
+        let this_month = month_of(item.sent_at());
+        if month != Some(this_month) {
+            lines.extend(lines_of(&batch));
+            batch.clear();
+            lines.push(Line::Month(this_month));
+            month = Some(this_month);
+        }
+        batch.push(index);
+    }
+    lines.extend(lines_of(&batch));
+    lines
+}
+
+/// Local midnight at the start of `date`, as a Unix timestamp.
+fn midnight(date: NaiveDate) -> Option<i64> {
+    Local
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+        .earliest()
+        .map(|at| at.timestamp())
+}
+
 /// The year and month `sent_at` falls in, if its time reads.
 fn month_of(sent_at: i64) -> Option<(i32, u32)> {
     Local
@@ -525,7 +906,7 @@ fn month_of(sent_at: i64) -> Option<(i32, u32)> {
 mod tests {
     use chrono::{Local, TimeZone as _};
 
-    use super::{Dated, Line, lay_out};
+    use super::{Dated, Line, Tab, lay_out, lay_out_picked};
 
     struct Sent(i64);
 
@@ -570,6 +951,23 @@ mod tests {
             lay_out(&items, |item| item.0 == items[1].0, one_per_line),
             vec![Line::Month(Some((2026, 10))), Line::Doc(1)]
         );
+    }
+
+    #[test]
+    fn a_page_of_recordings_keeps_its_places_and_months() {
+        let items = [at(2026, 11, 20), at(2026, 11, 3), at(2026, 10, 30)];
+        assert_eq!(
+            lay_out_picked(&items, &[1, 2], one_per_line),
+            vec![
+                Line::Month(Some((2026, 11))),
+                Line::Doc(1),
+                Line::Month(Some((2026, 10))),
+                Line::Doc(2),
+            ]
+        );
+        assert_eq!(Tab::Media.page_size(), 120);
+        assert_eq!(Tab::Docs.page_size(), 100);
+        assert_eq!(Tab::Recordings.shelf(), None);
     }
 
     #[test]

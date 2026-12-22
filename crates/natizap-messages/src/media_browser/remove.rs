@@ -199,6 +199,7 @@ impl MediaBrowser {
             jobs.push((pick, item.media.file.clone(), paths));
         }
         cx.notify();
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let gone = cx
                 .background_spawn(async move {
@@ -223,6 +224,14 @@ impl MediaBrowser {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.global && generation != this.generation && !gone.is_empty() {
+                    // The page changed while the files were
+                    // being removed: the picks name places on
+                    // the old page, so read this one again
+                    // instead of taking tiles out of it.
+                    this.reload(true, cx);
+                    return;
+                }
                 if let Some(library) = &mut this.library {
                     let library = Arc::make_mut(library);
                     for pick in &gone {
@@ -238,9 +247,32 @@ impl MediaBrowser {
                             Pick::Link(_) | Pick::Recording(_) => None,
                         };
                         if let Some(item) = item {
+                            // A downloaded file removed here
+                            // leaves the shelf, the page total
+                            // and its tab's total with it; a
+                            // status item stays listed, badged
+                            // not downloaded, as before.
+                            let was_downloaded = item.downloaded;
                             item.downloaded = false;
                             item.small = None;
                             item.original = None;
+                            if this.global && was_downloaded {
+                                match pick {
+                                    Pick::Media(_) => {
+                                        this.totals.media = this.totals.media.saturating_sub(1);
+                                        if this.tab == super::Tab::Media {
+                                            this.total = this.total.saturating_sub(1);
+                                        }
+                                    }
+                                    Pick::Doc(_) => {
+                                        this.totals.docs = this.totals.docs.saturating_sub(1);
+                                        if this.tab == super::Tab::Docs {
+                                            this.total = this.total.saturating_sub(1);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                         Arc::make_mut(&mut this.made).remove(pick);
                     }

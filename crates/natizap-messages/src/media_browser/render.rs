@@ -173,7 +173,6 @@ impl MediaBrowser {
     /// The tabs, each with how many it holds, and the search field.
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
-        let library = self.library.clone();
         div()
             .flex()
             .flex_wrap()
@@ -196,10 +195,8 @@ impl MediaBrowser {
                     })
                     .map(|tab| {
                         let on = tab == self.tab;
-                        let label: SharedString = match &library {
-                            Some(library) => {
-                                format!("{} {}", cx.tr(tab.label()), library.count(tab)).into()
-                            }
+                        let label: SharedString = match self.tab_count(tab) {
+                            Some(count) => format!("{} {}", cx.tr(tab.label()), count).into(),
                             None => cx.tr(tab.label()).into(),
                         };
                         div()
@@ -285,7 +282,14 @@ impl MediaBrowser {
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let Some(library) = self.library.clone() else {
-            return notice(cx.tr("Reading the chat…"), theme);
+            return notice(
+                cx.tr(if self.global {
+                    "Reading…"
+                } else {
+                    "Reading the chat…"
+                }),
+                theme,
+            );
         };
         if self.lines.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();

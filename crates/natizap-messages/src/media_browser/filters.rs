@@ -1,8 +1,11 @@
 //! The all-chats browser's filters: which contacts' things show
-//! (only contacts who have something on the chosen tab, found by
-//! a search box in a droplist over the window and ticked several
-//! at a time) and, on the Media tab, whether photos, videos or
-//! both show.
+//! (only contacts who have something on the chosen tab in the
+//! chosen dates — every such contact, however old, found by a
+//! search box in a droplist over the window and ticked several
+//! at a time), on the Media tab whether photos, videos or both
+//! show, which dates show, and which page of them. Every change
+//! reads that page from the store under the new filters; the
+//! window never holds more than the page it shows.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -21,6 +24,7 @@ use natizap_ui::theme::{ActiveTheme as _, Theme};
 use super::render::INSET;
 use super::select::select_box;
 use super::{MediaBrowser, Tab};
+use crate::log::DateFilter;
 
 /// Which of the Media and Status tabs' two kinds show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +103,10 @@ impl MediaBrowser {
         // the search covers them, the contact filter does not.
         self.global
             && self.tab != Tab::Recordings
-            && (!self.contact_filter.is_empty() || self.kind_filter != KindFilter::All)
+            && (!self.contact_filter.is_empty()
+                || self.kind_filter != KindFilter::All
+                || self.date_quick.is_some()
+                || self.date_custom.is_some())
     }
 
     /// Whether `chat`'s things show under the contact filter:
@@ -112,6 +119,31 @@ impl MediaBrowser {
     /// Media and Status, of the kind the kind filter keeps;
     /// on Status, the contact who posted it), by name.
     fn choices(&self) -> Vec<ContactChoice> {
+        if self.global {
+            // Every contact with something on this shelf, of
+            // this kind, in these dates, counted in the store
+            // over the whole range: an older contact is listed
+            // even while the newest page shows, and ticking
+            // them reads their page.
+            return self
+                .contacts
+                .iter()
+                .map(|contact| ContactChoice {
+                    chat: contact.chat.clone(),
+                    title: if contact.title.is_empty() {
+                        contact
+                            .chat
+                            .phone_number()
+                            .unwrap_or_else(|| contact.chat.as_str().to_owned())
+                            .into()
+                    } else {
+                        contact.title.clone()
+                    },
+                    number: contact.chat.phone_number(),
+                    count: contact.count,
+                })
+                .collect();
+        }
         let Some(library) = &self.library else {
             return Vec::new();
         };
@@ -153,6 +185,41 @@ impl MediaBrowser {
         }
     }
 
+    /// Clears the date filter and its typed days, without
+    /// reading yet: the caller reads under whatever else it
+    /// changed at the same press.
+    fn clear_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.date_quick = None;
+        self.date_custom = None;
+        for input in [&self.date_from, &self.date_to] {
+            input.update(cx, |input, cx| input.clear(&mut *window, cx));
+        }
+    }
+
+    /// Applies the typed From/To days (either may be left
+    /// empty for an open end) and reads the first page in
+    /// them. A day that does not read as YYYY-MM-DD applies
+    /// nothing, rather than guessing.
+    fn apply_dates(&mut self, cx: &mut Context<Self>) {
+        let day = |input: &gpui::Entity<natizap_ui::TextInput>| {
+            let text = input.read(cx).text().trim().to_owned();
+            if text.is_empty() {
+                Some(None)
+            } else {
+                chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                    .ok()
+                    .map(Some)
+            }
+        };
+        let (Some(from), Some(to)) = (day(&self.date_from), day(&self.date_to)) else {
+            return;
+        };
+        self.date_quick = None;
+        self.date_custom = (from.is_some() || to.is_some()).then_some((from, to));
+        self.page = 0;
+        self.reload(true, cx);
+    }
+
     /// Opens the contacts droplist under the chip press at `at`,
     /// or shuts it while it is open. A press outside shuts it on
     /// the way down; the click that follows that same press on
@@ -181,12 +248,16 @@ impl MediaBrowser {
 
     /// The filter row under the tabs, in the all-chats browser
     /// only: the contacts picker, the Media tab's kind chips,
-    /// and clearing both filters.
+    /// the date ranges and typed From/To days, the page before
+    /// and after with where this one stands, and clearing the
+    /// filters. Recordings keep only the pager: they are filed
+    /// by folder, and the search covers them.
     pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.global || self.tab == Tab::Recordings {
+        if !self.global {
             return None;
         }
         let theme = *cx.theme();
+        let recordings = self.tab == Tab::Recordings;
         let ticked = self.contact_filter.len();
         let contacts: SharedString = if ticked == 0 {
             cx.tr("Contacts").into()
@@ -203,31 +274,33 @@ impl MediaBrowser {
                 .py_2()
                 .border_b_1()
                 .border_color(rgb(theme.line))
-                .child(
-                    chip(
-                        "filter-contacts",
-                        contacts,
-                        self.contact_panel.is_some() || ticked > 0,
-                        theme,
+                .when(!recordings, |bar| {
+                    bar.child(
+                        chip(
+                            "filter-contacts",
+                            contacts,
+                            self.contact_panel.is_some() || ticked > 0,
+                            theme,
+                        )
+                        .child(
+                            svg()
+                                .path(
+                                    if self.contact_panel.is_some() {
+                                        Icon::ChevronUp
+                                    } else {
+                                        Icon::ChevronDown
+                                    }
+                                    .path(),
+                                )
+                                .size(px(13.0)),
+                        )
+                        .on_click(cx.listener(
+                            |this, event: &ClickEvent, window, cx| {
+                                this.toggle_contact_panel(event.position(), window, cx);
+                            },
+                        )),
                     )
-                    .child(
-                        svg()
-                            .path(
-                                if self.contact_panel.is_some() {
-                                    Icon::ChevronUp
-                                } else {
-                                    Icon::ChevronDown
-                                }
-                                .path(),
-                            )
-                            .size(px(13.0)),
-                    )
-                    .on_click(cx.listener(
-                        |this, event: &ClickEvent, window, cx| {
-                            this.toggle_contact_panel(event.position(), window, cx);
-                        },
-                    )),
-                )
+                })
                 .when(matches!(self.tab, Tab::Media | Tab::Status), |bar| {
                     bar.children(KindFilter::ALL.into_iter().map(|kind| {
                         chip(
@@ -239,18 +312,113 @@ impl MediaBrowser {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.kind_filter != kind {
                                 this.kind_filter = kind;
-                                this.arrange(cx);
+                                this.page = 0;
+                                this.reload(true, cx);
                             }
                         }))
                     }))
                 })
+                .when(!recordings, |bar| {
+                    bar.child(
+                        chip(
+                            "date-all",
+                            cx.tr("All dates").into(),
+                            self.date_quick.is_none() && self.date_custom.is_none(),
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_dates(window, cx);
+                            this.page = 0;
+                            this.reload(true, cx);
+                        })),
+                    )
+                    .children(
+                        [
+                            ("date-today", DateFilter::Today),
+                            ("date-yesterday", DateFilter::Yesterday),
+                            ("date-last7", DateFilter::Last7),
+                            ("date-last30", DateFilter::Last30),
+                            ("date-month", DateFilter::ThisMonth),
+                        ]
+                        .into_iter()
+                        .map(|(id, quick)| {
+                            chip(
+                                id,
+                                cx.tr_text(&quick.label()).into(),
+                                self.date_quick == Some(quick),
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.clear_dates(window, cx);
+                                    this.date_quick = Some(quick);
+                                    this.page = 0;
+                                    this.reload(true, cx);
+                                },
+                            ))
+                        }),
+                    )
+                    .child(date_input(self.date_from.clone(), theme))
+                    .child(date_input(self.date_to.clone(), theme))
+                    .child(
+                        chip("date-apply", cx.tr("Apply dates").into(), false, theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_dates(cx))),
+                    )
+                    .when(
+                        self.date_quick.is_some() || self.date_custom.is_some(),
+                        |bar| {
+                            bar.child(
+                                chip("date-reset", cx.tr("Reset dates").into(), false, theme)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_dates(window, cx);
+                                        this.page = 0;
+                                        this.reload(true, cx);
+                                    })),
+                            )
+                        },
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    chip_enabled(
+                        "page-prev",
+                        cx.tr("Previous").into(),
+                        false,
+                        self.page > 0 && !self.loading,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_page(this.page.saturating_sub(1), cx);
+                    })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(page_label(self, cx)),
+                )
+                .child(
+                    chip_enabled(
+                        "page-next",
+                        cx.tr("Next").into(),
+                        false,
+                        self.page + 1 < self.pages() && !self.loading,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_page(this.page + 1, cx);
+                    })),
+                )
                 .when(self.filtering(), |bar| {
                     bar.child(
                         chip("clear-filters", cx.tr("Clear filters").into(), false, theme)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.contact_filter.clear();
                                 this.kind_filter = KindFilter::All;
-                                this.arrange(cx);
+                                this.clear_dates(window, cx);
+                                this.page = 0;
+                                this.reload(true, cx);
                             })),
                     )
                 }),
@@ -337,7 +505,8 @@ impl MediaBrowser {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.contact_filter.extend(shown_chats.iter().cloned());
-                            this.arrange(cx);
+                            this.page = 0;
+                            this.reload(false, cx);
                         })),
                     )
                     .child(
@@ -350,7 +519,8 @@ impl MediaBrowser {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.contact_filter.is_empty() {
                                 this.contact_filter.clear();
-                                this.arrange(cx);
+                                this.page = 0;
+                                this.reload(false, cx);
                             }
                         })),
                     ),
@@ -393,7 +563,8 @@ impl MediaBrowser {
                                 if !this.contact_filter.remove(&chat) {
                                     this.contact_filter.insert(chat.clone());
                                 }
-                                this.arrange(cx);
+                                this.page = 0;
+                                this.reload(false, cx);
                             }))
                             .child(select_box(ticked, theme))
                             .child(
@@ -435,8 +606,56 @@ impl MediaBrowser {
     }
 }
 
+/// Where the page stands: "Page 2 of 9 · 843 items", and
+/// whether the next page is still being read.
+fn page_label(browser: &MediaBrowser, cx: &Context<MediaBrowser>) -> SharedString {
+    let label = format!(
+        "{} {} {} {} · {} {}",
+        cx.tr("Page"),
+        browser.page + 1,
+        cx.tr("of"),
+        browser.pages(),
+        browser.total,
+        cx.tr("items"),
+    );
+    if browser.loading {
+        format!("{label} · {}", cx.tr("Loading…")).into()
+    } else {
+        label.into()
+    }
+}
+
+/// A typed day, From or To, in the filter row.
+fn date_input(input: gpui::Entity<natizap_ui::TextInput>, theme: Theme) -> Div {
+    div()
+        .w(px(132.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.panel))
+        .text_size(px(12.5))
+        .child(div().flex_1().min_w_0().child(input))
+}
+
 /// A pill in the filter row, lit while it is the choice in force.
 fn chip(id: &'static str, label: SharedString, on: bool, theme: Theme) -> gpui::Stateful<Div> {
+    chip_enabled(id, label, on, true, theme)
+}
+
+/// The same pill, dimmed and unpressable at the first or last
+/// page, or while a page is being read.
+fn chip_enabled(
+    id: &'static str,
+    label: SharedString,
+    on: bool,
+    enabled: bool,
+    theme: Theme,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .h(px(28.0))
@@ -448,7 +667,13 @@ fn chip(id: &'static str, label: SharedString, on: bool, theme: Theme) -> gpui::
         .border_1()
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
+        .map(|chip| {
+            if enabled {
+                chip.cursor_pointer()
+            } else {
+                chip.opacity(0.45)
+            }
+        })
         .map(|chip| {
             if on {
                 chip.bg(rgb(theme.accent))

@@ -12,7 +12,34 @@ use natizap_protocol::{ChatId, ContentKind, LinkKind, Mark, Marked};
 use crate::items::{MediaView, Summary, media_view};
 use crate::message::Message;
 use crate::store::MessageStore;
+pub(crate) use crate::store::{LibraryQuery, Shelf, ShelfTotals};
 use crate::thumbs;
+
+/// One contact in the all-chats browser's contacts list, named,
+/// with how much they have on the chosen shelf in the chosen
+/// dates: every such contact, not only those on the page shown.
+#[derive(Debug, Clone)]
+pub(crate) struct GlobalContact {
+    pub(crate) chat: ChatId,
+    pub(crate) title: SharedString,
+    pub(crate) count: usize,
+}
+
+/// One page of the all-chats browser, read from the store: the
+/// page's shelf, how much the filters hold in all, and, when
+/// the query asked for them, the shelf's contacts and every
+/// shelf's total in the date range.
+#[derive(Debug, Default)]
+pub(crate) struct GlobalPage {
+    pub(crate) library: Library,
+    pub(crate) total: usize,
+    pub(crate) contacts: Option<Vec<GlobalContact>>,
+    pub(crate) totals: Option<ShelfTotals>,
+    /// Whether the recordings folder was read into the library
+    /// this time, so the browser keeps the ones it already has
+    /// on reads that did not ask for them.
+    pub(crate) recordings_read: bool,
+}
 
 /// A chat's media, docs and links.
 #[derive(Debug, Clone, Default)]
@@ -232,35 +259,103 @@ impl Library {
         }
     }
 
-    /// Reads every chat's library from the store at `path`, newest
-    /// first, at most `limit` messages, leaving out the chats filed
-    /// under `excluded` (the locked ones): the all-chats browser.
-    /// Only files already downloaded are shelved — nothing here asks
-    /// the phone for a file — while links and starred messages,
-    /// which need no download, all show. `titles` names each chat.
+    /// Reads one page of every chat's shelf from the store at
+    /// `path`, newest first, under `query`'s filters, leaving
+    /// out the chats filed under `excluded` (the locked ones):
+    /// the all-chats browser, which holds one page at a time
+    /// however long the history is. Only files already
+    /// downloaded are shelved — nothing here asks the phone for
+    /// a file — while links and starred messages, which need no
+    /// download, all show, and status items show downloaded or
+    /// not. `titles` names each chat; the recordings folder is
+    /// read only when given, so paging never rescans it.
     ///
     /// Blocks on the database; run it off the UI thread.
-    pub(crate) fn read_all(
+    pub(crate) fn read_page(
         path: &Path,
         media_dir: &Path,
         excluded: &[ChatId],
-        limit: usize,
+        query: &LibraryQuery,
         titles: &HashMap<ChatId, SharedString>,
         recordings_folder: Option<&Path>,
-    ) -> Self {
-        let messages =
-            MessageStore::open_reading(path).and_then(|store| store.library_all(excluded, limit));
-        let mut library = match messages {
-            Ok(messages) => Self::of(&messages, media_dir, true, titles),
+    ) -> GlobalPage {
+        let title_of = |chat: &ChatId| {
+            titles.get(chat).map(|title| {
+                let title: &str = title.as_ref();
+                title.to_owned()
+            })
+        };
+        let read = MessageStore::open_reading(path)
+            .and_then(|store| store.library_page(excluded, query, &title_of));
+        let mut page = match read {
+            Ok(read) => {
+                let mut library = Self::of(&read.messages, media_dir, true, titles);
+                // The page's messages may also hold links, a
+                // star or a file for another shelf; only the
+                // shelf asked for is this page, the rest is
+                // read when its tab is chosen.
+                match query.shelf {
+                    Shelf::Media => {
+                        library.status.clear();
+                        library.docs.clear();
+                        library.links.clear();
+                        library.starred.clear();
+                    }
+                    Shelf::Docs => {
+                        library.media.clear();
+                        library.status.clear();
+                        library.links.clear();
+                        library.starred.clear();
+                    }
+                    Shelf::Links => {
+                        library.media.clear();
+                        library.status.clear();
+                        library.docs.clear();
+                        library.starred.clear();
+                        // A page can start among one message's
+                        // links and end among another's.
+                        library
+                            .links
+                            .drain(..read.skip_first.min(library.links.len()));
+                        library.links.truncate(query.page_size.max(1));
+                    }
+                    Shelf::Starred => {
+                        library.media.clear();
+                        library.status.clear();
+                        library.docs.clear();
+                        library.links.clear();
+                    }
+                    Shelf::Status => {
+                        library.media.clear();
+                        library.docs.clear();
+                        library.links.clear();
+                        library.starred.clear();
+                    }
+                }
+                GlobalPage {
+                    library,
+                    total: read.total,
+                    contacts: read
+                        .contacts
+                        .map(|contacts| named_contacts(contacts, query.shelf, titles)),
+                    totals: read.totals,
+                    recordings_read: false,
+                }
+            }
             Err(error) => {
-                tracing::warn!(%error, "could not read every chat's media, docs and links");
-                Self::default()
+                tracing::warn!(%error, "could not read a page of every chat's media, docs and links");
+                GlobalPage {
+                    contacts: query.index.then(Vec::new),
+                    totals: query.index.then(ShelfTotals::default),
+                    ..GlobalPage::default()
+                }
             }
         };
         if let Some(folder) = recordings_folder {
-            library.recordings = recordings_in(folder);
+            page.library.recordings = recordings_in(folder);
+            page.recordings_read = true;
         }
-        library
+        page
     }
 
     /// Sorts `messages`, newest first, onto the library's shelves.
@@ -430,10 +525,60 @@ impl Library {
     }
 }
 
+/// The contacts list named as the shelves name their chats: a
+/// status contact by the name they posted under when the chat
+/// list does not know them, a group by its title, never blank
+/// where a number or "Group" can stand. By name, as the list
+/// has always stood.
+fn named_contacts(
+    contacts: Vec<crate::store::ContactCount>,
+    shelf: Shelf,
+    titles: &HashMap<ChatId, SharedString>,
+) -> Vec<GlobalContact> {
+    let mut named: Vec<GlobalContact> = contacts
+        .into_iter()
+        .map(|contact| {
+            let title = titles
+                .get(&contact.chat)
+                .cloned()
+                .filter(|title| !title.trim().is_empty())
+                .or_else(|| {
+                    (shelf == Shelf::Status)
+                        .then(|| contact.author.clone())
+                        .flatten()
+                        .filter(|author| !author.trim().is_empty())
+                        .map(Into::into)
+                })
+                .or_else(|| contact.chat.phone_number().map(Into::into))
+                .unwrap_or_else(|| {
+                    if shelf == Shelf::Status && contact.from_me {
+                        "My status".into()
+                    } else if contact.chat.is_group() {
+                        "Group".into()
+                    } else {
+                        SharedString::default()
+                    }
+                });
+            GlobalContact {
+                chat: contact.chat,
+                title,
+                count: contact.count,
+            }
+        })
+        .collect();
+    named.sort_by(|a, b| {
+        a.title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.chat.cmp(&b.chat))
+    });
+    named
+}
+
 /// Whether `file` is a downloaded file on this computer: a real
 /// file with something in it, not a missing path, a folder, or an
 /// empty placeholder a stopped download left behind.
-fn is_downloaded(file: Option<&Path>) -> bool {
+pub(crate) fn is_downloaded(file: Option<&Path>) -> bool {
     file.and_then(|file| file.metadata().ok())
         .is_some_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }

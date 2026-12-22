@@ -12,7 +12,7 @@ use natizap_protocol::{
 use natizap_speech::SpeechModel;
 
 use crate::items::{Item, Members, Summary, keeping_sending};
-use crate::library::Library;
+use crate::library::{GlobalPage, Library, LibraryQuery};
 use crate::media::{Fetch, PosterJob};
 use crate::message::{Message, MessageChange};
 use crate::overview::{self, ChatOverview};
@@ -1005,30 +1005,32 @@ impl MessageLog {
         cx.background_spawn(async move { Library::read(&path, &media_dir, &addresses, &titles) })
     }
 
-    /// Every chat's downloaded media, docs and links, the locked
-    /// chats filed under `excluded` left out, read off the UI
-    /// thread: the all-chats browser.
-    pub(crate) fn library_all(
+    /// One page of every chat's downloaded media, docs and
+    /// links under `query`'s filters, the locked chats filed
+    /// under `excluded` left out, read off the UI thread: the
+    /// all-chats browser, one page at a time. The recordings
+    /// folder is read only when `recordings` asks, so paging
+    /// never rescans it.
+    pub(crate) fn library_page(
         &self,
         excluded: Vec<ChatId>,
         recordings_folder: Option<std::path::PathBuf>,
+        recordings: bool,
+        query: LibraryQuery,
         cx: &App,
-    ) -> Task<Library> {
-        /// How many messages the first read takes, newest first:
-        /// enough for years of media, capped so a long history does
-        /// not hold the window.
-        const CAP: usize = 6_000;
+    ) -> Task<GlobalPage> {
         let (path, media_dir, titles) = (
             self.store_path.clone(),
             self.media_dir.clone(),
             self.titles.clone(),
         );
+        let recordings_folder = recordings_folder.filter(|_| recordings);
         cx.background_spawn(async move {
-            Library::read_all(
+            Library::read_page(
                 &path,
                 &media_dir,
                 &excluded,
-                CAP,
+                &query,
                 &titles,
                 recordings_folder.as_deref(),
             )
@@ -1401,6 +1403,10 @@ impl MessageLog {
                 cx.spawn(async move |log, cx| {
                     if let Err(error) = asking.await {
                         tracing::warn!(%error, "could not ask for the chat's history again");
+                        natizap_ui::log_note(&format!(
+                            "history recovery: ask failed chat={} error={error}",
+                            chat.as_str()
+                        ));
                         let _ = log.update(cx, |log, cx| log.phone_refused(&chat, cx));
                     }
                 })

@@ -732,15 +732,21 @@ impl Worker {
                             } else {
                                 self.seats
                                     .values()
-                                    .find(|seat| {
+                                    .filter(|seat| {
                                         seat.chat.addresses.contains(&chat) || seat.chat.id == chat
                                     })
-                                    .and_then(|seat| {
+                                    .find_map(|seat| {
                                         let (address, _) = recent_anchor(seat);
                                         self.recovering.contains_key(&address).then_some(address)
                                     })
                             };
-                            let Some(asked) = asked else { continue };
+                            let Some(asked) = asked else {
+                                natizap_ui::log_note(&format!(
+                                    "history recovery: chunk chat={} messages={count} matched no pending ask",
+                                    chat.as_str()
+                                ));
+                                continue;
+                            };
                             let Some((left, last)) = self.recovering.remove(&asked) else {
                                 continue;
                             };
@@ -752,6 +758,10 @@ impl Worker {
                                 // kill the chain: keep the pages
                                 // left and wait for a chunk that
                                 // actually pages back.
+                                natizap_ui::log_note(&format!(
+                                    "history recovery: duplicate page chat={} messages={count}, chain kept waiting",
+                                    asked.as_str()
+                                ));
                                 self.recovering.insert(asked, (left, last));
                                 continue;
                             }
@@ -975,11 +985,22 @@ const AUTO_RECOVERY_PAGES: u8 = 4;
 /// the chat list's latest message, exact anchor when known.
 fn recent_page(seat: &Seat, store: &MessageStore) -> Output {
     let (chat, mut before) = recent_anchor(seat);
-    // The preview's last_at can lag the messages actually
-    // missing; counting back from before them never includes
-    // them. Anchor just after the newest of preview and store.
-    if let Some(stored) = store.latest_sent_at(&seat.chat.addresses) {
-        before.sent_at = before.sent_at.max(stored + 1);
+    // The phone answers an on-demand history ask only for a
+    // real message key. An empty id at last_at + 1 (fix230)
+    // named a message that does not exist, and the phone
+    // silently sent nothing back: asks logged, no chunk, no
+    // chain, missing messages never filled. When the preview
+    // carries no id, anchor at the newest real message kept
+    // here instead; the page counts back from it and meets
+    // the gap below it.
+    if before.id.is_empty() {
+        if let Some((id, from_me, sent_at)) = store.latest_anchor(&seat.chat.addresses) {
+            before = Anchor {
+                id,
+                from_me,
+                sent_at,
+            };
+        }
     }
     Output::Resend {
         chat,
@@ -1001,10 +1022,9 @@ fn recent_anchor(seat: &Seat) -> (ChatId, Anchor) {
     // list previewed but no bubble showed — could never be in
     // the page asked for. Counting from just after it includes
     // it and the 49 before it.
-    let sent_at = seat
-        .chat
-        .last_at
-        .map_or(now + 1, |at| (at + 1).min(now + 1));
+    // Exact second of the latest message, with its real id
+    // below: the anchor must name a message the phone holds.
+    let sent_at = seat.chat.last_at.map_or(now, |at| at.min(now));
     // A group is asked by its group address; a one-to-one chat
     // by its phone-number address when known (the LID alias is
     // not where the phone keeps the conversation).
@@ -1021,7 +1041,12 @@ fn recent_anchor(seat: &Seat) -> (ChatId, Anchor) {
     (
         address,
         Anchor {
-            id: String::new(),
+            id: seat
+                .chat
+                .last_id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .unwrap_or_default(),
             from_me: seat.chat.last_from_me,
             sent_at,
         },

@@ -1413,6 +1413,31 @@ impl MessageStore {
         newest
     }
 
+    /// The newest real message filed under any of `chats`, as
+    /// an anchor the phone can answer: its id, direction and
+    /// second. Local clock rows are not real keys.
+    pub(crate) fn latest_anchor(&self, chats: &[ChatId]) -> Option<(String, bool, i64)> {
+        let mut newest: Option<(String, bool, i64)> = None;
+        for chat in chats {
+            let row: Option<(String, bool, i64)> = self
+                .connection
+                .query_row(
+                    "SELECT id, from_me, sent_at FROM messages \
+                     WHERE chat = ?1 AND id NOT LIKE 'local-%' \
+                     ORDER BY sent_at DESC LIMIT 1",
+                    params![chat.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .ok();
+            if let Some(row) = row {
+                if newest.as_ref().is_none_or(|held| row.2 > held.2) {
+                    newest = Some(row);
+                }
+            }
+        }
+        newest
+    }
+
     /// The newest `limit` messages filed under any of `chats` and sent
     /// before the Unix second `before`, when given; oldest first.
     pub(crate) fn history(
@@ -2241,6 +2266,10 @@ fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlit
     let link = message.link.as_ref();
     tx.prepare_cached(&format!(
         "UPDATE messages SET
+             chat = CASE WHEN EXISTS (SELECT 1 FROM messages AS standing
+                                      WHERE standing.id = ?1
+                                        AND standing.chat = ?2)
+                         THEN chat ELSE ?2 END,
              text = coalesce(text, ?5),
              sender = coalesce(sender, ?6),
              author = coalesce(author, ?7),
@@ -2847,6 +2876,7 @@ mod activity;
 mod forget;
 mod gifs;
 mod library;
+pub(crate) use library::{ContactCount, LibraryPage, LibraryQuery, Shelf, ShelfTotals};
 mod rows;
 mod search;
 mod storage;

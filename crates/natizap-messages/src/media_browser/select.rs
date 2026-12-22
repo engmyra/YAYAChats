@@ -179,10 +179,15 @@ impl MediaBrowser {
         let theme = *cx.theme();
         let (items, links, recordings) = self.chosen();
         let count = items.len() + links.len() + recordings;
-        let summary: SharedString = if count == 0 {
-            cx.tr("Select one or more").into()
-        } else {
-            format!("{count} {}", cx.tr("selected")).into()
+        // In the all-chats browser the selection is this page
+        // only — it is spent when the page or filters change —
+        // and the bar says so, so a batch is never taken for
+        // everything the filters hold.
+        let summary: SharedString = match (count, self.global) {
+            (0, true) => cx.tr("Select one or more on this page").into(),
+            (0, false) => cx.tr("Select one or more").into(),
+            (_, true) => format!("{count} {}", cx.tr("selected on this page")).into(),
+            (_, false) => format!("{count} {}", cx.tr("selected")).into(),
         };
         let chip = |id: &'static str, label: SharedString, enabled: bool| {
             div()
@@ -221,12 +226,20 @@ impl MediaBrowser {
                 )
                 .child(div().flex_1())
                 .child(
-                    chip("select-all-visible", cx.tr("Select all").into(), true).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.selected.extend(this.visible_picks());
-                            cx.notify();
-                        }),
-                    ),
+                    chip(
+                        "select-all-visible",
+                        cx.tr(if self.global {
+                            "Select page"
+                        } else {
+                            "Select all"
+                        })
+                        .into(),
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected.extend(this.visible_picks());
+                        cx.notify();
+                    })),
                 )
                 .child(
                     chip("select-clear", cx.tr("Clear").into(), count > 0).on_click(cx.listener(
