@@ -1306,6 +1306,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn resize(&mut self, size: Size<Pixels>);
+    /// Moves and resizes the window in one step, so a window that
+    /// grows from its bottom edge never passes through a state
+    /// where it hangs below where it rests. Platforms that cannot
+    /// move a window this way only resize it.
+    fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.resize(bounds.size);
+    }
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;

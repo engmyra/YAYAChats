@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Entity, EventEmitter, SharedString, SystemNotification, Task, WindowBounds,
-    WindowHandle, WindowKind, point, px, size,
+    Bounds, Context, Entity, EventEmitter, Pixels, Point, SharedString, Size, SystemNotification,
+    Task, WindowBounds, WindowHandle, WindowKind, point, px, size,
 };
 use natizap_playback::{Clip, sound_samples};
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
@@ -101,6 +101,12 @@ pub struct Notifier {
     cards: VecDeque<floating::Card>,
     card_seq: u64,
     float_window: Option<WindowHandle<floating::FloatView>>,
+    /// Where the floating stack rests while it shows: its left
+    /// edge and its bottom edge. The bottom is the anchor -- cards
+    /// arriving grow the stack upward from it and cards going let
+    /// it shrink back to it, so it never sinks under the taskbar.
+    /// Empty while no card shows.
+    float_anchor: Option<(f32, f32)>,
     _card_tasks: HashMap<u64, Task<()>>,
     _tasks: [Task<()>; 2],
 }
@@ -180,6 +186,7 @@ impl Notifier {
             cards: VecDeque::new(),
             card_seq: 0,
             float_window: None,
+            float_anchor: None,
             _card_tasks: HashMap::new(),
             _tasks: [hearing, loading],
         }
@@ -197,6 +204,13 @@ impl Notifier {
         preferences.popups = preferences.popup_style != PopupStyle::Off;
         if self.preferences == preferences {
             return;
+        }
+        // Moving switched, or the dragged place reset: the stack
+        // rests where the new choice says, not where it was.
+        if self.preferences.float_movable != preferences.float_movable
+            || self.preferences.float_place != preferences.float_place
+        {
+            self.float_anchor = None;
         }
         self.preferences = preferences;
         if self.preferences.popup_style != PopupStyle::Floating {
@@ -500,11 +514,24 @@ impl Notifier {
     pub(crate) fn float_moved(&mut self, place: (f32, f32)) {
         if self.preferences.float_movable {
             self.preferences.float_place = Some(place);
+            // The drag moved the resting line with the stack: its
+            // bottom edge, at the height it stands now, is where
+            // later cards grow upward from.
+            if !self.cards.is_empty() {
+                self.float_anchor =
+                    Some((place.0, place.1 + floating::stack_height(self.cards.len())));
+            }
         }
     }
 
     pub(crate) fn float_place_kept(&mut self, cx: &mut Context<Self>) {
         if self.preferences.float_movable {
+            // Let go partly under the taskbar or off an edge: the
+            // stack is pulled back into the visible bounds before
+            // its place is kept, so it never rests out of sight.
+            if self.float_window.is_some() {
+                self.show_float(cx);
+            }
             self.keep(cx);
         }
     }
@@ -513,27 +540,35 @@ impl Notifier {
     /// now stand. Bottom-right above the taskbar by default, in a
     /// lane above the floating azkar pill's corner so the two never
     /// overlap there; a dragged place is used where moving is
-    /// allowed. Above every other window, out of the taskbar,
-    /// taking no focus, as the azkar pill and the ringing call are.
+    /// allowed. The stack rests on its bottom edge: a card
+    /// arriving grows it upward and a card going shrinks it back
+    /// to the same line, where a plain resize grew it downward
+    /// from its top, under the taskbar. Above every other window,
+    /// out of the taskbar, taking no focus, as the azkar pill and
+    /// the ringing call are.
     fn show_float(&mut self, cx: &mut Context<Self>) {
         if self.cards.is_empty() {
             self.close_float(cx);
             return;
         }
-        let count = self.cards.len() as f32;
-        let height = count * floating::CARD_HEIGHT + (count - 1.0) * floating::CARD_GAP;
-        let stack = size(px(floating::CARD_WIDTH), px(height));
+        let stack = size(
+            px(floating::CARD_WIDTH),
+            px(floating::stack_height(self.cards.len())),
+        );
+        let origin = self.float_origin(stack, cx);
         let cards = self.float_cards();
         let movable = self.preferences.float_movable;
         if let Some(window) = self.float_window {
             // Deferred: show_float runs inside the notifier's own
             // update, and the view must never be updated back
-            // from inside a press or render of itself.
+            // from inside a press or render of itself. Moved and
+            // resized in one step, so the stack never hangs below
+            // its resting line on the way to its new height.
             tracing::info!(cards = cards.len(), "floating notifications updated");
             cx.defer(move |cx| {
                 let _ = window.update(cx, |view, window, cx| {
                     view.set_cards(cards, movable, cx);
-                    window.resize(stack);
+                    window.set_bounds(Bounds::new(origin, stack));
                     window.refresh();
                 });
             });
@@ -549,32 +584,15 @@ impl Notifier {
             } else {
                 gpui::WindowBackgroundAppearance::Transparent
             },
-            window_min_size: Some(stack),
+            // One card tall at the least, whatever height it opens
+            // at, so expiry can always shrink the stack back.
+            window_min_size: Some(size(px(floating::CARD_WIDTH), px(floating::CARD_HEIGHT))),
             ..Default::default()
         };
         options.kind = WindowKind::PopUp;
         options.focus = false;
         options.is_resizable = false;
         options.is_minimizable = false;
-        let corner = px(24.0);
-        // The azkar pill's lane at the very corner stays clear.
-        let azkar_lane = px(64.0 + 12.0);
-        let origin = match (self.preferences.float_movable, self.preferences.float_place) {
-            (true, Some((x, y))) => point(px(x), px(y)),
-            _ => cx
-                .primary_display()
-                .map_or(point(corner, corner), |display| {
-                    let area = display.visible_bounds();
-                    point(
-                        area.right() - stack.width - corner,
-                        area.bottom()
-                            - stack.height
-                            - corner
-                            - azkar_lane
-                            - px(self.number as f32 * 12.0),
-                    )
-                }),
-        };
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, stack)));
         let notifier = cx.weak_entity();
         match cx.open_window(options, |window, cx| {
@@ -587,11 +605,69 @@ impl Notifier {
             Err(error) => {
                 tracing::error!(?error, "could not open the floating notifications");
                 self.cards.clear();
+                self.float_anchor = None;
             }
         }
     }
 
+    /// Where the stack's top-left corner stands for it to rest on
+    /// its bottom edge at `stack`'s height: the dragged place
+    /// where moving is allowed and one was left, else the
+    /// bottom-right lane above the azkar pill, each account's
+    /// stack a step above the one before so two accounts' cards
+    /// do not land exactly on each other. The resting place is
+    /// clamped inside the visible bounds of the display holding
+    /// it -- taskbar already left out -- so the stack is never
+    /// under the taskbar or off an edge, and remembered as the
+    /// anchor later cards grow upward from.
+    fn float_origin(&mut self, stack: Size<Pixels>, cx: &gpui::App) -> Point<Pixels> {
+        let width = f32::from(stack.width);
+        let height = f32::from(stack.height);
+        let corner = 24.0;
+        // The azkar pill's lane at the very corner stays clear.
+        let azkar_lane = 64.0 + 12.0;
+        let (left, bottom) = match (self.preferences.float_movable, self.preferences.float_place) {
+            (true, Some(place)) => self.float_anchor.unwrap_or((place.0, place.1 + height)),
+            _ => cx
+                .primary_display()
+                .map_or((corner, corner + height), |display| {
+                    let area = display.visible_bounds();
+                    (
+                        f32::from(area.right()) - width - corner,
+                        f32::from(area.bottom()) - corner - azkar_lane - self.number as f32 * 12.0,
+                    )
+                }),
+        };
+        let wanted = Bounds::new(point(px(left), px(bottom - height)), stack);
+        let area = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds())
+            .find(|area| wanted.intersects(area))
+            .or_else(|| cx.primary_display().map(|display| display.visible_bounds()))
+            .map(|area| {
+                (
+                    f32::from(area.left()),
+                    f32::from(area.top()),
+                    f32::from(area.right()),
+                    f32::from(area.bottom()),
+                )
+            });
+        let (left, bottom) = floating::resting_place(left, bottom, width, height, area);
+        // Pulled back into sight: the dragged place follows, so
+        // the next showing does not start out of sight again.
+        if self.preferences.float_movable
+            && self.preferences.float_place.is_some()
+            && self.float_anchor != Some((left, bottom))
+        {
+            self.preferences.float_place = Some((left, bottom - height));
+        }
+        self.float_anchor = Some((left, bottom));
+        point(px(left), px(bottom - height))
+    }
+
     fn close_float(&mut self, cx: &mut Context<Self>) {
+        self.float_anchor = None;
         let Some(window) = self.float_window.take() else {
             return;
         };

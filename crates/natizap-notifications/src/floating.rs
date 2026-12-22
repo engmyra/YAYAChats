@@ -33,6 +33,38 @@ pub(crate) const CARD_GAP: f32 = 8.0;
 /// The most cards shown at once; older ones make way.
 pub(crate) const MOST_CARDS: usize = 3;
 
+/// How tall a stack of `count` cards stands, gaps included.
+pub(crate) fn stack_height(count: usize) -> f32 {
+    let count = count as f32;
+    count * CARD_HEIGHT + (count - 1.0).max(0.0) * CARD_GAP
+}
+
+/// Where a stack rests: its left edge and its bottom edge, the
+/// bottom being the edge that stays put as cards arrive and go,
+/// so the stack grows upward and shrinks downward to the same
+/// resting line instead of sinking under the taskbar. `area` is
+/// the visible bounds of the display holding the stack -- left,
+/// top, right, bottom, taskbar already left out -- and the
+/// resting place is clamped inside it, so a stack dragged partly
+/// under the taskbar or off an edge is pulled back into sight.
+/// The bottom and right edges win where the stack is larger than
+/// the area, which a three-card stack on a real display is not.
+pub(crate) fn resting_place(
+    left: f32,
+    bottom: f32,
+    width: f32,
+    height: f32,
+    area: Option<(f32, f32, f32, f32)>,
+) -> (f32, f32) {
+    let Some((area_left, area_top, area_right, area_bottom)) = area else {
+        return (left, bottom);
+    };
+    (
+        left.max(area_left).min(area_right - width),
+        bottom.max(area_top + height).min(area_bottom),
+    )
+}
+
 /// One floating card: what the system notification would have said,
 /// with the chat its buttons act on where it names one.
 #[derive(Debug, Clone)]
@@ -119,6 +151,10 @@ pub(crate) struct FloatView {
     /// A press on a card, which a drag turns into moving the stack
     /// where the user allows moving it.
     armed: bool,
+    /// Where the stack stood when the press began, so letting go
+    /// can tell a drag from a plain click and only a drag is
+    /// remembered as the stack's place.
+    press_place: Option<(f32, f32)>,
 }
 
 impl FloatView {
@@ -133,7 +169,15 @@ impl FloatView {
         // ringing call's box remembers its place; it is kept on
         // disk when the press lets go, not on every step.
         let told = notifier.clone();
-        cx.observe_window_bounds(window, move |_, window, cx| {
+        cx.observe_window_bounds(window, move |view, window, cx| {
+            // Only a drag moves the stack's remembered place. The
+            // notifier also moves the window itself -- the stack
+            // grows upward from its resting bottom edge as cards
+            // arrive -- and remembering that as a drag would walk
+            // the place up the screen a card at a time.
+            if !view.armed {
+                return;
+            }
             let origin = window.bounds().origin;
             let place = (f32::from(origin.x), f32::from(origin.y));
             // Deferred: bounds also change when the notifier itself
@@ -152,6 +196,7 @@ impl FloatView {
             cards,
             movable,
             armed: false,
+            press_place: None,
         }
     }
 
@@ -323,23 +368,44 @@ impl FloatView {
                 .window_control_area(WindowControlArea::Drag)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, _, _, _| view.armed = true),
+                    cx.listener(|view, _, window, _| {
+                        view.armed = true;
+                        let origin = window.bounds().origin;
+                        view.press_place = Some((f32::from(origin.x), f32::from(origin.y)));
+                    }),
                 )
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|view, _, _, cx| {
+                    cx.listener(|view, _, window, cx| {
                         view.armed = false;
-                        let notifier = view.notifier.clone();
-                        cx.defer(move |cx| {
-                            let _ = notifier.update(cx, |notifier, cx| {
-                                notifier.float_place_kept(cx);
+                        let origin = window.bounds().origin;
+                        let place = (f32::from(origin.x), f32::from(origin.y));
+                        // Letting go after a drag: the final place
+                        // is remembered and kept, as the bounds
+                        // observer may hear the last step only after
+                        // the press ends. A plain click, which never
+                        // moved the stack, remembers nothing.
+                        if view
+                            .press_place
+                            .take()
+                            .is_some_and(|pressed| pressed != place)
+                        {
+                            let notifier = view.notifier.clone();
+                            cx.defer(move |cx| {
+                                let _ = notifier.update(cx, |notifier, cx| {
+                                    notifier.float_moved(place);
+                                    notifier.float_place_kept(cx);
+                                });
                             });
-                        });
+                        }
                     }),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
-                    cx.listener(|view, _, _, _| view.armed = false),
+                    cx.listener(|view, _, _, _| {
+                        view.armed = false;
+                        view.press_place = None;
+                    }),
                 )
                 .on_mouse_move(
                     cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
@@ -403,7 +469,9 @@ pub(crate) fn raise(
 
 #[cfg(test)]
 mod tests {
-    use super::{Card, PREVIEW_CHARS, preview, unescaped};
+    use super::{
+        CARD_GAP, CARD_HEIGHT, Card, PREVIEW_CHARS, preview, resting_place, stack_height, unescaped,
+    };
     use gpui::{SharedString, SystemNotification, SystemNotificationAction};
 
     #[test]
@@ -478,5 +546,41 @@ mod tests {
         assert_eq!(card.title, "Ana");
         assert!(card.body.chars().count() <= PREVIEW_CHARS);
         assert!(card.actions);
+    }
+
+    #[test]
+    fn the_stack_rests_on_its_bottom_edge_and_stays_in_sight() {
+        // A 1920x1080 display with the taskbar's 48px left out of
+        // the visible bounds, and the stack resting in the lane
+        // above the azkar pill: bottom 1032 - 24 - 76 = 932.
+        let area = Some((0.0, 0.0, 1920.0, 1032.0));
+        let (left, bottom) = (1920.0 - 380.0 - 24.0, 932.0);
+        // One, two, then three cards: the bottom never moves, the
+        // top rises by a card and a gap each time, and expiry
+        // brings the top back down to the same resting line.
+        for count in [1, 2, 3, 2, 1] {
+            let height = stack_height(count);
+            let (resting_left, resting_bottom) = resting_place(left, bottom, 380.0, height, area);
+            assert_eq!((resting_left, resting_bottom), (left, bottom));
+            assert_eq!(resting_bottom - height, bottom - height);
+        }
+        assert_eq!(stack_height(1), CARD_HEIGHT);
+        assert_eq!(stack_height(3), 3.0 * CARD_HEIGHT + 2.0 * CARD_GAP);
+        // Dragged under the taskbar and off the right edge: pulled
+        // back inside the visible bounds.
+        assert_eq!(
+            resting_place(1800.0, 1080.0, 380.0, stack_height(2), area),
+            (1920.0 - 380.0, 1032.0)
+        );
+        // Dragged off the left and top edges likewise.
+        assert_eq!(
+            resting_place(-100.0, 50.0, 380.0, stack_height(1), area),
+            (0.0, CARD_HEIGHT)
+        );
+        // No display known: the resting place stands as asked.
+        assert_eq!(
+            resting_place(left, bottom, 380.0, stack_height(1), None),
+            (left, bottom)
+        );
     }
 }
