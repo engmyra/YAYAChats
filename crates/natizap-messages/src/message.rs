@@ -141,6 +141,9 @@ pub(crate) struct Message {
     /// The photo, video or voice message opens only once, and where it
     /// stands.
     pub(crate) view_once: Option<ViewOnce>,
+    /// A note only this computer shows beside the bubble (fix263);
+    /// never sent to WhatsApp or the other side.
+    pub(crate) local_note: Option<String>,
 }
 
 impl Message {
@@ -360,6 +363,12 @@ pub(crate) enum MessageChange {
     /// This account starred or unstarred a message, here or on another
     /// device. Matched by id.
     Starred { message_id: String, starred: bool },
+    /// The local note beside a file bubble was added, edited or
+    /// deleted (`None`) here (fix263). Matched by id; never sent.
+    LocalNote {
+        message_id: String,
+        note: Option<String>,
+    },
     /// Someone reacted to a message, or took their reaction back (`None`).
     /// `reactor` is `None` for this account. Matched by message id alone.
     Reacted {
@@ -435,6 +444,7 @@ impl MessageChange {
             | Self::PosterSaved { .. }
             | Self::MediaRenamed { .. }
             | Self::Starred { .. }
+            | Self::LocalNote { .. }
             | Self::Voted { .. }
             | Self::VoteArrived(_)
             | Self::OpenedOnce { .. }

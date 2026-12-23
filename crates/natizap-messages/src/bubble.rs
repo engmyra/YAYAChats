@@ -501,6 +501,7 @@ fn render_bubble(
                 shape.into_any_element()
             }
         })
+        .children(local_note_pill(bubble, view, theme, cx))
         .when(!bubble.reactions.is_empty(), |message| {
             message.child(reaction_chips(bubble, view, theme, cx))
         });
@@ -814,6 +815,47 @@ fn shape(
             cx,
         ))
         .children(buttons_under(bubble, view, theme))
+}
+
+/// The local note beside a file bubble (fix263): a small pill
+/// under the bubble on its own side, wrapping to more lines
+/// when long. Only this computer shows it; a click edits it.
+fn local_note_pill(
+    bubble: &Bubble,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> Option<Div> {
+    let note = bubble.local_note.clone()?;
+    let (view, bubble) = (view.clone(), bubble.clone());
+    Some(
+        div()
+            .id(SharedString::from(format!("local-note-{}", bubble.id)))
+            .max_w_full()
+            .flex()
+            .items_start()
+            .gap_1()
+            .rounded(px(10.0))
+            .bg(rgb(theme.raised))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .px(px(8.0))
+            .py(px(3.0))
+            .text_size(px(12.5))
+            .text_color(rgb(theme.text))
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path(Icon::Edit.path())
+                    .size(px(13.0))
+                    .flex_none()
+                    .text_color(rgb(theme.accent)),
+            )
+            .child(div().min_w_0().child(note))
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |view, cx| view.ask_to_note(&bubble, cx));
+            }),
+    )
 }
 
 /// [`frame`] with the room text needs around it.

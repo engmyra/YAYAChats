@@ -29,6 +29,7 @@ fn message(chat: &str, id: &str, sent_at: i64, text: &str) -> Message {
         link: None,
         secret: None,
         view_once: None,
+        local_note: None,
     }
 }
 
@@ -516,6 +517,41 @@ fn keeps_which_messages_are_starred() -> rusqlite::Result<()> {
         starred: false,
     }])?;
     assert!(!store.latest(std::slice::from_ref(&chat), 1)?[0].starred);
+    Ok(())
+}
+
+#[test]
+fn a_local_note_stays_searches_and_deletes() -> rusqlite::Result<()> {
+    let mut store = MessageStore::in_memory()?;
+    let chat = ChatId::new("1@lid");
+    let mut document = message("1@lid", "d", 10, "");
+    document.kind = ContentKind::Document;
+    store.apply(&[MessageChange::Received(document.clone())])?;
+    store.apply(&[MessageChange::LocalNote {
+        message_id: "d".into(),
+        note: Some("Site T0053 checked".into()),
+    }])?;
+    // A resent copy of the message does not wipe the note.
+    store.apply(&[MessageChange::Received(document)])?;
+    assert_eq!(
+        store.latest(std::slice::from_ref(&chat), 1)?[0]
+            .local_note
+            .as_deref(),
+        Some("Site T0053 checked")
+    );
+    assert_eq!(
+        store.search(None, "t0053", Case::Insensitive, Kind::Any, 10)?[0].id,
+        "d"
+    );
+    store.apply(&[MessageChange::LocalNote {
+        message_id: "d".into(),
+        note: None,
+    }])?;
+    assert!(
+        store.latest(std::slice::from_ref(&chat), 1)?[0]
+            .local_note
+            .is_none()
+    );
     Ok(())
 }
 

@@ -99,13 +99,18 @@ impl MessageStore {
                     .media
                     .as_ref()
                     .and_then(|media| media.file_name.as_deref());
-                [message.text.as_deref(), name]
+                [message.text.as_deref(), name, message.local_note.as_deref()]
                     .into_iter()
                     .flatten()
                     .any(|text| case.finds(text, query))
             })
             .take(limit)
             .collect();
+        for noted in self.note_matches(chats, query, kind, limit)? {
+            if !found.iter().any(|message| message.id == noted.id) {
+                found.push(noted);
+            }
+        }
         for photo in self.photo_matches(chats, query, kind, limit)? {
             if !found.iter().any(|message| message.id == photo.id) {
                 found.push(photo);
@@ -116,6 +121,34 @@ impl MessageStore {
         let mut found = dedupe_by_id(found);
         found.truncate(limit);
         Ok(found)
+    }
+
+    /// The messages whose local note (fix263) holds `query`,
+    /// newest first. Notes are not in the text index — they are
+    /// this computer's alone — so they are read directly; few
+    /// messages carry one. Capitals fold for ASCII, as the short
+    /// query path does.
+    fn note_matches(
+        &self,
+        chats: Option<&[ChatId]>,
+        query: &str,
+        kind: Kind,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Message>> {
+        let mut values = vec![Value::from(query.to_lowercase())];
+        let scope = scope(chats, &mut values);
+        values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
+        self.connection
+            .prepare(&format!(
+                "SELECT messages.* FROM messages
+                 WHERE messages.local_note IS NOT NULL
+                   AND instr(lower(messages.local_note), ?) > 0
+                   AND {scope} AND {kind} AND messages.deleted = 0
+                 ORDER BY messages.sent_at DESC LIMIT ?",
+                kind = kind.sql()
+            ))?
+            .query_map(params_from_iter(values), message_from_row)?
+            .collect()
     }
 
     /// Stored messages in `chats` sent in `[from, until)`, oldest

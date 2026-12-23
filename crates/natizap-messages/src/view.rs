@@ -182,6 +182,8 @@ pub struct ConversationView {
     /// why the last try was refused, if it was.
     rename_input: Entity<TextInput>,
     rename_error: Option<SharedString>,
+    /// The local note being typed in its dialog (fix263).
+    note_input: Entity<TextInput>,
     /// Which of the chat's pins the pinned bar shows, newest
     /// first; a click on the bar moves it to the next older.
     pinned_index: usize,
@@ -400,6 +402,7 @@ impl ConversationView {
         let composer = cx.new(|cx| TextInput::new("Message", cx).wrapping().menu_from_owner());
         let reminder_at = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         let rename_input = cx.new(|cx| TextInput::new("New file name", cx));
+        let note_input = cx.new(|cx| TextInput::new("Note", cx).wrapping());
         let reminder_picker = cx.new(|_| DateTimePicker::soon());
         let (emoji_picker, reaction_emojis) = Self::emoji_pickers(window, cx);
         // The send button turns into a microphone when the field empties,
@@ -491,6 +494,7 @@ impl ConversationView {
             message_popup: None,
             rename_input,
             rename_error: None,
+            note_input,
             pinned_index: 0,
             pinned_list: false,
             reaction_picker: None,

@@ -255,6 +255,7 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
         link: content.link,
         secret: content.secret,
         view_once: view_once(content.view_once, source.is_from_me),
+        local_note: None,
         media_file: None,
         media_poster: None,
         starred: false,
@@ -318,6 +319,7 @@ fn kept_on_phone(unavailable: &UndecryptableMessage) -> Option<MessageChange> {
         } else {
             ViewOnce::OnPhone
         }),
+        local_note: None,
         media_file: None,
         media_poster: None,
         starred: false,
@@ -549,6 +551,7 @@ fn history_content(chat: &ChatId, info: &wa::WebMessageInfo) -> Option<MessageCh
         // The history keeps it beside the message too.
         secret: content.secret.or_else(|| info.message_secret.clone()),
         view_once: view_once(content.view_once, from_me),
+        local_note: None,
         media_file: None,
         media_poster: None,
         starred: false,

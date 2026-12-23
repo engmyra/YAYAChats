@@ -590,6 +590,7 @@ pub(super) fn outgoing_message(
         link: None,
         secret: None,
         view_once: None,
+        local_note: None,
         quote: reply.map(|reply| Quote {
             id: reply.id.clone(),
             sender: reply.sender.clone(),

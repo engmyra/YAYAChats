@@ -61,6 +61,11 @@ pub(super) fn fold(
         (Some(forwarding), _) => Some(forwarding),
         (None, forwarding) => forwarding,
     };
+    // A note on any picture of the album shows on the album;
+    // the first noted picture wins, as the caption is the last.
+    if bubble.local_note.is_none() {
+        bubble.local_note = message.local_note.clone().map(Into::into);
+    }
     bubble.time = sent.format("%H:%M").to_string().into();
     bubble.delivery = message.delivery;
     if let (Some(text), Body::Content { text: caption, .. }) = (&message.text, &mut bubble.body) {

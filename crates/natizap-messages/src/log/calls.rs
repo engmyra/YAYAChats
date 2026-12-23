@@ -83,6 +83,7 @@ fn message(
         link: None,
         secret: None,
         view_once: None,
+        local_note: None,
         media_file: None,
         media_poster: None,
         starred: false,

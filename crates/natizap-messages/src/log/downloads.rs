@@ -1303,6 +1303,7 @@ impl MessageLog {
                 link: None,
                 secret: None,
                 view_once: None,
+                local_note: None,
                 media_file: Some(file.clone()),
                 media_poster: None,
                 starred: false,

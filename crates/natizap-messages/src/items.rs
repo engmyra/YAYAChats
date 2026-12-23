@@ -49,6 +49,8 @@ pub(crate) struct Bubble {
     pub(crate) author: Option<Author>,
     /// Forwarded, and how often.
     pub(crate) forwarding: Option<Forwarding>,
+    /// A note only this computer shows beside the bubble (fix263).
+    pub(crate) local_note: Option<SharedString>,
     pub(crate) body: Body,
     /// The attachment, shown above the text.
     pub(crate) media: Option<MediaView>,
@@ -406,6 +408,7 @@ fn bubble(
         from_me: message.from_me,
         author,
         forwarding: message.forwarding,
+        local_note: message.local_note.clone().map(Into::into),
         body: if message.deleted {
             Body::Deleted
         } else if let Some(state) = message.view_once {

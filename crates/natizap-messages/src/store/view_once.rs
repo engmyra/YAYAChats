@@ -56,6 +56,7 @@ mod tests {
             link: None,
             secret: None,
             view_once: Some(ViewOnce::Sealed),
+            local_note: None,
         }
     }
 
@@ -80,6 +81,7 @@ mod tests {
             media: None,
             media_file: None,
             view_once: Some(ViewOnce::OnPhone),
+            local_note: None,
             ..sealed_photo()
         }
     }

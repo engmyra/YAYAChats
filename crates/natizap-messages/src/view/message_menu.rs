@@ -30,6 +30,8 @@ pub(super) enum MessagePopup {
     Translating(SharedString),
     /// Renaming this attachment's downloaded file (fix262).
     Renaming(MediaView),
+    /// Adding or editing the local note beside this bubble (fix263).
+    Noting(SharedString),
 }
 
 impl ConversationView {
@@ -113,6 +115,10 @@ impl ConversationView {
                 Some(self.translate_dialog(&bubble, cx).into_any_element())
             }
             MessagePopup::Renaming(media) => Some(self.rename_dialog(media, cx).into_any_element()),
+            MessagePopup::Noting(id) => {
+                let bubble = self.bubble(id, cx)?;
+                Some(self.note_dialog(&bubble, cx).into_any_element())
+            }
         }
     }
 
@@ -455,6 +461,65 @@ impl ConversationView {
             })
     }
 
+    /// Opens the local-note dialog for `bubble` (fix263), its
+    /// current note ready to edit. The viewer closes first, as
+    /// for renaming: the dialog stands over the chat.
+    pub(crate) fn ask_to_note(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
+        self.carousel = None;
+        self.note_input = cx.new(|cx| {
+            natizap_ui::TextInput::new("Note", cx)
+                .wrapping()
+                .starting_with(bubble.local_note.as_deref().unwrap_or_default())
+        });
+        self.message_popup = Some(MessagePopup::Noting(bubble.id.clone()));
+        cx.notify();
+    }
+
+    /// Add/Edit note (fix263): a note only this computer shows
+    /// beside the file bubble. Saving an empty note, or Delete
+    /// note, takes it away. Nothing is sent to the other side.
+    fn note_dialog(&self, bubble: &Bubble, cx: &mut Context<Self>) -> AlertDialog {
+        let view = cx.weak_entity();
+        let close = {
+            let view = view.clone();
+            move |_: &mut gpui::Window, cx: &mut App| {
+                let _ = view.update(cx, ConversationView::close_message_popup);
+            }
+        };
+        let id = bubble.id.to_string();
+        let mut dialog = AlertDialog::new(
+            cx.tr(if bubble.local_note.is_some() {
+                "Edit note"
+            } else {
+                "Add note"
+            }),
+            close.clone(),
+        )
+        .description(
+            cx.tr("Only you see this note, beside the file. It is not sent to the other side."),
+        )
+        .body(self.note_input.clone())
+        .action(cx.tr("Cancel"), ButtonVariant::Ghost, close);
+        if bubble.local_note.is_some() {
+            let (view, id) = (view.clone(), id.clone());
+            dialog = dialog.action(cx.tr("Delete note"), ButtonVariant::Danger, move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.close_message_popup(cx);
+                    view.log
+                        .update(cx, |log, _| log.set_local_note(id.clone(), None));
+                });
+            });
+        }
+        dialog.action(cx.tr("Save note"), ButtonVariant::Primary, move |_, cx| {
+            let _ = view.update(cx, |view, cx| {
+                let typed = view.note_input.read(cx).text().to_owned();
+                view.close_message_popup(cx);
+                view.log
+                    .update(cx, |log, _| log.set_local_note(id.clone(), Some(typed)));
+            });
+        })
+    }
+
     pub(super) fn close_message_popup(&mut self, cx: &mut Context<Self>) {
         if self.message_popup.take().is_some() {
             cx.notify();
@@ -583,6 +648,23 @@ fn with_saving(
                 view.ask_to_rename(renamed.clone(), cx);
             });
         });
+    }
+    if !media.fetch.view_once {
+        let (noting, noted) = (view.clone(), bubble.clone());
+        menu = menu.action(
+            Icon::Edit,
+            cx.tr(if bubble.local_note.is_some() {
+                "Edit note"
+            } else {
+                "Add note"
+            }),
+            move |_, cx| {
+                let _ = noting.update(cx, |view, cx| {
+                    view.close_message_popup(cx);
+                    view.ask_to_note(&noted, cx);
+                });
+            },
+        );
     }
     let view = view.clone();
     menu.action(Icon::Download, cx.tr("Save as…"), move |_, cx| {

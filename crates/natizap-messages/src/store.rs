@@ -386,6 +386,10 @@ const MIGRATIONS: &[&str] = &[
     // messages table, on the worker that also reads the open
     // chat, so a busy store delayed opening and sending alike.
     "CREATE INDEX IF NOT EXISTS messages_by_id ON messages (id);",
+    // A note only this computer shows beside a file bubble
+    // (fix263): in the message store, so a full backup carries
+    // it and log out clears it with the account; never sent.
+    "ALTER TABLE messages ADD COLUMN local_note TEXT;",
 ];
 
 /// Every table holding one account's data: what a different
@@ -1020,6 +1024,9 @@ fn describe(change: &MessageChange) -> String {
             format!("pinned chat={} id={message_id}", chat.as_str())
         }
         MessageChange::Starred { message_id, .. } => format!("starred id={message_id}"),
+        MessageChange::LocalNote { message_id, note } => {
+            format!("local note id={message_id} set={}", note.is_some())
+        }
         MessageChange::Reacted {
             chat, message_id, ..
         } => {
@@ -1227,6 +1234,10 @@ fn apply_one(
             starred,
         } => {
             star(tx, message_id, *starred)?;
+        }
+        MessageChange::LocalNote { message_id, note } => {
+            tx.prepare_cached("UPDATE messages SET local_note = ?2 WHERE id = ?1")?
+                .execute(params![message_id, note])?;
         }
         MessageChange::PosterSaved { message_id, file } => {
             save_poster(tx, message_id, file)?;

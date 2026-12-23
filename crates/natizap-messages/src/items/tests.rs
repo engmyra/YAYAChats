@@ -34,6 +34,7 @@ fn message(sent_at: i64, from_me: bool, sender: Option<&str>) -> Message {
         link: None,
         secret: None,
         view_once: None,
+        local_note: None,
     }
 }
 

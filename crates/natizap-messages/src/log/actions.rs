@@ -190,6 +190,16 @@ impl MessageLog {
         .detach();
     }
 
+    /// Adds, edits or deletes (`None`) the local note beside a
+    /// file bubble (fix263). This computer only: nothing is sent
+    /// to WhatsApp, and the other side never sees it.
+    pub(crate) fn set_local_note(&mut self, message_id: String, note: Option<String>) {
+        let note = note
+            .map(|note| note.trim().to_owned())
+            .filter(|note| !note.is_empty());
+        self.send_input(Input::from(MessageChange::LocalNote { message_id, note }));
+    }
+
     /// Reacts to a message in the open chat with `emoji`, or takes this
     /// account's reaction back when `emoji` is `None`.
     pub(crate) fn react(
