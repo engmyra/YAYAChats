@@ -448,13 +448,18 @@ fn bubble(
         reply: Reply {
             from_status: false,
             id: message.id.clone(),
-            // In 1:1 chats only the other person can be the sender.
-            sender: (!message.from_me).then(|| {
-                message
-                    .sender
-                    .clone()
-                    .unwrap_or_else(|| message.chat.clone())
-            }),
+            // In 1:1 chats only the other person can be the
+            // sender. In a group an unknown sender stays unknown:
+            // the group address as quoted author drew a server
+            // 400 and the whole reply was refused (fix271).
+            sender: (!message.from_me)
+                .then(|| {
+                    message
+                        .sender
+                        .clone()
+                        .or_else(|| (!message.chat.is_group()).then(|| message.chat.clone()))
+                })
+                .flatten(),
             text: summary(message),
         },
         time: sent.format("%H:%M").to_string().into(),

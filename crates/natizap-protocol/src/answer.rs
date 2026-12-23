@@ -7,7 +7,7 @@ use std::sync::Arc;
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, MessageField, wa};
 
-use crate::actions::{ActionError, Reply, Sent, reply_context};
+use crate::actions::{ActionError, Reply, Sent, send_quoted};
 
 /// Which quick-reply button was tapped, in the words of the message that
 /// offered it: WhatsApp answers each kind of button message differently.
@@ -111,15 +111,11 @@ pub(crate) async fn send(
     answer: Answer,
     offered: Reply,
 ) -> Result<Sent, ActionError> {
-    let context = reply_context(&client, offered)?;
-    let sent = client
-        .send_message(to, answer.message(label, context))
-        .await
-        .map_err(|error| ActionError::refused(&error))?;
-    Ok(Sent {
-        id: sent.message_id.into_string(),
-        secret: None,
+    let id = send_quoted(&client, to, Some(offered), |context| {
+        answer.message(label.clone(), context.unwrap_or_default())
     })
+    .await?;
+    Ok(Sent { id, secret: None })
 }
 
 #[cfg(test)]

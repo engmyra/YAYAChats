@@ -7,7 +7,7 @@ use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, Me
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::download::MediaType;
 
-use crate::actions::{ActionError, Reply, reply_context};
+use crate::actions::{ActionError, Reply, send_quoted};
 use crate::{ContentKind, Media};
 
 /// A file to send, with what the other side shows before downloading it.
@@ -113,25 +113,21 @@ pub(crate) async fn send(
     let (media, fresh) = upload(&client, outgoing)
         .await
         .map_err(|error| ActionError::Rejected(format!("upload: {error}")))?;
-    let mut message = media_message(kind, &media, caption, Some(fresh));
-    if let Some(reply) = reply {
-        attach_context(
-            &mut message,
-            reply_context(&client, reply)
-                .map_err(|error| ActionError::Rejected(format!("reply context: {error}")))?,
-        );
-    }
-    if view_once {
-        message = seal_once(message);
-    }
-    let sent = client
-        .send_message(to, message)
-        .await
-        .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))?;
-    Ok(SentMedia {
-        id: sent.message_id.into_string(),
-        media,
+    // The file is uploaded once; only the stanza is retried in
+    // other quote shapes on an explicit 400 (see `send_quoted`),
+    // pointing at the same uploaded copy.
+    let id = send_quoted(&client, to, reply, |context| {
+        let mut message = media_message(kind, &media, caption.clone(), Some(fresh.clone()));
+        if let Some(context) = context {
+            attach_context(&mut message, context);
+        }
+        if view_once {
+            message = seal_once(message);
+        }
+        message
     })
+    .await?;
+    Ok(SentMedia { id, media })
 }
 
 /// Sends the file `media` describes to `to` again, as a `kind` message of
@@ -349,6 +345,9 @@ fn attach_context(message: &mut wa::Message, context: wa::ContextInfo) {
 }
 
 /// What only a fresh upload knows; a forwarded file goes without.
+/// Cloned per send attempt: a quote refused 400 is resent pointing
+/// at the same uploaded copy, url and all (fix271).
+#[derive(Clone)]
 pub(crate) struct Fresh {
     url: String,
     timestamp: i64,

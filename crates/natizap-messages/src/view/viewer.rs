@@ -490,14 +490,15 @@ fn bubble_of_media(media: &MediaView) -> Option<Bubble> {
         reply: Reply {
             id: fetch.message_id.clone(),
             // In a one-to-one chat only the other person can be
-            // the sender, as a loaded bubble names them.
-            sender: (!fetch.origin.from_me).then(|| {
-                fetch
-                    .origin
-                    .sender
-                    .clone()
-                    .unwrap_or_else(|| fetch.origin.chat.clone())
-            }),
+            // the sender, as a loaded bubble names them. In a
+            // group an unknown sender stays unknown (fix271).
+            sender: (!fetch.origin.from_me)
+                .then(|| {
+                    fetch.origin.sender.clone().or_else(|| {
+                        (!fetch.origin.chat.is_group()).then(|| fetch.origin.chat.clone())
+                    })
+                })
+                .flatten(),
             text,
             from_status: false,
         },

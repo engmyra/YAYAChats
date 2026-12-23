@@ -169,35 +169,39 @@ pub(crate) async fn send_text(
     mentions: Vec<String>,
     mention_all: bool,
 ) -> Result<Sent, ActionError> {
-    let mut message = wa::Message::text(text);
-    let context = match reply {
-        Some(reply) => Some(
-            reply_context(&client, reply)
-                .map_err(|error| ActionError::Rejected(format!("reply context: {error}")))?,
-        ),
-        None => (!mentions.is_empty() || mention_all).then(wa::ContextInfo::default),
-    };
-    if let Some(mut context) = context {
-        context.mentioned_jid = mentions;
-        // WhatsApp's `@all`: no JID names the whole group, this flag
-        // does, and the text carries the `@all` itself.
-        context.non_jid_mentions = mention_all.then_some(1);
-        message.set_context_info(context);
-    }
     // A slow or refused send names itself in the log (group or
     // one-to-one, how long WhatsApp took to answer): a group send
     // that stalls in sender-key distribution otherwise looks the
     // same as one the screen was slow to show.
     let group = to.is_group();
     let started = std::time::Instant::now();
-    let sent = client.send_message(to, message).await;
+    let sent = send_quoted(&client, to, reply, |context| {
+        let mut message = wa::Message::text(text.clone());
+        let context = match context {
+            Some(context) => Some(context),
+            None => (!mentions.is_empty() || mention_all).then(wa::ContextInfo::default),
+        };
+        if let Some(mut context) = context {
+            context.mentioned_jid = mentions.clone();
+            // WhatsApp's `@all`: no JID names the whole group, this flag
+            // does, and the text carries the `@all` itself.
+            context.non_jid_mentions = mention_all.then_some(1);
+            message.set_context_info(context);
+        }
+        message
+    })
+    .await;
     let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if took_ms > 2_000 || sent.is_err() {
-        tracing::warn!(group, took_ms, ok = sent.is_ok(), "text send answered slowly");
+        tracing::warn!(
+            group,
+            took_ms,
+            ok = sent.is_ok(),
+            "text send answered slowly"
+        );
     }
-    let sent = sent.map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))?;
     Ok(Sent {
-        id: sent.message_id.into_string(),
+        id: sent?,
         secret: None,
     })
 }
@@ -501,21 +505,188 @@ pub(crate) async fn pin(
         .map_err(|error| ActionError::Rejected(error.to_string()))
 }
 
-/// What makes a message a reply to `reply`.
-pub(crate) fn reply_context(client: &Client, reply: Reply) -> Result<wa::ContextInfo, ActionError> {
-    let participant = match &reply.sender {
+/// The quoted author as WhatsApp accepts it in a context: a person,
+/// without a device suffix. A group, broadcast, channel or bot
+/// address is never an author — it reached here when a group
+/// message's sender was unknown and the chat itself was put in its
+/// place — and quoting it drew a server 400 bad-request, the whole
+/// reply refused. Unknown stays unknown instead. This account's
+/// own address likewise goes bare: `client.pn()` carries the device
+/// suffix other paths strip with `to_non_ad`, and a participant
+/// naming a device is not the author WhatsApp recorded.
+fn quoted_participant(
+    sender: Option<&ChatId>,
+    own: Option<Jid>,
+) -> Result<Option<String>, ActionError> {
+    let participant = match sender {
         Some(sender) => Some(jid(sender)?),
-        None => client.pn(),
+        None => own,
     };
+    Ok(participant
+        .map(|jid| jid.to_non_ad().to_string())
+        .filter(|address| {
+            !address.ends_with("@g.us")
+                && !address.ends_with("@broadcast")
+                && !address.ends_with("@newsletter")
+                && !address.ends_with("@bot")
+        }))
+}
+
+/// Whether `id` can be quoted: a message WhatsApp has. A local id
+/// (still sending, or failed) names nothing on the server, and
+/// quoting it drew the same 400 as a bad participant.
+fn quotable(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with("local-")
+}
+
+/// What makes a message a reply to `reply`, with the participant
+/// and remote chat as given: `None` participant keeps the quoted
+/// author as written, `Some` replaces it (the fallback below).
+fn reply_context_as(
+    client: &Client,
+    reply: Reply,
+    participant: Option<Option<String>>,
+    remote: Option<String>,
+) -> Result<wa::ContextInfo, ActionError> {
     let mut context = wa::ContextInfo::default();
+    if !quotable(&reply.id) {
+        // Nothing on the server to quote: the message goes plain
+        // rather than refused whole for its quote.
+        tracing::warn!("reply quote dropped: quoted message has no WhatsApp id yet");
+        return Ok(context);
+    }
     context.stanza_id = Some(reply.id);
-    context.participant = participant.map(|jid| jid.to_string());
+    context.participant = match participant {
+        Some(participant) => participant,
+        None => quoted_participant(reply.sender.as_ref(), client.pn())?,
+    };
     context.quoted_message = MessageField::some(wa::Message::text(reply.text));
     // A status is quoted from the status chat, not the reply's own.
-    context.remote_jid = reply
-        .from_status
-        .then(|| Jid::status_broadcast().to_string());
+    context.remote_jid = if reply.from_status {
+        Some(Jid::status_broadcast().to_string())
+    } else {
+        remote
+    };
     Ok(context)
+}
+
+/// What makes a message a reply to `reply`.
+pub(crate) fn reply_context(client: &Client, reply: Reply) -> Result<wa::ContextInfo, ActionError> {
+    reply_context_as(client, reply, None, None)
+}
+
+/// Whether WhatsApp's refusal is its explicit 400 bad-request: the
+/// stanza was rejected whole, nothing was delivered, so sending
+/// again in another shape cannot duplicate the message. Any other
+/// failure may have landed and is never retried here.
+fn bad_request(error: &dyn std::fmt::Display) -> bool {
+    let said = error.to_string();
+    said.contains("code=400") || said.contains("bad-request")
+}
+
+/// The quoted author under their other address — LID for phone
+/// number, phone number for LID — when the pairing is known. A
+/// group that goes by LID records its authors by LID; quoting the
+/// phone-number form (or the reverse) is refused 400 in some
+/// groups while the same reply lands in others, which is the
+/// some-groups-only shape Boss saw.
+async fn other_participant(client: &Client, participant: &str) -> Option<String> {
+    let bare = participant.parse::<Jid>().ok()?.to_non_ad();
+    let own = [client.pn(), client.lid()]
+        .into_iter()
+        .flatten()
+        .map(|jid| jid.to_non_ad())
+        .collect::<Vec<_>>();
+    if own.contains(&bare) {
+        return own
+            .into_iter()
+            .find(|address| *address != bare)
+            .map(|address| address.to_string());
+    }
+    let mapping = client.get_lid_pn_entry(&bare).await.ok()??;
+    let other = if bare.to_string().ends_with("@lid") {
+        Jid::pn(&*mapping.phone_number)
+    } else {
+        Jid::lid(&*mapping.lid)
+    };
+    Some(other.to_non_ad().to_string())
+}
+
+/// Sends the message `build` makes for each context, quoting
+/// `reply` when there is one. WhatsApp refusing the quote with an
+/// explicit 400 is answered in other shapes before giving up: the
+/// author under their other address, the group named as the
+/// quote's chat, and last the message plain with its mentions kept
+/// — a reply that lands unquoted over one refused whole. Only a
+/// 400 is retried, so nothing here can send twice.
+pub(crate) async fn send_quoted(
+    client: &Arc<Client>,
+    to: Jid,
+    reply: Option<Reply>,
+    mut build: impl FnMut(Option<wa::ContextInfo>) -> wa::Message,
+) -> Result<String, ActionError> {
+    let Some(reply) = reply else {
+        return client
+            .send_message(to, build(None))
+            .await
+            .map(|sent| sent.message_id.into_string())
+            .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")));
+    };
+    let context = reply_context(client, reply.clone())
+        .map_err(|error| ActionError::Rejected(format!("reply context: {error}")))?;
+    if context.stanza_id.is_none() {
+        // Unquotable (no WhatsApp id yet): plain from the start.
+        return client
+            .send_message(to, build(None))
+            .await
+            .map(|sent| sent.message_id.into_string())
+            .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")));
+    }
+    let mut attempts: Vec<(&str, Option<wa::ContextInfo>)> = Vec::new();
+    if let Some(participant) = &context.participant
+        && let Some(other) = other_participant(client, participant).await
+        && other != *participant
+    {
+        attempts.push((
+            "author under other address",
+            Some(reply_context_as(
+                client,
+                reply.clone(),
+                Some(Some(other)),
+                None,
+            )?),
+        ));
+    }
+    if to.is_group() && !reply.from_status {
+        attempts.push((
+            "group named as quote chat",
+            Some(reply_context_as(
+                client,
+                reply.clone(),
+                None,
+                Some(to.to_string()),
+            )?),
+        ));
+    }
+    // Plain last: mentions are the caller's, added in `build`.
+    attempts.push(("without the quote", None));
+    let mut result = client.send_message(to.clone(), build(Some(context))).await;
+    for (shape, context) in attempts {
+        match &result {
+            Ok(_) => break,
+            Err(error) if bad_request(error) => {
+                tracing::warn!(
+                    shape,
+                    "WhatsApp refused the reply quote (400); sending again"
+                );
+                result = client.send_message(to.clone(), build(context)).await;
+            }
+            Err(_) => break,
+        }
+    }
+    result
+        .map(|sent| sent.message_id.into_string())
+        .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))
 }
 
 pub(crate) async fn react(
@@ -630,6 +801,37 @@ pub(crate) async fn request_placeholder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_is_never_the_quoted_author() {
+        // Unknown group sender fell back to the group address and
+        // WhatsApp refused the whole reply 400 (fix271).
+        let group = ChatId::new("120363000000000000@g.us");
+        assert_eq!(quoted_participant(Some(&group), None).unwrap(), None);
+        let person = ChatId::new("5511999:3@s.whatsapp.net");
+        assert_eq!(
+            quoted_participant(Some(&person), None).unwrap().as_deref(),
+            Some("5511999@s.whatsapp.net")
+        );
+        // This account's own address goes without its device.
+        let own: Jid = "5511888:2@s.whatsapp.net".parse().unwrap();
+        assert_eq!(
+            quoted_participant(None, Some(own)).unwrap().as_deref(),
+            Some("5511888@s.whatsapp.net")
+        );
+    }
+
+    #[test]
+    fn only_a_whatsapp_id_can_be_quoted_and_only_400_retries() {
+        assert!(quotable("3EB0CCB8968B97EA7CB9CD"));
+        assert!(!quotable("local-123-1"));
+        assert!(!quotable(""));
+        assert!(bad_request(
+            &"received a server error response: code=400, text=bad-request"
+        ));
+        assert!(!bad_request(&"code=429, text=rate-overlimit"));
+        assert!(!bad_request(&"connection closed"));
+    }
 
     #[test]
     fn reads_back_every_disappearing_timer() {
