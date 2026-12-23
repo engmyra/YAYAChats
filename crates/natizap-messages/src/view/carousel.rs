@@ -1100,13 +1100,8 @@ impl ConversationView {
                     this.edit_photo(&editing_media, false, window, cx);
                 });
             });
-            let (resending, resending_media) = (view.clone(), media.clone());
-            menu = menu.action(Icon::Send, cx.tr("Edit and resend"), move |window, cx| {
-                let _ = resending.update(cx, |this, cx| {
-                    close_menu(this);
-                    this.edit_photo(&resending_media, true, window, cx);
-                });
-            });
+            // One Edit row (fix270), as in the bubble menu:
+            // the editor preview bar offers Send when done.
         }
         let (showing, shown) = (view.clone(), media.clone());
         menu = menu.action(Icon::Archive, cx.tr("Show in folder"), move |_, cx| {

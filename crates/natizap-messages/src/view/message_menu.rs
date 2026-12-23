@@ -226,13 +226,26 @@ impl ConversationView {
             }
             if Self::can_edit(bubble) {
                 let (editing, edited) = (view.clone(), bubble.clone());
-                menu = menu.action(Icon::Edit, cx.tr("Edit"), move |window, cx| {
+                // A photo's caption edit and its photo edit are
+                // different actions; name each for what it edits
+                // instead of two rows both saying Edit (fix270).
+                let label = if bubble
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.fetch.kind == ContentKind::Photo)
+                {
+                    cx.tr("Edit caption")
+                } else {
+                    cx.tr("Edit")
+                };
+                menu = menu.action(Icon::Edit, label, move |window, cx| {
                     let _ = editing.update(cx, |view, cx| {
                         view.close_message_popup(cx);
                         view.edit(&edited, window, cx);
                     });
                 });
             }
+            let has_selection = selected.is_some();
             if let Some(selected) = selected {
                 let copying = view.clone();
                 menu = menu.action(Icon::Copy, cx.tr("Copy selection"), move |_, cx| {
@@ -240,7 +253,19 @@ impl ConversationView {
                     let _ = copying.update(cx, ConversationView::close_message_popup);
                 });
             }
-            if let Some(text) = text {
+            // One Copy row (fix270): a photo's Copy copies the
+            // image (in with_saving below), so the caption gets
+            // no second Copy row; selecting caption text still
+            // offers Copy selection above. A selection likewise
+            // replaces the whole-text Copy.
+            // A failed photo gets no live actions below, so
+            // its caption Copy stays.
+            let photo = taken
+                && bubble
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.fetch.kind == ContentKind::Photo);
+            if let Some(text) = text.filter(|_| !photo && !has_selection) {
                 let copying = view.clone();
                 menu = menu.action(Icon::Copy, cx.tr("Copy"), move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -593,25 +618,24 @@ fn with_saving(
         return menu;
     };
     if media.fetch.kind == ContentKind::Photo {
+        // The one Copy row for a photo copies the image
+        // (fix270); the caption copy row is suppressed above.
         let (copying, copying_media) = (view.clone(), media.clone());
-        menu = menu.action(Icon::Copy, cx.tr("Copy image"), move |_, cx| {
+        menu = menu.action(Icon::Copy, cx.tr("Copy"), move |_, cx| {
             let _ = copying.update(cx, |view, cx| {
                 view.close_message_popup(cx);
                 view.copy_media_image(&copying_media, cx);
             });
         });
+        // One Edit row (fix270): the editor's preview bar
+        // offers Send, Save and Copy when done, so the old
+        // Edit and resend shortcut row is gone; sending the
+        // edited copy is still one press there.
         let (editing, editing_media) = (view.clone(), media.clone());
-        menu = menu.action(Icon::Edit, cx.tr("Edit"), move |window, cx| {
+        menu = menu.action(Icon::Edit, cx.tr("Edit photo"), move |window, cx| {
             let _ = editing.update(cx, |view, cx| {
                 view.close_message_popup(cx);
                 view.edit_photo(&editing_media, false, window, cx);
-            });
-        });
-        let (resending, resending_media) = (view.clone(), media.clone());
-        menu = menu.action(Icon::Send, cx.tr("Edit and resend"), move |window, cx| {
-            let _ = resending.update(cx, |view, cx| {
-                view.close_message_popup(cx);
-                view.edit_photo(&resending_media, true, window, cx);
             });
         });
     }
@@ -671,22 +695,9 @@ fn with_saving(
             view.show_media_in_folder(&shown, cx);
         });
     });
-    if matches!(
-        media.fetch.kind,
-        ContentKind::Video | ContentKind::VoiceMessage | ContentKind::Audio
-    ) {
-        let (opening, opened) = (view.clone(), media.clone());
-        menu = menu.action(
-            Icon::Play,
-            cx.tr("Open with system player"),
-            move |_, cx| {
-                let _ = opening.update(cx, |view, cx| {
-                    view.close_message_popup(cx);
-                    view.open_media_external(&opened, cx);
-                });
-            },
-        );
-    }
+    // No Open with system player row (fix270): it called the
+    // same open_media_external as Open file below, an exact
+    // duplicate for video and audio.
     let (opening, opened) = (view.clone(), media.clone());
     menu = menu.action(Icon::PopOut, cx.tr("Open file"), move |_, cx| {
         let _ = opening.update(cx, |view, cx| {

@@ -298,6 +298,7 @@ pub const PT_BR: Catalog = &[
     // The message's menu and its dialogs.
     ("Send again", "Enviar de novo"),
     ("Edit", "Editar"),
+    ("Edit caption", "Editar legenda"),
     ("Copy selection", "Copiar seleção"),
     ("Copy", "Copiar"),
     ("Copied", "Copiado"),
