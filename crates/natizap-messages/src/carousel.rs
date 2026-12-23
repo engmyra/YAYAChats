@@ -203,14 +203,7 @@ impl Carousel {
             .collect()
     }
 
-    /// Where a step `toward` lands: the nearest downloaded item
-    /// that way. Not-downloaded items between downloaded ones are
-    /// skipped, never landed on: stepping onto one only showed
-    /// its refusal banner ("This file could not be downloaded")
-    /// between two pictures that open. Downloading one stays an
-    /// explicit press on its bubble or Downloads row, which opens
-    /// it directly; what shows now may itself be not downloaded
-    /// yet, opened that way.
+    /// Where preload looks: the nearest downloaded item that way.
     fn next_downloaded(&self, toward: Toward) -> Option<usize> {
         let at = self.at?;
         step_to(at, self.shelf.len(), toward, |index| {
@@ -218,16 +211,22 @@ impl Carousel {
         })
     }
 
-    /// Whether there is a downloaded item `toward` from what shows.
+    /// Whether there is an item `toward` from what shows,
+    /// downloaded or not: the arrows walk every image on the
+    /// shelf (fix275). A not-downloaded one landed on downloads
+    /// then, over its preview — skipping it left whole stretches
+    /// of a Global Media shelf unreachable by stepping, and its
+    /// tile press closed the viewer on an old failure.
     pub(crate) fn can_step(&self, toward: Toward) -> bool {
-        self.next_downloaded(toward).is_some()
+        self.at
+            .and_then(|at| step(at, self.shelf.len(), toward))
+            .is_some()
     }
 
-    /// Moves to the nearest downloaded item `toward`, skipping
-    /// not-downloaded ones, if there is one. Returns whether it
-    /// moved.
+    /// Moves one item `toward`, downloaded or not, if there is
+    /// one. Returns whether it moved.
     pub(crate) fn step(&mut self, toward: Toward) -> bool {
-        match self.next_downloaded(toward) {
+        match self.at.and_then(|at| step(at, self.shelf.len(), toward)) {
             Some(index) => self.go(index),
             None => false,
         }

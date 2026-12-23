@@ -247,17 +247,15 @@ impl ConversationView {
         // item stepped to that was already failed before this
         // opening keeps its banner in the viewer: it was not the
         // click that opened it.
-        if file.is_none()
-            && let Some(error) = log.download_failure(&media.fetch.message_id)
-        {
-            if !carousel.view_once {
-                // Any failed item the carousel lands on closes it:
-                // stepped-to items kept a dead banner before.
-                self.close_carousel(cx);
-                self.show_media_notice(refusal_message(&error), cx);
-            } else {
-                carousel.failed_shown.insert(media.fetch.message_id.clone());
-            }
+        if file.is_none() && log.download_failure(&media.fetch.message_id).is_some() {
+            // A failed item landed on — by tile press, arrow or
+            // opening — stays in the viewer over its preview,
+            // banner and Retry press under it (fix275). Closing
+            // here made not-downloaded Global Media images
+            // unviewable: every press closed the viewer with a
+            // floating notice, and no press inside could retry.
+            // The failure rests: nothing re-asks until Retry.
+            carousel.failed_shown.insert(media.fetch.message_id.clone());
             return;
         }
         match file {
@@ -1003,6 +1001,7 @@ impl ConversationView {
             .is_none()
             .then(|| self.log.read(cx).download_failure(&media.fetch.message_id))
             .flatten();
+        let on_disk = file.is_some();
         let source: Option<ImageSource> = match file {
             Some(file) if !video => Some(file.into()),
             _ => media
@@ -1042,26 +1041,84 @@ impl ConversationView {
                     .text_color(rgb(theme.muted)),
             ),
         };
-        // A refused file says so, plainly, and waits for nobody:
-        // closing and reopening, or the download button in the
-        // chat, asks again. Anything else is still on its way.
+        // A refused file says so over its preview, with the
+        // Retry press right there (fix275): only that press
+        // re-asks, so an expired file never loops — it rests
+        // failed until pressed, and a gone one stays gone
+        // (`download_press` refuses it). Anything else not on
+        // disk is downloading: the pill names it, with how far
+        // along when the size is known.
         match failure {
-            Some(error) => frame.child(
-                div()
-                    .absolute()
-                    .left_3()
-                    .right_3()
-                    .bottom_3()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(theme.deep))
-                    .text_size(px(12.5))
-                    .text_center()
-                    .text_color(rgb(theme.muted))
-                    .child(cx.tr(refusal_message(&error))),
-            ),
-            // A video waits here for its download or its player.
+            Some(error) => {
+                let retry_media = media.clone();
+                frame.child(
+                    div()
+                        .absolute()
+                        .left_3()
+                        .right_3()
+                        .bottom_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(rgb(theme.deep))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_center()
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr(refusal_message(&error))),
+                        )
+                        .child(
+                            Button::new("carousel-download-retry")
+                                .label(cx.tr("Retry download"))
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(carousel) = this.carousel.as_mut() {
+                                        carousel
+                                            .download_asked
+                                            .remove(&retry_media.fetch.message_id);
+                                        carousel.failed_shown.remove(&retry_media.fetch.message_id);
+                                    }
+                                    let fetch = retry_media.fetch.clone();
+                                    this.log.update(cx, |log, cx| log.download_press(fetch, cx));
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            }
+            None if !on_disk => {
+                let progress = self
+                    .log
+                    .read(cx)
+                    .downloads()
+                    .get(&media.fetch.message_id)
+                    .filter(|download| download.size > 0)
+                    .map(|download| {
+                        format!(
+                            " {}%",
+                            download.received.saturating_mul(100) / download.size
+                        )
+                    })
+                    .unwrap_or_default();
+                frame.child(
+                    div()
+                        .absolute()
+                        .bottom_3()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(theme.deep))
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{}{progress}", cx.tr("Downloading…"))),
+                )
+            }
+            // On disk: a video waits here for its player.
             None => frame.when(video, |frame| {
                 frame.child(
                     div()

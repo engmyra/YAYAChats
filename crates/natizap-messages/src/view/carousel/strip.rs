@@ -6,9 +6,10 @@
 //! opening showed some images only, the strip ending early with
 //! empty room beside it). A not-downloaded tile shows its preview
 //! with a download badge; pressing it is the explicit press that
-//! downloads it. Stepping with the arrows still skips
-//! not-downloaded items, landing on the next downloaded one instead
-//! of their refusal banner.
+//! downloads it. Stepping with the arrows lands on
+//! not-downloaded items too (fix275): each downloads over its
+//! preview, and one that fails rests with its banner and Retry
+//! press instead of closing the viewer.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, SharedString, Stateful, div, img, px, rgb, svg};
