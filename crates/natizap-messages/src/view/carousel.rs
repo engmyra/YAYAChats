@@ -740,31 +740,39 @@ impl ConversationView {
             place
         };
         let photo = media.fetch.kind == ContentKind::Photo && keepable;
-        // Reply and Forward act on the message it came in, when that
-        // message is in the open chat. A picture folded into an
-        // album resolves to the album head's bubble; retarget it to
-        // the picture showing, so Reply quotes this picture and
-        // Forward sends this picture, not the album's first.
-        let bubble = keepable
-            .then(|| self.bubble(&SharedString::from(media.fetch.message_id.clone()), cx))
+        // Reply and Forward act on the message it came in: the
+        // open chat's bubble when it is loaded there, else one
+        // made from the attachment, so a photo or video opened
+        // from the all-chats window (or a profile, or older
+        // than the loaded part of its chat) offers them too.
+        let bubble = keepable.then(|| self.media_bubble(&media, cx)).flatten();
+        // Go to message likewise: the shelf names its chat once
+        // read, and the attachment's own origin names it before
+        // that. A status item has no message in a chat to go to.
+        let going_to = keepable
+            .then(|| {
+                carousel
+                    .at()
+                    .and_then(|at| items.get(at))
+                    .map(|item| {
+                        (
+                            SharedString::from(item.media.fetch.message_id.clone()),
+                            item.sent_at,
+                            carousel.chats.clone(),
+                        )
+                    })
+                    .or_else(|| {
+                        media.fetch.origin.chat.is_conversation().then(|| {
+                            (
+                                SharedString::from(media.fetch.message_id.clone()),
+                                media.fetch.sent_at,
+                                vec![media.fetch.origin.chat.clone()],
+                            )
+                        })
+                    })
+            })
             .flatten()
-            .map(|mut bubble| {
-                if bubble.id.as_ref() != media.fetch.message_id {
-                    bubble.id = media.fetch.message_id.clone().into();
-                    bubble.reply.id = media.fetch.message_id.clone();
-                    bubble.source_text = media.fetch.caption.clone();
-                    bubble.media = Some(media.clone());
-                    bubble.album.clear();
-                }
-                bubble
-            });
-        let going_to = carousel.at().and_then(|at| items.get(at)).map(|item| {
-            (
-                SharedString::from(item.media.fetch.message_id.clone()),
-                item.sent_at,
-                carousel.chats.clone(),
-            )
-        });
+            .filter(|(_, _, chats)| chats.iter().any(ChatId::is_conversation));
         div()
             .flex_none()
             .h(px(TOP_BAR))
@@ -785,7 +793,7 @@ impl ConversationView {
                 bar_button("carousel-reply", Icon::Reply, cx.tr("Reply")).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.close_carousel(cx);
-                        this.reply_to(&bubble, window, cx);
+                        this.reply_from_viewer(&bubble, window, cx);
                     },
                 ))
             }))

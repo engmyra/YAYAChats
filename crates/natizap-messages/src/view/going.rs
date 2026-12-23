@@ -3,11 +3,11 @@
 
 use std::time::Instant;
 
-use gpui::{Context, ListOffset, SharedString, px};
+use gpui::{Context, ListOffset, SharedString, Window, px};
 use natizap_protocol::ChatId;
 
 use super::{ChatRequested, ConversationView, MediaBrowserChanged};
-use crate::items::Item;
+use crate::items::{Bubble, Item};
 
 /// A message being gone to, from the media, docs and links.
 #[derive(Debug)]
@@ -18,6 +18,10 @@ pub(super) struct GoingTo {
     chats: Vec<ChatId>,
     /// Whether the chat was asked to show back to it.
     reached: bool,
+    /// Reply to it once it shows: Reply in a viewer opened
+    /// from the all-chats window, whose message is in a chat
+    /// that is not open yet.
+    then_reply: Option<Bubble>,
 }
 
 impl ConversationView {
@@ -59,17 +63,15 @@ impl ConversationView {
             cx.emit(MediaBrowserChanged);
         }
         self.viewing = None;
+        // A document gone to from its own viewer closes it too,
+        // as the carousel does.
+        self.close_pdf(cx);
         if self.carousel.take().is_some() {
             natizap_ui::release_pictures(natizap_ui::PictureSize::Full, cx);
             natizap_ui::release_pictures(natizap_ui::PictureSize::Tile, cx);
             natizap_ui::trim_memory_now();
         }
-        let open = self
-            .log
-            .read(cx)
-            .open_chat(self.pane)
-            .map(|chat| chat.id.clone());
-        if !open.is_some_and(|open| chats.contains(&open))
+        if !self.showing_chat(&chats, cx)
             && let Some(chat) = chats.first()
         {
             cx.emit(ChatRequested {
@@ -81,7 +83,53 @@ impl ConversationView {
             sent_at,
             chats,
             reached: false,
+            then_reply: None,
         });
+        self.keep_going(cx);
+    }
+
+    /// Whether the open chat is one of `chats`, by any of its
+    /// addresses: a message filed under a person's LID address
+    /// is in the chat their phone-number address opens.
+    fn showing_chat(&self, chats: &[ChatId], cx: &Context<Self>) -> bool {
+        self.log
+            .read(cx)
+            .open_chat(self.pane)
+            .is_some_and(|chat| chat.addresses.iter().any(|address| chats.contains(address)))
+    }
+
+    /// Reply in a viewer, to `bubble`'s message. In its own
+    /// chat that is the plain reply; from the all-chats window
+    /// its chat opens first and the reply is made once the
+    /// message shows there, never quoting it into whatever
+    /// chat happened to be open behind the viewer. The media
+    /// window closes either way, so the composer it lands in
+    /// is the thing on screen.
+    pub(super) fn reply_from_viewer(
+        &mut self,
+        bubble: &Bubble,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.showing_chat(std::slice::from_ref(&bubble.chat), cx)
+            || self.position_of(&bubble.id).is_some()
+        {
+            if self.browsing.take().is_some() {
+                cx.emit(MediaBrowserChanged);
+            }
+            self.reply_to(bubble, window, cx);
+            return;
+        }
+        self.go_to(
+            bubble.id.clone(),
+            bubble.sent_at,
+            vec![bubble.chat.clone()],
+            cx,
+        );
+        if let Some(going) = self.going_to.as_mut() {
+            going.then_reply = Some(bubble.clone());
+        }
+        // The chat may already have opened and shown it above.
         self.keep_going(cx);
     }
 
@@ -91,18 +139,25 @@ impl ConversationView {
         let Some(going) = self.going_to.as_ref() else {
             return;
         };
-        let open = self
-            .log
-            .read(cx)
-            .open_chat(self.pane)
-            .map(|chat| chat.id.clone());
-        if !open.is_some_and(|open| going.chats.contains(&open)) {
+        if !self.showing_chat(&going.chats.clone(), cx) {
             return;
         }
         let (id, sent_at, reached) = (going.id.clone(), going.sent_at, going.reached);
         if let Some(index) = self.position_of(&id) {
-            self.going_to = None;
+            let then_reply = self.going_to.take().and_then(|going| going.then_reply);
             self.reveal(index, &id, cx);
+            if let Some(bubble) = then_reply {
+                // The message's own bubble, now that it stands
+                // in its chat, names its author as the chat
+                // does; the one made in the viewer is the
+                // fallback.
+                let bubble = bubble
+                    .media
+                    .as_ref()
+                    .and_then(|media| self.media_bubble(media, cx))
+                    .unwrap_or(bubble);
+                self.set_replying(&bubble, cx);
+            }
         } else if !reached {
             if let Some(going) = self.going_to.as_mut() {
                 going.reached = true;

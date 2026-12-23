@@ -20,6 +20,7 @@ use natizap_ui::{
 };
 
 use super::ConversationView;
+use crate::items::MediaView;
 use crate::pdf::{
     FIT_WIDTH, MAX_WIDTH, MIN_WIDTH, PdfDocument, PdfDrag, PdfError, PdfView, selected_text,
 };
@@ -29,8 +30,17 @@ impl ConversationView {
     /// the document gives the page count and draws the first
     /// page. Reading it once for the count and again to draw
     /// (the whole file parsed twice in series) sat in front of
-    /// the first page showing.
-    pub(crate) fn open_pdf(&mut self, name: String, file: PathBuf, cx: &mut Context<Self>) {
+    /// the first page showing. `media` is the attachment it
+    /// came in, when known, for the header's Reply, Forward
+    /// and Go to message.
+    pub(crate) fn open_pdf(
+        &mut self,
+        name: String,
+        file: PathBuf,
+        media: Option<MediaView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pdf_media = media;
         let opened_at = std::time::Instant::now();
         // Replacing a shown document deletes its drawn pages:
         // they are private content in the temp folder.
@@ -99,6 +109,7 @@ impl ConversationView {
     /// temp folder: they are private content, kept only while
     /// the document shows.
     pub(crate) fn close_pdf(&mut self, cx: &mut Context<Self>) {
+        self.pdf_media = None;
         if let Some(view) = self.pdf.take() {
             delete_pages_dir(view.dir.clone(), cx);
             release_pictures(PictureSize::Page, cx);
@@ -515,6 +526,18 @@ impl ConversationView {
             "{}%",
             (view.width / FIT_WIDTH * 100.0).round().max(1.0)
         ));
+        // Reply, Forward and Go to message act on the message
+        // the document came in, as in the photo and video
+        // viewer: from the all-chats Docs tab that message is
+        // in another chat, so Reply and Go to message open
+        // that chat first. No known message, no buttons.
+        let bubble = self.pdf_media.as_ref().and_then(|media| {
+            let mut media = media.clone();
+            if media.file.is_none() {
+                media.file = Some(view.path.clone());
+            }
+            self.media_bubble(&media, cx)
+        });
         let mut header = div()
             .flex()
             .flex_none()
@@ -538,6 +561,48 @@ impl ConversationView {
                     .text_color(rgb(theme.text))
                     .child(view.name.clone()),
             )
+            .children(bubble.clone().map(|bubble| {
+                Button::new("pdf-reply")
+                    .icon(Icon::Reply)
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .tooltip(cx.tr("Reply"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_pdf(cx);
+                        this.reply_from_viewer(&bubble, window, cx);
+                    }))
+            }))
+            .children(
+                bubble
+                    .clone()
+                    .filter(|bubble| bubble.forwardable())
+                    .map(|bubble| {
+                        Button::new("pdf-forward")
+                            .icon(Icon::Forward)
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .tooltip(cx.tr("Forward"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_pdf(cx);
+                                this.forward(&bubble, cx);
+                            }))
+                    }),
+            )
+            .children(bubble.map(|bubble| {
+                Button::new("pdf-go")
+                    .icon(Icon::Chats)
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .tooltip(cx.tr("Go to message"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.go_to(
+                            bubble.id.clone(),
+                            bubble.sent_at,
+                            vec![bubble.chat.clone()],
+                            cx,
+                        );
+                    }))
+            }))
             .child(
                 Button::new("pdf-out")
                     .icon(Icon::Minus)

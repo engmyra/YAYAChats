@@ -236,6 +236,13 @@ pub struct ConversationView {
     viewing: Option<MediaView>,
     /// The PDF open over the window.
     pdf: Option<crate::pdf::PdfView>,
+    /// The attachment the open PDF came in, for its viewer's
+    /// Reply, Forward and Go to message; `None` when the
+    /// document's message is not known here.
+    pdf_media: Option<MediaView>,
+    /// A document asked to open, waiting for its file: when it
+    /// lands in the viewer, this names the message it came in.
+    pending_pdf: Option<MediaView>,
     /// The photo or video open over the window, among the chat's others.
     carousel: Option<Carousel>,
     /// The search in the open chat, while its bar shows.
@@ -458,7 +465,15 @@ impl ConversationView {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Document".to_owned());
-            this.open_pdf(name, ready.file.clone(), cx);
+            // The attachment this document was asked to open
+            // from, when it is the one that landed: it names
+            // the message for the viewer's Reply, Forward and
+            // Go to message, which the file alone cannot.
+            let media = this
+                .pending_pdf
+                .take()
+                .filter(|media| media.fetch.message_id == ready.message_id);
+            this.open_pdf(name, ready.file.clone(), media, cx);
         })
         .detach();
         // Which GIFs are favorites, for the menus of the GIFs in chats.
@@ -520,6 +535,8 @@ impl ConversationView {
             flash: None,
             viewing: None,
             pdf: None,
+            pdf_media: None,
+            pending_pdf: None,
             carousel: None,
             find: None,
             contact_filter: None,
@@ -641,16 +658,13 @@ impl ConversationView {
 }
 
 impl ConversationView {
-    /// Makes the next message a reply to `bubble`'s, and puts the
-    /// keyboard in the composer so the reply can be written at once,
-    /// however the reply was picked: the menu, the hover button, a
-    /// double click, the thread panel or the keyboard.
-    pub(crate) fn reply_to(
-        &mut self,
-        bubble: &Bubble,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Makes the next message a reply to `bubble`'s, without
+    /// moving the keyboard: a reply made once its chat has
+    /// opened and shown the message (Reply in a viewer opened
+    /// from the all-chats window) has no press to focus from,
+    /// so the next draw's refocus puts the keyboard in the
+    /// composer instead.
+    pub(super) fn set_replying(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
         self.cancel_edit(cx);
         let reply = bubble.reply.clone();
         let (author, color) = match (&reply.sender, &bubble.sender) {
@@ -670,6 +684,21 @@ impl ConversationView {
             author,
             color,
         });
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// Makes the next message a reply to `bubble`'s, and puts the
+    /// keyboard in the composer so the reply can be written at once,
+    /// however the reply was picked: the menu, the hover button, a
+    /// double click, the thread panel or the keyboard.
+    pub(crate) fn reply_to(
+        &mut self,
+        bubble: &Bubble,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_replying(bubble, cx);
         window.focus(&self.composer.focus_handle(cx), cx);
         // Some ways of picking a reply run on the press itself —
         // a double click on the row, a menu row — and the press
@@ -698,6 +727,20 @@ impl ConversationView {
         if media.fetch.kind == ContentKind::Video {
             self.view_media(media, cx);
             return;
+        }
+        // Only a PDF lands in the viewer here; another document
+        // opens in the system's app and must not leave its name
+        // waiting for a later document's arrival.
+        if media.fetch.kind == ContentKind::Document
+            && (media.fetch.media.mime.as_deref() == Some("application/pdf")
+                || media
+                    .fetch
+                    .media
+                    .file_name
+                    .as_deref()
+                    .is_some_and(|name| name.to_lowercase().ends_with(".pdf")))
+        {
+            self.pending_pdf = Some(media.clone());
         }
         let (fetch, file) = (media.fetch.clone(), media.file.clone());
         self.log

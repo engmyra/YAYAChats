@@ -9,7 +9,7 @@ use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, SharedString, Window, anchored, deferred,
     div, point, px, rgb,
 };
-use natizap_protocol::{ChatId, ContentKind};
+use natizap_protocol::{ChatId, ContentKind, Reply};
 use natizap_ui::Tr as _;
 use natizap_ui::motion::fade_in;
 use natizap_ui::theme::ActiveTheme as _;
@@ -17,12 +17,13 @@ use natizap_ui::{PictureSize, preload_picture};
 
 use super::ConversationView;
 use crate::carousel::Carousel;
-use crate::items::MediaView;
+use crate::items::{Body, Bubble, MediaView};
 use crate::library::LibraryQuery;
 use crate::media_browser::{
     BrowserClosed, GlobalLoader, MediaBatchChosen, MediaBrowser, MediaChosen, MediaUse,
     MessageWanted, Tab,
 };
+use crate::message::Delivery;
 use crate::overview::MediaTile;
 
 /// The media, links and docs window opened or closed. The shell
@@ -412,6 +413,38 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// The bubble Reply and Forward act on for `media` in a
+    /// viewer: the open chat's own bubble when the message is
+    /// loaded there (an album picture retargeted to itself, so
+    /// Reply quotes and Forward sends the picture showing, not
+    /// the album's first), else one made from the attachment
+    /// itself. The made one is what a viewer opened from the
+    /// all-chats window, a chat's media window or a profile
+    /// needs: its message is in another chat, or older than the
+    /// part of its chat loaded, so no bubble for it stands in
+    /// the open chat and the buttons simply never showed.
+    /// Nothing is made for what opens only once, nor for a
+    /// status update or a channel post: those are not messages
+    /// in a conversation to reply in.
+    pub(super) fn media_bubble(&self, media: &MediaView, cx: &Context<Self>) -> Option<Bubble> {
+        if media.fetch.view_once {
+            return None;
+        }
+        let loaded = self
+            .bubble(&SharedString::from(media.fetch.message_id.clone()), cx)
+            .map(|mut bubble| {
+                if bubble.id.as_ref() != media.fetch.message_id {
+                    bubble.id = media.fetch.message_id.clone().into();
+                    bubble.reply.id = media.fetch.message_id.clone();
+                    bubble.source_text = media.fetch.caption.clone();
+                    bubble.media = Some(media.clone());
+                    bubble.album.clear();
+                }
+                bubble
+            });
+        loaded.or_else(|| bubble_of_media(media))
+    }
+
     /// The sticker being viewed large.
     pub(super) fn picture_viewer(
         &self,
@@ -420,5 +453,141 @@ impl ConversationView {
     ) -> Option<AnyElement> {
         let media = self.viewing.as_ref()?;
         Some(self.sticker_viewer(media, window, cx))
+    }
+}
+
+/// A bubble carrying only what Reply and Forward read, made
+/// from `media` alone: its message's id, chat and sender as
+/// the attachment's origin names them, its caption, and the
+/// attachment itself. `None` for what opens only once and for
+/// a status update or channel post, which no reply can quote
+/// in a conversation.
+fn bubble_of_media(media: &MediaView) -> Option<Bubble> {
+    let fetch = &media.fetch;
+    if fetch.view_once || !fetch.origin.chat.is_conversation() {
+        return None;
+    }
+    let text = match &fetch.caption {
+        Some(caption) => format!("{}: {caption}", fetch.kind.label()),
+        None => fetch.kind.label().to_owned(),
+    };
+    Some(Bubble {
+        id: fetch.message_id.clone().into(),
+        chat: fetch.origin.chat.clone(),
+        from_me: fetch.origin.from_me,
+        author: None,
+        forwarding: None,
+        local_note: None,
+        body: Body::Content {
+            media: None,
+            text: None,
+            extra: None,
+            edited: false,
+        },
+        media: Some(media.clone()),
+        album: Vec::new(),
+        quote: None,
+        reply: Reply {
+            id: fetch.message_id.clone(),
+            // In a one-to-one chat only the other person can be
+            // the sender, as a loaded bubble names them.
+            sender: (!fetch.origin.from_me).then(|| {
+                fetch
+                    .origin
+                    .sender
+                    .clone()
+                    .unwrap_or_else(|| fetch.origin.chat.clone())
+            }),
+            text,
+            from_status: false,
+        },
+        reactions: Vec::new(),
+        my_reaction: None,
+        sender: None,
+        time: SharedString::default(),
+        sent_at: fetch.sent_at,
+        // It stands in a media window or a viewer, so WhatsApp
+        // took it: never the failed state only a message this
+        // computer could not send carries.
+        delivery: Delivery::Sent,
+        starred: false,
+        pinned: false,
+        participant: fetch
+            .origin
+            .sender
+            .clone()
+            .filter(|_| !fetch.origin.from_me),
+        source_text: fetch.caption.clone(),
+        starts_burst: false,
+        poll: None,
+        sealed: None,
+        link: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin};
+
+    use super::bubble_of_media;
+    use crate::items::MediaView;
+    use crate::media::Fetch;
+
+    fn media(chat: &str, from_me: bool, view_once: bool) -> MediaView {
+        MediaView {
+            fetch: Fetch {
+                message_id: "ABC123".to_owned(),
+                kind: ContentKind::Document,
+                sent_at: 1_700_000_000,
+                view_once,
+                caption: Some("the quote".to_owned()),
+                media: Media::default(),
+                saved: None,
+                sender_phone: None,
+                origin: MediaOrigin {
+                    chat: ChatId::new(chat),
+                    message_id: "ABC123".to_owned(),
+                    from_me,
+                    sender: None,
+                },
+            },
+            file: None,
+            poster: None,
+            sound_file: None,
+            preview: None,
+            size: (0.0, 0.0),
+            name: None,
+            detail: None,
+            pages: None,
+        }
+    }
+
+    #[test]
+    fn a_global_document_makes_a_replyable_forwardable_bubble() {
+        let bubble = bubble_of_media(&media("5511999@s.whatsapp.net", false, false))
+            .expect("a chat document");
+        assert_eq!(bubble.id.as_ref(), "ABC123");
+        assert_eq!(bubble.reply.id, "ABC123");
+        assert_eq!(
+            bubble.reply.sender.as_ref().map(ChatId::as_str),
+            Some("5511999@s.whatsapp.net")
+        );
+        assert_eq!(bubble.reply.text, "Document: the quote");
+        assert!(bubble.forwardable());
+        assert_eq!(bubble.forwarded().forward.kind, ContentKind::Document);
+        assert_eq!(
+            bubble.forwarded().forward.text.as_deref(),
+            Some("the quote")
+        );
+    }
+
+    #[test]
+    fn own_status_channel_and_view_once_make_none() {
+        let own = bubble_of_media(&media("5511999@s.whatsapp.net", true, false))
+            .expect("an own document");
+        assert_eq!(own.reply.sender, None);
+        assert!(bubble_of_media(&media("status@broadcast", false, false)).is_none());
+        assert!(bubble_of_media(&media("123@newsletter", false, false)).is_none());
+        assert!(bubble_of_media(&media("5511999@s.whatsapp.net", false, true)).is_none());
     }
 }
