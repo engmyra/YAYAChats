@@ -197,10 +197,20 @@ fn section(
                 .text_size(px(13.5))
                 .child(
                     div()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
                         .min_w_0()
-                        .truncate()
-                        .text_color(rgb(theme.text))
-                        .child(seen.name.clone()),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme.text))
+                                .child(seen.name.clone()),
+                        )
+                        .children(seen.phone.clone().map(|phone| {
+                            div().flex_none().text_color(rgb(theme.muted)).child(phone)
+                        })),
                 )
                 .child(
                     div()
@@ -359,6 +369,12 @@ fn reactions_section(info: &MessageInfo, view: &WeakEntity<ConversationView>, cx
                         .truncate()
                         .text_color(rgb(theme.text))
                         .child(reactor.name.clone()),
+                )
+                .children(
+                    reactor
+                        .phone
+                        .clone()
+                        .map(|phone| div().flex_none().text_color(rgb(theme.muted)).child(phone)),
                 )
                 .child(div().flex_none().child(reactor.emoji.clone()))
                 .when(reactor.mine, |row| {

@@ -2,11 +2,12 @@
 //! and missed calls received before other features kept their own, drafts,
 //! and who got and read a message.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, SharedString, Task};
-use natizap_protocol::{CallOutcome, CallRecord, ChatId, ContentKind, Media};
+use natizap_protocol::{CallOutcome, CallRecord, ChatId, ContentKind, Media, PersonName};
 use natizap_ui::Tr as _;
 
 use super::Pane;
@@ -17,6 +18,8 @@ use crate::store::MessageStore;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(crate) name: SharedString,
+    /// Their number beside the name, when the name is not the number.
+    pub(crate) phone: Option<SharedString>,
     /// When it reached their phone, in Unix seconds.
     pub(crate) delivered_at: Option<i64>,
     /// When they read or played it.
@@ -29,6 +32,8 @@ pub(crate) struct Reactor {
     /// What they are called: the chat's own name in a one-to-one chat, else
     /// the address book's, else their number.
     pub(crate) name: SharedString,
+    /// Their number beside the name, when the name is not the number.
+    pub(crate) phone: Option<SharedString>,
     /// Their address in the chat, for their picture; `None` for this account.
     pub(crate) address: Option<ChatId>,
     /// What they reacted with.
@@ -63,64 +68,11 @@ impl MessageLog {
         cx.background_spawn(async move { read(&path, MessageStore::drafts) })
     }
 
-    /// Who got and who read this account's message `id`, and when, each
-    /// named as the address book or they call themselves. Read off the UI
-    /// thread.
-    pub(crate) fn message_info(&self, pane: Pane, id: &str, cx: &App) -> Task<Vec<Seen>> {
-        let (path, id, names) = (
-            self.store_path.clone(),
-            id.to_owned(),
-            Arc::clone(&self.names),
-        );
-        let someone = cx.tr("Someone");
-        // The other side of a one-to-one chat goes by the chat's own name.
-        let chat = self
-            .open_chat(pane)
-            .map(|open| (open.addresses.clone(), open.title.to_string()));
-        cx.background_spawn(async move {
-            read(&path, |store| store.receipts(&id))
-                .into_iter()
-                .map(|receipt| {
-                    let name = chat
-                        .as_ref()
-                        .filter(|(addresses, _)| addresses.contains(&receipt.reader))
-                        .map(|(_, title)| title.clone())
-                        .or_else(|| {
-                            names
-                                .get(&receipt.reader)
-                                .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
-                        })
-                        .or_else(|| receipt.reader.phone_number())
-                        .unwrap_or_else(|| someone.to_owned());
-                    Seen {
-                        name: name.into(),
-                        delivered_at: receipt.delivered_at,
-                        read_at: receipt.read_at,
-                    }
-                })
-                .collect()
-        })
-    }
-
-    /// Who reacted to message `id`, and with what, each named as the address
-    /// book or they call themselves. Read off the UI thread.
-    pub(crate) fn message_reactions(&self, pane: Pane, id: &str, cx: &App) -> Task<Vec<Reactor>> {
-        let (path, id, names) = (
-            self.store_path.clone(),
-            id.to_owned(),
-            Arc::clone(&self.names),
-        );
-        let someone = cx.tr("Someone");
-        let you = cx.tr("You");
-        // The other side of a one-to-one chat goes by the chat's own name.
-        let chat = self
-            .open_chat(pane)
-            .map(|open| (open.addresses.clone(), open.title.to_string()));
-        // A person may react under a LID and under their phone number, and
-        // the store keeps both rows: pair every known alias with the phone
-        // address (or the chat's first address) before reading, so one
-        // person is one row however they reacted. In a group the pairs come
-        // from the members and the group's phone list.
+    /// Every address a participant of the open chat may be named by,
+    /// paired with their phone-number address where one is known: the
+    /// other side's addresses in a one-to-one chat, and in a group the
+    /// members and the group's phone list.
+    fn aliases(&self, pane: Pane) -> Vec<(ChatId, ChatId)> {
         let mut aliases: Vec<(ChatId, ChatId)> = Vec::new();
         if let Some(open) = self.open_chat(pane).filter(|open| !open.id.is_group()) {
             let canonical = open
@@ -147,6 +99,84 @@ impl MessageLog {
                 }
             }
         }
+        aliases
+    }
+
+    /// Who got and who read this account's message `id`, and when, each
+    /// named as the address book or they call themselves. Read off the UI
+    /// thread.
+    pub(crate) fn message_info(&self, pane: Pane, id: &str, cx: &App) -> Task<Vec<Seen>> {
+        let (path, id, names) = (
+            self.store_path.clone(),
+            id.to_owned(),
+            Arc::clone(&self.names),
+        );
+        let someone = cx.tr("Someone");
+        // The other side of a one-to-one chat goes by the chat's own name.
+        let chat = self
+            .open_chat(pane)
+            .filter(|open| !open.id.is_group())
+            .map(|open| (open.addresses.clone(), open.title.to_string()));
+        // A receipt may name a group member by their LID while their
+        // saved/chosen name and number are known under their phone
+        // address: pair the two through the group's roster, as reactions
+        // already do, or a known member shows as "Someone".
+        let aliases = self.aliases(pane);
+        cx.background_spawn(async move {
+            let mut seen: Vec<(String, Seen)> = Vec::new();
+            for receipt in read(&path, |store| store.receipts(&id)) {
+                let canonical = aliases
+                    .iter()
+                    .find(|(alias, _)| alias == &receipt.reader)
+                    .map_or_else(
+                        || receipt.reader.clone(),
+                        |(_, canonical)| canonical.clone(),
+                    );
+                let (name, phone) =
+                    shown_participant(&receipt.reader, &canonical, chat.as_ref(), &names, &someone);
+                // One row per person: a receipt under their LID and one
+                // under their number are the same member, earliest times.
+                match seen.iter_mut().find(|(key, _)| key == canonical.as_str()) {
+                    Some((_, kept)) => {
+                        kept.delivered_at = earliest(kept.delivered_at, receipt.delivered_at);
+                        kept.read_at = earliest(kept.read_at, receipt.read_at);
+                    }
+                    None => seen.push((
+                        canonical.as_str().to_owned(),
+                        Seen {
+                            name: name.into(),
+                            phone: phone.map(Into::into),
+                            delivered_at: receipt.delivered_at,
+                            read_at: receipt.read_at,
+                        },
+                    )),
+                }
+            }
+            seen.into_iter().map(|(_, seen)| seen).collect()
+        })
+    }
+
+    /// Who reacted to message `id`, and with what, each named as the address
+    /// book or they call themselves. Read off the UI thread.
+    pub(crate) fn message_reactions(&self, pane: Pane, id: &str, cx: &App) -> Task<Vec<Reactor>> {
+        let (path, id, names) = (
+            self.store_path.clone(),
+            id.to_owned(),
+            Arc::clone(&self.names),
+        );
+        let someone = cx.tr("Someone");
+        let you = cx.tr("You");
+        // The other side of a one-to-one chat goes by the chat's own name.
+        let chat = self
+            .open_chat(pane)
+            .filter(|open| !open.id.is_group())
+            .map(|open| (open.addresses.clone(), open.title.to_string()));
+        // A person may react under a LID and under their phone number, and
+        // the store keeps both rows: pair every known alias with the phone
+        // address (or the chat's first address) before reading, so one
+        // person is one row however they reacted. In a group the pairs come
+        // from the members and the group's phone list.
+        let aliases = self.aliases(pane);
         cx.background_spawn(async move {
             let mut seen: Vec<(String, Reactor)> = Vec::new();
             // Rows come oldest first, so a later row for the same person is
@@ -158,40 +188,19 @@ impl MessageLog {
                         .find(|(alias, _)| alias == reactor)
                         .map_or_else(|| reactor.clone(), |(_, canonical)| canonical.clone())
                 });
-                let name = canonical
-                    .as_ref()
-                    .and_then(|canonical| {
-                        chat.as_ref()
-                            .filter(|(addresses, _)| {
-                                addresses.contains(canonical)
-                                    || reactor
-                                        .as_ref()
-                                        .is_some_and(|reactor| addresses.contains(reactor))
-                            })
-                            .map(|(_, title)| title.clone())
-                            .or_else(|| {
-                                names
-                                    .get(canonical)
-                                    .or_else(|| reactor.as_ref().and_then(|r| names.get(r)))
-                                    .and_then(|name| {
-                                        name.saved.clone().or_else(|| name.chosen.clone())
-                                    })
-                            })
-                            .or_else(|| canonical.phone_number())
-                    })
-                    .unwrap_or_else(|| {
-                        if reactor.is_some() {
-                            someone.to_owned()
-                        } else {
-                            you.to_owned()
-                        }
-                    });
+                let (name, phone) = match (&canonical, &reactor) {
+                    (Some(canonical), Some(reactor)) => {
+                        shown_participant(reactor, canonical, chat.as_ref(), &names, &someone)
+                    }
+                    _ => (you.to_owned(), None),
+                };
                 let key = canonical.as_ref().map_or_else(
                     || "you".to_owned(),
                     |canonical| canonical.as_str().to_owned(),
                 );
                 let reaction = Reactor {
                     name: name.into(),
+                    phone: phone.map(Into::into),
                     mine: reactor.is_none(),
                     address: canonical,
                     emoji: emoji.into(),
@@ -274,4 +283,107 @@ pub(super) fn read<T>(
             tracing::warn!(%error, "could not read what the message store kept");
             Vec::new()
         })
+}
+
+/// The earlier of two receipt times, either of which may be missing.
+fn earliest(kept: Option<i64>, other: Option<i64>) -> Option<i64> {
+    match (kept, other) {
+        (Some(kept), Some(other)) => Some(kept.min(other)),
+        (kept, other) => kept.or(other),
+    }
+}
+
+/// How a participant of the open chat is named in a message's info:
+/// the saved name, else the one they chose after a `~`, each with their
+/// number beside it, else the number alone. `reader` is the address the
+/// receipt or reaction named, `canonical` their phone-number address
+/// where the roster pairs one; the name may be kept under either, so
+/// both are asked. Only a person nobody here can name or number — an
+/// unpaired LID with no name kept — is `someone`.
+fn shown_participant(
+    reader: &ChatId,
+    canonical: &ChatId,
+    chat: Option<&(Vec<ChatId>, String)>,
+    names: &HashMap<ChatId, PersonName>,
+    someone: &str,
+) -> (String, Option<String>) {
+    let phone = canonical.phone_number().or_else(|| reader.phone_number());
+    if let Some((addresses, title)) = chat
+        && (addresses.contains(reader) || addresses.contains(canonical))
+    {
+        // The chat's own name for its other side; their number beside
+        // it unless the title already is that number.
+        let beside = phone.filter(|phone| phone != title && !title.starts_with('+'));
+        return (title.clone(), beside);
+    }
+    let saved = [reader, canonical]
+        .into_iter()
+        .find_map(|address| names.get(address).and_then(|name| name.saved.clone()));
+    if let Some(saved) = saved {
+        return (saved, phone);
+    }
+    let chosen = [reader, canonical]
+        .into_iter()
+        .find_map(|address| names.get(address).and_then(|name| name.chosen.clone()));
+    if let Some(chosen) = chosen {
+        return (format!("~ {chosen}"), phone);
+    }
+    match phone {
+        Some(phone) => (phone, None),
+        None => (someone.to_owned(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(entries: &[(&str, Option<&str>, Option<&str>)]) -> HashMap<ChatId, PersonName> {
+        entries
+            .iter()
+            .map(|(address, saved, chosen)| {
+                (
+                    ChatId::new(address),
+                    PersonName {
+                        saved: saved.map(str::to_owned),
+                        chosen: chosen.map(str::to_owned),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_lid_reader_is_named_by_their_phone_address() {
+        let lid = ChatId::new("211862499156117@lid");
+        let phone = ChatId::new("260964124007@s.whatsapp.net");
+        // Saved under the phone address: name and number both.
+        let kept = names(&[("260964124007@s.whatsapp.net", Some("John Kabaghe"), None)]);
+        assert_eq!(
+            shown_participant(&lid, &phone, None, &kept, "Someone"),
+            (
+                "John Kabaghe".to_owned(),
+                Some("+260 964 124 007".to_owned())
+            )
+        );
+        // Only chosen: "~ name" and number both.
+        let kept = names(&[("260964124007@s.whatsapp.net", None, Some("John Kabaghe"))]);
+        assert_eq!(
+            shown_participant(&lid, &phone, None, &kept, "Someone"),
+            (
+                "~ John Kabaghe".to_owned(),
+                Some("+260 964 124 007".to_owned())
+            )
+        );
+        // No name kept, but the roster pairs the number: number alone.
+        assert_eq!(
+            shown_participant(&lid, &phone, None, &HashMap::new(), "Someone"),
+            ("+260 964 124 007".to_owned(), None)
+        );
+        // Truly unknown: an unpaired LID nobody named.
+        assert_eq!(
+            shown_participant(&lid, &lid, None, &HashMap::new(), "Someone"),
+            ("Someone".to_owned(), None)
+        );
+    }
 }
