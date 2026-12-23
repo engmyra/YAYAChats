@@ -29,13 +29,17 @@ gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "482e76524bd3
 # this pin also carries the audio-sticker unwrap (upstream #2110), without
 # which a sticker with sound is sent with no mediatype and dropped.
 # Default features minus `signal` (the GUI owns shutdown), plus calls with
-# the pure-Rust MLOW voice codec over the native relay.
+# the pure-Rust MLOW voice codec over the native relay. `ring` must be
+# named here: since whatsapp-rust 0.9 it is only a default feature, and
+# without it the TLS transport and HTTP client have no crypto provider,
+# so the client object exists but its socket never connects.
 whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8574c261646cdfce780f0bb8a67dd592291852d2", default-features = false, features = [
     "sqlite-storage",
     "tokio-native",
     "tokio-runtime",
     "tokio-transport",
     "ureq-client",
+    "ring",
     "voip-mlow",
     "voip-relay-native",
 ] }
