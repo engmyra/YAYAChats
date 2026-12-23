@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gpui::{App, AppContext as _, Task};
 use gpui_tokio::Tokio;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, MessageField, wa};
+use whatsapp_rust::wacore::iq::groups::ParticipantType;
 use whatsapp_rust::wacore_binary::JidExt as _;
 use whatsapp_rust::{
     Freshness, Jid, MessageId, MessageRef, PinDuration, RevokeType, SendOptions, SendRequest,
@@ -630,6 +631,9 @@ pub(crate) async fn send_stanza(
     to: Jid,
     mut build: impl FnMut() -> wa::Message,
 ) -> Result<String, ActionError> {
+    // A stored group id can carry a device/agent suffix other
+    // paths strip; the stanza's `to` goes bare.
+    let to = if to.is_group() { to.to_non_ad() } else { to };
     let first = client.send_message(to.clone(), build()).await;
     let error = match first {
         Ok(sent) => return Ok(sent.message_id.into_string()),
@@ -648,16 +652,110 @@ pub(crate) async fn send_stanza(
             "group stanza refused 400; resending with fresh group metadata and devices"
         );
     }
-    let options = SendOptions::default()
-        .with_group_metadata_freshness(Freshness::Refresh)
-        .with_device_freshness(Freshness::Refresh);
+    let fresh = || {
+        SendOptions::default()
+            .with_group_metadata_freshness(Freshness::Refresh)
+            .with_device_freshness(Freshness::Refresh)
+    };
+    let resent = client
+        .send(SendRequest::new(&to, build()).with_options(fresh()))
+        .await;
+    let error = match resent {
+        Ok(sent) => return Ok(sent.message_id.into_string()),
+        Err(error) => error,
+    };
+    if !bad_request(&error) {
+        return Err(ActionError::Rejected(format!(
+            "send stanza (fresh group metadata): {error}"
+        )));
+    }
+    // Still 400 with fresh routing/devices (Boss, build
+    // c6afd50): ask the server for the group itself and read
+    // what it says — addressing mode, who is in it and under
+    // which address, whether only admins may write, whether
+    // it is suspended, and the group id the server itself
+    // names. Some of those are not stanza faults at all and
+    // no resend shape lands; those answer plainly instead of
+    // another silent Not sent. The rest get one last shape:
+    // the server's own group id (a stored legacy/new-form id
+    // can differ from it), fresh again. Every attempt here
+    // follows an explicit 400 — rejected whole, nothing
+    // delivered — so none of them can duplicate.
+    let Ok(metadata) = client.groups().fetch_metadata(&to).await else {
+        return Err(ActionError::Rejected(format!(
+            "send stanza (fresh group metadata): {error}"
+        )));
+    };
+    let own: Vec<String> = [client.pn(), client.lid()]
+        .into_iter()
+        .flatten()
+        .map(|jid| jid.to_non_ad().to_string())
+        .collect();
+    let mine = metadata.participants.iter().find(|participant| {
+        [
+            Some(&participant.jid),
+            participant.phone_number.as_ref(),
+            participant.lid.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|jid| own.contains(&jid.to_non_ad().to_string()))
+    });
+    let lid_participants = metadata
+        .participants
+        .iter()
+        .filter(|participant| participant.jid.to_string().ends_with("@lid"))
+        .count();
+    tracing::warn!(
+        addressing_mode = ?metadata.addressing_mode,
+        participants = metadata.participants.len(),
+        lid_participants,
+        own_present = mine.is_some(),
+        own_admin = mine.is_some_and(|participant| matches!(
+            participant.participant_type,
+            ParticipantType::Admin | ParticipantType::SuperAdmin
+        )),
+        announcement = metadata.is_announcement,
+        suspended = metadata.is_suspended,
+        missing_identification = metadata.has_missing_participant_identification,
+        server_id_differs = metadata.id.to_non_ad() != to.to_non_ad(),
+        legacy_id = metadata.id.to_string().contains('-'),
+        "group stanza still refused 400 with fresh metadata; server group audit"
+    );
+    if metadata.is_suspended {
+        return Err(ActionError::Rejected(
+            "send stanza: WhatsApp has suspended this group".to_owned(),
+        ));
+    }
+    if mine.is_none() {
+        return Err(ActionError::Rejected(
+            "send stanza: this account is not a participant of this group".to_owned(),
+        ));
+    }
+    if metadata.is_announcement
+        && !mine.is_some_and(|participant| {
+            matches!(
+                participant.participant_type,
+                ParticipantType::Admin | ParticipantType::SuperAdmin
+            )
+        })
+    {
+        return Err(ActionError::Rejected(
+            "send stanza: only admins can send messages in this group".to_owned(),
+        ));
+    }
+    let server_id = metadata.id.to_non_ad();
+    if server_id == to.to_non_ad() {
+        return Err(ActionError::Rejected(format!(
+            "send stanza (fresh group metadata): {error}"
+        )));
+    }
+    tracing::warn!("group stanza refused 400; resending to the server-named group id");
     client
-        .send(SendRequest::new(&to, build()).with_options(options))
+        .send(SendRequest::new(&server_id, build()).with_options(fresh()))
         .await
         .map(|sent| sent.message_id.into_string())
-        .map_err(|error| {
-            ActionError::Rejected(format!("send stanza (fresh group metadata): {error}"))
-        })
+        .map_err(|error| ActionError::Rejected(format!("send stanza (server group id): {error}")))
 }
 
 /// Sends the message `build` makes for each context, quoting
