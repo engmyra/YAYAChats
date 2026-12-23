@@ -109,8 +109,9 @@ pub(crate) struct Shelved {
     /// When it was sent, in Unix seconds.
     pub(crate) sent_at: i64,
     /// Whether its file is on this computer. The media browser
-    /// and the carousel strip hide ones that are not (what the
-    /// carousel shows keeps its tile either way).
+    /// hides ones that are not; the carousel strip tiles every
+    /// item either way, preview and download badge standing in
+    /// until the file lands (fix272).
     pub(crate) downloaded: bool,
     /// Its caption, or a document's file name, to search by.
     pub(crate) words: String,

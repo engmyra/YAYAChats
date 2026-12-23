@@ -1,11 +1,14 @@
-//! The strip of small pictures under the carousel's stage: the chat's
-//! downloaded photos and videos, oldest on the left, what shows lit and
-//! kept in view. Not-downloaded items whose preview is gone used to sit
-//! here as camera placeholders with a download badge — a strip of blanks
-//! beside the one picture that opened — so they stay off the strip, and
-//! stepping skips them too, landing on the next downloaded item instead
-//! of their refusal banner; what shows always keeps its tile,
-//! downloaded or not.
+//! The strip of small pictures under the carousel's stage: every
+//! photo and video on the shelf, oldest on the left, what shows lit
+//! and kept in view — all of them, downloaded or not, so the strip
+//! count is the viewer's count (23 of 36 shows 36 tiles, fix272;
+//! before, only downloaded items were tiled and a Global Media
+//! opening showed some images only, the strip ending early with
+//! empty room beside it). A not-downloaded tile shows its preview
+//! with a download badge; pressing it is the explicit press that
+//! downloads it. Stepping with the arrows still skips
+//! not-downloaded items, landing on the next downloaded one instead
+//! of their refusal banner.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, SharedString, div, img, px, rgb, svg};
@@ -21,26 +24,19 @@ pub(super) const HEIGHT: f32 = 76.0;
 /// Side of one small picture.
 const TILE: f32 = 52.0;
 
-/// Whether shelf item `index` gets a strip tile: downloaded, or what
-/// shows now (opened from a not-downloaded bubble, it may still be
-/// landing).
-fn tiled(carousel: &Carousel, index: usize) -> bool {
-    carousel.at() == Some(index)
-        || carousel
-            .shelf()
-            .get(index)
-            .is_some_and(|item| item.downloaded)
+/// Where shelf item `at` sits in the strip: the strip runs oldest
+/// first, the shelf newest first, and every shelf item has a tile,
+/// so the place is the mirror of the shelf index.
+fn display_pos(at: usize, shelf_len: usize) -> usize {
+    shelf_len - 1 - at
 }
 
 /// Scrolls the strip so what shows is in view.
 pub(super) fn reveal(carousel: &Carousel) {
     if let Some(at) = carousel.at() {
-        // The strip runs oldest first; the shelf, newest first.
-        // What shows sits after every tiled item older than it.
-        let older_tiled = (at + 1..carousel.shelf().len())
-            .filter(|index| tiled(carousel, *index))
-            .count();
-        carousel.strip.scroll_to_item(older_tiled);
+        carousel
+            .strip
+            .scroll_to_item(display_pos(at, carousel.shelf().len()));
     }
 }
 
@@ -81,13 +77,11 @@ fn tile_built(index: usize, current: Option<usize>, visible: Option<(usize, usiz
 pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> Div {
     let theme = *cx.theme();
     let shelf = carousel.shelf();
-    // Display order: oldest first, downloaded (or showing) only.
-    let order: Vec<usize> = (0..shelf.len())
-        .rev()
-        .filter(|index| tiled(carousel, *index))
-        .collect();
-    // One tile or none is no strip: since not-downloaded
-    // placeholders left the strip, a lone tile stood in a
+    // Display order: oldest first, every shelf item tiled —
+    // downloaded, preview-only, or still to download — so the
+    // strip holds as many tiles as the count over the stage.
+    let order: Vec<usize> = (0..shelf.len()).rev().collect();
+    // One tile or none is no strip: a lone tile stood in a
     // 76px band of the viewer's near-black background — the
     // black area under the picture. The stage takes the
     // height instead; the arrows still step and download.
@@ -103,7 +97,8 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
     let viewport = f32::from(carousel.strip.bounds().size.width);
     let visible = (viewport > 0.0).then(|| {
         let pitch = TILE + GAP;
-        let scrolled = (-f32::from(carousel.strip.offset().x)).max(0.0);
+        // Less the strip's own side padding (`px_4`).
+        let scrolled = (-f32::from(carousel.strip.offset().x) - 16.0).max(0.0);
         let first = (scrolled / pitch) as usize;
         let last = ((scrolled + viewport) / pitch) as usize;
         (first.min(order.len() - 1), last.min(order.len() - 1))
@@ -214,20 +209,29 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
             .into_any_element()
     });
     div()
+        .id("carousel-strip-band")
         .flex_none()
         .h(px(HEIGHT))
-        .flex()
-        .justify_center()
         // A surface of its own, not the viewer's deep
-        // background showing through around the tiles.
+        // background showing through around the tiles. The
+        // scroll row takes the full width: centred with a
+        // shrink-to-fit width, a strip wider than the window
+        // clipped its left tiles out of scroll reach and a
+        // narrower one sat as a short row with empty room
+        // beside it (the Global Media screenshot, fix272).
         .bg(rgb(theme.panel))
         .border_t_1()
         .border_color(rgb(theme.line))
+        // Scrolling redraws, so the stretch scrolled to is
+        // built and its placeholders become pictures; without
+        // this the grey placeholders stayed until some other
+        // change redrew the viewer.
+        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
         .child(
             pictures(PictureSize::Tile).size_full().child(
                 div()
                     .id("carousel-strip")
-                    .max_w_full()
+                    .w_full()
                     .h_full()
                     .px_4()
                     .flex()
@@ -242,7 +246,16 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILT_EITHER_SIDE, tile_built};
+    use super::{BUILT_EITHER_SIDE, display_pos, tile_built};
+
+    #[test]
+    fn every_shelf_item_has_a_tile_place() {
+        // 23 of 36: shelf index 13 (newest first) is strip
+        // place 22 (oldest first), and the strip holds all 36.
+        assert_eq!(display_pos(13, 36), 22);
+        assert_eq!(display_pos(0, 36), 35);
+        assert_eq!(display_pos(35, 36), 0);
+    }
 
     #[test]
     fn only_tiles_near_showing_or_visible_are_built() {
