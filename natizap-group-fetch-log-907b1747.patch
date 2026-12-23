@@ -1,0 +1,30 @@
+diff --git a/crates/natizap-protocol/src/actions.rs b/crates/natizap-protocol/src/actions.rs
+index 7f73498..08458a7 100644
+--- a/crates/natizap-protocol/src/actions.rs
++++ b/crates/natizap-protocol/src/actions.rs
+@@ -681,10 +681,21 @@ pub(crate) async fn send_stanza(
+     // can differ from it), fresh again. Every attempt here
+     // follows an explicit 400 — rejected whole, nothing
+     // delivered — so none of them can duplicate.
+-    let Ok(metadata) = client.groups().fetch_metadata(&to).await else {
+-        return Err(ActionError::Rejected(format!(
+-            "send stanza (fresh group metadata): {error}"
+-        )));
++    let metadata = match client.groups().fetch_metadata(&to).await {
++        Ok(metadata) => metadata,
++        Err(fetch) => {
++            // The resend's 400 hid this: with no group there is nothing to
++            // refresh, so name the real failure. The group and the error
++            // only — no addresses, no text.
++            tracing::warn!(
++                group = ?to,
++                error = ?fetch,
++                "group metadata fetch failed after a 400: the resend could not be refreshed"
++            );
++            return Err(ActionError::Rejected(format!(
++                "send stanza (fresh group metadata): {error}"
++            )));
++        }
+     };
+     let own: Vec<String> = [client.pn(), client.lid()]
+         .into_iter()
