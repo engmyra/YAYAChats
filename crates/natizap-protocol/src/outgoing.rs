@@ -7,7 +7,7 @@ use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, Me
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::download::MediaType;
 
-use crate::actions::{ActionError, Reply, send_quoted};
+use crate::actions::{ActionError, Reply, send_quoted, send_stanza};
 use crate::{ContentKind, Media};
 
 /// A file to send, with what the other side shows before downloading it.
@@ -93,11 +93,7 @@ pub(crate) async fn forward(
         None => wa::Message::text(forward.text.unwrap_or_default()),
     };
     attach_context(&mut message, context);
-    let sent = client
-        .send_message(to, message)
-        .await
-        .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))?;
-    Ok(sent.message_id.into_string())
+    send_stanza(&client, to, || message.clone()).await
 }
 
 pub(crate) async fn send(
@@ -153,14 +149,8 @@ pub(crate) async fn send_again(
     }
     if !media.link_expired() {
         let message = media_message(kind, &media, None, None);
-        return client
-            .send_message(to, message)
-            .await
-            .map(|sent| SentMedia {
-                id: sent.message_id.into_string(),
-                media,
-            })
-            .map_err(|error| ActionError::Rejected(error.to_string()));
+        let id = send_stanza(&client, to, || message.clone()).await?;
+        return Ok(SentMedia { id, media });
     }
     // Files kept for long point at copies WhatsApp's servers no longer
     // hold: the phone shows them from its own copy, anyone else could not

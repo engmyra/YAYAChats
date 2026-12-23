@@ -5,7 +5,9 @@ use gpui::{App, AppContext as _, Task};
 use gpui_tokio::Tokio;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, MessageField, wa};
 use whatsapp_rust::wacore_binary::JidExt as _;
-use whatsapp_rust::{Jid, MessageId, MessageRef, PinDuration, RevokeType};
+use whatsapp_rust::{
+    Freshness, Jid, MessageId, MessageRef, PinDuration, RevokeType, SendOptions, SendRequest,
+};
 
 use crate::ChatId;
 use crate::content::{Card, ContentKind, Extra};
@@ -272,14 +274,8 @@ pub(crate) async fn send_extra(
             message
         }
     };
-    let sent = client
-        .send_message(to, message)
-        .await
-        .map_err(|error| rejected(&error))?;
-    Ok(Sent {
-        id: sent.message_id.into_string(),
-        secret: None,
-    })
+    let id = send_stanza(&client, to, || message.clone()).await?;
+    Ok(Sent { id, secret: None })
 }
 
 /// The vCard WhatsApp sends for a contact: its name and number, with the
@@ -612,6 +608,58 @@ async fn other_participant(client: &Client, participant: &str) -> Option<String>
     Some(other.to_non_ad().to_string())
 }
 
+/// Sends one stanza, answering an explicit group 400 with one
+/// resend built from fresh group metadata and fresh device lists.
+///
+/// A plain group text (no reply, no mentions) was still refused
+/// 400 in some groups while landing in others (Boss, build
+/// 4d2fc231): the stanza itself is built by the client from its
+/// cached group routing — participants, their LID/PN addressing
+/// mode and their devices, for sender-key distribution. A stale
+/// snapshot (members or addressing changed since it was cached,
+/// fix215's prewarm reads the same cache) names participants
+/// WhatsApp no longer accepts for that group, and the whole
+/// stanza is rejected. `Freshness::Refresh` re-queries the group
+/// and the devices and replaces the snapshot before rebuilding,
+/// which is the shape WhatsApp accepts. Only an explicit 400 is
+/// retried — rejected whole, nothing delivered, so the resend
+/// cannot duplicate — and only for groups; any other failure may
+/// have landed and is returned as it stands.
+pub(crate) async fn send_stanza(
+    client: &Client,
+    to: Jid,
+    mut build: impl FnMut() -> wa::Message,
+) -> Result<String, ActionError> {
+    let first = client.send_message(to.clone(), build()).await;
+    let error = match first {
+        Ok(sent) => return Ok(sent.message_id.into_string()),
+        Err(error) => error,
+    };
+    if !to.is_group() || !bad_request(&error) {
+        return Err(ActionError::Rejected(format!("send stanza: {error}")));
+    }
+    // Name the cached shape that was refused, so a shared log
+    // shows the addressing mode and participant count behind a
+    // 400 that survives the refresh too. No addresses, no text.
+    if let Ok(routing) = client.groups().routing_info(&to).await {
+        tracing::warn!(
+            participants = routing.participants.len(),
+            addressing_mode = ?routing.addressing_mode,
+            "group stanza refused 400; resending with fresh group metadata and devices"
+        );
+    }
+    let options = SendOptions::default()
+        .with_group_metadata_freshness(Freshness::Refresh)
+        .with_device_freshness(Freshness::Refresh);
+    client
+        .send(SendRequest::new(&to, build()).with_options(options))
+        .await
+        .map(|sent| sent.message_id.into_string())
+        .map_err(|error| {
+            ActionError::Rejected(format!("send stanza (fresh group metadata): {error}"))
+        })
+}
+
 /// Sends the message `build` makes for each context, quoting
 /// `reply` when there is one. WhatsApp refusing the quote with an
 /// explicit 400 is answered in other shapes before giving up: the
@@ -626,21 +674,13 @@ pub(crate) async fn send_quoted(
     mut build: impl FnMut(Option<wa::ContextInfo>) -> wa::Message,
 ) -> Result<String, ActionError> {
     let Some(reply) = reply else {
-        return client
-            .send_message(to, build(None))
-            .await
-            .map(|sent| sent.message_id.into_string())
-            .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")));
+        return send_stanza(client, to, || build(None)).await;
     };
     let context = reply_context(client, reply.clone())
         .map_err(|error| ActionError::Rejected(format!("reply context: {error}")))?;
     if context.stanza_id.is_none() {
         // Unquotable (no WhatsApp id yet): plain from the start.
-        return client
-            .send_message(to, build(None))
-            .await
-            .map(|sent| sent.message_id.into_string())
-            .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")));
+        return send_stanza(client, to, || build(None)).await;
     }
     let mut attempts: Vec<(&str, Option<wa::ContextInfo>)> = Vec::new();
     if let Some(participant) = &context.participant
@@ -670,23 +710,21 @@ pub(crate) async fn send_quoted(
     }
     // Plain last: mentions are the caller's, added in `build`.
     attempts.push(("without the quote", None));
-    let mut result = client.send_message(to.clone(), build(Some(context))).await;
+    let mut result = send_stanza(client, to.clone(), || build(Some(context.clone()))).await;
     for (shape, context) in attempts {
         match &result {
             Ok(_) => break,
-            Err(error) if bad_request(error) => {
+            Err(ActionError::Rejected(said)) if bad_request(said) => {
                 tracing::warn!(
                     shape,
                     "WhatsApp refused the reply quote (400); sending again"
                 );
-                result = client.send_message(to.clone(), build(context)).await;
+                result = send_stanza(client, to.clone(), || build(context.clone())).await;
             }
             Err(_) => break,
         }
     }
     result
-        .map(|sent| sent.message_id.into_string())
-        .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))
 }
 
 pub(crate) async fn react(
@@ -714,10 +752,7 @@ pub(crate) async fn react(
     reaction_message.sender_timestamp_ms = Some(now_ms());
     let mut reaction = wa::Message::default();
     reaction.reaction_message = MessageField::some(reaction_message);
-    client
-        .send_message(chat, reaction)
-        .await
-        .map_err(|error| ActionError::Rejected(error.to_string()))?;
+    send_stanza(client, chat, || reaction.clone()).await?;
     Ok(())
 }
 
