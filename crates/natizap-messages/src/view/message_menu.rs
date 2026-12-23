@@ -3,14 +3,15 @@
 use std::path::Path;
 
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Context, Pixels, Point, SharedString, WeakEntity};
+use gpui::{App, ClipboardItem, Context, Pixels, Point, SharedString, WeakEntity, div, px, rgb};
 use natizap_protocol::{ContentKind, PinFor};
 use natizap_ui::Tr as _;
+use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, fill};
 
 use super::ConversationView;
 use super::thread::{replies_label, reply_count};
-use crate::items::{Body, Bubble, Item};
+use crate::items::{Body, Bubble, Item, MediaView};
 use crate::log::Translation;
 use crate::message::Delivery;
 
@@ -27,6 +28,8 @@ pub(super) enum MessagePopup {
     Reminding(SharedString),
     /// Asking before downloading the translation models.
     Translating(SharedString),
+    /// Renaming this attachment's downloaded file (fix262).
+    Renaming(MediaView),
 }
 
 impl ConversationView {
@@ -109,6 +112,7 @@ impl ConversationView {
                 let bubble = self.bubble(id, cx)?;
                 Some(self.translate_dialog(&bubble, cx).into_any_element())
             }
+            MessagePopup::Renaming(media) => Some(self.rename_dialog(media, cx).into_any_element()),
         }
     }
 
@@ -358,6 +362,99 @@ impl ConversationView {
         dialog
     }
 
+    /// Opens the rename dialog for `media`'s downloaded file,
+    /// its current name ready to edit. The viewer closes first:
+    /// the dialog stands over the chat, not the carousel.
+    pub(crate) fn ask_to_rename(&mut self, media: MediaView, cx: &mut Context<Self>) {
+        // Only the part after the fixed date-time prefix is
+        // edited; the input starts on that part alone.
+        let current = rename_suffix(&media);
+        self.carousel = None;
+        self.rename_error = None;
+        self.rename_input =
+            cx.new(|cx| natizap_ui::TextInput::new("New file name", cx).starting_with(&current));
+        self.message_popup = Some(MessagePopup::Renaming(media));
+        cx.notify();
+    }
+
+    /// Rename file (fix262): type the new name, extension kept.
+    /// A refused name stays in the dialog with the reason.
+    fn rename_dialog(&self, media: &MediaView, cx: &mut Context<Self>) -> AlertDialog {
+        let view = cx.weak_entity();
+        let close = {
+            let view = view.clone();
+            move |_: &mut gpui::Window, cx: &mut App| {
+                let _ = view.update(cx, ConversationView::close_message_popup);
+            }
+        };
+        let theme = *cx.theme();
+        let hint = self.rename_error.clone().unwrap_or_else(|| {
+            cx.tr("The sending date and time and the extension stay fixed; rename only the part between them.")
+                .into()
+        });
+        let prefix = rename_prefix(media);
+        let extension = rename_extension(media);
+        let media = media.clone();
+        AlertDialog::new(cx.tr("Rename file"), close.clone())
+            .body(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_3()
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(rgb(theme.raised))
+                            .text_size(px(14.0))
+                            .child(div().flex_none().text_color(rgb(theme.muted)).child(prefix))
+                            .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(theme.muted))
+                                    .child(extension),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .text_size(px(12.5))
+                            .text_color(rgb(if self.rename_error.is_some() {
+                                theme.alert
+                            } else {
+                                theme.muted
+                            }))
+                            .child(hint),
+                    ),
+            )
+            .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)
+            .action(cx.tr("Rename"), ButtonVariant::Primary, move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    let typed = view.rename_input.read(cx).text().to_owned();
+                    let Some(file) = media.file.clone() else {
+                        view.rename_error =
+                            Some(cx.tr("This file is not on this computer anymore.").into());
+                        cx.notify();
+                        return;
+                    };
+                    let done = view.log.update(cx, |log, cx| {
+                        log.rename_media(&media.fetch, &file, &typed, cx)
+                    });
+                    match done {
+                        Ok(_) => view.close_message_popup(cx),
+                        Err(reason) => {
+                            view.rename_error = Some(reason.into());
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+    }
+
     pub(super) fn close_message_popup(&mut self, cx: &mut Context<Self>) {
         if self.message_popup.take().is_some() {
             cx.notify();
@@ -478,6 +575,15 @@ fn with_saving(
             view.open_media_external(&opened, cx);
         });
     });
+    if !media.fetch.view_once && media.file.as_deref().is_some_and(Path::exists) {
+        let (renaming, renamed) = (view.clone(), media.clone());
+        menu = menu.action(Icon::Edit, cx.tr("Rename file"), move |_, cx| {
+            let _ = renaming.update(cx, |view, cx| {
+                view.close_message_popup(cx);
+                view.ask_to_rename(renamed.clone(), cx);
+            });
+        });
+    }
     let view = view.clone();
     menu.action(Icon::Download, cx.tr("Save as…"), move |_, cx| {
         let _ = view.update(cx, |view, cx| {
@@ -557,4 +663,65 @@ fn with_star(menu: Menu, bubble: &Bubble, view: &WeakEntity<ConversationView>, c
             });
         },
     )
+}
+
+/// The fixed sending date-time part of `media`'s file name,
+/// `YYYY-MM-DD_HH-MM-SS_` local time (fix262): locked in the
+/// rename dialog. Stickers keep their unprefixed naming.
+fn rename_prefix(media: &MediaView) -> String {
+    use chrono::TimeZone as _;
+    if media.fetch.kind == ContentKind::Sticker || media.fetch.sent_at <= 0 {
+        return String::new();
+    }
+    chrono::Local
+        .timestamp_opt(media.fetch.sent_at, 0)
+        .single()
+        .map(|sent| format!("{}_", sent.format("%Y-%m-%d_%H-%M-%S")))
+        .unwrap_or_default()
+}
+
+/// The fixed extension of `media`'s file, with its dot.
+fn rename_extension(media: &MediaView) -> String {
+    let shown = media
+        .file
+        .as_deref()
+        .and_then(|file| file.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| name.contains('.'))
+        .unwrap_or_else(|| media.fetch.save_name());
+    Path::new(&shown)
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default()
+}
+
+/// The editable part of `media`'s current file name: after the
+/// fixed date-time prefix, before the fixed extension.
+fn rename_suffix(media: &MediaView) -> String {
+    let shown = media
+        .file
+        .as_deref()
+        .and_then(|file| file.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| name.contains('.'))
+        .unwrap_or_else(|| media.fetch.save_name());
+    let prefix = rename_prefix(media);
+    let rest = shown.strip_prefix(&prefix).unwrap_or(&shown);
+    // An old file carrying a different date-time prefix: that
+    // part is fixed too, replaced by the sending one on rename.
+    let rest = if rest.len() > 20
+        && rest.as_bytes()[10] == b'_'
+        && rest.as_bytes()[19] == b'_'
+        && rest[..19]
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == '-' || ch == '_')
+    {
+        &rest[20..]
+    } else {
+        rest
+    };
+    Path::new(rest)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rest.to_owned())
 }

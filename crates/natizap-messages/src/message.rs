@@ -335,6 +335,16 @@ pub(crate) enum MessageChange {
     },
     /// A still of a message's video was saved to `file`. Matched by id.
     PosterSaved { message_id: String, file: PathBuf },
+    /// A downloaded file was renamed on disk (fix262): every row
+    /// pointing at `old_file` — forwards share one file — now
+    /// points at `new_file` and shows `name`. In hashed storage
+    /// old and new are the same hidden path and only the shown /
+    /// exported name changes.
+    MediaRenamed {
+        old_file: PathBuf,
+        new_file: PathBuf,
+        name: String,
+    },
     /// Someone pinned a message for everyone until `until` (Unix seconds),
     /// or unpinned it (`None`), at `at`. Matched by id; `chat` is where
     /// the system entry for it stands, `actor` who did it when their
@@ -423,6 +433,7 @@ impl MessageChange {
             | Self::Progressed { chat, .. } => Some(chat),
             Self::MediaSaved { .. }
             | Self::PosterSaved { .. }
+            | Self::MediaRenamed { .. }
             | Self::Starred { .. }
             | Self::Voted { .. }
             | Self::VoteArrived(_)

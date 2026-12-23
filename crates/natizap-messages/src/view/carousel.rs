@@ -1063,6 +1063,15 @@ impl ConversationView {
                 this.open_media_external(&opened, cx);
             });
         });
+        if !media.fetch.view_once && media.file.as_deref().is_some_and(std::path::Path::exists) {
+            let (renaming, renamed) = (view.clone(), media.clone());
+            menu = menu.action(Icon::Edit, cx.tr("Rename file"), move |_, cx| {
+                let _ = renaming.update(cx, |this, cx| {
+                    close_menu(this);
+                    this.ask_to_rename(renamed.clone(), cx);
+                });
+            });
+        }
         let saving = view.clone();
         let menu = menu
             .action(

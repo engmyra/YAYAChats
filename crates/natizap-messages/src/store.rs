@@ -1013,6 +1013,7 @@ fn describe(change: &MessageChange) -> String {
         MessageChange::PosterSaved { message_id, .. } => {
             format!("poster saved id={message_id}")
         }
+        MessageChange::MediaRenamed { name, .. } => format!("media renamed to {name}"),
         MessageChange::Pinned {
             chat, message_id, ..
         } => {
@@ -1229,6 +1230,21 @@ fn apply_one(
         }
         MessageChange::PosterSaved { message_id, file } => {
             save_poster(tx, message_id, file)?;
+        }
+        MessageChange::MediaRenamed {
+            old_file,
+            new_file,
+            name,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages SET media_file = ?2, media_name = ?3 \
+                 WHERE media_file = ?1 AND deleted = 0",
+            )?
+            .execute(params![
+                old_file.to_string_lossy(),
+                new_file.to_string_lossy(),
+                name
+            ])?;
         }
         MessageChange::MediaGone { message_id } => {
             tx.prepare_cached(

@@ -352,6 +352,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Copy all", "Copiar tudo"),
     ("Save as…", "Salvar como…"),
+    ("Rename file", "Renomear arquivo"),
+    ("Rename", "Renomear"),
     ("Download", "Baixar"),
     ("Download selected", "Baixar selecionados"),
     ("Save selected to…", "Salvar selecionados em…"),

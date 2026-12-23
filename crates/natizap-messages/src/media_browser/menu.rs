@@ -125,6 +125,11 @@ impl MediaBrowser {
             if on_disk {
                 menu = menu
                     .action(
+                        Icon::Edit,
+                        cx.tr("Rename file"),
+                        act(Action::Use(MediaUse::Rename)),
+                    )
+                    .action(
                         Icon::Archive,
                         cx.tr("Show in folder"),
                         act(Action::ShowInFolder),

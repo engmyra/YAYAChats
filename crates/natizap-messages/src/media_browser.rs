@@ -69,6 +69,8 @@ pub(crate) enum MediaUse {
     Open,
     SaveAs,
     CopyImage,
+    /// Rename the downloaded file on disk (fix262).
+    Rename,
 }
 
 /// The user asked to go to the message something in the window came in.

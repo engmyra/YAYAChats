@@ -352,6 +352,10 @@ impl ConversationView {
                 }
                 MediaUse::SaveAs => Self::save_media_as(media, cx),
                 MediaUse::CopyImage => this.copy_media_image(media, cx),
+                MediaUse::Rename => {
+                    this.browsing = None;
+                    this.ask_to_rename(media.clone(), cx);
+                }
             },
         )
         .detach();

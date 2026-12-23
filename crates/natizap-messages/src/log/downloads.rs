@@ -1010,6 +1010,136 @@ impl MessageLog {
         .detach();
     }
 
+    /// Renames a downloaded/sent file on disk (fix262), as its
+    /// bubble/viewer/Global Media menu asked. Same folder only;
+    /// never overwrites; the extension is kept (typed without one
+    /// it is added back, a different one is refused). Every row
+    /// sharing the file follows it in the store, and a fresh
+    /// media-index line (last line wins) relinks the new path /
+    /// name after a restore. In hashed storage the hidden file
+    /// itself is not renamed — only the shown/exported name in
+    /// the store and index changes. View-once is refused.
+    pub(crate) fn rename_media(
+        &mut self,
+        fetch: &Fetch,
+        file: &Path,
+        typed: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
+        if fetch.view_once {
+            return Err("View-once files cannot be renamed.".to_owned());
+        }
+        if !file.is_file() {
+            return Err("This file is not on this computer anymore.".to_owned());
+        }
+        let hashed = file.starts_with(self.cache_root());
+        // The name the user sees: the real file name, or in
+        // hashed storage the save name the index/export uses.
+        let shown = if hashed {
+            fetch.save_name()
+        } else {
+            file.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| fetch.save_name())
+        };
+        // Boss's design: the sending date-time part is fixed,
+        // the user renames only the part after it. Stickers keep
+        // their unprefixed naming, as downloads lay them out.
+        let prefix = if fetch.kind == ContentKind::Sticker {
+            String::new()
+        } else {
+            super::folder::datetime_prefix(fetch.sent_at).unwrap_or_default()
+        };
+        let name = renamed_name(&shown, typed, &prefix)?;
+        if name == shown {
+            return Ok(file.to_owned());
+        }
+        let new_file = if hashed {
+            file.to_owned()
+        } else {
+            let Some(folder) = file.parent() else {
+                return Err("This file has no folder to rename it in.".to_owned());
+            };
+            let target = folder.join(&name);
+            if target.exists() {
+                return Err(format!("A file named {name} is already there."));
+            }
+            std::fs::rename(file, &target).map_err(|error| {
+                format!(
+                    "Could not rename it: {error}. It may be open in another app; close it and try again."
+                )
+            })?;
+            target
+        };
+        self.send_input(Input::Apply(Box::new(MessageChange::MediaRenamed {
+            old_file: file.to_owned(),
+            new_file: new_file.clone(),
+            name: name.clone(),
+        })));
+        self.indexed_files
+            .insert(fetch.message_id.clone(), new_file.clone());
+        for (entry, path) in &mut self.indexed_entries {
+            if *path == *file {
+                entry.name = name.clone();
+                *path = new_file.clone();
+            }
+        }
+        // Fresh index line under whichever root holds the file,
+        // carrying the entry already known when there is one so
+        // chat/sender/caption survive; otherwise built like a
+        // landed download's. Append-only, last line wins.
+        if let Some(root) = [self.download_root(), Some(self.cache_root())]
+            .into_iter()
+            .flatten()
+            .find(|root| new_file.strip_prefix(root).is_ok())
+        {
+            let relative = new_file
+                .strip_prefix(&root)
+                .map(|rel| {
+                    rel.components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let known = super::media_index::read_entries(&root)
+                .into_iter()
+                .find(|entry| entry.message_id == fetch.message_id);
+            let mut entry = known.unwrap_or_else(|| super::media_index::Entry {
+                message_id: fetch.message_id.clone(),
+                chat: fetch.origin.chat.as_str().to_owned(),
+                chat_title: self.chat_title(&fetch.origin.chat),
+                sender: fetch
+                    .origin
+                    .sender
+                    .as_ref()
+                    .or(fetch.sender_phone.as_ref())
+                    .map(|sender| sender.as_str().to_owned())
+                    .unwrap_or_default(),
+                from_me: Some(fetch.origin.from_me),
+                sent_at: fetch.sent_at,
+                path: relative.clone(),
+                name: name.clone(),
+                size: 0,
+                sha256: String::new(),
+                kind: fetch.kind.label().to_owned(),
+                caption: fetch.caption.clone().unwrap_or_default(),
+            });
+            entry.path = relative;
+            entry.name = name.clone();
+            entry.size = new_file.metadata().map_or(entry.size, |meta| meta.len());
+            let path = new_file.clone();
+            cx.background_spawn(async move {
+                entry.sha256 = super::media_index::hash_file(&path).unwrap_or(entry.sha256);
+                super::media_index::append(&root, &entry);
+            })
+            .detach();
+        }
+        natizap_ui::log_note(&format!("media renamed: {} -> {name}", file.display()));
+        cx.notify();
+        Ok(new_file)
+    }
+
     /// Relinks the media folder's indexed files to their messages:
     /// read and verified in the background (size and SHA-256), then
     /// each stands as its message's file — recorded in the store
@@ -1952,5 +2082,100 @@ mod tests {
             }
         }
         assert_eq!(starts, 1, "a refused file is not retried by re-pressing");
+    }
+}
+
+/// The new file name for a rename (fix262): the fixed sending
+/// date-time `prefix`, then the user's `typed` part, then the
+/// old extension — `YYYY-MM-DD_HH-MM-SS_<user name>.ext`. The
+/// typed part is the suffix alone (a pasted full name has its
+/// prefix/extension stripped back off); Windows-illegal
+/// characters and reserved device names are refused, never
+/// silently replaced.
+fn renamed_name(shown: &str, typed: &str, prefix: &str) -> Result<String, String> {
+    let mut typed = typed.trim();
+    if let Some(rest) = typed.strip_prefix(prefix) {
+        typed = rest;
+    } else if super::folder::has_datetime_prefix(typed) {
+        typed = &typed[20..];
+    }
+    if typed.is_empty() {
+        return Err("Write a name first.".to_owned());
+    }
+    if typed.chars().any(|ch| {
+        matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (ch as u32) < 0x20
+    }) {
+        return Err("A file name cannot contain \\ / : * ? \" < > |".to_owned());
+    }
+    if typed.ends_with('.') || typed.ends_with(' ') {
+        return Err("A file name cannot end with a dot or a space.".to_owned());
+    }
+    let old_ext = Path::new(shown)
+        .extension()
+        .map(|ext| ext.to_string_lossy().into_owned());
+    let stem = match (&old_ext, Path::new(typed).extension()) {
+        (Some(old), Some(new)) if new.to_string_lossy().eq_ignore_ascii_case(old) => {
+            Path::new(typed)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| typed.to_owned())
+        }
+        (Some(old), Some(_)) => return Err(format!("Keep the .{old} extension.")),
+        _ => typed.to_owned(),
+    };
+    if stem.trim().is_empty() {
+        return Err("Write a name first.".to_owned());
+    }
+    let reserved = stem.split('.').next().unwrap_or(&stem).to_ascii_uppercase();
+    if matches!(reserved.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (reserved.len() == 4
+            && (reserved.starts_with("COM") || reserved.starts_with("LPT"))
+            && reserved[3..]
+                .chars()
+                .all(|ch| ch.is_ascii_digit() && ch != '0'))
+    {
+        return Err(format!("{reserved} is a reserved Windows name."));
+    }
+    Ok(match old_ext {
+        Some(ext) => format!("{prefix}{stem}.{ext}"),
+        None => format!("{prefix}{stem}"),
+    })
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::renamed_name;
+
+    const PREFIX: &str = "2026-12-23_11-19-32_";
+
+    #[test]
+    fn prefix_and_extension_are_fixed() {
+        assert_eq!(
+            renamed_name("2026-12-23_11-19-32_old.pdf", "Site report", PREFIX).unwrap(),
+            "2026-12-23_11-19-32_Site report.pdf"
+        );
+        // An old unprefixed file gains the fixed part.
+        assert_eq!(
+            renamed_name("old.pdf", "Site report", PREFIX).unwrap(),
+            "2026-12-23_11-19-32_Site report.pdf"
+        );
+        // A pasted full name cannot change the fixed parts.
+        assert_eq!(
+            renamed_name("old.pdf", "2020-01-01_00-00-00_Site report.pdf", PREFIX).unwrap(),
+            "2026-12-23_11-19-32_Site report.pdf"
+        );
+        assert!(renamed_name("a.pdf", "Site report.docx", PREFIX).is_err());
+        assert_eq!(renamed_name("photo", "beach", "").unwrap(), "beach");
+    }
+
+    #[test]
+    fn illegal_names_are_refused() {
+        for bad in ["", "  ", "a/b", "a:b", "name.", "CON", "com1"] {
+            assert!(renamed_name("a.pdf", bad, PREFIX).is_err(), "{bad}");
+        }
+        assert_eq!(
+            renamed_name("a.pdf", " تقرير الموقع ", PREFIX).unwrap(),
+            "2026-12-23_11-19-32_تقرير الموقع.pdf"
+        );
     }
 }

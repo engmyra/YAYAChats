@@ -1703,18 +1703,31 @@ fn downloaded_in(folder: &Path, fetch: &Fetch) -> Option<PathBuf> {
 /// chat still shows the file's original name; only the name on
 /// disk carries the prefix.
 fn prefixed_name(name: &str, sent_at: i64, kind: ContentKind) -> String {
-    if kind == ContentKind::Sticker || sent_at <= 0 || has_datetime_prefix(name) {
+    if kind == ContentKind::Sticker || has_datetime_prefix(name) {
         return name.to_owned();
     }
-    match Local.timestamp_opt(sent_at, 0).single() {
-        Some(sent) => format!("{}_{name}", sent.format("%Y-%m-%d_%H-%M-%S")),
+    match datetime_prefix(sent_at) {
+        Some(prefix) => format!("{prefix}{name}"),
         None => name.to_owned(),
     }
 }
 
+/// The fixed sending date-time part of a download's file name,
+/// `YYYY-MM-DD_HH-MM-SS_` in local time: rename (fix262) locks
+/// this part and lets the user edit only what follows it.
+pub(super) fn datetime_prefix(sent_at: i64) -> Option<String> {
+    if sent_at <= 0 {
+        return None;
+    }
+    Local
+        .timestamp_opt(sent_at, 0)
+        .single()
+        .map(|sent| format!("{}_", sent.format("%Y-%m-%d_%H-%M-%S")))
+}
+
 /// Whether `name` already starts with a `YYYY-MM-DD_HH-MM-SS_`
 /// prefix.
-fn has_datetime_prefix(name: &str) -> bool {
+pub(super) fn has_datetime_prefix(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() > 20
         && [4, 7].iter().all(|at| bytes[*at] == b'-')
