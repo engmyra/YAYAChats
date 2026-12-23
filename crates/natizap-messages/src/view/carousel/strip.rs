@@ -54,7 +54,22 @@ pub(super) fn reveal(carousel: &Carousel) {
 /// to, and tiles left far behind stop being drawn, so the
 /// Tile cache's budget/idle trim releases them (128px/1MB,
 /// as before) instead of RAM growing with the chat's total.
-const BUILT_EITHER_SIDE: usize = 8;
+/// Either side of what shows: wide enough to cover a whole
+/// wide window's worth of tiles (a 1920px window shows ~33)
+/// plus stepping room, because on the first frame — and
+/// right after reveal scrolls programmatically — the scroll
+/// offset/bounds are still last frame's, so the visible
+/// stretch below cannot be trusted yet and only this range
+/// is built. At 8, Boss's 3688-of-3775 strip showed ~10
+/// thumbs then empty placeholders across the rest of the
+/// window until a scroll redrew it (fix278). The Tile
+/// cache budget (128px/1MB) still caps decoded RAM; tiles
+/// built but off-screen are evicted first.
+const BUILT_EITHER_SIDE: usize = 40;
+/// Extra tiles built past each end of the stretch scrolled
+/// into view, so scrolling a screenful lands on pictures,
+/// not placeholders that fill in after.
+const VISIBLE_MARGIN: usize = 16;
 /// Gap between tiles (`gap_1p5`), for the visible-stretch math.
 const GAP: f32 = 6.0;
 
@@ -65,7 +80,7 @@ const GAP: f32 = 6.0;
 fn tile_built(index: usize, current: Option<usize>, visible: Option<(usize, usize)>) -> bool {
     current.is_some_and(|current| index.abs_diff(current) <= BUILT_EITHER_SIDE)
         || visible.is_some_and(|(first, last)| {
-            index + BUILT_EITHER_SIDE >= first && index <= last + BUILT_EITHER_SIDE
+            index + VISIBLE_MARGIN >= first && index <= last + VISIBLE_MARGIN
         })
 }
 
@@ -108,13 +123,67 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
         if !tile_built(pos, current_pos, visible) {
             // Same size, nothing decoded or stat'ed: the strip
             // keeps its length and reveal index, and scrolling
-            // here redraws with this stretch built.
+            // here redraws with this stretch built. Never an
+            // empty tile, though: a fast scroll can land here
+            // for a frame, so it carries the camera/video mark
+            // (and the download badge when not downloaded)
+            // until its preview builds in.
+            // Only near placeholders carry the mark: thousands
+            // of far tiles stay plain same-size divs, so a
+            // 3,775-photo shelf does not build thousands of
+            // icons a frame for tiles nobody can see.
+            let near = current_pos.is_some_and(|c| pos.abs_diff(c) <= BUILT_EITHER_SIDE * 4)
+                || visible.is_some_and(|(first, last)| {
+                    pos + VISIBLE_MARGIN * 4 >= first && pos <= last + VISIBLE_MARGIN * 4
+                });
+            if !near {
+                return div()
+                    .flex_none()
+                    .size(px(TILE))
+                    .rounded_md()
+                    .bg(rgb(theme.raised))
+                    .opacity(0.55)
+                    .into_any_element();
+            }
+            let far = &shelf[index];
+            let far_video = far.media.fetch.kind == ContentKind::Video;
             return div()
+                .relative()
                 .flex_none()
                 .size(px(TILE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
                 .rounded_md()
                 .bg(rgb(theme.raised))
                 .opacity(0.55)
+                .child(
+                    svg()
+                        .path(if far_video { Icon::Video } else { Icon::Camera }.path())
+                        .size(px(18.0))
+                        .text_color(rgb(theme.muted)),
+                )
+                .when(!far.downloaded, |tile| {
+                    tile.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .right_0()
+                            .size(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_tl_md()
+                            .bg(rgb(theme.accent))
+                            .child(
+                                svg()
+                                    .path(Icon::Download.path())
+                                    .size(px(11.0))
+                                    .text_color(rgb(theme.accent_ink)),
+                            ),
+                    )
+                })
                 .into_any_element();
         }
         let item = &shelf[index];
@@ -247,7 +316,7 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILT_EITHER_SIDE, display_pos, tile_built};
+    use super::{BUILT_EITHER_SIDE, VISIBLE_MARGIN, display_pos, tile_built};
 
     #[test]
     fn every_shelf_item_has_a_tile_place() {
@@ -269,7 +338,12 @@ mod tests {
         // the middle stays placeholders.
         assert!(tile_built(500, Some(100), Some((490, 520))));
         assert!(tile_built(
-            490 - BUILT_EITHER_SIDE,
+            490 - VISIBLE_MARGIN,
+            Some(100),
+            Some((490, 520))
+        ));
+        assert!(!tile_built(
+            490 - VISIBLE_MARGIN - 1,
             Some(100),
             Some((490, 520))
         ));

@@ -40,12 +40,13 @@ mod starred;
 
 /// Photos and videos in a row of the grid.
 const COLUMNS: usize = 6;
-/// Items on one page of the all-chats browser: eight full
-/// rows of the media grid (48, under Boss's 50 maximum), or
+/// Items on one page of the all-chats browser: 47 media
+/// (Boss's count, under his 50 maximum; rows fill across
+/// month headings, fix276), or
 /// fifty rows of a list. The browser holds one page at a
 /// time, however long the history is, so opening it never
 /// loads every chat's media at once.
-const PAGE_MEDIA: usize = 48;
+const PAGE_MEDIA: usize = 47;
 const PAGE_LIST: usize = 50;
 
 /// Reads one page of the all-chats browser under a query; the
@@ -985,7 +986,7 @@ mod tests {
                 Line::Doc(2),
             ]
         );
-        assert_eq!(Tab::Media.page_size(), 48);
+        assert_eq!(Tab::Media.page_size(), 47);
         assert_eq!(Tab::Docs.page_size(), 50);
         assert_eq!(Tab::Recordings.shelf(), None);
     }
