@@ -63,6 +63,15 @@ pub(crate) struct MediaChosen(
     pub(crate) MediaView,
     pub(crate) MediaUse,
     pub(crate) Vec<ChatId>,
+    /// The shelf the viewer's strip walks: in the all-chats
+    /// browser, the page showing (47 media), so the viewer
+    /// count and strip are the Global Media set it was opened
+    /// from — not the item's own chat, whose shelf showed
+    /// 23 of 36 with camera tiles for its not-downloaded
+    /// items while the grid held ~1000 (Boss, build 9da41c5).
+    /// Empty in a chat's own browser, whose strip is read
+    /// from that chat as before.
+    pub(crate) Vec<Shelved>,
 );
 
 /// What the user wants done with a chosen attachment.
@@ -319,6 +328,22 @@ impl MediaBrowser {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::showing(title, Vec::new(), true, None, Some(loader), tab, cx)
+    }
+
+    /// The page's media (or status) items as the viewer's
+    /// shelf, in the all-chats browser only.
+    pub(crate) fn viewer_shelf(&self) -> Vec<Shelved> {
+        if !self.global {
+            return Vec::new();
+        }
+        let Some(library) = &self.library else {
+            return Vec::new();
+        };
+        match self.tab {
+            Tab::Media => library.media.clone(),
+            Tab::Status => library.status.clone(),
+            _ => Vec::new(),
+        }
     }
 
     fn showing(

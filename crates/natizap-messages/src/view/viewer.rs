@@ -370,7 +370,7 @@ impl ConversationView {
     fn open_browser(&mut self, browser: gpui::Entity<MediaBrowser>, cx: &mut Context<Self>) {
         cx.subscribe(
             &browser,
-            |this, _, MediaChosen(media, how, chats), cx| match how {
+            |this, _, MediaChosen(media, how, chats, shelf), cx| match how {
                 MediaUse::Open => {
                     // A photo opens in the carousel among its own
                     // chat's (or the status shelf's) photos and
@@ -378,7 +378,10 @@ impl ConversationView {
                     if matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Video)
                         && !chats.is_empty()
                     {
-                        this.open_carousel(media, chats.clone(), cx);
+                        // The all-chats page's shelf when there
+                        // is one: count/strip are the Global
+                        // Media set opened from (fix280).
+                        this.open_carousel_on(media, chats.clone(), shelf.clone(), cx);
                     } else {
                         this.show_media(media, cx);
                     }

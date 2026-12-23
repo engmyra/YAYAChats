@@ -191,6 +191,10 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
         let video = item.media.fetch.kind == ContentKind::Video;
         let picture = item.strip_picture(carousel.made.get(&index));
         let downloaded = item.downloaded;
+        // Gone/expired (link dead, no file): alert badge over
+        // the preview, not the download badge — pressing it
+        // still asks the sender's phone to upload again.
+        let gone = !downloaded && item.media.fetch.media.link_expired();
         let shown = picture.is_some();
         let hovered_media = item.media.clone();
         div()
@@ -240,7 +244,7 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
                     .into_any_element(),
             })
             .when(!downloaded, |tile| {
-                // Clear not-downloaded mark over the preview.
+                // Clear not-downloaded (or gone) mark over the preview.
                 tile.child(
                     div()
                         .absolute()
@@ -254,7 +258,7 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
                         .bg(rgb(theme.accent))
                         .child(
                             svg()
-                                .path(Icon::Download.path())
+                                .path(if gone { Icon::Alert } else { Icon::Download }.path())
                                 .size(px(11.0))
                                 .text_color(rgb(theme.accent_ink)),
                         ),

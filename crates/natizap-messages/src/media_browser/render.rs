@@ -491,7 +491,8 @@ fn choose(
         } else {
             this.chats.clone()
         };
-        cx.emit(MediaChosen(media, MediaUse::Open, chats));
+        let shelf = this.viewer_shelf();
+        cx.emit(MediaChosen(media, MediaUse::Open, chats, shelf));
     });
 }
 

@@ -25,7 +25,7 @@ use natizap_ui::{
 use super::ConversationView;
 use crate::carousel::{Carousel, Moved, Scan, ScanState, Toward};
 use crate::items::MediaView;
-use crate::library::Library;
+use crate::library::{Library, Shelved};
 use crate::thumbs;
 
 mod strip;
@@ -90,20 +90,42 @@ impl ConversationView {
         chats: Vec<ChatId>,
         cx: &mut Context<Self>,
     ) {
+        self.open_carousel_on(media, chats, Vec::new(), cx);
+    }
+
+    /// Opens `media` on a shelf already read — the all-chats
+    /// window's page showing (47 media) — so the count and
+    /// strip are that Global Media set, not the item's own
+    /// chat read again (23 of 36, Boss build 9da41c5). An
+    /// empty shelf reads `chats`' library as before.
+    pub(super) fn open_carousel_on(
+        &mut self,
+        media: &MediaView,
+        chats: Vec<ChatId>,
+        shelf: Vec<Shelved>,
+        cx: &mut Context<Self>,
+    ) {
         if self.media_refused(media, cx) {
             return;
         }
-        let library = self.log.read(cx).library(chats.clone(), cx);
-        let reading = cx.spawn(async move |this, cx| {
-            let library = library.await;
-            let _ = this.update(cx, |this, cx| this.shelve(library, cx));
-        });
+        let reading = if shelf.is_empty() {
+            let library = self.log.read(cx).library(chats.clone(), cx);
+            cx.spawn(async move |this, cx| {
+                let library = library.await;
+                let _ = this.update(cx, |this, cx| this.shelve(library, cx));
+            })
+        } else {
+            gpui::Task::ready(())
+        };
         self.carousel = Some(Carousel::new(
             media.clone(),
             chats,
             cx.focus_handle(),
             reading,
         ));
+        if !shelf.is_empty() {
+            self.shelve_items(shelf, cx);
+        }
         // Decode what opens now, before its first frame draws it.
         self.preload_carousel(cx);
         self.note_viewer_open(cx);
@@ -152,6 +174,42 @@ impl ConversationView {
         // the chats a carousel is read from.
         let mut items = library.media;
         items.extend(library.status);
+        self.shelve_wanted(items, wanted, cx);
+    }
+
+    /// Takes a shelf already read (the all-chats page) and
+    /// makes the small copies near what shows.
+    fn shelve_items(&mut self, items: Vec<Shelved>, cx: &mut Context<Self>) {
+        let Some(carousel) = self.carousel.as_ref() else {
+            return;
+        };
+        let current_id = carousel.current().fetch.message_id.clone();
+        let at = items
+            .iter()
+            .position(|item| item.media.fetch.message_id == current_id);
+        let mut wanted: Vec<thumbs::Wanted> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                Some((index, item.original.clone()?, item.small_path.clone()))
+            })
+            .collect();
+        if let Some(at) = at {
+            wanted.sort_by_key(|(index, _, _)| index.abs_diff(at));
+        }
+        wanted.truncate(48);
+        self.shelve_wanted(items, wanted, cx);
+    }
+
+    fn shelve_wanted(
+        &mut self,
+        items: Vec<Shelved>,
+        wanted: Vec<thumbs::Wanted>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(carousel) = self.carousel.as_mut() else {
+            return;
+        };
         carousel.shelve(items);
         carousel.making = cx.spawn(async move |this, cx| {
             thumbs::make_in_batches(wanted, cx, |made, cx| {

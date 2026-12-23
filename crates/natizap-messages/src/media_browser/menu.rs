@@ -199,7 +199,8 @@ impl MediaBrowser {
                     } else {
                         self.chats.clone()
                     };
-                    cx.emit(MediaChosen(item.media.clone(), how, chats));
+                    let shelf = self.viewer_shelf();
+                    cx.emit(MediaChosen(item.media.clone(), how, chats, shelf));
                 } else if let Some(link) = link {
                     cx.open_url(&link.target);
                 }
