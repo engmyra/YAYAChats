@@ -645,13 +645,21 @@ pub(crate) async fn send_stanza(
     // Name the cached shape that was refused, so a shared log
     // shows the addressing mode and participant count behind a
     // 400 that survives the refresh too. No addresses, no text.
-    if let Ok(routing) = client.groups().routing_info(&to).await {
-        tracing::warn!(
-            participants = routing.participants.len(),
-            addressing_mode = ?routing.addressing_mode,
-            "group stanza refused 400; resending with fresh group metadata and devices"
-        );
-    }
+    let cached = match client.groups().routing_info(&to).await {
+        Ok(routing) => {
+            tracing::warn!(
+                participants = routing.participants.len(),
+                addressing_mode = ?routing.addressing_mode,
+                "group stanza refused 400; resending with fresh group metadata and devices"
+            );
+            format!(
+                "cached_participants={} cached_addressing_mode={:?}",
+                routing.participants.len(),
+                routing.addressing_mode,
+            )
+        }
+        Err(_) => "cached_participants=unknown cached_addressing_mode=unknown".to_owned(),
+    };
     let fresh = || {
         SendOptions::default()
             .with_group_metadata_freshness(Freshness::Refresh)
