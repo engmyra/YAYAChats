@@ -752,7 +752,7 @@ pub(crate) async fn react(
     reaction_message.sender_timestamp_ms = Some(now_ms());
     let mut reaction = wa::Message::default();
     reaction.reaction_message = MessageField::some(reaction_message);
-    send_stanza(client, chat, || reaction.clone()).await?;
+    send_stanza(&client, chat, || reaction.clone()).await?;
     Ok(())
 }
 
