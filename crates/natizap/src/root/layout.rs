@@ -472,17 +472,25 @@ impl Root {
                 .child(div().flex_1().min_w_0().h_full().child(main));
             return under_strip(strip, row).into_any_element();
         }
-        // Linked: the next pairing in this run (log out, add
-        // account) stands behind the media window again.
-        self.pre_qr_done = false;
-        self.pre_qr_kind = 0;
-        self.pre_qr_folder = None;
-        // Linking spends the one-time restored state. Clearing
-        // it here also covers a restore placed while this account
-        // stayed linked, so no later pairing can claim it again.
-        if self.messages.read(cx).restore_done() {
-            self.messages
-                .update(cx, |log, cx| log.clear_restore_done(cx));
+        // Only a truly linked account spends these. Restored
+        // cached chats also show while the session is Starting,
+        // before it learns the link is gone; that frame is not
+        // linking, and spending the restored state there put the
+        // media window back in front of the restore's QR code.
+        if self.session.read(cx).is_linked() {
+            // Linked: the next pairing in this run (log out, add
+            // account) stands behind the media window again.
+            self.pre_qr_done = false;
+            self.pre_qr_kind = 0;
+            self.pre_qr_folder = None;
+            // Linking spends the one-time restored state. Clearing
+            // it here also covers a restore placed while this
+            // account stayed linked, so no later pairing can
+            // claim it again.
+            if self.messages.read(cx).restore_done() {
+                self.messages
+                    .update(cx, |log, cx| log.clear_restore_done(cx));
+            }
         }
         if self.chat_only.is_some() {
             // A chat's own window: the title strip and the
