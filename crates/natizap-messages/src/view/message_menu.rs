@@ -432,7 +432,7 @@ impl ConversationView {
         // Only the part after the fixed date-time prefix is
         // edited; the input starts on that part alone.
         let current = rename_suffix(&media);
-        self.carousel = None;
+        self.close_carousel(cx);
         self.rename_error = None;
         self.rename_input =
             cx.new(|cx| natizap_ui::TextInput::new("New file name", cx).starting_with(&current));
@@ -524,7 +524,7 @@ impl ConversationView {
     /// current note ready to edit. The viewer closes first, as
     /// for renaming: the dialog stands over the chat.
     pub(crate) fn ask_to_note(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
-        self.carousel = None;
+        self.close_carousel(cx);
         self.note_input = cx.new(|cx| {
             natizap_ui::TextInput::new("Note", cx)
                 .wrapping()

@@ -14,7 +14,7 @@
 //! Wrap what draws pictures in [`pictures`] with the [`PictureSize`] they
 //! are drawn at; `img` inside it then goes through the matching cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,6 +96,15 @@ pub fn pictures(size: PictureSize) -> gpui::ImageCacheElement {
 /// undrawn preload is let go, decoding or decoded. The byte
 /// budget above still caps what is held in all.
 const PRELOADED_KEPT: usize = 2;
+
+/// Pictures one size decodes at once. Decoding reads the whole
+/// original before shrinking it, so every picture a frame drew
+/// decoding in parallel held its full-size pixels at once: a
+/// screenful of phone photos was hundreds of megabytes of
+/// transient RAM and a CPU spike, however small the cache
+/// budget they landed in. The rest wait their turn, still
+/// counted as held so drawing them again queues nothing twice.
+const DECODING_AT_ONCE: usize = 3;
 
 /// How long a preloaded-but-undrawn picture is kept: long enough
 /// to hover, read the caption and click, where the ordinary idle
@@ -309,6 +318,10 @@ struct Pictures {
     frames: Entity<Frames>,
     this: WeakEntity<Self>,
     held: HashMap<u64, Held>,
+    /// Keys waiting for a decode slot, oldest first.
+    queued: VecDeque<u64>,
+    /// Decodes running now, at most [`DECODING_AT_ONCE`].
+    decoding: usize,
     /// The decoded pixels held, in bytes.
     bytes: usize,
     /// Counts preloads, so the oldest undrawn one goes first.
@@ -326,6 +339,12 @@ struct Held {
 }
 
 enum State {
+    /// Waiting for a decode slot ([`DECODING_AT_ONCE`]); the
+    /// views drawing it are redrawn once it is ready.
+    Queued {
+        waiting: Vec<EntityId>,
+        resource: Resource,
+    },
     /// Decoding; the views drawing it are redrawn once it is ready.
     Decoding {
         waiting: Vec<EntityId>,
@@ -341,6 +360,8 @@ impl Pictures {
             frames,
             this,
             held: HashMap::new(),
+            queued: VecDeque::new(),
+            decoding: 0,
             bytes: 0,
             preload_seq: 0,
         }
@@ -422,20 +443,21 @@ impl Pictures {
             self.evict_preloaded(cx);
             return ready;
         }
-        let task = self.decode(key, resource, cx);
         self.held.insert(
             key,
             Held {
-                state: State::Decoding {
+                state: State::Queued {
                     waiting: Vec::new(),
-                    _task: task,
+                    resource: resource.clone(),
                 },
                 used: Instant::now(),
                 preloaded: Some(seq),
                 drawn: SmallVec::new(),
             },
         );
+        self.queued.push_back(key);
         self.evict_preloaded(cx);
+        self.start_queued(cx);
         false
     }
 
@@ -450,13 +472,47 @@ impl Pictures {
             .filter_map(|(key, held)| held.preloaded.map(|seq| (seq, *key)))
             .collect();
         for key in preloaded_evictions(entries, PRELOADED_KEPT) {
-            if let Some(Held {
-                state: State::Done(Ok(image)),
-                ..
-            }) = self.held.remove(&key)
-            {
-                self.bytes = self.bytes.saturating_sub(bytes_of(&image));
-                cx.drop_image(image, None);
+            self.queued.retain(|queued| *queued != key);
+            if let Some(held) = self.held.remove(&key) {
+                match held.state {
+                    State::Done(Ok(image)) => {
+                        self.bytes = self.bytes.saturating_sub(bytes_of(&image));
+                        cx.drop_image(image, None);
+                    }
+                    // Dropping the task cancels it, so `finish`
+                    // never runs to free the slot.
+                    State::Decoding { .. } => {
+                        self.decoding = self.decoding.saturating_sub(1);
+                    }
+                    State::Queued { .. } | State::Done(Err(_)) => {}
+                }
+            }
+        }
+    }
+
+    /// Starts queued decodes while a slot is free, oldest first.
+    /// A queued picture let go meanwhile (preload eviction,
+    /// release) is skipped.
+    fn start_queued(&mut self, cx: &mut App) {
+        while self.decoding < DECODING_AT_ONCE {
+            let Some(key) = self.queued.pop_front() else {
+                break;
+            };
+            let Some(held) = self.held.get_mut(&key) else {
+                continue;
+            };
+            let State::Queued { waiting, resource } = &held.state else {
+                continue;
+            };
+            let waiting = waiting.clone();
+            let resource = resource.clone();
+            let task = self.decode(key, &resource, cx);
+            self.decoding += 1;
+            if let Some(held) = self.held.get_mut(&key) {
+                held.state = State::Decoding {
+                    waiting,
+                    _task: task,
+                };
             }
         }
     }
@@ -478,7 +534,9 @@ impl Pictures {
                 "viewer picture decoded"
             );
         }
+        self.decoding = self.decoding.saturating_sub(1);
         let Some(held) = self.held.get_mut(&key) else {
+            self.start_queued(cx);
             return;
         };
         // A preloaded picture counts from when it is ready, not from
@@ -493,9 +551,14 @@ impl Pictures {
             self.bytes += bytes_of(image);
         }
         held.state = State::Done(decoded);
+        self.start_queued(cx);
     }
 
     fn release(&mut self, cx: &mut App) {
+        self.queued.clear();
+        // Decoding tasks drop with their entries and are
+        // cancelled, so `finish` never frees their slots.
+        self.decoding = 0;
         for (_, held) in self.held.drain() {
             if let State::Done(Ok(image)) = held.state {
                 cx.drop_image(image, None);
@@ -614,7 +677,7 @@ impl ImageCache for Pictures {
             }
             return match &mut held.state {
                 State::Done(done) => Some(done.clone()),
-                State::Decoding { waiting, .. } => {
+                State::Queued { waiting, .. } | State::Decoding { waiting, .. } => {
                     let view = window.current_view();
                     if !waiting.contains(&view) {
                         waiting.push(view);
@@ -623,19 +686,20 @@ impl ImageCache for Pictures {
                 }
             };
         }
-        let task = self.decode(key, resource, cx);
         self.held.insert(
             key,
             Held {
-                state: State::Decoding {
+                state: State::Queued {
                     waiting: vec![window.current_view()],
-                    _task: task,
+                    resource: resource.clone(),
                 },
                 used: now,
                 preloaded: None,
                 drawn: smallvec![(id, number)],
             },
         );
+        self.queued.push_back(key);
+        self.start_queued(cx);
         None
     }
 }

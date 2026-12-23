@@ -100,6 +100,13 @@ const FIRST_PAINT_MESSAGES: usize = 24;
 /// chat is opened again, most recently shown first.
 const CACHED_CHATS: usize = 4;
 
+/// Rows a recent-kept chat holds: two shown windows. Paging
+/// back or going to an old message can grow the open chat to
+/// thousands of rows; keeping all of them (previews included)
+/// for four chats held that RAM after leaving. Reopening
+/// paints these at once and the worker re-reads the rest.
+const CACHED_ROWS: usize = SHOWN_MESSAGES * 2;
+
 /// How many more chats keep only their newest rows ready, previews
 /// stripped, so opening beyond the full cache still paints at once
 /// without holding twelve full windows in RAM (fix169's lesson).
@@ -1321,10 +1328,15 @@ impl MessageLog {
                             self.recent.remove(&oldest);
                         }
                     }
+                    let cached_items: Arc<[Item]> = if kept_items.len() > CACHED_ROWS {
+                        kept_items[kept_items.len() - CACHED_ROWS..].into()
+                    } else {
+                        Arc::clone(&kept_items)
+                    };
                     self.recent.insert(
                         chat.clone(),
                         CachedThread {
-                            items: Arc::clone(&kept_items),
+                            items: cached_items,
                             pinned: pinned.clone(),
                             older,
                         },

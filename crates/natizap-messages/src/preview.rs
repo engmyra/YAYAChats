@@ -1,8 +1,11 @@
 //! The inline preview WhatsApp sends with photos and videos, made fit to
 //! show at bubble size.
 
+use std::collections::VecDeque;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{Image, ImageFormat};
 use image::codecs::jpeg::JpegEncoder;
@@ -23,13 +26,41 @@ const SOFTNESS: f32 = 3.5;
 /// is encoded rather than raw pixels: GPUI keeps one copy per distinct
 /// image, so redrawing the chat does not pile up copies.
 pub(crate) fn preview(kind: ContentKind, bytes: Vec<u8>) -> Arc<Image> {
-    if bytes.starts_with(b"\x89PNG") {
-        return Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+    // Rows are rebuilt on every refresh, and softening is a
+    // decode, resize, blur and encode: without this cache a
+    // chat with hundreds of not-downloaded photos re-softened
+    // every preview on every refresh. The same Arc also keeps
+    // GPUI's asset cache to one decoded copy per preview.
+    const KEPT: usize = 256;
+    static KEPT_PREVIEWS: Mutex<VecDeque<(u64, Arc<Image>)>> = Mutex::new(VecDeque::new());
+    let mut hasher = DefaultHasher::new();
+    (kind as u8).hash(&mut hasher);
+    bytes.hash(&mut hasher);
+    let key = hasher.finish();
+    {
+        let mut kept = KEPT_PREVIEWS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = kept.iter().position(|(kept_key, _)| *kept_key == key) {
+            let entry = kept.remove(at).expect("position checked");
+            let image = Arc::clone(&entry.1);
+            kept.push_back(entry);
+            return image;
+        }
     }
-    let soft = matches!(kind, ContentKind::Photo | ContentKind::Video)
-        .then(|| soften(&bytes))
-        .flatten();
-    Arc::new(Image::from_bytes(ImageFormat::Jpeg, soft.unwrap_or(bytes)))
+    let image = if bytes.starts_with(b"\x89PNG") {
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+    } else {
+        let soft = matches!(kind, ContentKind::Photo | ContentKind::Video)
+            .then(|| soften(&bytes))
+            .flatten();
+        Arc::new(Image::from_bytes(ImageFormat::Jpeg, soft.unwrap_or(bytes)))
+    };
+    let mut kept = KEPT_PREVIEWS.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.retain(|(kept_key, _)| *kept_key != key);
+    kept.push_back((key, Arc::clone(&image)));
+    while kept.len() > KEPT {
+        kept.pop_front();
+    }
+    image
 }
 
 /// `None` when the bytes are not a JPEG this can read; the caller then

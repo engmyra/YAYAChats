@@ -1,9 +1,9 @@
 use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
-    Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString,
-    SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
-    decode_webp_image, px,
+    Entity, Global, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId,
+    InteractiveElement, Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
+    SharedString, SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image,
+    decode_static_image, decode_webp_image, hash, px,
 };
 use anyhow::Result;
 
@@ -12,6 +12,7 @@ use gpui_util::ResultExt;
 use image::{ImageError, ImageFormat};
 use scheduler::Instant;
 use std::{
+    collections::VecDeque,
     fs,
     io::{self},
     ops::{Deref, DerefMut},
@@ -527,18 +528,19 @@ impl ImageSource {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        match self {
+        let result = match self {
             ImageSource::Resource(resource) => {
                 if let Some(cache) = cache {
-                    cache.load(resource, window, cx)
-                } else {
-                    window.use_asset::<ImgResourceLoader>(resource, cx)
+                    return cache.load(resource, window, cx);
                 }
+                window.use_asset::<ImgResourceLoader>(resource, cx)
             }
-            ImageSource::Custom(loading_fn) => loading_fn(window, cx),
-            ImageSource::Render(data) => Some(Ok(data.to_owned())),
+            ImageSource::Custom(loading_fn) => return loading_fn(window, cx),
+            ImageSource::Render(data) => return Some(Ok(data.to_owned())),
             ImageSource::Image(data) => window.use_asset::<AssetLogger<ImageDecoder>>(data, cx),
-        }
+        };
+        self.track_asset(&result, window, cx);
+        result
     }
 
     pub(crate) fn get_data(
@@ -547,17 +549,82 @@ impl ImageSource {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        match self {
+        let result = match self {
             ImageSource::Resource(resource) => {
                 if let Some(cache) = cache {
-                    cache.load(resource, window, cx)
-                } else {
+                    return cache.load(resource, window, cx);
+                }
+                window.get_asset::<ImgResourceLoader>(resource, cx)
+            }
+            ImageSource::Custom(loading_fn) => return loading_fn(window, cx),
+            ImageSource::Render(data) => return Some(Ok(data.to_owned())),
+            ImageSource::Image(data) => window.get_asset::<AssetLogger<ImageDecoder>>(data, cx),
+        };
+        self.track_asset(&result, window, cx);
+        result
+    }
+
+    /// Bounds GPUI's own asset cache for images drawn without an
+    /// [`ImageCache`]: inline previews, link pictures, covers and
+    /// the like. That cache otherwise keeps every decoded image
+    /// (and its atlas tile) for the whole run, so scrolling a
+    /// media-heavy chat grew the process by hundreds of
+    /// megabytes that no picture-cache budget could reclaim.
+    /// Least recently drawn go first, past a decoded-byte and a
+    /// count cap; one still on screen simply decodes again on
+    /// its next frame.
+    fn track_asset(
+        &self,
+        result: &Option<Result<Arc<RenderImage>, ImageCacheError>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        const MAX_BYTES: usize = 24 << 20;
+        const MAX_ENTRIES: usize = 256;
+        let key = match self {
+            ImageSource::Image(data) => (0_u8, data.id()),
+            ImageSource::Resource(resource) => (1_u8, hash(resource)),
+            ImageSource::Custom(_) | ImageSource::Render(_) => return,
+        };
+        let bytes = match result {
+            Some(Ok(image)) => render_image_bytes(image),
+            _ => 0,
+        };
+        if !cx.has_global::<ImageAssetLru>() {
+            cx.set_global(ImageAssetLru::default());
+        }
+        let evicted = {
+            let lru = cx.global_mut::<ImageAssetLru>();
+            if let Some(at) = lru.entries.iter().position(|(kept, _, _)| *kept == key) {
+                let (_, _, old_bytes) = lru.entries.remove(at).expect("position checked");
+                lru.bytes = lru.bytes.saturating_sub(old_bytes);
+            }
+            lru.bytes += bytes;
+            lru.entries.push_back((key, self.clone(), bytes));
+            let mut evicted = Vec::new();
+            while lru.entries.len() > 1
+                && (lru.bytes > MAX_BYTES || lru.entries.len() > MAX_ENTRIES)
+            {
+                let Some((_, source, old_bytes)) = lru.entries.pop_front() else {
+                    break;
+                };
+                lru.bytes = lru.bytes.saturating_sub(old_bytes);
+                evicted.push(source);
+            }
+            evicted
+        };
+        for source in evicted {
+            let loaded = match &source {
+                ImageSource::Image(data) => window.get_asset::<AssetLogger<ImageDecoder>>(data, cx),
+                ImageSource::Resource(resource) => {
                     window.get_asset::<ImgResourceLoader>(resource, cx)
                 }
+                ImageSource::Custom(_) | ImageSource::Render(_) => None,
+            };
+            source.remove_asset(cx);
+            if let Some(Ok(image)) = loaded {
+                cx.drop_image(image, Some(window));
             }
-            ImageSource::Custom(loading_fn) => loading_fn(window, cx),
-            ImageSource::Render(data) => Some(Ok(data.to_owned())),
-            ImageSource::Image(data) => window.get_asset::<AssetLogger<ImageDecoder>>(data, cx),
         }
     }
 
@@ -582,6 +649,29 @@ impl ImageSource {
             ImageSource::Image(data) => cx.has_asset::<AssetLogger<ImageDecoder>>(data),
         }
     }
+}
+
+/// Decoded images GPUI's asset cache holds for [`ImageSource`]s
+/// drawn without an [`ImageCache`], least recently drawn first:
+/// see [`ImageSource::track_asset`].
+#[derive(Default)]
+struct ImageAssetLru {
+    entries: VecDeque<((u8, u64), ImageSource, usize)>,
+    bytes: usize,
+}
+
+impl Global for ImageAssetLru {}
+
+fn render_image_bytes(image: &RenderImage) -> usize {
+    (0..image.frame_count())
+        .map(|frame| {
+            let size = image.size(frame);
+            usize::try_from(size.width.0.max(0))
+                .unwrap_or(0)
+                .saturating_mul(usize::try_from(size.height.0.max(0)).unwrap_or(0))
+                .saturating_mul(4)
+        })
+        .sum()
 }
 
 #[derive(Clone)]
