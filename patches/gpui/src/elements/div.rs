@@ -2114,9 +2114,17 @@ impl Element for Div {
             (child_max - child_min).into()
         };
 
-        if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
-            scroll_handle.scroll_to_active_item();
-        }
+        // Scrolling to the active item waits for
+        // `clamp_scroll_position`: it reads the handle's bounds
+        // and overflow, which only that call stores from this
+        // frame's style. Doing it here, before either was
+        // stored, consumed the request on a scroll area's first
+        // frame — bounds still empty, overflow still the
+        // default — and scrolled nowhere, so a strip revealed
+        // to its current item on open stayed at its start
+        // until a later step revealed again (YAYAChats fix287:
+        // chat viewer 668 of 668, strip camera tiles at the
+        // oldest end, arrows made the thumbs appear).
 
         self.interactivity.prepaint(
             global_id,
@@ -2543,13 +2551,19 @@ impl Interactivity {
 
         if let Some(scroll_offset) = self.scroll_offset.as_ref() {
             let mut scroll_to_bottom = false;
-            let mut tracked_scroll_handle = self
-                .tracked_scroll_handle
-                .as_ref()
-                .map(|handle| handle.0.borrow_mut());
-            if let Some(scroll_handle_state) = tracked_scroll_handle.as_deref_mut() {
+            if let Some(handle) = self.tracked_scroll_handle.as_ref() {
+                let mut scroll_handle_state = handle.0.borrow_mut();
                 scroll_handle_state.overflow = style.overflow;
+                scroll_handle_state.bounds = bounds;
                 scroll_to_bottom = mem::take(&mut scroll_handle_state.scroll_to_bottom);
+            }
+            // Bounds and overflow for this frame are stored, and
+            // `child_bounds` was filled in `Div::prepaint`, so a
+            // reveal asked for before this scroll area's first
+            // frame lands now; the clamp below then keeps the
+            // offset it chose inside the scrollable range.
+            if let Some(handle) = self.tracked_scroll_handle.as_ref() {
+                handle.scroll_to_active_item();
             }
 
             let rem_size = window.rem_size();
@@ -2583,7 +2597,8 @@ impl Interactivity {
                 scroll_offset.y = scroll_offset.y.clamp(-scroll_max.y, px(0.));
             }
 
-            if let Some(mut scroll_handle_state) = tracked_scroll_handle {
+            if let Some(handle) = self.tracked_scroll_handle.as_ref() {
+                let mut scroll_handle_state = handle.0.borrow_mut();
                 scroll_handle_state.max_offset = scroll_max;
                 scroll_handle_state.bounds = bounds;
             }
