@@ -11,7 +11,7 @@
 //! of their refusal banner.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ObjectFit, SharedString, div, img, px, rgb, svg};
+use gpui::{Context, Div, ObjectFit, SharedString, Stateful, div, img, px, rgb, svg};
 use natizap_protocol::ContentKind;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Icon, PictureSize, pictures};
@@ -74,7 +74,7 @@ fn tile_built(index: usize, current: Option<usize>, visible: Option<(usize, usiz
     clippy::cast_sign_loss,
     reason = "a tile index from a clamped scroll offset, far below usize's range"
 )]
-pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> Div {
+pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> Stateful<Div> {
     let theme = *cx.theme();
     let shelf = carousel.shelf();
     // Display order: oldest first, every shelf item tiled —
@@ -86,7 +86,7 @@ pub(super) fn strip(carousel: &Carousel, cx: &mut Context<ConversationView>) -> 
     // black area under the picture. The stage takes the
     // height instead; the arrows still step and download.
     if order.len() <= 1 {
-        return div().flex_none();
+        return div().id("carousel-strip-band").flex_none();
     }
     let current_pos = carousel
         .at()
