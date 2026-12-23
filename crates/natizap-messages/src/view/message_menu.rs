@@ -452,10 +452,13 @@ impl ConversationView {
         };
         let theme = *cx.theme();
         let hint = self.rename_error.clone().unwrap_or_else(|| {
-            cx.tr("The sending date and time and the extension stay fixed; rename only the part between them.")
-                .into()
+            cx.tr(
+                "The extension stays fixed. The date and time stay in the media folder name only.",
+            )
+            .into()
         });
-        let prefix = rename_prefix(media);
+        // Fix282: no date-time shown here; it stays in the
+        // media folder file name only.
         let extension = rename_extension(media);
         let media = media.clone();
         AlertDialog::new(cx.tr("Rename file"), close.clone())
@@ -473,7 +476,6 @@ impl ConversationView {
                             .rounded_full()
                             .bg(rgb(theme.raised))
                             .text_size(px(14.0))
-                            .child(div().flex_none().text_color(rgb(theme.muted)).child(prefix))
                             .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
                             .child(
                                 div()

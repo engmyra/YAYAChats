@@ -107,7 +107,7 @@ impl Fetch {
     /// different photos never clash.
     pub(crate) fn save_name(&self) -> String {
         if let Some(name) = &self.media.file_name {
-            return sanitize(name);
+            return sanitize(shown_name(name));
         }
         let id: String = self
             .message_id
@@ -306,6 +306,18 @@ mod tests {
     fn offers_a_document_its_own_name() {
         let report = fetch(ContentKind::Document, None, Some("Q3 report/final.pdf"));
         assert_eq!(report.save_name(), "Q3 report_final.pdf");
+        // Fix282: a renamed file's date-time prefix is for the
+        // media folder only, never shown.
+        let renamed = fetch(
+            ContentKind::Document,
+            None,
+            Some("2026-12-23_21-19-32_Site report.pdf"),
+        );
+        assert_eq!(renamed.save_name(), "Site report.pdf");
+        assert_eq!(
+            super::shown_name("2026-12-23 report.pdf"),
+            "2026-12-23 report.pdf"
+        );
     }
 
     #[test]
@@ -439,4 +451,21 @@ mod tests {
             dir.join("3EB0abc-Nota_fiscal.pdf")
         );
     }
+}
+
+/// A file name as shown in the app (fix282): the sending
+/// date-time prefix `YYYY-MM-DD_HH-MM-SS_` belongs to the name
+/// in the media folder only, never to the bubble, dialog, or
+/// Global Media. A name without that prefix stands as it is.
+pub(crate) fn shown_name(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    let prefixed = bytes.len() > 20
+        && [4, 7].iter().all(|at| bytes[*at] == b'-')
+        && bytes[10] == b'_'
+        && [13, 16].iter().all(|at| bytes[*at] == b'-')
+        && bytes[19] == b'_'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .iter()
+            .all(|at| bytes[*at].is_ascii_digit());
+    if prefixed { &name[20..] } else { name }
 }

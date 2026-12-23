@@ -13,7 +13,7 @@ use natizap_protocol::{
 pub(crate) use crate::authors::Members;
 use crate::authors::{Author, Mentioned, Senders};
 use crate::log::Forwarded;
-use crate::media::Fetch;
+use crate::media::{Fetch, shown_name};
 use crate::message::{Delivery, Message, PinNotice, Reaction, SystemNote, ViewOnce};
 use crate::poll::{Addons, PollState};
 use crate::preview::preview;
@@ -554,7 +554,10 @@ fn attachment_view(message: &Message) -> Option<MediaView> {
         sound_file,
         preview,
         size,
-        name: media.file_name.clone().map(Into::into),
+        name: media
+            .file_name
+            .as_deref()
+            .map(|name| shown_name(name).to_owned().into()),
         detail: detail.map(Into::into),
         // Files that are not paged documents come with 0 pages.
         pages: media

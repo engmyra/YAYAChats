@@ -1062,7 +1062,10 @@ impl MessageLog {
             };
             let target = folder.join(&name);
             if target.exists() {
-                return Err(format!("A file named {name} is already there."));
+                return Err(format!(
+                    "A file named {} is already there.",
+                    crate::media::shown_name(&name)
+                ));
             }
             std::fs::rename(file, &target).map_err(|error| {
                 format!(
@@ -1071,10 +1074,13 @@ impl MessageLog {
             })?;
             target
         };
+        // Fix282: the store (bubble/Global Media) carries the
+        // shown name without the date-time; the disk file and
+        // the media index below keep the full prefixed name.
         self.send_input(Input::Apply(Box::new(MessageChange::MediaRenamed {
             old_file: file.to_owned(),
             new_file: new_file.clone(),
-            name: name.clone(),
+            name: crate::media::shown_name(&name).to_owned(),
         })));
         self.indexed_files
             .insert(fetch.message_id.clone(), new_file.clone());

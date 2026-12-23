@@ -463,7 +463,7 @@ impl ConversationView {
             let name = ready
                 .file
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|name| crate::media::shown_name(&name.to_string_lossy()).to_owned())
                 .unwrap_or_else(|| "Document".to_owned());
             // The attachment this document was asked to open
             // from, when it is the one that landed: it names
