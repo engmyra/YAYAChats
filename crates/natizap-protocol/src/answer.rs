@@ -55,8 +55,8 @@ impl Answer {
     /// The message that answers with this button, labelled `label`, as a
     /// reply to the message that offered it.
     fn message(&self, label: String, context: wa::ContextInfo) -> wa::Message {
-        use wa::__buffa::oneof::message::buttons_response_message::Response;
-        use wa::__buffa::oneof::message::interactive_response_message::InteractiveResponseMessage;
+        use wa::message::buttons_response_message::Response;
+        use wa::message::interactive_response_message::InteractiveResponseMessage;
         use wa::message::{
             ButtonsResponseMessage, InteractiveResponseMessage as Interactive,
             TemplateButtonReplyMessage, buttons_response_message, interactive_response_message,

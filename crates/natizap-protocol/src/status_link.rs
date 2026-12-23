@@ -18,7 +18,7 @@ impl StatusLink {
     /// Where `message`, a status update, leads, if anywhere.
     #[must_use]
     pub fn of(message: &wa::Message) -> Option<Self> {
-        use wa::__buffa::oneof::status_attribution::AttributionData;
+        use wa::status_attribution::AttributionData;
         let context = context_info(message)?;
         let attributed = context.status_attributions.iter().find_map(|attribution| {
             let data = attribution.attribution_data.as_ref();
@@ -86,7 +86,7 @@ fn app_name(source: wa::status_attribution::external_share::Source) -> Option<&'
 #[cfg(test)]
 mod tests {
     use whatsapp_rust::prelude::MessageField;
-    use whatsapp_rust::prelude::wa::__buffa::oneof::status_attribution::AttributionData;
+    use whatsapp_rust::prelude::wa::status_attribution::AttributionData;
     use whatsapp_rust::prelude::wa::status_attribution::ExternalShare;
     use whatsapp_rust::prelude::wa::status_attribution::external_share::Source;
 

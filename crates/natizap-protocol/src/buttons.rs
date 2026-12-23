@@ -69,10 +69,10 @@ pub(crate) fn of(message: &wa::Message) -> Option<(Option<String>, Buttons)> {
 /// above its text, as a message of its own, so it reads like any other
 /// attachment.
 pub(crate) fn header(message: &wa::Message) -> Option<wa::Message> {
-    use wa::__buffa::oneof::message::buttons_message::Header;
-    use wa::__buffa::oneof::message::interactive_message::header::Media;
-    use wa::__buffa::oneof::message::template_message::Format;
-    use wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title;
+    use wa::message::buttons_message::Header;
+    use wa::message::interactive_message::header::Media;
+    use wa::message::template_message::Format;
+    use wa::message::template_message::hydrated_four_row_template::Title;
 
     let mut shown = wa::Message::default();
     if let Some(buttons) = message.buttons_message.as_option() {
@@ -124,7 +124,7 @@ pub(crate) fn header(message: &wa::Message) -> Option<wa::Message> {
 /// The text of a reply someone sent by tapping a button or choosing from
 /// a list: the label they chose.
 pub(crate) fn reply_text(message: &wa::Message) -> Option<String> {
-    use wa::__buffa::oneof::message::buttons_response_message::Response;
+    use wa::message::buttons_response_message::Response;
     let chosen = message
         .buttons_response_message
         .as_option()
@@ -193,7 +193,7 @@ pub(crate) fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
 }
 
 fn buttons_message(message: &wa::message::ButtonsMessage) -> (Option<String>, Buttons) {
-    use wa::__buffa::oneof::message::buttons_message::Header;
+    use wa::message::buttons_message::Header;
     let title = match &message.header {
         Some(Header::Text(title)) => Some(title.clone()),
         _ => None,
@@ -226,7 +226,7 @@ fn buttons_message(message: &wa::message::ButtonsMessage) -> (Option<String>, Bu
 }
 
 fn template_message(message: &wa::message::TemplateMessage) -> Option<(Option<String>, Buttons)> {
-    use wa::__buffa::oneof::message::template_message::Format;
+    use wa::message::template_message::Format;
     match &message.format {
         Some(Format::HydratedFourRowTemplate(template)) => Some(hydrated(template)),
         Some(Format::InteractiveMessageTemplate(interactive)) => interactive_message(interactive),
@@ -238,8 +238,8 @@ fn template_message(message: &wa::message::TemplateMessage) -> Option<(Option<St
 fn hydrated(
     template: &wa::message::template_message::HydratedFourRowTemplate,
 ) -> (Option<String>, Buttons) {
-    use wa::__buffa::oneof::hydrated_template_button::HydratedButton;
-    use wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title;
+    use wa::hydrated_template_button::HydratedButton;
+    use wa::message::template_message::hydrated_four_row_template::Title;
     let title = match &template.title {
         Some(Title::HydratedTitleText(title)) => Some(title.clone()),
         _ => None,
@@ -284,7 +284,7 @@ fn hydrated(
 fn interactive_message(
     message: &wa::message::InteractiveMessage,
 ) -> Option<(Option<String>, Buttons)> {
-    use wa::__buffa::oneof::message::interactive_message::InteractiveMessage;
+    use wa::message::interactive_message::InteractiveMessage;
     let Some(InteractiveMessage::NativeFlowMessage(flow)) = &message.interactive_message else {
         return None;
     };

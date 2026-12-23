@@ -15,17 +15,19 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use whatsapp_rust::Client;
 use whatsapp_rust::NodeBuilder;
-use whatsapp_rust::buffa::Message as _;
 use whatsapp_rust::download::DownloadLimits;
 use whatsapp_rust::jid_utils::server_jid;
 use whatsapp_rust::request::{InfoQuery, InfoQueryType};
 use whatsapp_rust::wacore::appstate::hash::HashState;
-use whatsapp_rust::wacore::appstate::patch_decode::{PatchList, parse_patch_list_ref};
+use whatsapp_rust::wacore::appstate::patch_decode::{
+    PatchList, PatchSnapshot, parse_patch_list_ref,
+};
 use whatsapp_rust::wacore::appstate::{
     AppStateError, ExpandedAppStateKeys, Mutation, expand_app_state_keys, process_patch,
     process_snapshot, schemas,
 };
 use whatsapp_rust::wacore_binary::NodeContent;
+use whatsapp_rust::waproto::protobuf::Message as _;
 use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::actions::now_ms;
@@ -122,7 +124,21 @@ fn decode_page(
     let get_keys = |id: &[u8]| keys.get(id).cloned().ok_or(AppStateError::KeyNotFound);
     let mut mutations = Vec::new();
     if let Some(snapshot) = &list.snapshot {
-        mutations.extend(process_snapshot(snapshot, state, get_keys, false, COLLECTION)?.mutations);
+        let processed = match snapshot {
+            PatchSnapshot::Owned(snapshot) => {
+                process_snapshot(snapshot, state, get_keys, false, COLLECTION)?
+            }
+            PatchSnapshot::Downloaded(snapshot) => {
+                whatsapp_rust::wacore::appstate::processor::process_snapshot_view(
+                    snapshot.view(),
+                    state,
+                    get_keys,
+                    false,
+                    COLLECTION,
+                )?
+            }
+        };
+        mutations.extend(processed.mutations);
     }
     for patch in &list.patches {
         let processed = process_patch(patch, state, get_keys, |_| Ok(None), false, COLLECTION)?;
@@ -214,8 +230,9 @@ async fn inline_blobs(client: &Client, list: &mut PatchList) -> Result<(), Actio
             .download(&blob, DownloadLimits::default())
             .await
             .map_err(|error| rejected(&error))?;
-        list.snapshot =
-            Some(wa::SyncdSnapshot::decode_from_slice(&bytes).map_err(|error| rejected(&error))?);
+        list.snapshot = Some(PatchSnapshot::Owned(
+            wa::SyncdSnapshot::decode_from_slice(&bytes).map_err(|error| rejected(&error))?,
+        ));
     }
     for patch in &mut list.patches {
         if let Some(blob) = patch.external_mutations.as_option().cloned() {
@@ -257,16 +274,33 @@ async fn keys_for(
 
 /// Every key id a page's snapshot and patches name.
 fn key_ids(list: &PatchList) -> Vec<Vec<u8>> {
-    let id_of = |key: &whatsapp_rust::buffa::MessageField<wa::KeyId>| {
+    let id_of = |key: &whatsapp_rust::waproto::protobuf::MessageField<wa::KeyId>| {
         key.as_option().and_then(|key| key.id.clone())
     };
-    let snapshot = list.snapshot.iter().flat_map(|snapshot| {
-        id_of(&snapshot.key_id).into_iter().chain(
-            snapshot
-                .records
-                .iter()
-                .filter_map(|record| id_of(&record.key_id)),
-        )
+    let snapshot = list.snapshot.iter().flat_map(|snapshot| match snapshot {
+        PatchSnapshot::Owned(snapshot) => id_of(&snapshot.key_id)
+            .into_iter()
+            .chain(
+                snapshot
+                    .records
+                    .iter()
+                    .filter_map(|record| id_of(&record.key_id)),
+            )
+            .collect::<Vec<_>>(),
+        PatchSnapshot::Downloaded(snapshot) => {
+            let view = snapshot.view();
+            view.key_id
+                .as_option()
+                .and_then(|key| key.id.map(|id| id.to_vec()))
+                .into_iter()
+                .chain(view.records.iter().filter_map(|record| {
+                    record
+                        .key_id
+                        .as_option()
+                        .and_then(|key| key.id.map(|id| id.to_vec()))
+                }))
+                .collect()
+        }
     });
     let patches = list.patches.iter().flat_map(|patch| {
         id_of(&patch.key_id).into_iter().chain(

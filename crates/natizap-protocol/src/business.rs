@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use whatsapp_rust::anyhow;
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::Client;
 use whatsapp_rust::wacore::iq::business::{
@@ -71,8 +70,14 @@ struct Extras {
     cover_url: Option<String>,
 }
 
+/// Parser failure, wrapping the anyhow error the parser builds.
+#[derive(Debug, thiserror::Error)]
+#[error("business profile parse failed: {0}")]
+struct ProfileError(#[from] anyhow::Error);
+
 impl IqSpec for FullProfile {
     type Response = Option<(BusinessProfile, Extras)>;
+    type Error = ProfileError;
 
     fn build_iq(&self) -> InfoQuery<'static> {
         InfoQuery::get(
@@ -87,8 +92,8 @@ impl IqSpec for FullProfile {
         )
     }
 
-    fn parse_response(&self, response: &NodeRef<'_>) -> anyhow::Result<Self::Response> {
-        let Some(profile) = BusinessProfileSpec::new(&self.jid).parse_response(response)? else {
+    fn parse_response(&self, response: &NodeRef<'_>) -> Result<Self::Response, ProfileError> {
+        let Ok(Some(profile)) = BusinessProfileSpec::new(&self.jid).parse_response(response) else {
             return Ok(None);
         };
         let node = response

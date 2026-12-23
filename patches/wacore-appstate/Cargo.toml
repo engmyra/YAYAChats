@@ -4,7 +4,7 @@
 # commit, so they stay the ones whatsapp-rust uses.
 [package]
 name = "wacore-appstate"
-version = "0.7.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -25,8 +25,8 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 serde-big-array = "0.5"
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11.0", default-features = false }
-subtle = { version = "2.6", default-features = false }
+subtle = { version = "2.6", default-features = false, features = ["core_hint_black_box"] }
 thiserror = "2.0.19"
-wacore-binary = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd", default-features = false }
-wacore-libsignal = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd" }
-waproto = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "14da2200a8f4455235e72a008f48e022b29debdd" }
+wacore-binary = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8574c261646cdfce780f0bb8a67dd592291852d2", default-features = false }
+wacore-libsignal = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8574c261646cdfce780f0bb8a67dd592291852d2" }
+waproto = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8574c261646cdfce780f0bb8a67dd592291852d2" }

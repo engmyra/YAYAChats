@@ -526,10 +526,10 @@ mod tests {
 
     #[test]
     fn reads_the_picture_in_a_templates_header_with_its_text_and_buttons() {
-        use wa::__buffa::oneof::hydrated_template_button::HydratedButton;
-        use wa::__buffa::oneof::message::template_message::Format;
-        use wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title;
+        use wa::hydrated_template_button::HydratedButton;
+        use wa::message::template_message::Format;
         use wa::message::template_message::HydratedFourRowTemplate;
+        use wa::message::template_message::hydrated_four_row_template::Title;
 
         let mut picture = wa::message::ImageMessage::default();
         picture.direct_path = Some("/v/picture".into());

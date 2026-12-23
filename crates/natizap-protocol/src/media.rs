@@ -196,7 +196,7 @@ impl Media {
 /// The sound a sticker message carries, when it carries one that can be
 /// downloaded. A sticker whose sound cannot be fetched still shows.
 fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<Box<Media>> {
-    use wa::__buffa::oneof::message::sticker_message::Audio;
+    use wa::message::sticker_message::Audio;
 
     let Some(Audio::AudioMessage(audio)) = sticker.audio.as_ref() else {
         return None;
@@ -366,7 +366,7 @@ pub(crate) async fn recover(
         .await
         .map_err(|error| ActionError::Rejected(error.to_string()))?;
     media.direct_path = match answer {
-        MediaRetryResult::Success { direct_path } => direct_path,
+        MediaRetryResult::Success { direct_path, .. } => direct_path,
         MediaRetryResult::NotFound => {
             return Err(ActionError::Rejected(
                 "the phone that sent it no longer has the file".to_owned(),

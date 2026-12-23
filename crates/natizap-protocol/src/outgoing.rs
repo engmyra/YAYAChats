@@ -413,7 +413,7 @@ pub(crate) fn media_message(
             // side never receives it; the wrapper is what tells it the
             // sound belongs to the sticker.
             let sound = m.sound.as_deref().map(|sound| {
-                use wa::__buffa::oneof::message::sticker_message::Audio;
+                use wa::message::sticker_message::Audio;
 
                 let mut audio = wa::message::AudioMessage::default();
                 // Plain `audio/ogg` renders the sticker silent; the
@@ -550,7 +550,7 @@ mod tests {
             .sticker_message
             .as_option()
             .expect("a sticker message");
-        use whatsapp_rust::prelude::wa::__buffa::oneof::message::sticker_message::Audio;
+        use whatsapp_rust::prelude::wa::message::sticker_message::Audio;
         let Some(Audio::AudioMessage(audio)) = &sticker.audio else {
             panic!("the sticker's sound rides beside it");
         };

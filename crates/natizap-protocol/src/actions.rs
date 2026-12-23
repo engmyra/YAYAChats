@@ -665,8 +665,28 @@ pub(crate) async fn send_stanza(
         Err(error) => error,
     };
     if !bad_request(&error) {
+        // The fresh resend can fail before any stanza is built
+        // (its own metadata/device refresh refused); that error
+        // is not a 400, but it is still the evidence, so name
+        // it with the audit instead of returning it bare.
+        let audit = match client.groups().fetch_metadata(&to).await {
+            Ok(metadata) => format!(
+                "group audit: {cached} addressing_mode={:?} participants={} \
+                 announcement={} suspended={} \
+                 missing_identification={} server_id_differs={}",
+                metadata.addressing_mode,
+                metadata.participants.len(),
+                metadata.is_announcement,
+                metadata.is_suspended,
+                metadata.has_missing_participant_identification,
+                metadata.id.to_non_ad() != to.to_non_ad(),
+            ),
+            Err(fetch_error) => {
+                format!("group audit: metadata fetch failed: {fetch_error}")
+            }
+        };
         return Err(ActionError::Rejected(format!(
-            "send stanza (fresh group metadata): {error}"
+            "send stanza (fresh group metadata): {error}; {audit}"
         )));
     }
     // Still 400 with fresh routing/devices (Boss, build
