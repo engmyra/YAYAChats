@@ -40,12 +40,13 @@ mod starred;
 
 /// Photos and videos in a row of the grid.
 const COLUMNS: usize = 6;
-/// Items on one page of the all-chats browser: twenty rows of
-/// the media grid, or a hundred rows of a list. The browser
-/// holds one page at a time, however long the history is, so
-/// opening it never loads every chat's media at once.
-const PAGE_MEDIA: usize = 120;
-const PAGE_LIST: usize = 100;
+/// Items on one page of the all-chats browser: eight full
+/// rows of the media grid (48, under Boss's 50 maximum), or
+/// fifty rows of a list. The browser holds one page at a
+/// time, however long the history is, so opening it never
+/// loads every chat's media at once.
+const PAGE_MEDIA: usize = 48;
+const PAGE_LIST: usize = 50;
 
 /// Reads one page of the all-chats browser under a query; the
 /// second argument asks for the recordings folder too, which
@@ -184,12 +185,25 @@ enum Line {
     /// A month's heading, by year and month; `None` for messages with no
     /// readable time.
     Month(Option<(i32, u32)>),
-    Tiles(Vec<usize>),
+    Tiles(Vec<Cell>),
     Doc(usize),
     Link(usize),
     Status(usize),
     Starred(usize),
     Recording(usize),
+}
+
+/// One cell of the media grid: a tile, or a month's heading
+/// standing in the grid flow. Headings used to break the row:
+/// a month ending with four tiles left two free spaces, then
+/// the next month's heading and a fresh row (Boss's grid).
+/// As a cell, the heading fills the next place and the new
+/// month's tiles continue the same row, so rows fill across
+/// date sections with no gaps but the last row's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    Month(Option<(i32, u32)>),
+    Tile(usize),
 }
 
 /// The window showing a chat's media, docs and links.
@@ -663,16 +677,7 @@ impl MediaBrowser {
         };
         if self.global {
             let lines = match self.tab {
-                Tab::Media => lay_out(
-                    &library.media,
-                    |item| item.downloaded,
-                    |items| {
-                        items
-                            .chunks(COLUMNS)
-                            .map(|row| Line::Tiles(row.to_vec()))
-                            .collect()
-                    },
-                ),
+                Tab::Media => lay_out_tiles(&library.media, |item| item.downloaded),
                 Tab::Docs => lay_out(
                     &library.docs,
                     |item| item.downloaded,
@@ -729,21 +734,12 @@ impl MediaBrowser {
         let query = self.search.read(cx).text().trim().to_lowercase();
         let matches = |words: &str| query.is_empty() || words.to_lowercase().contains(&query);
         let lines = match self.tab {
-            Tab::Media => lay_out(
-                &library.media,
-                |item| {
-                    item.downloaded
-                        && matches(&item.words)
-                        && self.contact_kept(&item.chat)
-                        && self.kind_filter.keeps(item.media.fetch.kind)
-                },
-                |items| {
-                    items
-                        .chunks(COLUMNS)
-                        .map(|row| Line::Tiles(row.to_vec()))
-                        .collect()
-                },
-            ),
+            Tab::Media => lay_out_tiles(&library.media, |item| {
+                item.downloaded
+                    && matches(&item.words)
+                    && self.contact_kept(&item.chat)
+                    && self.kind_filter.keeps(item.media.fetch.kind)
+            }),
             Tab::Docs => lay_out(
                 &library.docs,
                 |item| item.downloaded && matches(&item.words) && self.contact_kept(&item.chat),
@@ -861,6 +857,28 @@ fn lay_out<T: Dated>(
     lines
 }
 
+/// The media grid's lines: every kept item a tile cell, each
+/// month's heading a cell where its month starts, chunked
+/// into rows of [`COLUMNS`] across month boundaries — a row
+/// a month ends part-way is filled by the heading and the
+/// next month's first tiles, never left with free spaces.
+fn lay_out_tiles<T: Dated>(items: &[T], keep: impl Fn(&T) -> bool) -> Vec<Line> {
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut month: Option<Option<(i32, u32)>> = None;
+    for (index, item) in items.iter().enumerate().filter(|(_, item)| keep(item)) {
+        let this_month = month_of(item.sent_at());
+        if month != Some(this_month) {
+            cells.push(Cell::Month(this_month));
+            month = Some(this_month);
+        }
+        cells.push(Cell::Tile(index));
+    }
+    cells
+        .chunks(COLUMNS)
+        .map(|row| Line::Tiles(row.to_vec()))
+        .collect()
+}
+
 /// The lines for the picked `indices` of `items`, in that
 /// order, each month headed once: one page of the recordings.
 fn lay_out_picked<T: Dated>(
@@ -967,31 +985,39 @@ mod tests {
                 Line::Doc(2),
             ]
         );
-        assert_eq!(Tab::Media.page_size(), 120);
-        assert_eq!(Tab::Docs.page_size(), 100);
+        assert_eq!(Tab::Media.page_size(), 48);
+        assert_eq!(Tab::Docs.page_size(), 50);
         assert_eq!(Tab::Recordings.shelf(), None);
     }
 
     #[test]
-    fn fills_grid_rows_within_a_month() {
-        let items: Vec<Sent> = (1..=8).map(|day| at(2026, 11, day)).collect();
-        let rows = lay_out(
-            &items,
-            |_| true,
-            |items| {
-                items
-                    .chunks(6)
-                    .map(|row| Line::Tiles(row.to_vec()))
-                    .collect()
-            },
-        );
+    fn fills_grid_rows_across_months() {
+        // Four November tiles, then December: the heading and
+        // December's first tile fill November's row — no two
+        // free spaces (Boss's grid) — and rows stay six wide.
+        let mut items: Vec<Sent> = (1..=4).map(|day| at(2026, 11, day)).collect();
+        items.extend((1..=3).map(|day| at(2026, 12, day)));
         assert_eq!(
-            rows,
+            lay_out_tiles(&items, |_| true),
             vec![
-                Line::Month(Some((2026, 11))),
-                Line::Tiles(vec![0, 1, 2, 3, 4, 5]),
-                Line::Tiles(vec![6, 7]),
+                Line::Tiles(vec![
+                    Cell::Month(Some((2026, 11))),
+                    Cell::Tile(0),
+                    Cell::Tile(1),
+                    Cell::Tile(2),
+                    Cell::Tile(3),
+                    Cell::Month(Some((2026, 12))),
+                ]),
+                Line::Tiles(vec![Cell::Tile(4), Cell::Tile(5), Cell::Tile(6)]),
             ]
+        );
+        // A month with no kept items leaves no heading cell.
+        assert_eq!(
+            lay_out_tiles(&items, |item| item.0 == items[6].0),
+            vec![Line::Tiles(vec![
+                Cell::Month(Some((2026, 12))),
+                Cell::Tile(6),
+            ])]
         );
     }
 }

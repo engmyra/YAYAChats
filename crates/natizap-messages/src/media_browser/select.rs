@@ -13,7 +13,7 @@ use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Button, ButtonVariant, Icon};
 
 use super::render::INSET;
-use super::{Line, MediaBatchChosen, MediaBrowser, Pick, Tab};
+use super::{Cell, Line, MediaBatchChosen, MediaBrowser, Pick, Tab};
 
 impl MediaBrowser {
     /// Whether items can be chosen on this tab: media, docs,
@@ -32,8 +32,11 @@ impl MediaBrowser {
         let mut picks = Vec::new();
         for line in self.lines.iter() {
             match line {
-                Line::Tiles(indices) => {
-                    picks.extend(indices.iter().map(|&index| Pick::Media(index)));
+                Line::Tiles(cells) => {
+                    picks.extend(cells.iter().filter_map(|cell| match cell {
+                        Cell::Tile(index) => Some(Pick::Media(*index)),
+                        Cell::Month(_) => None,
+                    }));
                 }
                 Line::Doc(index) => picks.push(Pick::Doc(*index)),
                 Line::Link(index) => picks.push(Pick::Link(*index)),

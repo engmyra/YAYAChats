@@ -19,7 +19,7 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Tooltip, dialog};
 use super::menu::{RIGHT, on_right_click};
 use super::select::{choose_click, select_box};
 use super::{
-    BrowserClosed, COLUMNS, Entrance, Line, MediaBrowser, MediaChosen, MediaUse, Pick, Tab,
+    BrowserClosed, COLUMNS, Cell, Entrance, Line, MediaBrowser, MediaChosen, MediaUse, Pick, Tab,
 };
 use crate::day::{month_heading, short_day};
 use crate::items::MediaView;
@@ -368,23 +368,43 @@ fn render_line(
             .text_color(rgb(theme.muted))
             .child(month_heading(*month, cx))
             .into_any_element(),
-        Line::Tiles(indices) => div()
+        Line::Tiles(cells) => div()
             .flex()
             .gap(px(GAP))
             .pb(px(GAP))
-            .children(indices.iter().filter_map(|&index| {
-                let item = library.media.get(index)?;
-                Some(tile(
-                    item,
-                    made.get(&Pick::Media(index)),
-                    browser,
-                    Pick::Media(index),
-                    choosing
-                        .as_ref()
-                        .map(|set| set.contains(&Pick::Media(index))),
-                    theme,
-                    cx,
-                ))
+            .children(cells.iter().filter_map(|cell| {
+                match cell {
+                    // The month heading as a grid cell: same size
+                    // as a tile, so the row it stands in stays
+                    // filled across the date change.
+                    Cell::Month(month) => Some(
+                        div()
+                            .flex_none()
+                            .size(px(TILE))
+                            .flex()
+                            .items_end()
+                            .pb_2()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.muted))
+                            .child(month_heading(*month, cx))
+                            .into_any_element(),
+                    ),
+                    Cell::Tile(index) => {
+                        let item = library.media.get(*index)?;
+                        Some(tile(
+                            item,
+                            made.get(&Pick::Media(*index)),
+                            browser,
+                            Pick::Media(*index),
+                            choosing
+                                .as_ref()
+                                .map(|set| set.contains(&Pick::Media(*index))),
+                            theme,
+                            cx,
+                        ))
+                    }
+                }
             }))
             .into_any_element(),
         Line::Doc(index) => library.docs.get(*index).map_or_else(
