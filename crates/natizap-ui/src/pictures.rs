@@ -365,7 +365,7 @@ impl Pictures {
             Resource::Path(path) => {
                 let path = path.clone();
                 cx.background_spawn(async move {
-                    let bytes = std::fs::read(path.as_ref()).map_err(|error| error.into())?;
+                    let bytes = std::fs::read(path.as_ref()).map_err(ImageCacheError::from)?;
                     decode(&bytes, side)
                 })
             }
