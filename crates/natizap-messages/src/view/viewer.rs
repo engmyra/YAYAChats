@@ -13,6 +13,7 @@ use natizap_protocol::{ChatId, ContentKind};
 use natizap_ui::Tr as _;
 use natizap_ui::motion::fade_in;
 use natizap_ui::theme::ActiveTheme as _;
+use natizap_ui::{PictureSize, preload_picture};
 
 use super::ConversationView;
 use crate::carousel::Carousel;
@@ -56,9 +57,7 @@ impl ConversationView {
         // Downloads page, which ask the phone to upload it again.
         let error = match log.download_failure(&media.fetch.message_id) {
             Some(error) => error,
-            None if media.fetch.media.link_expired() => {
-                "WhatsApp refused this file".to_owned()
-            }
+            None if media.fetch.media.link_expired() => "WhatsApp refused this file".to_owned(),
             None => return false,
         };
         self.show_media_notice(super::carousel::refusal_message(&error), cx);
@@ -139,11 +138,43 @@ impl ConversationView {
             .map(|browser| browser.into_any_element())
     }
 
+    /// Decodes what `media` would open at, ahead of the click:
+    /// hovering its thumbnail, and the click itself before the
+    /// double-click wait below. A downloaded photo decodes at
+    /// viewer size (Full), a sticker at sticker size, a video's
+    /// still at viewer size; nothing is downloaded for this, and
+    /// what opens only once is never decoded before its press.
+    /// The picture cache keeps at most the last two undrawn
+    /// preloads inside its budget, so hovering across a chat
+    /// cannot queue or hold every photo passed over. When the
+    /// viewer then opens, it draws the sharp picture at once —
+    /// no thumbnail is shown first. Not preloaded (a fast click,
+    /// no hover), the viewer opens as before and the stage stays
+    /// blank until the decode lands: still no thumbnail flash.
+    pub(crate) fn preload_thumbnail(&self, media: &MediaView, cx: &mut Context<Self>) {
+        if media.fetch.view_once {
+            return;
+        }
+        let (size, file) = match media.fetch.kind {
+            ContentKind::Photo => (PictureSize::Full, media.file.clone()),
+            ContentKind::Sticker => (PictureSize::Sticker, media.file.clone()),
+            ContentKind::Video => (PictureSize::Full, media.poster.clone()),
+            _ => return,
+        };
+        if let Some(file) = file.filter(|file| file.exists()) {
+            preload_picture(size, file, cx);
+        }
+    }
+
     /// A thumbnail in a bubble was clicked: open it, unless a second
     /// click follows at once, which replies to its message instead
     /// (the bubble's double-click handler cancels this). The short
     /// wait is what tells the two apart.
     pub(crate) fn open_thumbnail(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        // Decode during the double-click wait, not after it:
+        // the wait alone used to sit in front of the decode, so
+        // opening took the wait plus read-and-decode in series.
+        self.preload_thumbnail(media, cx);
         if let Some((_, pending)) = &self.pending_thumbnail {
             if pending.fetch.message_id == media.fetch.message_id {
                 // The second click of a double click: the reply is
@@ -219,6 +250,7 @@ impl ConversationView {
         }
         self.carousel = Some(Carousel::sealed(media.clone(), cx.focus_handle()));
         self.preload_carousel(cx);
+        self.note_viewer_open(cx);
         self.settle_carousel(cx);
         cx.notify();
     }

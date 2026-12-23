@@ -89,19 +89,49 @@ pub fn pictures(size: PictureSize) -> gpui::ImageCacheElement {
     gpui::image_cache(Provider(size))
 }
 
+/// How many preloaded-but-undrawn pictures one size keeps: what
+/// shows and the next one (or the one hovered and the one before
+/// it). Hovering across a chat of photos must not queue a decode
+/// for every one passed over, nor hold them all: the oldest
+/// undrawn preload is let go, decoding or decoded. The byte
+/// budget above still caps what is held in all.
+const PRELOADED_KEPT: usize = 2;
+
+/// How long a preloaded-but-undrawn picture is kept: long enough
+/// to hover, read the caption and click, where the ordinary idle
+/// trim (ten seconds) dropped it before the click it was decoded
+/// for. Still bounded: at most [`PRELOADED_KEPT`] of them, inside
+/// the size's budget, and the viewer closing releases Full/Tile.
+const PRELOADED_IDLE: Duration = Duration::from_secs(60);
+
 /// Decodes the picture at `path` into the cache for `size` before it is
-/// drawn, so drawing it later is instant: the carousel preloads the
-/// photo each side of the one showing. Already held or decoding, it
-/// only counts as used now, so the trim lets older pictures go first.
-pub fn preload_picture(size: PictureSize, path: std::path::PathBuf, cx: &mut App) {
+/// drawn, so drawing it later is instant: hovering a photo, the
+/// click's double-click wait and the carousel each preload what
+/// opens next. Already held or decoding, it only counts as used
+/// now, so the trim lets older pictures go first. Returns whether
+/// it is already decoded and drawing it would be instant.
+pub fn preload_picture(size: PictureSize, path: std::path::PathBuf, cx: &mut App) -> bool {
     if !cx.has_global::<Caches>() {
         let caches = Caches::new(cx);
         cx.set_global(caches);
     }
     let cache = cx.global::<Caches>().of(size);
     cache.update(cx, |pictures, cx| {
-        pictures.preload(&Resource::from(path), cx);
-    });
+        pictures.preload(&Resource::from(path), cx)
+    })
+}
+
+/// Whether the picture at `path` is already decoded in the cache
+/// for `size`, so drawing it now shows it sharp at once. Starts
+/// no decode: the viewer logs this at open to tell a preloaded
+/// open from one that still waits on decoding.
+pub fn picture_ready(size: PictureSize, path: &std::path::Path, cx: &App) -> bool {
+    cx.has_global::<Caches>()
+        && cx
+            .global::<Caches>()
+            .of(size)
+            .read(cx)
+            .ready(&Resource::from(path.to_owned()))
 }
 
 /// Lets go of every picture of `size` now, decoded or decoding: the
@@ -281,11 +311,16 @@ struct Pictures {
     held: HashMap<u64, Held>,
     /// The decoded pixels held, in bytes.
     bytes: usize,
+    /// Counts preloads, so the oldest undrawn one goes first.
+    preload_seq: u64,
 }
 
 struct Held {
     state: State,
     used: Instant,
+    /// Preloaded ahead of drawing, by preload order; cleared
+    /// once drawn, when the frame trim protects it instead.
+    preloaded: Option<u64>,
     /// The last frame of each window that drew it.
     drawn: SmallVec<[(WindowId, u64); 1]>,
 }
@@ -307,6 +342,7 @@ impl Pictures {
             this,
             held: HashMap::new(),
             bytes: 0,
+            preload_seq: 0,
         }
     }
 
@@ -321,42 +357,70 @@ impl Pictures {
 
     fn decode(&self, key: u64, resource: &Resource, cx: &mut App) -> Task<()> {
         let side = self.size.side();
-        let bytes = match resource {
+        let started = Instant::now();
+        // Reading and decoding in the one background task: two
+        // tasks (read, then a hop to decode) added a scheduling
+        // round-trip to every picture that was not preloaded.
+        let decoded = match resource {
             Resource::Path(path) => {
                 let path = path.clone();
-                cx.background_spawn(async move { std::fs::read(path.as_ref()) })
+                cx.background_spawn(async move {
+                    let bytes = std::fs::read(path.as_ref()).map_err(|error| error.into())?;
+                    decode(&bytes, side)
+                })
             }
             Resource::Embedded(path) => {
                 let found = cx.asset_source().load(path).ok().flatten();
-                Task::ready(found.map(|bytes| bytes.to_vec()).ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such embedded picture")
-                }))
+                match found {
+                    Some(bytes) => {
+                        let bytes = bytes.to_vec();
+                        cx.background_spawn(async move { decode(&bytes, side) })
+                    }
+                    None => Task::ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no such embedded picture",
+                    )
+                    .into())),
+                }
             }
             Resource::Uri(_) => Task::ready(Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "pictures are read from this computer only",
-            ))),
+            )
+            .into())),
         };
         let this = self.this.clone();
         cx.spawn(async move |cx| {
-            let decoded = match bytes.await {
-                Ok(bytes) => {
-                    cx.background_spawn(async move { decode(&bytes, side) })
-                        .await
-                }
-                Err(error) => Err(error.into()),
-            };
-            let _ = this.update(cx, |pictures, cx| pictures.finish(key, decoded, cx));
+            let decoded = decoded.await;
+            let _ = this.update(cx, |pictures, cx| {
+                pictures.finish(key, decoded, started, cx)
+            });
         })
     }
 
+    /// Whether `resource` is decoded and ready to draw sharp.
+    fn ready(&self, resource: &Resource) -> bool {
+        matches!(
+            self.held.get(&hash(resource)).map(|held| &held.state),
+            Some(State::Done(Ok(_)))
+        )
+    }
+
     /// Starts decoding `resource` without drawing it, or counts it as
-    /// used now when it is already held.
-    fn preload(&mut self, resource: &Resource, cx: &mut App) {
+    /// used now when it is already held. Returns whether it is
+    /// already decoded. Undrawn preloads past [`PRELOADED_KEPT`]
+    /// are let go, oldest first, so hovering across many photos
+    /// holds (and finishes decoding) only the last few.
+    fn preload(&mut self, resource: &Resource, cx: &mut App) -> bool {
         let key = hash(resource);
+        self.preload_seq += 1;
+        let seq = self.preload_seq;
         if let Some(held) = self.held.get_mut(&key) {
             held.used = Instant::now();
-            return;
+            held.preloaded = Some(seq);
+            let ready = matches!(held.state, State::Done(Ok(_)));
+            self.evict_preloaded(cx);
+            return ready;
         }
         let task = self.decode(key, resource, cx);
         self.held.insert(
@@ -367,17 +431,53 @@ impl Pictures {
                     _task: task,
                 },
                 used: Instant::now(),
+                preloaded: Some(seq),
                 drawn: SmallVec::new(),
             },
         );
+        self.evict_preloaded(cx);
+        false
+    }
+
+    /// Lets go of undrawn preloads past [`PRELOADED_KEPT`], oldest
+    /// first. What a frame drew is never taken here: the budget
+    /// and idle trims own drawn pictures.
+    fn evict_preloaded(&mut self, cx: &mut App) {
+        let entries: Vec<(u64, u64)> = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.drawn.is_empty())
+            .filter_map(|(key, held)| held.preloaded.map(|seq| (seq, *key)))
+            .collect();
+        for key in preloaded_evictions(entries, PRELOADED_KEPT) {
+            if let Some(Held {
+                state: State::Done(Ok(image)),
+                ..
+            }) = self.held.remove(&key)
+            {
+                self.bytes = self.bytes.saturating_sub(bytes_of(&image));
+                cx.drop_image(image, None);
+            }
+        }
     }
 
     fn finish(
         &mut self,
         key: u64,
         decoded: Result<Arc<RenderImage>, ImageCacheError>,
+        started: Instant,
         cx: &mut App,
     ) {
+        // The viewer's timing line pairs with this: open (and
+        // whether it was ready then) in the carousel, decode
+        // finished here, first drawn in `load` below.
+        if self.size == PictureSize::Full {
+            tracing::info!(
+                decode_ms = started.elapsed().as_millis(),
+                ok = decoded.is_ok(),
+                "viewer picture decoded"
+            );
+        }
         let Some(held) = self.held.get_mut(&key) else {
             return;
         };
@@ -445,14 +545,23 @@ impl Pictures {
         // long after the viewer or chat was left. Off screen and
         // unused for a while is enough; re-decoding is cheap.
         let idle_before = Instant::now() - Duration::from_secs(10);
+        let preloaded_before = Instant::now() - PRELOADED_IDLE;
         let before = self.bytes;
         let stale: Vec<u64> = self
             .held
             .iter()
             .filter(|(_, held)| {
+                // A preload nobody drew yet is kept for the
+                // click it was decoded for; drawn pictures keep
+                // the shorter idle window.
+                let before = if held.preloaded.is_some() && held.drawn.is_empty() {
+                    preloaded_before
+                } else {
+                    idle_before
+                };
                 matches!(held.state, State::Done(_))
                     && !Self::on_screen(held, drawn)
-                    && held.used < idle_before
+                    && held.used < before
             })
             .map(|(key, _)| *key)
             .collect();
@@ -491,6 +600,14 @@ impl ImageCache for Pictures {
         let (id, number) = self.frames.update(cx, |frames, _| frames.frame(window));
         if let Some(held) = self.held.get_mut(&key) {
             held.used = now;
+            let first_draw = held.drawn.is_empty();
+            held.preloaded = None;
+            if first_draw
+                && self.size == PictureSize::Full
+                && matches!(held.state, State::Done(Ok(_)))
+            {
+                tracing::info!("viewer picture first drawn sharp");
+            }
             match held.drawn.iter_mut().find(|(window, _)| *window == id) {
                 Some(drawn) => drawn.1 = number,
                 None => held.drawn.push((id, number)),
@@ -515,11 +632,24 @@ impl ImageCache for Pictures {
                     _task: task,
                 },
                 used: now,
+                preloaded: None,
                 drawn: smallvec![(id, number)],
             },
         );
         None
     }
+}
+
+/// Which undrawn preloads to let go, oldest first, keeping the
+/// newest `keep`: `entries` are (preload order, cache key).
+fn preloaded_evictions(mut entries: Vec<(u64, u64)>, keep: usize) -> Vec<u64> {
+    entries.sort_unstable();
+    let excess = entries.len().saturating_sub(keep);
+    entries
+        .into_iter()
+        .take(excess)
+        .map(|(_, key)| key)
+        .collect()
 }
 
 /// How many bytes `image`'s frames take.
@@ -694,6 +824,20 @@ mod tests {
             .and_then(|image| image.as_bytes(0))
             .map(|bytes| bytes[..4].to_vec());
         assert_eq!(first, Some(vec![30, 20, 10, 255]));
+    }
+
+    #[test]
+    fn undrawn_preloads_keep_only_the_newest() {
+        // Hovering across four photos keeps the last two; the
+        // older two go, oldest first.
+        assert_eq!(
+            preloaded_evictions(vec![(3, 30), (1, 10), (4, 40), (2, 20)], PRELOADED_KEPT),
+            vec![10, 20]
+        );
+        assert_eq!(
+            preloaded_evictions(vec![(1, 10)], PRELOADED_KEPT),
+            Vec::<u64>::new()
+        );
     }
 
     #[test]

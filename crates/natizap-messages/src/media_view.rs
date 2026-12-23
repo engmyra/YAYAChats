@@ -125,6 +125,7 @@ fn attachment(
         ContentKind::Photo => picture(media, corners, theme)
             .id("media")
             .when(press, pressable)
+            .when(press, |photo| photo.on_hover(hover_preload(media, view)))
             .when(press, |photo| {
                 photo.on_click({
                     let (media, view) = (media.clone(), view.clone());
@@ -179,6 +180,7 @@ fn video(
         }))
         .id("media")
         .when(press, pressable)
+        .when(press, |still| still.on_hover(hover_preload(media, view)))
         .when(press, |still| still.on_click(open_thumbnail(media, view)))
         .into_any_element()
 }
@@ -230,6 +232,7 @@ fn gif(
         .when(!waiting, |frame| frame.child(gif_badge(theme)))
         .id("media")
         .when(press, pressable)
+        .when(press, |frame| frame.on_hover(hover_preload(media, view)))
         .when(press, |frame| frame.on_click(open_thumbnail(media, view)))
         .into_any_element()
 }
@@ -431,6 +434,22 @@ fn round_icon(icon: Icon, size: f32, theme: Theme) -> Div {
     )
 }
 
+/// Hovering a thumbnail decodes what its click would open, so
+/// the viewer shows it sharp at once instead of after a decode
+/// wait. Leaving does nothing: the cache keeps only the last
+/// two undrawn preloads and lets them go when idle.
+fn hover_preload(
+    media: &MediaView,
+    view: &WeakEntity<ConversationView>,
+) -> impl Fn(&bool, &mut gpui::Window, &mut App) + 'static {
+    let (media, view) = (media.clone(), view.clone());
+    move |hovered, _, cx| {
+        if *hovered {
+            let _ = view.update(cx, |view, cx| view.preload_thumbnail(&media, cx));
+        }
+    }
+}
+
 fn open(
     media: &MediaView,
     view: &WeakEntity<ConversationView>,
@@ -475,6 +494,7 @@ fn sticker(
     picture(&media, Corners::all(px(PICTURE_CORNER)), theme)
         .id("media")
         .when(press, pressable)
+        .when(press, |shown| shown.on_hover(hover_preload(&media, &view)))
         .when(press, move |shown| {
             shown.on_click(move |_, _, cx| {
                 let _ = view.update(cx, |view, cx| view.open_thumbnail(&media, cx));

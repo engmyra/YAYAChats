@@ -15,10 +15,12 @@ use natizap_ocr::MODELS_MEGABYTES;
 use natizap_protocol::{ChatId, ContentKind};
 use natizap_ui::Tr as _;
 use natizap_ui::i18n::month_name;
-use natizap_ui::motion::{fade_in, slide_in};
+use natizap_ui::motion::slide_in;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, TextInput, fill};
-use natizap_ui::{PictureSize, Zoom, pictures, preload_picture, release_pictures, trim_memory_now};
+use natizap_ui::{
+    PictureSize, Zoom, picture_ready, pictures, preload_picture, release_pictures, trim_memory_now,
+};
 
 use super::ConversationView;
 use crate::carousel::{Carousel, Moved, Scan, ScanState, Toward};
@@ -104,8 +106,29 @@ impl ConversationView {
         ));
         // Decode what opens now, before its first frame draws it.
         self.preload_carousel(cx);
+        self.note_viewer_open(cx);
         self.settle_carousel(cx);
         cx.notify();
+    }
+
+    /// Logs this opening and whether what shows was already
+    /// decoded sharp (hover/click preload) or still waits: with
+    /// the first-paint line in `carousel_view` and the decode
+    /// line in the picture cache, the log shows where an open
+    /// spent its time.
+    pub(super) fn note_viewer_open(&self, cx: &mut Context<Self>) {
+        let Some(carousel) = &self.carousel else {
+            return;
+        };
+        let media = carousel.current();
+        let ready = media.fetch.kind == ContentKind::Photo
+            && on_disk(media).is_some_and(|file| picture_ready(PictureSize::Full, &file, cx));
+        tracing::info!(
+            kind = ?media.fetch.kind,
+            ready,
+            view_once = carousel.view_once,
+            "viewer open"
+        );
     }
 
     /// Takes the chat's photos and videos as read, and makes the small
@@ -114,7 +137,16 @@ impl ConversationView {
         let Some(carousel) = self.carousel.as_mut() else {
             return;
         };
-        let wanted = library.small_copies_wanted();
+        // Only the strip copies near what shows, nearest first:
+        // making every missing copy decoded the whole chat
+        // behind the opening picture.
+        let current_id = carousel.current().fetch.message_id.clone();
+        let at = library
+            .media
+            .iter()
+            .chain(&library.status)
+            .position(|item| item.media.fetch.message_id == current_id);
+        let wanted = library.small_copies_wanted_near(at, 48);
         // A status item's strip is the status shelf; a chat's
         // is its media. Only one of the two is ever filled for
         // the chats a carousel is read from.
@@ -133,6 +165,11 @@ impl ConversationView {
             })
             .await;
         });
+        tracing::info!(
+            shelf_ms = carousel.opened_at.elapsed().as_millis(),
+            items = carousel.shelf().len(),
+            "viewer shelf read"
+        );
         strip::reveal(carousel);
         // The shelf is read: preload the photo each side of what
         // shows, so the first step either way is instant.
@@ -589,6 +626,19 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = *cx.theme();
+        if let Some(carousel) = self.carousel.as_mut()
+            && !carousel.paint_logged
+        {
+            carousel.paint_logged = true;
+            let media = carousel.current();
+            let ready = media.fetch.kind == ContentKind::Photo
+                && on_disk(media).is_some_and(|file| picture_ready(PictureSize::Full, &file, cx));
+            tracing::info!(
+                first_paint_ms = carousel.opened_at.elapsed().as_millis(),
+                ready,
+                "viewer first paint"
+            );
+        }
         let carousel = self.carousel.as_ref()?;
         // It takes the keyboard as it opens, and back when the video
         // player that had it goes with the video.
@@ -644,13 +694,11 @@ impl ConversationView {
         // menu (4), the photo editor (4) and a question over a
         // dialog (5) still draw over the viewer.
         Some(
-            deferred(
-                anchored()
-                    .position(point(px(0.0), px(0.0)))
-                    .child(fade_in("carousel-in", layer)),
-            )
-            .with_priority(3)
-            .into_any_element(),
+            // No fade-in over the whole viewer: a preloaded
+            // picture is sharp at open and shows at once.
+            deferred(anchored().position(point(px(0.0), px(0.0))).child(layer))
+                .with_priority(3)
+                .into_any_element(),
         )
     }
 
@@ -905,7 +953,10 @@ impl ConversationView {
             }),
         );
         let content = match carousel.moved {
-            Moved::Opened => fade_in(id, content).into_any_element(),
+            // Opening shows at once, sharp when preloaded: the
+            // fade-in held a ready picture at partial opacity
+            // for its whole run, which read as a slow open.
+            Moved::Opened => content.into_any_element(),
             Moved::Older => slide_in(id, content, -SLIDE).into_any_element(),
             Moved::Newer => slide_in(id, content, SLIDE).into_any_element(),
         };

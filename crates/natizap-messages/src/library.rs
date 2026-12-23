@@ -225,18 +225,34 @@ impl Library {
         self.status.clear();
     }
 
-    /// The small copies the photos and videos lack, newest first,
-    /// status items after the media ones: the index is the place
-    /// in media-then-status order, as the carousel shelves them.
-    pub(crate) fn small_copies_wanted(&self) -> Vec<thumbs::Wanted> {
-        self.media
+    /// The small copies the photos and videos lack, nearest the
+    /// item showing first and at most `limit` of them: the index
+    /// is the place in media-then-status order, as the carousel
+    /// shelves them. Making every missing copy on open decoded
+    /// the whole chat's originals in batches behind the viewer,
+    /// competing with the picture opening; the strip only draws
+    /// the tiles near what shows, and a far tile falls back to
+    /// its preview or original scaled down until a later open
+    /// nearer it makes its copy.
+    pub(crate) fn small_copies_wanted_near(
+        &self,
+        at: Option<usize>,
+        limit: usize,
+    ) -> Vec<thumbs::Wanted> {
+        let mut wanted: Vec<thumbs::Wanted> = self
+            .media
             .iter()
             .chain(&self.status)
             .enumerate()
             .filter_map(|(index, item)| {
                 Some((index, item.original.clone()?, item.small_path.clone()))
             })
-            .collect()
+            .collect();
+        if let Some(at) = at {
+            wanted.sort_by_key(|(index, _, _)| index.abs_diff(at));
+        }
+        wanted.truncate(limit);
+        wanted
     }
 
     /// Reads `chats`' library from the store at `path`, with the small

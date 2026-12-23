@@ -25,20 +25,29 @@ use crate::pdf::{
 };
 
 impl ConversationView {
-    /// Opens `file` in the PDF viewer: its page count is read first, then
-    /// its first page is drawn.
+    /// Opens `file` in the PDF viewer: one background read of
+    /// the document gives the page count and draws the first
+    /// page. Reading it once for the count and again to draw
+    /// (the whole file parsed twice in series) sat in front of
+    /// the first page showing.
     pub(crate) fn open_pdf(&mut self, name: String, file: PathBuf, cx: &mut Context<Self>) {
+        let opened_at = std::time::Instant::now();
         // Replacing a shown document deletes its drawn pages:
         // they are private content in the temp folder.
         if let Some(old) = self.pdf.take() {
             delete_pages_dir(old.dir.clone(), cx);
         }
         let path = file.clone();
+        let dir = pages_dir(&file);
+        let drawing_dir = dir.clone();
         let reading = cx.background_spawn(async move {
-            PdfDocument::open(&path).map(|document| document.pages())
+            let document = PdfDocument::open(&path)?;
+            let pages = document.pages();
+            let first =
+                (pages > 0).then(|| draw_document_into(&document, 0, FIT_WIDTH, &drawing_dir));
+            Ok::<_, PdfError>((pages, first))
         });
         let opened = file.clone();
-        let dir = pages_dir(&file);
         self.pdf = Some(PdfView::new(name, file, dir, cx.focus_handle()));
         cx.spawn(async move |this, cx| {
             let read = reading.await;
@@ -51,9 +60,29 @@ impl ConversationView {
                     return;
                 }
                 match read {
-                    Ok(pages) if pages > 0 => {
+                    Ok((pages, first)) if pages > 0 => {
                         view.pages = pages;
-                        this.draw_pdf_page(cx);
+                        tracing::info!(
+                            first_page_ms = opened_at.elapsed().as_millis(),
+                            pages,
+                            "pdf viewer first page"
+                        );
+                        match first {
+                            // Still on the first page at fit
+                            // width, as opened: show what the
+                            // opening read drew. Zoomed meanwhile,
+                            // draw at the width now showing.
+                            Some(Ok(file))
+                                if view.page == 0 && (view.width - FIT_WIDTH).abs() < 0.5 =>
+                            {
+                                view.drawn = Some((0, FIT_WIDTH));
+                                view.image = Some(file);
+                            }
+                            Some(Err(error)) if view.page == 0 => {
+                                view.error = Some(error);
+                            }
+                            _ => this.draw_pdf_page(cx),
+                        }
                         this.load_pdf_words(cx);
                     }
                     Ok(_) => view.error = Some(PdfError::Empty),
@@ -874,7 +903,23 @@ fn draw_into(
     if file.exists() {
         return Ok(file);
     }
-    let image = PdfDocument::open(path).and_then(|document| document.draw(page, width))?;
+    let document = PdfDocument::open(path)?;
+    draw_document_into(&document, page, width, dir)
+}
+
+/// Draws `page` of an already-open `document` into its file
+/// under `dir`, as [`draw_into`] does from a path.
+fn draw_document_into(
+    document: &PdfDocument,
+    page: usize,
+    width: f32,
+    dir: &std::path::Path,
+) -> Result<PathBuf, PdfError> {
+    let file = dir.join(format!("page-{page}-{width}.jpg"));
+    if file.exists() {
+        return Ok(file);
+    }
+    let image = document.draw(page, width)?;
     std::fs::create_dir_all(dir).map_err(|_| PdfError::Drawing)?;
     // Written aside and renamed, so a half-written page never shows.
     let partial = file.with_extension("part");

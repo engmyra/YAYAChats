@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{AnyView, Entity, FocusHandle, Pixels, Point, ScrollHandle, Task};
 use natizap_protocol::ChatId;
@@ -71,6 +72,11 @@ pub(crate) struct Carousel {
     /// Where `current` is on the shelf, once read and found.
     at: Option<usize>,
     pub(crate) moved: Moved,
+    /// When this opening began, for the open-to-first-paint
+    /// timing line in the log.
+    pub(crate) opened_at: Instant,
+    /// The first-paint timing line has been logged.
+    pub(crate) paint_logged: bool,
     /// Small copies made while it shows, by index into the shelf.
     pub(crate) made: HashMap<usize, PathBuf>,
     /// The video playing, by message id, as the app handed it over.
@@ -134,6 +140,8 @@ impl Carousel {
             current: media,
             at: None,
             moved: Moved::Opened,
+            opened_at: Instant::now(),
+            paint_logged: false,
             made: HashMap::new(),
             player: None,
             asked: None,
