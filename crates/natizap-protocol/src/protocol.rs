@@ -161,6 +161,13 @@ impl Protocol {
         );
     }
 
+    /// Whether a client is connected right now, for send diagnostics:
+    /// a send started while this is false fails offline at once.
+    #[must_use]
+    pub fn connected(&self) -> bool {
+        self.connection.is_set()
+    }
+
     /// Sends a text message to `chat`, optionally replying to another.
     /// `mentions` are the people its `@` and digits name, so their phones
     /// show their names and tell them.

@@ -96,7 +96,7 @@ pub(crate) async fn forward(
     let sent = client
         .send_message(to, message)
         .await
-        .map_err(|error| ActionError::Rejected(error.to_string()))?;
+        .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))?;
     Ok(sent.message_id.into_string())
 }
 
@@ -106,12 +106,20 @@ pub(crate) async fn send(
     mut outgoing: Outgoing,
     reply: Option<Reply>,
 ) -> Result<SentMedia, ActionError> {
-    let rejected = |error: &dyn std::fmt::Display| ActionError::Rejected(error.to_string());
     let (kind, caption, view_once) = (outgoing.kind, outgoing.caption.take(), outgoing.view_once);
-    let (media, fresh) = upload(&client, outgoing).await?;
+    // Stage-named errors: the send log must tell an upload refusal
+    // from a refused message stanza and from a bad reply quote,
+    // which used to collapse into one "Not sent" bubble.
+    let (media, fresh) = upload(&client, outgoing)
+        .await
+        .map_err(|error| ActionError::Rejected(format!("upload: {error}")))?;
     let mut message = media_message(kind, &media, caption, Some(fresh));
     if let Some(reply) = reply {
-        attach_context(&mut message, reply_context(&client, reply)?);
+        attach_context(
+            &mut message,
+            reply_context(&client, reply)
+                .map_err(|error| ActionError::Rejected(format!("reply context: {error}")))?,
+        );
     }
     if view_once {
         message = seal_once(message);
@@ -119,7 +127,7 @@ pub(crate) async fn send(
     let sent = client
         .send_message(to, message)
         .await
-        .map_err(|error| rejected(&error))?;
+        .map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))?;
     Ok(SentMedia {
         id: sent.message_id.into_string(),
         media,

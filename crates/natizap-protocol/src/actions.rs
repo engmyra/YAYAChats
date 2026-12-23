@@ -25,6 +25,13 @@ impl Connection {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = client;
     }
 
+    pub(crate) fn is_set(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     pub(crate) fn client(&self) -> Result<Arc<Client>, ActionError> {
         self.0
             .lock()
@@ -164,7 +171,10 @@ pub(crate) async fn send_text(
 ) -> Result<Sent, ActionError> {
     let mut message = wa::Message::text(text);
     let context = match reply {
-        Some(reply) => Some(reply_context(&client, reply)?),
+        Some(reply) => Some(
+            reply_context(&client, reply)
+                .map_err(|error| ActionError::Rejected(format!("reply context: {error}")))?,
+        ),
         None => (!mentions.is_empty() || mention_all).then(wa::ContextInfo::default),
     };
     if let Some(mut context) = context {
@@ -185,7 +195,7 @@ pub(crate) async fn send_text(
     if took_ms > 2_000 || sent.is_err() {
         tracing::warn!(group, took_ms, ok = sent.is_ok(), "text send answered slowly");
     }
-    let sent = sent.map_err(|error| ActionError::Rejected(error.to_string()))?;
+    let sent = sent.map_err(|error| ActionError::Rejected(format!("send stanza: {error}")))?;
     Ok(Sent {
         id: sent.message_id.into_string(),
         secret: None,

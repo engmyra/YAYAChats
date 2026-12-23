@@ -3,12 +3,16 @@
 
 use chrono::Local;
 use gpui::{AppContext as _, Context};
-use natizap_protocol::{ChatId, PinFor};
+use std::path::PathBuf;
+
+use natizap_protocol::{ChatId, ContentKind, PinFor};
 
 use super::Pane;
+use super::sending::send_note;
 use super::{Input, MessageLog};
 use crate::message::MessageChange;
 use crate::poll::Ballot;
+use crate::send_preview::SendAs;
 
 impl MessageLog {
     /// Deletes this account's own message in the open chat for everyone.
@@ -57,13 +61,54 @@ impl MessageLog {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
             return;
         };
+        send_note(
+            "retry",
+            &chat,
+            ContentKind::Text,
+            &format!("failed_id={message_id}"),
+        );
         self.send_input(Input::from(MessageChange::Removed {
             chat,
             id: message_id,
         }));
-        let mention_all = self.mention_all_allowed(pane) == Some(true)
-            && crate::view::mentions::typed_all(&text);
+        let mention_all =
+            self.mention_all_allowed(pane) == Some(true) && crate::view::mentions::typed_all(&text);
         self.send(pane, text, None, &[], mention_all, cx);
+    }
+
+    /// Sends a failed file again from its kept copy in the Sent
+    /// folder, with its caption, in place of the failed bubble
+    /// (fix269): a failed photo used to offer no Send again at all,
+    /// so the user re-picked the file by hand. View-once never
+    /// comes here; its menu offers nothing.
+    pub(crate) fn send_file_again(
+        &mut self,
+        pane: Pane,
+        message_id: String,
+        file: PathBuf,
+        caption: Option<String>,
+        kind: ContentKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
+            return;
+        };
+        send_note(
+            "retry",
+            &chat,
+            kind,
+            &format!("failed_id={message_id} file_kept={}", file.is_file()),
+        );
+        self.send_input(Input::from(MessageChange::Removed {
+            chat: chat.clone(),
+            id: message_id,
+        }));
+        let send_as = if kind == ContentKind::Document {
+            SendAs::Document
+        } else {
+            SendAs::Media
+        };
+        self.send_file_to(chat, file, caption, None, send_as, cx);
     }
 
     /// Puts `text` in place of the text of this account's message

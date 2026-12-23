@@ -167,6 +167,38 @@ impl ConversationView {
                 });
             });
         }
+        // A failed file with its kept copy on disk can go again as
+        // itself, caption included (fix269); view-once (sealed)
+        // never, and an album head retries only its own file.
+        if bubble.delivery == Delivery::Failed
+            && bubble.sealed.is_none()
+            && let Some(media) = &bubble.media
+            && let Some(file) = &media.file
+        {
+            let (sending, id, file, caption, kind) = (
+                view.clone(),
+                bubble.id.to_string(),
+                file.clone(),
+                bubble.source_text.clone(),
+                media.fetch.kind,
+            );
+            menu = menu.action(Icon::Send, cx.tr("Send again"), move |_, cx| {
+                let _ = sending.update(cx, |view, cx| {
+                    view.close_message_popup(cx);
+                    let pane = view.pane;
+                    view.log.update(cx, |log, cx| {
+                        log.send_file_again(
+                            pane,
+                            id.clone(),
+                            file.clone(),
+                            caption.clone(),
+                            kind,
+                            cx,
+                        );
+                    });
+                });
+            });
+        }
         // A message WhatsApp never took is only on this computer: it can be
         // sent again, copied or deleted, nothing more.
         let taken = bubble.delivery != Delivery::Failed;

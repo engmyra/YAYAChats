@@ -153,8 +153,10 @@ fn changes(event: &Event) -> Vec<MessageChange> {
                     .as_ref()
                     .map_or_else(|| ChatId::new(""), |from| ChatId::new(&from.to_string()));
                 natizap_ui::log_note(&format!(
-                    "server nacked a sent message: code={code} group={}",
-                    chat.is_group()
+                    "send: stage=nack server nacked a sent message: code={code} group={} chat_kind={} id={}",
+                    chat.is_group(),
+                    crate::log::chat_kind(&chat),
+                    ack.id
                 ));
                 vec![MessageChange::Nacked {
                     chat,

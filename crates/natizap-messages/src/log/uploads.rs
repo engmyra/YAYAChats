@@ -7,7 +7,7 @@ use natizap_playback::{Heard, NoteTake, save_recording};
 use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin, Outgoing, Reply};
 
 use super::Pane;
-use super::sending::outgoing_message;
+use super::sending::{outgoing_message, send_note};
 use super::{Input, MessageLog, MessageSent, SendFailed};
 use crate::media::Fetch;
 use crate::message::{MessageChange, ViewOnce};
@@ -144,7 +144,12 @@ impl MessageLog {
                         });
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "could not send a file");
+                        send_note(
+                            "prepare-error",
+                            &chat,
+                            ContentKind::Document,
+                            &format!("local_id={local_id} error={error}"),
+                        );
                         let _ = this.update(cx, |_, cx| {
                             cx.emit(SendFailed { reason: error });
                         });
@@ -228,7 +233,12 @@ impl MessageLog {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "could not send a voice note");
+                    send_note(
+                        "prepare-error",
+                        &chat,
+                        ContentKind::VoiceMessage,
+                        &format!("local_id={local_id} error={error}"),
+                    );
                     let _ = this.update(cx, |_, cx| {
                         cx.emit(SendFailed { reason: error });
                     });
@@ -291,7 +301,12 @@ impl MessageLog {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "could not send a video note");
+                    send_note(
+                        "prepare-error",
+                        &chat,
+                        ContentKind::Video,
+                        &format!("local_id={local_id} error={error}"),
+                    );
                     let _ = this.update(cx, |_, cx| {
                         cx.emit(SendFailed { reason: error });
                     });
@@ -345,6 +360,27 @@ impl MessageLog {
             outgoing.file_name.clone().or(picked_name),
             cx,
         );
+        send_note(
+            "prepared",
+            &chat,
+            outgoing.kind,
+            &format!(
+                "local_id={local_id} connected={} size={} mime={} width={:?} height={:?} seconds={:?} caption_len={} reply={} view_once={}",
+                self.protocol.read(cx).connected(),
+                outgoing.bytes.len(),
+                outgoing.mime,
+                outgoing.width,
+                outgoing.height,
+                outgoing.seconds,
+                outgoing
+                    .caption
+                    .as_deref()
+                    .map_or(0, |caption| caption.chars().count()),
+                reply.is_some(),
+                outgoing.view_once
+            ),
+        );
+        let kind = outgoing.kind;
         let sending = self
             .protocol
             .read(cx)
@@ -353,6 +389,12 @@ impl MessageLog {
         cx.background_spawn(async move {
             let change = match sending.await {
                 Ok(sent) => {
+                    send_note(
+                        "accepted",
+                        &chat,
+                        kind,
+                        &format!("local_id={local_id} id={}", sent.id),
+                    );
                     sent_copy.keep();
                     MessageChange::Accepted {
                         chat,
@@ -363,7 +405,12 @@ impl MessageLog {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "file not sent");
+                    send_note(
+                        "rejected",
+                        &chat,
+                        kind,
+                        &format!("local_id={local_id} error={error}"),
+                    );
                     MessageChange::Rejected { chat, local_id }
                 }
             };

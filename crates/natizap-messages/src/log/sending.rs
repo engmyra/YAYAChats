@@ -17,6 +17,33 @@ use crate::items::with_sent;
 use crate::message::{Delivery, Message, MessageChange};
 use crate::send_preview::SendAs;
 
+/// What kind of chat a send goes to, for the send log: never the
+/// address itself, so a shared log names no chat.
+pub(crate) fn chat_kind(chat: &ChatId) -> &'static str {
+    if chat.is_group() {
+        "group"
+    } else if chat.is_bot() {
+        "bot"
+    } else if chat.as_str().ends_with("@newsletter") {
+        "channel"
+    } else if chat.as_str().ends_with("@broadcast") {
+        "broadcast"
+    } else {
+        "direct"
+    }
+}
+
+/// One send-diagnostics line in yayachats.log (fix269): stage, chat
+/// kind, content kind and ids only — never message text or captions,
+/// so Boss can share the log and the failing stage is named.
+pub(super) fn send_note(stage: &str, chat: &ChatId, kind: ContentKind, detail: &str) {
+    natizap_ui::log_note(&format!(
+        "send: stage={stage} chat_kind={} kind={} {detail}",
+        chat_kind(chat),
+        kind.label()
+    ));
+}
+
 impl MessageLog {
     /// Sends `text` to the open chat, optionally replying to a message and
     /// naming `mentions` (see [`natizap_protocol::Protocol::send_text`]).
@@ -64,6 +91,18 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) -> Task<Result<String, ActionError>> {
         let (local_id, sent_at) = (self.next_local_id(), Local::now().timestamp());
+        send_note(
+            "start",
+            &chat,
+            ContentKind::Text,
+            &format!(
+                "local_id={local_id} connected={} reply={} mentions={} mention_all={mention_all} text_len={}",
+                self.protocol.read(cx).connected(),
+                reply.is_some(),
+                mentions.len(),
+                text.chars().count()
+            ),
+        );
         let mut message = outgoing_message(&chat, &local_id, sent_at, reply.as_ref());
         message.text = Some(text.clone());
         self.file_sending(message, cx);
@@ -78,7 +117,7 @@ impl MessageLog {
             self.protocol
                 .read(cx)
                 .send_text(&chat, text, reply, mentions, mention_all, cx);
-        self.settle(chat, local_id, sending, cx)
+        self.settle(chat, local_id, ContentKind::Text, sending, cx)
     }
 
     /// Files `message`, just sent from this computer, and shows it at once
@@ -125,7 +164,8 @@ impl MessageLog {
             .protocol
             .read(cx)
             .send_answer(&chat, label, answer, offered, cx);
-        self.settle(chat, local_id, sending, cx).detach();
+        self.settle(chat, local_id, ContentKind::Text, sending, cx)
+            .detach();
     }
 
     /// Sends shared contacts or a poll to the open chat.
@@ -149,9 +189,19 @@ impl MessageLog {
             text: message.text.clone().unwrap_or_default(),
             sent_at,
         });
+        let kind = message.kind;
+        send_note(
+            "start",
+            &chat,
+            kind,
+            &format!(
+                "local_id={local_id} connected={}",
+                self.protocol.read(cx).connected()
+            ),
+        );
         self.file_sending(message, cx);
         let sending = self.protocol.read(cx).send_extra(&chat, extra, cx);
-        self.settle(chat, local_id, sending, cx).detach();
+        self.settle(chat, local_id, kind, sending, cx).detach();
     }
 
     /// Files what becomes of the message sent as `local_id` once WhatsApp
@@ -160,12 +210,27 @@ impl MessageLog {
         &self,
         chat: ChatId,
         local_id: String,
+        kind: ContentKind,
         sending: Task<Result<Sent, ActionError>>,
         cx: &mut Context<Self>,
     ) -> Task<Result<String, ActionError>> {
         let inputs = self.inputs.clone();
         cx.background_spawn(async move {
             let sent = sending.await;
+            match &sent {
+                Ok(sent) => send_note(
+                    "accepted",
+                    &chat,
+                    kind,
+                    &format!("local_id={local_id} id={}", sent.id),
+                ),
+                Err(error) => send_note(
+                    "rejected",
+                    &chat,
+                    kind,
+                    &format!("local_id={local_id} error={error}"),
+                ),
+            }
             let change = match &sent {
                 Ok(sent) => MessageChange::Accepted {
                     chat,
@@ -352,6 +417,7 @@ impl MessageLog {
                 };
                 queued.push((
                     local_id,
+                    forwarded.forward.kind,
                     forwarded.forward.clone(),
                     sent_copy,
                     fetch_after,
@@ -360,7 +426,7 @@ impl MessageLog {
             }
             let inputs = self.inputs.clone();
             cx.spawn(async move |log, cx| {
-                for (local_id, forward, sent_copy, fetch_after, is_note) in queued {
+                for (local_id, forward_kind, forward, sent_copy, fetch_after, is_note) in queued {
                     let Ok(sending) = log.update(cx, |log, cx| {
                         if is_note {
                             log.protocol.read(cx).send_text(
@@ -469,6 +535,20 @@ impl MessageLog {
                     {
                         cx.background_spawn(async move { sent_copy.keep() }).await;
                     }
+                    match &accepted {
+                        Ok(sent) => send_note(
+                            "accepted",
+                            &chat,
+                            forward_kind,
+                            &format!("local_id={local_id} id={} forward=true", sent.id),
+                        ),
+                        Err(error) => send_note(
+                            "rejected",
+                            &chat,
+                            forward_kind,
+                            &format!("local_id={local_id} forward=true error={error}"),
+                        ),
+                    }
                     let change = match accepted {
                         Ok(sent) => MessageChange::Accepted {
                             chat: chat.clone(),
@@ -528,6 +608,15 @@ impl MessageLog {
             Some("WhatsApp Sticker.webp".to_owned()),
             cx,
         );
+        send_note(
+            "start",
+            &chat,
+            ContentKind::Sticker,
+            &format!(
+                "local_id={local_id} connected={}",
+                self.protocol.read(cx).connected()
+            ),
+        );
         let sending = self
             .protocol
             .read(cx)
@@ -538,6 +627,12 @@ impl MessageLog {
                 // Gone up again when its link had expired: it now lives
                 // somewhere else.
                 Ok(sent) => {
+                    send_note(
+                        "accepted",
+                        &chat,
+                        ContentKind::Sticker,
+                        &format!("local_id={local_id} id={}", sent.id),
+                    );
                     sent_copy.keep();
                     MessageChange::Accepted {
                         chat,
@@ -548,7 +643,12 @@ impl MessageLog {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "sticker not sent");
+                    send_note(
+                        "rejected",
+                        &chat,
+                        ContentKind::Sticker,
+                        &format!("local_id={local_id} error={error}"),
+                    );
                     MessageChange::Rejected { chat, local_id }
                 }
             };

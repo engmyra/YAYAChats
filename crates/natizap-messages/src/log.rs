@@ -58,6 +58,7 @@ pub(crate) use translate::{TranslateFailure, Translation};
 mod scheduled;
 use scheduled::Schedule;
 mod sending;
+pub(crate) use sending::chat_kind;
 mod storage;
 mod summing;
 mod typing;
