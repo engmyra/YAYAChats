@@ -195,7 +195,7 @@ impl MessageLog {
     /// to WhatsApp, and the other side never sees it.
     pub(crate) fn set_local_note(&mut self, message_id: String, note: Option<String>) {
         let note = note
-            .map(|note| note.trim().to_owned())
+            .map(|note| note.trim().chars().take(120).collect::<String>())
             .filter(|note| !note.is_empty());
         self.send_input(Input::from(MessageChange::LocalNote { message_id, note }));
     }

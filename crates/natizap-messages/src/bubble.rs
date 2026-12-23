@@ -825,13 +825,13 @@ fn local_note_pill(
     view: &WeakEntity<ConversationView>,
     theme: Theme,
     cx: &App,
-) -> Option<Div> {
+) -> Option<Stateful<Div>> {
     let note = bubble.local_note.clone()?;
     let (view, bubble) = (view.clone(), bubble.clone());
     Some(
         div()
             .id(SharedString::from(format!("local-note-{}", bubble.id)))
-            .max_w_full()
+            .max_w(px(280.0))
             .flex()
             .items_start()
             .gap_1()
@@ -851,7 +851,7 @@ fn local_note_pill(
                     .flex_none()
                     .text_color(rgb(theme.accent)),
             )
-            .child(div().min_w_0().child(note))
+            .child(div().min_w_0().line_clamp(2).child(note))
             .on_click(move |_, _, cx| {
                 let _ = view.update(cx, |view, cx| view.ask_to_note(&bubble, cx));
             }),

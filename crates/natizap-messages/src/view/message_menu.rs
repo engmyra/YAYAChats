@@ -487,6 +487,8 @@ impl ConversationView {
             }
         };
         let id = bubble.id.to_string();
+        let theme = *cx.theme();
+        let typed = self.note_input.read(cx).text().trim().chars().count();
         let mut dialog = AlertDialog::new(
             cx.tr(if bubble.local_note.is_some() {
                 "Edit note"
@@ -496,9 +498,25 @@ impl ConversationView {
             close.clone(),
         )
         .description(
-            cx.tr("Only you see this note, beside the file. It is not sent to the other side."),
+            cx.tr("Only you see this note, beside the file. It is not sent to the other side. Maximum 120 characters."),
         )
-        .body(self.note_input.clone())
+        .body(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(self.note_input.clone())
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(if typed > 120 {
+                            theme.alert
+                        } else {
+                            theme.muted
+                        }))
+                        .child(format!("{typed}/120")),
+                ),
+        )
         .action(cx.tr("Cancel"), ButtonVariant::Ghost, close);
         if bubble.local_note.is_some() {
             let (view, id) = (view.clone(), id.clone());
@@ -513,6 +531,10 @@ impl ConversationView {
         dialog.action(cx.tr("Save note"), ButtonVariant::Primary, move |_, cx| {
             let _ = view.update(cx, |view, cx| {
                 let typed = view.note_input.read(cx).text().to_owned();
+                if typed.trim().chars().count() > 120 {
+                    cx.notify();
+                    return;
+                }
                 view.close_message_popup(cx);
                 view.log
                     .update(cx, |log, _| log.set_local_note(id.clone(), Some(typed)));
