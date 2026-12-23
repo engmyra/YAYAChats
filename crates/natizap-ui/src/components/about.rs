@@ -18,7 +18,7 @@ use crate::theme::ActiveTheme as _;
 /// The original natizap this fork is based on.
 const ORIGINAL_URL: &str = "https://github.com/Murilinho145SG/natizap";
 /// This fork, YAYAChats.
-const FORK_URL: &str = "https://github.com/engmyra/natizap-arabic";
+const FORK_URL: &str = "https://github.com/engmyra/YAYAChats";
 
 /// About YAYAChats, with the diagnostics copy button. `extra` is
 /// what the binary knows at open (the shown account's store
@@ -183,7 +183,7 @@ impl Render for AboutSettings {
                         .label(cx.tr("Check for updates"))
                         .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(|_, _, _, cx| {
-                            cx.open_url("https://github.com/engmyra/natizap-arabic/releases");
+                            cx.open_url("https://github.com/engmyra/YAYAChats/releases");
                         })),
                 ),
             )

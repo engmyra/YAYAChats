@@ -639,7 +639,16 @@ impl Root {
         }
         cx.notify();
         if std::mem::take(&mut self.quit_pending) {
-            cx.quit();
+            // The warning was answered: a downloaded update installs
+            // on this close, unless put off with Later. Drafts are
+            // auto-saved per chat, as on any close.
+            if !self
+                .shared
+                .updater
+                .update(cx, |updater, cx| updater.install_on_close(cx))
+            {
+                cx.quit();
+            }
             return;
         }
         self.close_confirmed = true;

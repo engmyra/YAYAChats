@@ -920,7 +920,14 @@ impl Shell {
         };
         if asked {
             self.show(None, cx);
-        } else {
+        } else if !self
+            .shared
+            .updater
+            .update(cx, |updater, cx| updater.install_on_close(cx))
+        {
+            // No warning owed and no update installing: quit as usual.
+            // install_on_close quitting itself, or staying open with
+            // the Download offer after a failed install, is its answer.
             cx.quit();
         }
     }

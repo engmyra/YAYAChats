@@ -29,7 +29,7 @@ const RELEASE_KEY: &str = include_str!("../release.pub");
 /// never upstream natizap. Named here, not read from the workspace
 /// metadata, so merging an upstream change cannot point the updater
 /// back at upstream and overwrite this fork with it.
-const REPOSITORY: &str = "engmyra/natizap-arabic";
+const REPOSITORY: &str = "engmyra/YAYAChats";
 
 /// GitHub's API refuses requests that do not name their client.
 const USER_AGENT: &str = "natizap-updater";
@@ -204,7 +204,7 @@ mod tests {
     fn reads_the_version_and_files_of_a_release() {
         let json = r#"{
             "tag_name": "v0.2.1",
-            "html_url": "https://github.com/engmyra/natizap-arabic/releases/tag/v0.2.1",
+            "html_url": "https://github.com/engmyra/YAYAChats/releases/tag/v0.2.1",
             "assets": [
                 {"name": "natizap_0.2.1_amd64.deb", "browser_download_url": "https://x/deb"},
                 {"name": "SHA256SUMS", "browser_download_url": "https://x/sums"}

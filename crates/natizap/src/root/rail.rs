@@ -23,6 +23,7 @@ use natizap_ui::{
     AboutSettings, BadgeTone, Button, ButtonVariant, Icon, RAIL_AVATAR, Rail, SettingsClosed,
     SettingsPage, SettingsWindow, avatar, badge, count_label, rail_avatar,
 };
+use natizap_update::UpdateSettings;
 
 use super::brand::mark;
 use super::{Place, Root};
@@ -576,6 +577,15 @@ impl Root {
                 cx.new(|cx| TraySettings::new(keep_running, cx)),
             )
             .searchable(&[("Show in the tray (near the clock)", "tray icon exit close")]),
+            SettingsPage::new(
+                Icon::Download,
+                "Updates",
+                cx.new(|cx| UpdateSettings::new(self.shared.updater.clone(), cx)),
+            )
+            .searchable(&[(
+                "Auto update",
+                "automatic update download install restart update done version",
+            )]),
             SettingsPage::new(
                 Icon::Summary,
                 "About",
