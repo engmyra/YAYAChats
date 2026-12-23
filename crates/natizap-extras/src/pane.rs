@@ -966,11 +966,20 @@ impl ExtrasPane {
         self.azkar_at = self.azkar_at.wrapping_add(1);
         self.azkar_seq = self.azkar_seq.wrapping_add(1);
         let seq = self.azkar_seq;
-        self.azkar_shown = Some((text, Instant::now() + Duration::from_secs(5), seq));
+        // A long azkar wraps to more lines (fix264) and stays
+        // long enough to read them: five seconds, plus two a
+        // line past the second, fifteen at the most.
+        let lines = text
+            .lines()
+            .map(|line| line.chars().count().div_ceil(38).max(1))
+            .sum::<usize>()
+            .max(1);
+        let showing = Duration::from_secs((5 + lines.saturating_sub(2) * 2).min(15) as u64);
+        self.azkar_shown = Some((text, Instant::now() + showing, seq));
         self.save();
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async {
-                std::thread::sleep(Duration::from_secs(5));
+            cx.background_spawn(async move {
+                std::thread::sleep(showing);
             })
             .await;
             let _ = this.update(cx, |pane, cx| {

@@ -107,6 +107,10 @@ pub struct Notifier {
     /// it shrink back to it, so it never sinks under the taskbar.
     /// Empty while no card shows.
     float_anchor: Option<(f32, f32)>,
+    /// Height the floating azkar pill now takes at the corner
+    /// (fix264: it grows with long text), plus its gap: the
+    /// default lane rests above it. Zero while no pill shows.
+    azkar_lane: f32,
     _card_tasks: HashMap<u64, Task<()>>,
     _tasks: [Task<()>; 2],
 }
@@ -187,8 +191,26 @@ impl Notifier {
             card_seq: 0,
             float_window: None,
             float_anchor: None,
+            azkar_lane: 0.0,
             _card_tasks: HashMap::new(),
             _tasks: [hearing, loading],
+        }
+    }
+
+    /// The floating azkar pill now takes `lane` pixels at the
+    /// corner (its height and gap), or none at zero (fix264):
+    /// the default stack lane moves above it, and back down
+    /// when it goes. A dragged place is the user's and stays.
+    pub fn set_azkar_lane(&mut self, lane: f32, cx: &mut Context<Self>) {
+        if (self.azkar_lane - lane).abs() < 0.5 {
+            return;
+        }
+        self.azkar_lane = lane;
+        if self.float_window.is_some()
+            && !(self.preferences.float_movable && self.preferences.float_place.is_some())
+        {
+            self.float_anchor = None;
+            self.show_float(cx);
         }
     }
 
@@ -635,7 +657,7 @@ impl Notifier {
         let height = f32::from(stack.height);
         let corner = 24.0;
         // The azkar pill's lane at the very corner stays clear.
-        let azkar_lane = 64.0 + 12.0;
+        let azkar_lane = self.azkar_lane;
         let (left, bottom) = match (self.preferences.float_movable, self.preferences.float_place) {
             (true, Some(place)) => self.float_anchor.unwrap_or((place.0, place.1 + height)),
             _ => cx

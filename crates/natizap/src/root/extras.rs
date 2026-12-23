@@ -66,7 +66,7 @@ impl Root {
                 .absolute()
                 .top(natizap_ui::TITLE_STRIP_HEIGHT + px(8.0))
                 .right(px(12.0))
-                .max_w(px(380.0))
+                .max_w(px(460.0))
                 .child(fade_in(
                     SharedString::from(format!("azkar-pill-{seq}")),
                     theme
@@ -74,12 +74,13 @@ impl Root {
                         .id("azkar-pill")
                         .px_4()
                         .py_2()
-                        .rounded_full()
+                        .rounded(px(18.0))
                         .bg(rgb(theme.raised))
                         .border_1()
                         .border_color(rgb(theme.accent))
                         .text_size(px(15.0))
-                        .child(text)
+                        .line_height(gpui::relative(1.5))
+                        .child(div().max_w_full().text_center().child(text))
                         .on_click(cx.listener(|root, _, _, cx| {
                             if let Some(pane) = root.places.prayer.clone() {
                                 pane.update(cx, |pane, cx| {
@@ -262,9 +263,41 @@ impl Root {
     }
 }
 
-/// How big the floating azkar pill is: one or two lines of Arabic
-/// in a pill over the desktop's corner.
-const AZKAR_FLOAT_SIZE: gpui::Size<gpui::Pixels> = size(px(400.0), px(64.0));
+/// How wide the floating azkar pill is, over the desktop's
+/// corner. Its height grows with the text (fix264): a fixed
+/// 64px cut long azkar off, so the window is sized for the
+/// lines the text wraps to, up to ten.
+const AZKAR_FLOAT_WIDTH: f32 = 440.0;
+const AZKAR_FLOAT_MIN_HEIGHT: f32 = 64.0;
+const AZKAR_FLOAT_MAX_LINES: usize = 10;
+
+/// Lines `text` wraps to in the pill: about 38 visible
+/// characters a line at its size and width, Arabic vowel marks
+/// riding on their letters and taking no width of their own,
+/// and a line the text itself breaks counting its own lines.
+fn azkar_lines(text: &str) -> usize {
+    text.lines()
+        .map(|line| {
+            let visible = line
+                .chars()
+                .filter(|ch| !matches!(ch, '\u{64b}'..='\u{652}' | '\u{670}'))
+                .count();
+            visible.div_ceil(38).max(1)
+        })
+        .sum::<usize>()
+        .clamp(1, AZKAR_FLOAT_MAX_LINES)
+}
+
+/// The floating pill's window size for `text`: its width, and
+/// a height for its lines -- 24px a line at 16px text, the
+/// pill's padding and the transparent margin around it.
+fn azkar_float_size(text: &str) -> gpui::Size<gpui::Pixels> {
+    let lines = azkar_lines(text) as f32;
+    size(
+        px(AZKAR_FLOAT_WIDTH),
+        px((lines * 24.0 + 28.0).max(AZKAR_FLOAT_MIN_HEIGHT)),
+    )
+}
 /// How far from the screen's corner it sits, clear of the taskbar
 /// through the display's visible bounds.
 const AZKAR_FLOAT_CORNER: gpui::Pixels = px(24.0);
@@ -316,13 +349,14 @@ impl Render for AzkarFloatView {
                     .items_center()
                     .justify_center()
                     .px_5()
-                    .py_1()
-                    .rounded_full()
+                    .py_2()
+                    .rounded(px(20.0))
                     .overflow_hidden()
                     .bg(rgb(theme.raised))
                     .border_1()
                     .border_color(rgb(theme.accent))
                     .text_size(px(16.0))
+                    .line_height(gpui::relative(1.5))
                     .text_color(rgb(theme.text))
                     .cursor_pointer()
                     .child(div().text_center().child(self.text.clone()))
@@ -358,6 +392,8 @@ impl Root {
         .and_then(|pane| pane.read(cx).azkar().map(|(text, seq)| (pane, text, seq)));
         let Some((pane, text, seq)) = showing else {
             self.close_azkar_float(cx);
+            self.notifier
+                .update(cx, |notifier, cx| notifier.set_azkar_lane(0.0, cx));
             return;
         };
         if self
@@ -368,12 +404,18 @@ impl Root {
             return;
         }
         self.close_azkar_float(cx);
+        // Sized for its lines (fix264), bottom anchored at the
+        // corner: a long azkar grows upward, never under the
+        // taskbar, and the notification lane rests above it.
+        let float_size = azkar_float_size(&text);
+        self.notifier.update(cx, |notifier, cx| {
+            notifier.set_azkar_lane(f32::from(float_size.height) + 12.0, cx)
+        });
         // Above every other window, out of the taskbar, taking no
         // focus: on Windows a popup is a topmost tool window, as
         // the floating call's is, so it never steals the keyboard
         // from what the user minimized natizap to do.
-        let mut options =
-            crate::window_options("YAYAChats azkar", AZKAR_FLOAT_SIZE, AZKAR_FLOAT_SIZE, cx);
+        let mut options = crate::window_options("YAYAChats azkar", float_size, float_size, cx);
         options.kind = WindowKind::PopUp;
         options.focus = false;
         options.is_resizable = false;
@@ -387,14 +429,11 @@ impl Root {
                 .map_or(point(AZKAR_FLOAT_CORNER, AZKAR_FLOAT_CORNER), |display| {
                     let area = display.visible_bounds();
                     point(
-                        area.right() - AZKAR_FLOAT_SIZE.width - AZKAR_FLOAT_CORNER,
-                        area.bottom() - AZKAR_FLOAT_SIZE.height - AZKAR_FLOAT_CORNER,
+                        area.right() - float_size.width - AZKAR_FLOAT_CORNER,
+                        area.bottom() - float_size.height - AZKAR_FLOAT_CORNER,
                     )
                 });
-        options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(
-            origin,
-            AZKAR_FLOAT_SIZE,
-        )));
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, float_size)));
         match cx.open_window(options, |_, cx| {
             cx.new(|_| AzkarFloatView { text, seq, pane })
         }) {
@@ -449,4 +488,28 @@ fn azan_answer(
                 .text_color(rgb(theme.muted))
                 .child(label),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{azkar_float_size, azkar_lines};
+
+    #[test]
+    fn a_short_azkar_is_one_or_two_lines_at_the_old_height() {
+        assert_eq!(azkar_lines("سبحان الله"), 1);
+        assert_eq!(f32::from(azkar_float_size("سبحان الله").height), 64.0);
+    }
+
+    #[test]
+    fn a_long_azkar_wraps_to_more_lines_and_a_taller_pill() {
+        let long = "حسبي الله لا إله إلا هو عليه توكلت وهو رب العرش العظيم ".repeat(4);
+        assert!(azkar_lines(&long) >= 4);
+        assert!(f32::from(azkar_float_size(&long).height) > 64.0);
+        // Vowel marks ride on their letters: they add no lines.
+        assert_eq!(azkar_lines("سُبْحَانَ اللهِ وَبِحَمْدِهِ"), 1);
+        // Lines the text breaks itself each count.
+        assert_eq!(azkar_lines("one\ntwo\nthree"), 3);
+        // Never past ten lines, however long the remote line is.
+        assert_eq!(azkar_lines(&"word ".repeat(500)), 10);
+    }
 }
