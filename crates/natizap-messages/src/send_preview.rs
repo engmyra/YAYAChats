@@ -56,6 +56,13 @@ pub(crate) struct PreviewMinimized;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreviewDiscarded;
 
+/// A file was removed and its caption was left behind: the text goes
+/// back to the composer, so removing the picture never takes the
+/// words typed with it (the composer's own text became the first
+/// caption when the files were staged).
+#[derive(Debug, Clone)]
+pub(crate) struct PreviewCaptionLeft(pub(crate) String);
+
 /// What is staged changed: a file added, removed or edited, a caption
 /// typed, or how they go out toggled. The draft follows, debounced.
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +114,7 @@ impl EventEmitter<PreviewSent> for SendPreview {}
 impl EventEmitter<PreviewClosed> for SendPreview {}
 impl EventEmitter<PreviewMinimized> for SendPreview {}
 impl EventEmitter<PreviewDiscarded> for SendPreview {}
+impl EventEmitter<PreviewCaptionLeft> for SendPreview {}
 impl EventEmitter<PreviewChanged> for SendPreview {}
 
 impl SendPreview {
@@ -403,7 +411,10 @@ impl SendPreview {
         }
         self.keep_caption(cx);
         self.problem = None;
-        self.files.remove(index);
+        let removed = self.files.remove(index);
+        if !removed.caption.trim().is_empty() {
+            cx.emit(PreviewCaptionLeft(removed.caption));
+        }
         if self.files.is_empty() {
             cx.emit(PreviewDiscarded);
             return;
@@ -564,6 +575,19 @@ impl SendPreview {
     }
 }
 
+/// The composer text after a removed file's caption is left in it:
+/// the caption alone when the composer is empty, else under what is
+/// already there, one newline between unless one already stands.
+pub(crate) fn caption_left(existing: &str, caption: &str) -> String {
+    if existing.is_empty() {
+        caption.to_owned()
+    } else if existing.ends_with('\n') || caption.starts_with('\n') {
+        format!("{existing}{caption}")
+    } else {
+        format!("{existing}\n{caption}")
+    }
+}
+
 /// Which of `paths` join the `staged` files: files not staged yet, as
 /// many as fit under [`MOST_FILES`]. Folders cannot be sent.
 fn admitted(staged: &[&Path], paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -712,7 +736,7 @@ fn pasted_file(image: &Image) -> (&'static str, Vec<u8>) {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{MOST_FILES, admitted, fitted};
+    use super::{MOST_FILES, admitted, caption_left, fitted};
 
     /// A folder of its own for one test, removed when dropped.
     struct Folder(PathBuf);
@@ -752,6 +776,21 @@ mod tests {
         let given = vec![paths[0].clone(), paths[1].clone(), paths[1].clone()];
         assert_eq!(admitted(&staged, given), vec![paths[1].clone()]);
         Ok(())
+    }
+
+    #[test]
+    fn a_removed_files_caption_is_left_in_the_composer() {
+        // Empty composer: the caption is the text, exactly as typed.
+        assert_eq!(caption_left("", "fuel request"), "fuel request");
+        // Text already there (typed while minimized, say): the
+        // caption joins under it, nothing overwritten.
+        assert_eq!(
+            caption_left("see this", "fuel request"),
+            "see this\nfuel request"
+        );
+        // A newline already standing is not doubled.
+        assert_eq!(caption_left("see this\n", "fuel"), "see this\nfuel");
+        assert_eq!(caption_left("see this", "\nfuel"), "see this\nfuel");
     }
 
     #[test]

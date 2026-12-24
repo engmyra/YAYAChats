@@ -17,8 +17,8 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, FilesPasted, Icon};
 use super::ConversationView;
 use crate::quote::quote_block;
 use crate::send_preview::{
-    PreviewChanged, PreviewClosed, PreviewDiscarded, PreviewMinimized, PreviewSent, SendPreview,
-    write_pasted,
+    PreviewCaptionLeft, PreviewChanged, PreviewClosed, PreviewDiscarded, PreviewMinimized,
+    PreviewSent, SendPreview, caption_left, write_pasted,
 };
 use crate::text_pill::text_pill;
 
@@ -255,6 +255,20 @@ impl ConversationView {
         cx.subscribe_in(&preview, window, |this, _, _: &PreviewChanged, _, cx| {
             this.schedule_auto_draft(cx);
         })
+        .detach();
+        cx.subscribe_in(
+            &preview,
+            window,
+            |this, _, left: &PreviewCaptionLeft, window, cx| {
+                // A file was removed: its caption stays as composer
+                // text (under anything already typed there), so
+                // removing the picture never deletes the words.
+                let existing = this.composer.read(cx).text().to_owned();
+                let text = caption_left(&existing, &left.0);
+                this.composer
+                    .update(cx, |composer, cx| composer.set_text(&text, window, cx));
+            },
+        )
         .detach();
         cx.subscribe_in(&preview, window, |this, _, _: &PreviewMinimized, _, cx| {
             // Minimized to the Photo draft bar: the staged

@@ -428,7 +428,10 @@ own aspect (the preview box follows the file's dimensions, an
 edited copy's included, never stretched to a fixed shape), the
 caption in its own opaque row below it, a thumbnail strip only when
 more than one file waits (adding more lives in the caption bar for
-one file), and the options always showing; when it lands on a
+one file), and the options always showing; removing a file leaves
+its caption behind as composer text (under anything already typed
+there), so removing the picture never deletes the words — only
+Discard throws files and captions away together; when it lands on a
 video, `ConversationView` emits
 `PlayRequested`, which the binary answers with a `PlayerView` handed back
 through `ConversationView::show_player`. Voice notes and audio files play
