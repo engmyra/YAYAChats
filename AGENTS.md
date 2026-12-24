@@ -740,7 +740,11 @@ user run the same five tools by hand there — pick a chat or contact, set
 the query and limit, press Run (sending asks to confirm first) — and copy
 the output or save it as JSON or TXT to share with any AI; a hand run goes
 through the same access switches and journal as a connected agent, never
-around them. While an agent works, the chats it works in say so, as
+around them. `list_chats` with archived chats included orders shown and
+archived together by latest message (pinned first) before its limit, so
+archived chats are never cut off behind every shown one, and the panel's
+chat picker loads past any real chat count so an archived chat can be
+found there by typing. While an agent works, the chats it works in say so, as
 someone typing does: the binary hands `McpServer::at_work` to
 `ChatListView::set_agents_at_work`
 and `ConversationView::set_agents_at_work`. It also shows the agents'

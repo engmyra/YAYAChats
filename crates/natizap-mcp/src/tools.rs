@@ -283,17 +283,28 @@ fn search_hits(found: &[Message], chats: &[Chat], names: &HashMap<ChatId, Person
 
 fn list_chats(args: &ListChats, chats: &[Chat]) -> Value {
     let wanted = args.query.as_deref().map(str::to_lowercase);
-    Value::Array(
-        chats
-            .iter()
-            .filter(|chat| args.include_archived || !chat.archived)
-            .filter(|chat| !args.unread_only || chat.unread > 0)
-            .filter(|chat| {
-                wanted.as_ref().is_none_or(|wanted| {
-                    chat.title.to_lowercase().contains(wanted)
-                        || chat.id.as_str().contains(wanted.as_str())
-                })
+    let mut listed: Vec<&Chat> = chats
+        .iter()
+        .filter(|chat| args.include_archived || !chat.archived)
+        .filter(|chat| !args.unread_only || chat.unread > 0)
+        .filter(|chat| {
+            wanted.as_ref().is_none_or(|wanted| {
+                chat.title.to_lowercase().contains(wanted)
+                    || chat.id.as_str().contains(wanted.as_str())
             })
+        })
+        .collect();
+    if args.include_archived {
+        // Archived chats arrive after every shown one, so taking the
+        // first `limit` as they stand would leave them out whenever
+        // more shown chats than the limit exist. One order by latest
+        // message, pinned first as the list shows them, puts each
+        // archived chat where its recency earns it.
+        listed.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.sent_at.cmp(&a.sent_at)));
+    }
+    Value::Array(
+        listed
+            .into_iter()
             .take(args.limit.unwrap_or(CHATS_LISTED))
             .map(directory::chat_entry)
             .collect(),
@@ -484,5 +495,40 @@ mod tests {
             2
         );
         assert_eq!(count(list_chats(&args(None, true, false), &chats)), 1);
+    }
+
+    #[test]
+    fn archived_chats_are_not_cut_off_behind_every_shown_chat() {
+        let chat = |id: &str, archived: bool, sent_at: i64| Chat {
+            id: ChatId::new(id),
+            addresses: vec![ChatId::new(id)],
+            title: id.into(),
+            unread: 0,
+            pinned: false,
+            muted: false,
+            archived,
+            preview: None,
+            sent_at: Some(sent_at),
+        };
+        // As the app answers: every shown chat first, archived after.
+        let mut chats: Vec<Chat> = (0..60)
+            .map(|n| chat(&format!("shown{n}@g.us"), false, 1_000 - n))
+            .collect();
+        chats.push(chat("archived@g.us", true, 2_000));
+        let args = ListChats {
+            query: None,
+            unread_only: false,
+            include_archived: true,
+            limit: None,
+        };
+        let listed = list_chats(&args, &chats);
+        let titles: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|chat| chat["title"].as_str())
+            .collect();
+        assert_eq!(titles.len(), CHATS_LISTED);
+        assert_eq!(titles.first(), Some(&"archived@g.us"));
     }
 }

@@ -580,7 +580,10 @@ impl AgentSettings {
                 "Tools panel",
                 Tool::parse(json!({
                     "name": "list_chats",
-                    "arguments": { "include_archived": true, "limit": 500 },
+                    // Past any real chat count, so an archived chat is
+                    // in the picker to be found by typing, not cut off
+                    // behind every shown chat.
+                    "arguments": { "include_archived": true, "limit": 5000 },
                 }))
                 .expect("list_chats parses"),
                 cx,
