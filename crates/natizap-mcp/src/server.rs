@@ -9,14 +9,16 @@ use std::sync::Arc;
 
 use std::time::Instant;
 
-use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, SharedString, WeakEntity};
+use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use natizap_protocol::{ChatId, PersonName};
 use natizap_ui::Tr as _;
+use serde_json::Value;
 
 use crate::access::Access;
 use crate::activity::{Doing, Journal, LINGER, Progress, agent_name};
 use crate::directory::{Chat, Message};
 use crate::rpc::{self, Step};
+use crate::tools::Tool;
 
 /// Serves agents connected through `natizap mcp`, asking the app with
 /// [`AgentAsked`] for what their tool calls need, as far as the user's
@@ -141,6 +143,37 @@ impl McpServer {
         &self.executable
     }
 
+    /// Runs one tool for `agent`, under the same access switches and
+    /// journal as a connected MCP client. The settings tools panel uses
+    /// this too, so pressing Run there cannot bypass either switch.
+    pub(crate) fn run_tool(
+        &mut self,
+        agent: &str,
+        tool: Tool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Value, String>> {
+        let access = self.access;
+        let at = chrono::Local::now().timestamp();
+        let activity = self.journal.begin(agent, tool.first_look(), at);
+        self.journal_changed(cx);
+        let asker = Asker {
+            server: cx.weak_entity(),
+            activity,
+        };
+        cx.spawn(async move |_, cx| {
+            let outcome = match tool.refused(access) {
+                Some(why) => Err(why.to_owned()),
+                None => tool.run(&asker, cx).await,
+            };
+            let progress = match &outcome {
+                Ok(ran) => Progress::Done(ran.summary),
+                Err(why) => Progress::Failed(why.clone()),
+            };
+            asker.end(progress, cx);
+            outcome.map(|ran| ran.value)
+        })
+    }
+
     /// Answers the agent at the other end of `stream` until it goes away.
     pub fn serve(&mut self, stream: TcpStream, cx: &mut Context<Self>) {
         let (lines, answers) = match connect(stream) {
@@ -174,30 +207,15 @@ impl McpServer {
                         }
                     }
                     Step::Run { id, tool } => {
-                        let Ok((access, activity)) = server.update(cx, |server, cx| {
-                            let at = chrono::Local::now().timestamp();
-                            let activity = server.journal.begin(&agent, tool.first_look(), at);
-                            server.journal_changed(cx);
-                            (server.access, activity)
-                        }) else {
+                        let agent = agent.clone();
+                        let Ok(task) =
+                            server.update(cx, |server, cx| server.run_tool(&agent, tool, cx))
+                        else {
                             break;
                         };
-                        let asker = Asker {
-                            server: server.clone(),
-                            activity,
-                        };
                         let answers = answers.clone();
-                        cx.spawn(async move |cx| {
-                            let outcome = match tool.refused(access) {
-                                Some(why) => Err(why.to_owned()),
-                                None => tool.run(&asker, cx).await,
-                            };
-                            let progress = match &outcome {
-                                Ok(ran) => Progress::Done(ran.summary),
-                                Err(why) => Progress::Failed(why.clone()),
-                            };
-                            asker.end(progress, cx);
-                            let outcome = outcome.map(|ran| ran.value);
+                        cx.spawn(async move |_| {
+                            let outcome = task.await;
                             let _ = answers.send(rpc::tool_result(&id, outcome)).await;
                         })
                         .detach();

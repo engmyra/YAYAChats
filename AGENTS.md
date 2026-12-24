@@ -735,9 +735,14 @@ user alone). There the `Shell`'s `McpServer` speaks the protocol and emits
 `ChatList` and from `MessageLog::history`, `MessageLog::find` and
 `MessageLog::send_to`, window or not. Agents are kept out until the
 user lets them in on the settings' Agents page (`AgentSettings`), which
-also shows how to add natizap to the agents people use most. While an
-agent works, the chats it works in say so, as someone typing does: the
-binary hands `McpServer::at_work` to `ChatListView::set_agents_at_work`
+also shows how to add natizap to the agents people use most and lets the
+user run the same five tools by hand there — pick a chat or contact, set
+the query and limit, press Run (sending asks to confirm first) — and copy
+the output or save it as JSON or TXT to share with any AI; a hand run goes
+through the same access switches and journal as a connected agent, never
+around them. While an agent works, the chats it works in say so, as
+someone typing does: the binary hands `McpServer::at_work` to
+`ChatListView::set_agents_at_work`
 and `ConversationView::set_agents_at_work`. It also shows the agents'
 `AgentActivity` in the title strip, a badge that lists what they did lately
 when clicked; its `AgentChatOpened` opens that chat.

@@ -531,6 +531,10 @@ impl Root {
             )
             .searchable(&[
                 ("Agents", "AI agents MCP"),
+                (
+                    "Use agent tools",
+                    "list chats contacts read search send messages copy save json txt output share AI",
+                ),
                 ("Add YAYAChats to an agent", ""),
             ]),
             SettingsPage::new(

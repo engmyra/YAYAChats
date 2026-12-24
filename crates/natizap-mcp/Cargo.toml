@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 async-channel.workspace = true
 chrono.workspace = true
+dirs.workspace = true
 gpui.workspace = true
 natizap-protocol.workspace = true
 natizap-ui.workspace = true
