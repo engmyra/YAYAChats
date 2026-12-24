@@ -599,7 +599,7 @@ mod tests {
                     label: "Reply".into(),
                 }],
             },
-            Some(Some(std::sync::Arc::from(&[0xff, 0xd8][..]))),
+            Some(Some(std::sync::Arc::<[u8]>::from(&[0xff, 0xd8][..]))),
         );
         assert!(card.photo && card.thumbnail.is_some());
         assert_eq!(card.title, "Ana");

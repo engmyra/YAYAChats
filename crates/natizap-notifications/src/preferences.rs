@@ -303,9 +303,6 @@ mod tests {
             },
             other_chats: false,
             popups: true,
-            popup_style: PopupStyle::default(),
-            float_movable: true,
-            float_place: None,
             contacts_preview: Preview {
                 text: true,
                 image: false,

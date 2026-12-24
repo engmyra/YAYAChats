@@ -952,7 +952,7 @@ fn month_of(sent_at: i64) -> Option<(i32, u32)> {
 mod tests {
     use chrono::{Local, TimeZone as _};
 
-    use super::{Dated, Line, Tab, lay_out, lay_out_picked};
+    use super::{Cell, Dated, Line, Tab, lay_out, lay_out_picked, lay_out_tiles};
 
     struct Sent(i64);
 

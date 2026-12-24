@@ -378,7 +378,7 @@ mod tests {
 
     use base64::Engine as _;
     use whatsapp_rust::wacore::appstate::hash::HashState;
-    use whatsapp_rust::wacore::appstate::patch_decode::{PatchList, WAPatchName};
+    use whatsapp_rust::wacore::appstate::patch_decode::{PatchList, PatchSnapshot, WAPatchName};
     use whatsapp_rust::wacore::appstate::{
         AppStateError, Mutation, encode_record, expand_app_state_keys,
     };
@@ -495,7 +495,7 @@ mod tests {
             name: WAPatchName::RegularLow,
             has_more_patches: false,
             patches: Vec::new(),
-            snapshot: Some({
+            snapshot: Some(PatchSnapshot::Owned({
                 let mut proto = wa::SyncdSnapshot::default();
                 proto.version = {
                     let mut version = wa::SyncdVersion::default();
@@ -511,7 +511,7 @@ mod tests {
                 }
                 .into();
                 proto
-            }),
+            })),
             snapshot_ref: None,
             error: None,
         }
