@@ -11,8 +11,8 @@ pub const PT_BR: Catalog = &[
         "Mostrar na bandeja (perto do relógio)",
     ),
     (
-        "YAYAChats shows in the tray while it runs, so you can open it or exit from there. Closing the window exits YAYAChats either way. Off, no tray icon shows.",
-        "O YAYAChats aparece na bandeja enquanto está aberto, para você abri-lo ou sair por lá. Fechar a janela encerra o YAYAChats de qualquer forma. Desligado, nenhum ícone aparece na bandeja.",
+        "YAYAChats shows in the tray while it runs, so you can open it or exit from there. Closing the window hides YAYAChats in the tray and it keeps running. Off, no tray icon shows and closing exits YAYAChats.",
+        "O YAYAChats aparece na bandeja enquanto está aberto, para você abri-lo ou sair por lá. Fechar a janela esconde o YAYAChats na bandeja e ele continua aberto. Desligado, nenhum ícone aparece na bandeja e fechar encerra o YAYAChats.",
     ),
 ];
 

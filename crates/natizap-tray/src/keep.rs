@@ -1,6 +1,6 @@
 //! Whether natizap's icon shows in the tray, near the clock, while it
-//! runs; and the settings page that asks. Closing the window exits
-//! natizap either way.
+//! runs; and the settings page that asks. On, closing the window
+//! hides it in the tray; off, closing exits natizap.
 
 use std::path::PathBuf;
 
@@ -103,8 +103,9 @@ impl Render for TraySettings {
                                 .text_color(rgb(theme.muted))
                                 .child(cx.tr(
                                     "YAYAChats shows in the tray while it runs, so you can \
-                                     open it or exit from there. Closing the window exits \
-                                     YAYAChats either way. Off, no tray icon shows.",
+                                     open it or exit from there. Closing the window hides \
+                                     YAYAChats in the tray and it keeps running. Off, no \
+                                     tray icon shows and closing exits YAYAChats.",
                                 )),
                         ),
                 )
