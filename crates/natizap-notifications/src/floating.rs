@@ -593,7 +593,7 @@ mod tests {
             &SystemNotification {
                 tag: "5511@s.whatsapp.net".into(),
                 title: "Ana\n".into(),
-                body: "line\n".repeat(100),
+                body: "line\n".repeat(100).into(),
                 actions: vec![SystemNotificationAction {
                     id: "reply".into(),
                     label: "Reply".into(),
