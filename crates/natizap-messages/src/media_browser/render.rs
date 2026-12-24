@@ -97,6 +97,10 @@ impl Render for MediaBrowser {
                     cx.stop_propagation();
                     this.contact_panel = None;
                     cx.notify();
+                } else if event.keystroke.key == "escape" && this.date_panel.is_some() {
+                    cx.stop_propagation();
+                    this.date_panel = None;
+                    cx.notify();
                 } else if event.keystroke.key == "escape" && this.selecting {
                     cx.stop_propagation();
                     this.toggle_selecting(cx);
@@ -112,6 +116,7 @@ impl Render for MediaBrowser {
         // moves nothing under it.
         let panel = panel
             .children(self.contact_picker(cx))
+            .children(self.date_picker_panel(cx))
             .children(self.menu(cx))
             .children(self.remove_dialog(cx));
         let browser = cx.weak_entity();

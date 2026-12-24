@@ -17,8 +17,8 @@ use gpui::{
     App, Context, Entity, EventEmitter, Focusable as _, ListAlignment, ListState, Pixels, Point,
     SharedString, Task, Window, px,
 };
-use natizap_ui::TextInput;
 use natizap_ui::Tr as _;
+use natizap_ui::{DateTimePicker, TextInput};
 
 use crate::items::MediaView;
 use crate::library::{
@@ -273,6 +273,13 @@ pub(crate) struct MediaBrowser {
     date_custom: Option<(Option<NaiveDate>, Option<NaiveDate>)>,
     date_from: Entity<TextInput>,
     date_to: Entity<TextInput>,
+    /// The small From/To calendars panel: where it hangs
+    /// while open (under its chip), when a press outside
+    /// last shut it, and its two small date pickers.
+    date_panel: Option<Point<Pixels>>,
+    date_dismissed: Option<(Instant, Point<Pixels>)>,
+    date_from_picker: Entity<DateTimePicker>,
+    date_to_picker: Entity<DateTimePicker>,
     lines: Arc<[Line]>,
     list: ListState,
     /// Whether the search field took the keyboard yet: it does at the
@@ -374,6 +381,10 @@ impl MediaBrowser {
         cx.observe(&contact_search, |_, _, cx| cx.notify()).detach();
         let date_from = cx.new(|cx| TextInput::new("From YYYY-MM-DD", cx));
         let date_to = cx.new(|cx| TextInput::new("To YYYY-MM-DD", cx));
+        let today = Local::now().date_naive();
+        let date_from_picker =
+            cx.new(|_| DateTimePicker::small_date(today - chrono::Duration::days(30)));
+        let date_to_picker = cx.new(|_| DateTimePicker::small_date(today));
         let reading = cx.spawn(async move |this, cx| {
             let Some(library) = library else {
                 return;
@@ -423,6 +434,10 @@ impl MediaBrowser {
             date_custom: None,
             date_from,
             date_to,
+            date_panel: None,
+            date_dismissed: None,
+            date_from_picker,
+            date_to_picker,
             lines: Arc::from([]),
             list: ListState::new(0, ListAlignment::Top, px(800.0)),
             focused: false,

@@ -191,6 +191,7 @@ impl MediaBrowser {
     fn clear_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.date_quick = None;
         self.date_custom = None;
+        self.date_panel = None;
         for input in [&self.date_from, &self.date_to] {
             input.update(cx, |input, cx| input.clear(&mut *window, cx));
         }
@@ -216,6 +217,60 @@ impl MediaBrowser {
         };
         self.date_quick = None;
         self.date_custom = (from.is_some() || to.is_some()).then_some((from, to));
+        self.page = 0;
+        self.reload(true, cx);
+    }
+
+    /// Opens the small From/To calendars panel under the chip
+    /// press at `at`, or shuts it while open. The calendars
+    /// start on the custom range in force, else the typed
+    /// days, else the last thirty days to today.
+    fn toggle_date_panel(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.date_panel.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if let Some((when, pressed)) = self.date_dismissed.take()
+            && when.elapsed() < Duration::from_millis(500)
+            && f32::from(at.x - pressed.x).abs() < 6.0
+            && f32::from(at.y - pressed.y).abs() < 6.0
+        {
+            return;
+        }
+        let typed = |input: &gpui::Entity<natizap_ui::TextInput>| {
+            chrono::NaiveDate::parse_from_str(input.read(cx).text().trim(), "%Y-%m-%d").ok()
+        };
+        let (custom_from, custom_to) = self.date_custom.unwrap_or((None, None));
+        let today = chrono::Local::now().date_naive();
+        let to = custom_to.or_else(|| typed(&self.date_to)).unwrap_or(today);
+        let from = custom_from
+            .or_else(|| typed(&self.date_from))
+            .unwrap_or(to - chrono::Duration::days(30));
+        self.date_from_picker
+            .update(cx, |picker, cx| picker.set_day(from, cx));
+        self.date_to_picker
+            .update(cx, |picker, cx| picker.set_day(to, cx));
+        self.date_panel = Some(at + point(px(-12.0), px(20.0)));
+        cx.notify();
+    }
+
+    /// Applies the small calendars' From/To days, whole days
+    /// both included, writes them into the typed fields so
+    /// the bar shows the range in force, and reads the first
+    /// page in them. Picked backwards, the ends swap.
+    fn apply_calendar_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.date_from_picker.read(cx).picked_day();
+        let to = self.date_to_picker.read(cx).picked_day();
+        let (from, to) = if from <= to { (from, to) } else { (to, from) };
+        self.date_from.update(cx, |input, cx| {
+            input.set_text(&from.format("%Y-%m-%d").to_string(), window, cx);
+        });
+        self.date_to.update(cx, |input, cx| {
+            input.set_text(&to.format("%Y-%m-%d").to_string(), window, cx);
+        });
+        self.date_quick = None;
+        self.date_custom = Some((Some(from), Some(to)));
+        self.date_panel = None;
         self.page = 0;
         self.reload(true, cx);
     }
@@ -361,6 +416,20 @@ impl MediaBrowser {
                     .child(date_input(self.date_from.clone(), theme))
                     .child(date_input(self.date_to.clone(), theme))
                     .child(
+                        chip(
+                            "date-calendar",
+                            cx.tr("Custom range").into(),
+                            self.date_panel.is_some() || self.date_custom.is_some(),
+                            theme,
+                        )
+                        .child(svg().path(Icon::Calendar.path()).size(px(13.0)))
+                        .on_click(cx.listener(
+                            |this, event: &ClickEvent, _, cx| {
+                                this.toggle_date_panel(event.position(), cx);
+                            },
+                        )),
+                    )
+                    .child(
                         chip("date-apply", cx.tr("Apply dates").into(), false, theme)
                             .on_click(cx.listener(|this, _, _, cx| this.apply_dates(cx))),
                     )
@@ -422,6 +491,93 @@ impl MediaBrowser {
                             })),
                     )
                 }),
+        )
+    }
+
+    /// The small From/To calendars, floating over the window
+    /// under the Custom range chip: two small date-only
+    /// calendars side by side, Apply reads the first page in
+    /// those whole days, Clear drops the date filter. A
+    /// press outside or Escape shuts it.
+    pub(super) fn date_picker_panel(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let at = self.date_panel?;
+        if !self.global {
+            return None;
+        }
+        let theme = *cx.theme();
+        let side = |text: &'static str, picker: gpui::Entity<natizap_ui::DateTimePicker>| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr(text)),
+                )
+                .child(picker)
+        };
+        let panel = div()
+            .id("date-calendars")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .bg(rgb(theme.raised))
+            .map(|surface| theme.glass(surface))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.date_panel = None;
+                this.date_dismissed = Some((Instant::now(), event.position));
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(side("From", self.date_from_picker.clone()))
+                    .child(side("To", self.date_to_picker.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_1p5()
+                    .child(
+                        chip("date-calendar-clear", cx.tr("Clear").into(), false, theme).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.clear_dates(window, cx);
+                                this.page = 0;
+                                this.reload(true, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        chip(
+                            "date-calendar-apply",
+                            cx.tr("Apply dates").into(),
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.apply_calendar_dates(window, cx);
+                        })),
+                    ),
+            );
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(rise_in("date-calendars-in", panel, 6.0)),
+            )
+            .with_priority(2),
         )
     }
 

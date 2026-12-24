@@ -24,6 +24,11 @@ pub struct DateTimePicker {
     hour: u32,
     /// The minute picked, 0 to 59.
     minute: u32,
+    /// A small date-only calendar: tiny day cells, no time
+    /// steppers. Two fit side by side in a dialog (export
+    /// From/To), and one fits a small filter panel (Global
+    /// Media dates).
+    compact: bool,
 }
 
 impl std::fmt::Debug for DateTimePicker {
@@ -42,7 +47,53 @@ impl DateTimePicker {
             day: at.date(),
             hour: at.time().hour(),
             minute: at.time().minute(),
+            compact: false,
         }
+    }
+
+    /// A small date-only calendar starting on `day`: tiny
+    /// cells (23px), no time steppers, whole days picked.
+    pub fn small_date(day: NaiveDate) -> Self {
+        Self {
+            month: first_of_month(day),
+            day,
+            hour: 0,
+            minute: 0,
+            compact: true,
+        }
+    }
+
+    /// The day picked.
+    #[must_use]
+    pub fn picked_day(&self) -> NaiveDate {
+        self.day
+    }
+
+    /// Picks `day` instead, showing its month.
+    pub fn set_day(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
+        self.day = day;
+        self.month = first_of_month(day);
+        cx.notify();
+    }
+
+    /// Local midnight at the start of the picked day, in
+    /// Unix seconds: a From day includes its whole day.
+    #[must_use]
+    pub fn day_start_timestamp(&self) -> Option<i64> {
+        Local
+            .from_local_datetime(&self.day.and_hms_opt(0, 0, 0)?)
+            .earliest()
+            .map(|at| at.timestamp())
+    }
+
+    /// The last second of the picked day, in Unix seconds:
+    /// a To day includes its whole day.
+    #[must_use]
+    pub fn day_end_timestamp(&self) -> Option<i64> {
+        Local
+            .from_local_datetime(&self.day.and_hms_opt(23, 59, 59)?)
+            .latest()
+            .map(|at| at.timestamp())
     }
 
     /// Starts an hour from now, rounded to the next five minutes.
@@ -71,7 +122,9 @@ impl DateTimePicker {
 
     /// Picks `at` instead, showing its month.
     pub fn set(&mut self, at: NaiveDateTime, cx: &mut Context<Self>) {
+        let compact = self.compact;
         *self = Self::new(at);
+        self.compact = compact;
         cx.notify();
     }
 
@@ -108,7 +161,7 @@ impl DateTimePicker {
                     .flex_1()
                     .text_center()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.0))
+                    .text_size(px(if self.compact { 11.5 } else { 14.0 }))
                     .child(title),
             )
             .child(
@@ -129,15 +182,17 @@ impl DateTimePicker {
         let start =
             self.month - Duration::days(i64::from(self.month.weekday().num_days_from_monday()));
         let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let cell_w = if self.compact { 23.0 } else { 36.0 };
+        let cell_h = if self.compact { 21.0 } else { 32.0 };
         div()
             .flex()
             .flex_col()
             .gap_1()
             .child(div().flex().children(weekdays.into_iter().map(|day| {
                 div()
-                    .w(px(36.0))
+                    .w(px(cell_w))
                     .text_center()
-                    .text_size(px(11.0))
+                    .text_size(px(if self.compact { 9.0 } else { 11.0 }))
                     .text_color(rgb(theme.muted))
                     .child(cx.tr(day))
             })))
@@ -148,13 +203,13 @@ impl DateTimePicker {
                     let in_month = date.month() == self.month.month();
                     let cell = div()
                         .id(SharedString::from(format!("picker-day-{date}")))
-                        .w(px(36.0))
-                        .h(px(32.0))
+                        .w(px(cell_w))
+                        .h(px(cell_h))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .text_size(px(13.0))
+                        .text_size(px(if self.compact { 10.5 } else { 13.0 }))
                         .cursor_pointer()
                         .when(picked, |cell| {
                             cell.bg(rgb(theme.accent))
@@ -304,10 +359,33 @@ impl Render for DateTimePicker {
             .flex_col()
             .items_center()
             .gap_2()
-            .p_2()
+            .when(self.compact, |picker| picker.gap_1().p_1())
+            .when(!self.compact, |picker| picker.p_2())
             .text_color(rgb(theme.text))
             .child(self.header(theme, cx))
             .child(self.grid(theme, cx))
-            .child(self.time(theme, cx))
+            .when(!self.compact, |picker| picker.child(self.time(theme, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DateTimePicker;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn small_date_covers_its_whole_day() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 24).expect("a day");
+        let picker = DateTimePicker::small_date(day);
+        assert_eq!(picker.picked_day(), day);
+        let start = picker.day_start_timestamp().expect("midnight");
+        let end = picker.day_end_timestamp().expect("last second");
+        // Whole day included: 23:59:59 is 86,399 seconds on,
+        // give or take a daylight-saving shift of an hour.
+        assert!(
+            (82_799..=89_999).contains(&(end - start)),
+            "{}",
+            end - start
+        );
     }
 }

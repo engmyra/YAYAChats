@@ -57,8 +57,8 @@ impl ConversationView {
             include_media: true,
             range: Range::All,
             only,
-            from: cx.new(|_| DateTimePicker::new(month_ago.naive_local())),
-            to: cx.new(|_| DateTimePicker::new(Local::now().naive_local())),
+            from: cx.new(|_| DateTimePicker::small_date(month_ago.date_naive())),
+            to: cx.new(|_| DateTimePicker::small_date(Local::now().date_naive())),
         });
         cx.notify();
     }
@@ -192,11 +192,26 @@ impl ConversationView {
                 body.child(label("Messages")).child(ranges)
             });
         if exporting.only.is_none() && exporting.range == Range::Custom {
-            body = body
-                .child(label("From"))
-                .child(exporting.from.clone())
-                .child(label("To"))
-                .child(exporting.to.clone());
+            // Two small calendars side by side, whole days:
+            // the From day from its midnight, the To day to
+            // its last second, both days included.
+            let side = |text: &'static str, picker: Entity<DateTimePicker>| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(label(text))
+                    .child(picker)
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .gap_3()
+                    .child(side("From", exporting.from.clone()))
+                    .child(side("To", exporting.to.clone())),
+            );
         }
         Some(
             AlertDialog::new(title, close.clone())
@@ -233,14 +248,18 @@ impl ConversationView {
             Range::All => (None, None),
             Range::Last30Days => (Some(now - 30 * 24 * 3600), None),
             Range::Custom => {
-                let from = exporting.from.read(cx).timestamp();
-                let to = exporting.to.read(cx).timestamp();
-                // Picked backwards, the ends swap rather than export
-                // nothing.
-                match (from, to) {
-                    (Some(from), Some(to)) if from > to => (Some(to), Some(from)),
-                    ends => ends,
-                }
+                // Whole days, both included. Picked backwards,
+                // the ends swap rather than export nothing.
+                let (first, last) =
+                    if exporting.from.read(cx).picked_day() <= exporting.to.read(cx).picked_day() {
+                        (&exporting.from, &exporting.to)
+                    } else {
+                        (&exporting.to, &exporting.from)
+                    };
+                (
+                    first.read(cx).day_start_timestamp(),
+                    last.read(cx).day_end_timestamp(),
+                )
             }
         };
         let only = exporting.only.clone();
