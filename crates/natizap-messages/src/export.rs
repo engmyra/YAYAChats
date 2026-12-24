@@ -135,7 +135,7 @@ impl Export {
             } else if self.group {
                 message.sender.as_ref().map_or_else(
                     || self.title.clone(),
-                    |sender| senders.name_of(sender).to_string(),
+                    |sender| senders.name_and_number(sender),
                 )
             } else {
                 self.title.clone()
@@ -534,6 +534,34 @@ mod tests {
         // A second export of the same chat keeps the first.
         let again = export(false).write(&messages, &dir)?;
         assert_ne!(again, page);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn group_export_names_a_lid_sender_by_their_number() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("natizap-export-lid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        // A sender WhatsApp addressed by LID, paired with their number
+        // on the message itself, with no name kept anywhere: the
+        // export shows the number, never the raw LID. A chosen name
+        // shows with the number beside it.
+        let mut numbered = text_message("1", 1_000_000, false, "fuel");
+        numbered.sender = Some(ChatId::new("78375167217883@lid"));
+        numbered.sender_phone = Some(ChatId::new("260978754792@s.whatsapp.net"));
+        let mut chosen = text_message("2", 1_000_060, false, "ok");
+        chosen.sender = Some(ChatId::new("78375167217884@lid"));
+        chosen.sender_phone = Some(ChatId::new("260964124007@s.whatsapp.net"));
+        chosen.author = Some("John Kabaghe".into());
+        export(true).write(&[numbered, chosen], &dir)?;
+        let text = fs::read_to_string(dir.join("Ana _ Bia - YAYAChats").join("chat.txt"))?;
+        assert!(text.contains("+260 978 754 792: fuel"), "{text}");
+        assert!(
+            text.contains("~ John Kabaghe  +260 964 124 007: ok"),
+            "{text}"
+        );
+        assert!(!text.contains("@lid"), "{text}");
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

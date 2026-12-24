@@ -75,6 +75,10 @@ pub(crate) struct Senders<'a> {
     /// The name each sender chose, from whichever of their messages carries
     /// one: older messages may have come without it.
     names: HashMap<&'a ChatId, &'a str>,
+    /// Each sender's phone-number address by their other address, from
+    /// whichever of their messages carries it: an export is written
+    /// without the group's roster, so this is the pairing it has.
+    phones: HashMap<ChatId, ChatId>,
 }
 
 impl<'a> Senders<'a> {
@@ -83,28 +87,68 @@ impl<'a> Senders<'a> {
             .iter()
             .filter_map(|message| Some((message.sender.as_ref()?, message.author.as_deref()?)))
             .collect();
-        Self { members, names }
+        let phones = messages
+            .iter()
+            .filter_map(|message| Some((message.sender.clone()?, message.sender_phone.clone()?)))
+            .collect();
+        Self {
+            members,
+            names,
+            phones,
+        }
+    }
+
+    /// `person`'s phone-number address when known, else `person`.
+    fn phone_address(&self, person: &ChatId) -> ChatId {
+        self.members
+            .phones
+            .get(person)
+            .or_else(|| self.phones.get(person))
+            .cloned()
+            .unwrap_or_else(|| person.clone())
+    }
+
+    /// What is known of `person`'s name, under either address, and the
+    /// name they chose on a message here under either address.
+    fn naming(&self, person: &ChatId) -> (Option<&str>, Option<&str>, ChatId) {
+        let phone_address = self.phone_address(person);
+        let known = self
+            .members
+            .names
+            .get(person)
+            .or_else(|| self.members.names.get(&phone_address));
+        let saved = known.and_then(|known| known.saved.as_deref());
+        let chosen = self
+            .names
+            .get(person)
+            .copied()
+            .or_else(|| self.names.get(&phone_address).copied())
+            .or_else(|| known.and_then(|known| known.chosen.as_deref()));
+        (saved, chosen, phone_address)
     }
 }
 
 impl Senders<'_> {
     /// What `person` is called, as their messages would name them.
     pub(crate) fn name_of(&self, person: &ChatId) -> SharedString {
-        let phone_address = self.members.phones.get(person).unwrap_or(person);
-        let known = self
-            .members
-            .names
-            .get(person)
-            .or_else(|| self.members.names.get(phone_address));
-        let saved = known.and_then(|known| known.saved.as_deref());
-        let chosen = self
-            .names
-            .get(person)
-            .copied()
-            .or_else(|| known.and_then(|known| known.chosen.as_deref()));
+        let (saved, chosen, phone_address) = self.naming(person);
         shown_name(saved, chosen, phone_address.phone_number(), person)
             .0
             .into()
+    }
+
+    /// What `person` is called with their number beside it, for an
+    /// export: the saved name or `~ chosen` and the number when both
+    /// are known, else whichever one is, and the raw address only for
+    /// a LID nobody here can pair or name.
+    pub(crate) fn name_and_number(&self, person: &ChatId) -> String {
+        let (saved, chosen, phone_address) = self.naming(person);
+        let phone = phone_address.phone_number();
+        let (name, _) = shown_name(saved, chosen, phone.clone(), person);
+        match phone {
+            Some(phone) if name != phone => format!("{name}  {phone}"),
+            _ => name,
+        }
     }
 }
 
@@ -129,8 +173,8 @@ impl Senders<'_> {
         ]
         .into_iter()
         .find_map(|person| {
-            let phone = self.members.phones.get(&person).unwrap_or(&person);
-            let known = [&person, phone]
+            let phone = self.phone_address(&person);
+            let known = [&person, &phone]
                 .into_iter()
                 .find_map(|address| self.members.names.get(address));
             let name = known
@@ -174,11 +218,8 @@ fn shown_name(
 impl Author {
     /// The author of `message`, sent by `sender` in a group.
     pub(crate) fn of(message: &Message, sender: &ChatId, senders: &Senders<'_>) -> Self {
-        let phone_address = message
-            .sender_phone
-            .as_ref()
-            .or_else(|| senders.members.phones.get(sender))
-            .unwrap_or(sender);
+        let paired = senders.phone_address(sender);
+        let phone_address = message.sender_phone.as_ref().unwrap_or(&paired);
         let phone = phone_address.phone_number();
         let known = senders
             .members
