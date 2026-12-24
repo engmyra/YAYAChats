@@ -419,6 +419,7 @@ impl MessageLog {
                     local_id,
                     forwarded.forward.kind,
                     forwarded.forward.clone(),
+                    forwarded.file.clone(),
                     sent_copy,
                     fetch_after,
                     *is_note,
@@ -426,7 +427,9 @@ impl MessageLog {
             }
             let inputs = self.inputs.clone();
             cx.spawn(async move |log, cx| {
-                for (local_id, forward_kind, forward, sent_copy, fetch_after, is_note) in queued {
+                for (local_id, forward_kind, forward, file, sent_copy, fetch_after, is_note) in
+                    queued
+                {
                     let Ok(sending) = log.update(cx, |log, cx| {
                         if is_note {
                             log.protocol.read(cx).send_text(
@@ -438,7 +441,7 @@ impl MessageLog {
                                 cx,
                             )
                         } else {
-                            log.protocol.read(cx).forward(&chat, forward, cx)
+                            log.protocol.read(cx).forward(&chat, forward, file, cx)
                         }
                     }) else {
                         return;

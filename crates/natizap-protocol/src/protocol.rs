@@ -281,11 +281,14 @@ impl Protocol {
         })
     }
 
-    /// Sends `forward` to `chat`, marked as forwarded.
+    /// Sends `forward` to `chat`, marked as forwarded. `file` is
+    /// this computer's copy of its media, when it is here; the
+    /// file goes up again from it (see `outgoing::forward`).
     pub fn forward(
         &self,
         chat: &ChatId,
         forward: Forward,
+        file: Option<PathBuf>,
         cx: &App,
     ) -> Task<Result<Sent, ActionError>> {
         let to = match actions::jid(chat) {
@@ -293,7 +296,7 @@ impl Protocol {
             Err(error) => return Task::ready(Err(error)),
         };
         self.connection.run(cx, move |client| async move {
-            let id = outgoing::forward(client, to, forward).await?;
+            let id = outgoing::forward(client, to, forward, file).await?;
             Ok(Sent { id, secret: None })
         })
     }

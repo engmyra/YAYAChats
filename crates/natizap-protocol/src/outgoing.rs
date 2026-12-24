@@ -64,13 +64,25 @@ pub struct Forward {
     pub media: Option<Media>,
 }
 
-/// Sends `forward` to `to`, marked as forwarded. A file is not uploaded
-/// again: the message points at the copy already on WhatsApp's servers, as
-/// the phone does.
+/// Sends `forward` to `to`, marked as forwarded. A file goes up
+/// again from `file`, this computer's copy, or is fetched first
+/// when it is not here: the stored media reference carries no
+/// `url` or `media_key_timestamp` (both are dropped when a
+/// message is received and never stored), so a forward rebuilt
+/// from the reference alone points at the old server copy
+/// without them. WhatsApp's server accepts that stanza and
+/// gives it an id, but neither the recipient nor this account's
+/// own phone ever shows it — single tick forever (Boss,
+/// 2026-12-24, forwarded document). A fresh upload carries the
+/// same fields a new send does, which devices accept; the
+/// forwarded mark rides in the context either way. When the
+/// file can neither be read here nor fetched, the forward
+/// fails visibly instead of being accepted and lost.
 pub(crate) async fn forward(
     client: Arc<Client>,
     to: Jid,
     forward: Forward,
+    file: Option<std::path::PathBuf>,
 ) -> Result<String, ActionError> {
     let mut context = wa::ContextInfo::default();
     context.is_forwarded = Some(true);
@@ -88,7 +100,49 @@ pub(crate) async fn forward(
             {
                 media.sound = None;
             }
-            media_message(forward.kind, &media, forward.text, None)
+            let bytes = match &file {
+                Some(file) => tokio::fs::read(file).await.ok(),
+                None => None,
+            };
+            let bytes = match bytes {
+                Some(bytes) => bytes,
+                None => crate::media::download(client.clone(), forward.kind, media.clone())
+                    .await
+                    .map_err(|error| {
+                        ActionError::Rejected(format!(
+                            "forward: the file is not here and could not be fetched: {error}"
+                        ))
+                    })?,
+            };
+            let outgoing = Outgoing {
+                kind: forward.kind,
+                bytes,
+                mime: media.mime.clone().unwrap_or_else(|| {
+                    match forward.kind {
+                        ContentKind::Photo => "image/jpeg",
+                        ContentKind::Video => "video/mp4",
+                        ContentKind::VoiceMessage | ContentKind::Audio => "audio/ogg; codecs=opus",
+                        ContentKind::Sticker => "image/webp",
+                        _ => "application/octet-stream",
+                    }
+                    .to_owned()
+                }),
+                file_name: media.file_name.clone(),
+                caption: forward.text.clone(),
+                thumbnail: media.thumbnail.clone(),
+                width: media.width,
+                height: media.height,
+                seconds: media.seconds,
+                waveform: media.waveform.clone(),
+                view_once: false,
+                gif: media.gif,
+                round: media.round,
+                sound: media.sound.take(),
+            };
+            let (uploaded, fresh) = upload(&client, outgoing)
+                .await
+                .map_err(|error| ActionError::Rejected(format!("forward upload: {error}")))?;
+            media_message(forward.kind, &uploaded, forward.text, Some(fresh))
         }
         None => wa::Message::text(forward.text.unwrap_or_default()),
     };
