@@ -242,7 +242,7 @@ known — an unknown size falls back to the count, never inflating
 the percent), and fetches them into the download folder, while Save all to…
 copies only the already-downloaded files to a folder the user
 picks — album pills, message and channel menus, the marking bar
-and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether natizap's icon shows in the tray while it runs (off, no tray icon shows; closing the window exits either way), `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
+and the channel feed's media row all follow this), `communities.db` for the communities and their groups, `mcp.conf` for what AI agents may do, `lock.conf` for the app lock's password (kept only as a slow hash), when it locks and how much the privacy blur hides, `tray.conf` for whether natizap's icon shows in the tray while it runs (off, no tray icon shows; closing the window hides it in the tray while its icon shows, exits otherwise), `autodownload.conf` for the app-wide hold on automatic downloads in archived chats, `layout.conf` for the sizes the user dragged the window's parts to, whether the chat list is hidden and the spaces the chat area holds, their panes and the chats each holds
 as tabs, `backup.conf` for where and how often backups go, `cloud.conf` for the cloud sign-in tokens and backup password (never backed up), `models/` for the speech model voice notes are transcribed, dictation written down and calls captioned with, the models photos are read with for search and the ones messages are translated with (each downloaded
 once, when the user agrees), `dictionaries/` for the spelling
 dictionaries the system lacks and `spelling.txt` for the words the user
@@ -912,9 +912,17 @@ not in the window: with the tray choice on, natizap's icon shows in the
 tray while it runs (`natizap-tray`'s `Tray`, whose `TrayAction`s reopen it
 or quit); turning the choice off takes the icon out at once, turning it
 on puts it back, and with it off no icon ever shows. Closing the main
-window (its X, Alt+F4, the taskbar's Close) exits natizap directly,
-exactly as the tray's Exit and Cmd+Q do, warning first when more than one
-chat is open; it never hides to the tray. A chat's own window closes only
+window (its X, Alt+F4, the taskbar's Close) hides it in the tray while
+the tray choice is on and its icon shows — no warning, natizap keeps
+running — and the tray icon's click or Open, a notification, or
+launching again brings it back as it was; turning the tray off while
+hidden shows it again. With the tray off, or its icon not showing,
+closing exits directly, warning first when more than one chat is open,
+exactly as the tray's Exit and Cmd+Q do. On Windows the hide and the
+restore are synchronous `ShowWindow` calls in the patched
+`gpui_windows`, never queued foreground tasks, and a failed dispatcher
+wake post clears its flag so foreground tasks cannot stall for good
+behind a hidden window. A chat's own window closes only
 itself. Only one natizap runs per
 data directory: a later launch asks the running one to show itself and
 exits.

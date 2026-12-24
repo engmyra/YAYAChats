@@ -119,14 +119,23 @@ impl PlatformDispatcher for WindowsDispatcher {
         match self.main_sender.send(priority, runnable) {
             Ok(_) => {
                 if !self.wake_posted.swap(true, Ordering::AcqRel) {
-                    unsafe {
+                    // A failed wake post must clear the flag: left
+                    // set, no later dispatch ever posts again and
+                    // every foreground task stalls for good — the
+                    // tray menu still shows natively, but its Open
+                    // never runs and the hidden window never comes
+                    // back. Cleared, the next dispatch posts afresh.
+                    if unsafe {
                         PostMessageW(
                             Some(self.platform_window_handle.as_raw()),
                             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
                             WPARAM(self.validation_number),
                             LPARAM(0),
                         )
-                        .log_err();
+                    }
+                    .is_err()
+                    {
+                        self.wake_posted.store(false, Ordering::Release);
                     }
                 }
             }

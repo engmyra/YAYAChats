@@ -841,62 +841,59 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn activate(&self) {
+        // Synchronous, never queued on the foreground executor: a
+        // window hidden in the tray is restored by the tray's Open,
+        // and that restore must not wait on a task queue that a
+        // hidden window may not be pumping. Show first, then
+        // foreground, all before returning.
         let hwnd = self.0.hwnd;
-        let this = self.0.clone();
-        self.0
-            .executor
-            .spawn(async move {
-                this.set_window_placement().log_err();
+        self.0.set_window_placement().log_err();
+        unsafe {
+            // A hidden window (closed to the tray) shows again
+            // as it was, maximized included.
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            // If the window is minimized, restore it.
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetActiveWindow(hwnd).ok();
+            SetFocus(Some(hwnd)).ok();
+        }
 
-                unsafe {
-                    // A hidden window (closed to the tray) shows again
-                    // as it was, maximized included.
-                    if !IsWindowVisible(hwnd).as_bool() {
-                        ShowWindowAsync(hwnd, SW_SHOW).ok().log_err();
-                    }
-                    // If the window is minimized, restore it.
-                    if IsIconic(hwnd).as_bool() {
-                        ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
-                    }
-
-                    SetActiveWindow(hwnd).ok();
-                    SetFocus(Some(hwnd)).ok();
-                }
-
-                // premium ragebait by windows, this is needed because the window
-                // must have received an input event to be able to set itself to foreground
-                // so let's just simulate user input as that seems to be the most reliable way
-                // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
-                // bonus: this bug also doesn't manifest if you have vs attached to the process
-                let inputs = [
-                    INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_MENU,
-                                dwFlags: KEYBD_EVENT_FLAGS(0),
-                                ..Default::default()
-                            },
-                        },
+        // premium ragebait by windows, this is needed because the window
+        // must have received an input event to be able to set itself to foreground
+        // so let's just simulate user input as that seems to be the most reliable way
+        // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
+        // bonus: this bug also doesn't manifest if you have vs attached to the process
+        let inputs = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_MENU,
+                        dwFlags: KEYBD_EVENT_FLAGS(0),
+                        ..Default::default()
                     },
-                    INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_MENU,
-                                dwFlags: KEYEVENTF_KEYUP,
-                                ..Default::default()
-                            },
-                        },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_MENU,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        ..Default::default()
                     },
-                ];
-                unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                },
+            },
+        ];
+        unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 
-                // todo(windows)
-                // crate `windows 0.56` reports true as Err
-                unsafe { SetForegroundWindow(hwnd).as_bool() };
-            })
-            .detach();
+        // todo(windows)
+        // crate `windows 0.56` reports true as Err
+        unsafe { SetForegroundWindow(hwnd).as_bool() };
     }
 
     fn request_attention(&self) {
@@ -978,7 +975,12 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn hide(&self) {
-        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
+        // Synchronous, as activate is: the window is hidden before
+        // this returns, so a tray Open right after sees it hidden
+        // and shows it again instead of racing an async hide.
+        unsafe {
+            let _ = ShowWindow(self.0.hwnd, SW_HIDE);
+        };
     }
 
     fn zoom(&self) {

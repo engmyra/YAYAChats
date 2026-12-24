@@ -720,6 +720,10 @@ impl Shell {
         if let Some(chat) = with {
             let _ = window.update(cx, |root, _, cx| root.open_notified(chat, cx));
         }
+        // Shown now, whatever the visibility observer has yet to
+        // report: the mini call window must not stay up over a
+        // window the tray just brought back.
+        self.main_visible = true;
         self.reconcile_mini(cx);
     }
 
