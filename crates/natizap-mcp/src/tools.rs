@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{Local, NaiveDate, TimeZone as _};
 use gpui::AsyncApp;
 use natizap_protocol::{ChatId, PersonName};
 use serde::Deserialize;
@@ -22,6 +23,11 @@ const MESSAGES_READ: usize = 50;
 /// The most messages one call reads or finds, so an answer stays a size an
 /// agent can take in.
 const MOST_MESSAGES: usize = 500;
+/// The most messages one date-range read returns: a range is asked for
+/// whole (a month of a busy group is past one 500 page), so its cap is
+/// far higher, and reaching it says `truncated` instead of silently
+/// stopping at a page.
+const MOST_IN_RANGE: usize = 20_000;
 
 /// A tool call, with its arguments.
 #[derive(Debug, Deserialize)]
@@ -55,6 +61,78 @@ pub(crate) struct ReadMessages {
     chat: String,
     limit: Option<usize>,
     before: Option<i64>,
+    from: Option<DayOrTime>,
+    to: Option<DayOrTime>,
+}
+
+/// One end of a date range: a Unix second, or a local day written
+/// `2026-11-01`, whose whole day counts.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DayOrTime {
+    Time(i64),
+    Day(String),
+}
+
+impl DayOrTime {
+    /// The first Unix second this end covers, when it opens a range.
+    fn opens(&self) -> Result<i64, String> {
+        match self {
+            Self::Time(at) => Ok(*at),
+            Self::Day(day) => day_bounds(day).map(|(first, _)| first),
+        }
+    }
+
+    /// The last Unix second this end covers, when it closes a range.
+    fn closes(&self) -> Result<i64, String> {
+        match self {
+            Self::Time(at) => Ok(*at),
+            Self::Day(day) => day_bounds(day).map(|(_, last)| last),
+        }
+    }
+}
+
+/// A local day's first and last Unix seconds.
+fn day_bounds(day: &str) -> Result<(i64, i64), String> {
+    let day = NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d")
+        .map_err(|_| format!("{day:?} is not a date: write it as 2026-11-01"))?;
+    let first = Local
+        .from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight exists"))
+        .earliest();
+    let last = Local
+        .from_local_datetime(&day.and_hms_opt(23, 59, 59).expect("the day's end exists"))
+        .latest();
+    match (first, last) {
+        (Some(first), Some(last)) => Ok((first.timestamp(), last.timestamp())),
+        _ => Err(format!("{day} does not happen in this time zone")),
+    }
+}
+
+/// The range a read covers, first and last Unix second included, or
+/// `None` for a plain page. Backwards ends swap rather than read
+/// nothing, as export's calendars do; `before` closes the range
+/// earlier when it falls inside it, so paging a truncated range
+/// continues where it stopped.
+fn range_bounds(args: &ReadMessages) -> Result<Option<(i64, i64)>, String> {
+    if args.from.is_none() && args.to.is_none() {
+        return Ok(None);
+    }
+    let mut first = args.from.as_ref().map(DayOrTime::opens).transpose()?;
+    let mut last = args.to.as_ref().map(DayOrTime::closes).transpose()?;
+    if let (Some(open), Some(close)) = (first, last)
+        && open > close
+    {
+        // The ends were given backwards: each day still counts whole,
+        // so they are re-read the other way round, not just swapped.
+        first = args.to.as_ref().map(DayOrTime::opens).transpose()?;
+        last = args.from.as_ref().map(DayOrTime::closes).transpose()?;
+    }
+    let first = first.unwrap_or(i64::MIN);
+    let mut last = last.unwrap_or(i64::MAX);
+    if let Some(before) = args.before {
+        last = last.min(before.saturating_sub(1));
+    }
+    Ok(Some((first, last)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,14 +228,51 @@ impl Tool {
                     },
                     cx,
                 );
-                let limit = args.limit.unwrap_or(MESSAGES_READ).min(MOST_MESSAGES);
-                let messages = asker
-                    .history(target.addresses.clone(), args.before, limit, cx)
-                    .await?;
-                // A full page may have older messages behind it.
-                let older = (messages.len() == limit)
-                    .then(|| messages.first().map(|message| message.sent_at))
-                    .flatten();
+                let range = range_bounds(&args)?;
+                let (mut messages, older, truncated) = match range {
+                    // A range is read whole in one answer, past one
+                    // 500 page: one more than wanted is asked for, so
+                    // a range holding still more says so instead of
+                    // looking complete.
+                    Some((first, last)) => {
+                        let wanted = args
+                            .limit
+                            .map_or(MOST_IN_RANGE, |limit| limit.min(MOST_IN_RANGE));
+                        let mut messages = asker
+                            .history(
+                                target.addresses.clone(),
+                                None,
+                                Some(first),
+                                Some(last.saturating_add(1)),
+                                wanted + 1,
+                                cx,
+                            )
+                            .await?;
+                        let truncated = messages.len() > wanted;
+                        if truncated {
+                            // The extra is the oldest: the newest
+                            // `wanted` stay, and `older_before` pages
+                            // on from the oldest of those.
+                            messages.remove(0);
+                        }
+                        let older = truncated
+                            .then(|| messages.first().map(|message| message.sent_at))
+                            .flatten();
+                        (messages, older, truncated)
+                    }
+                    None => {
+                        let limit = args.limit.unwrap_or(MESSAGES_READ).min(MOST_MESSAGES);
+                        let messages = asker
+                            .history(target.addresses.clone(), args.before, None, None, limit, cx)
+                            .await?;
+                        // A full page may have older messages behind it.
+                        let older = (messages.len() == limit)
+                            .then(|| messages.first().map(|message| message.sent_at))
+                            .flatten();
+                        (messages, older, false)
+                    }
+                };
+                messages.sort_by_key(|message| message.sent_at);
                 let summary =
                     Summary::counted(("{count} message", "{count} messages"), messages.len());
                 let senders = directory::Senders::of(&messages);
@@ -167,12 +282,18 @@ impl Tool {
                         directory::message_entry(message, &target.title, &names, &senders)
                     })
                     .collect();
-                let value = json!({
+                let mut value = json!({
                     "chat": target.id.as_str(),
                     "title": target.title,
                     "messages": entries,
                     "older_before": older,
                 });
+                if let Some((first, last)) = range {
+                    value["from"] = json!(first);
+                    value["to"] = json!(last);
+                    value["count"] = json!(entries.len());
+                    value["truncated"] = json!(truncated);
+                }
                 Ok(Ran { value, summary })
             }
             Self::SearchMessages(args) => {
@@ -361,14 +482,18 @@ pub(crate) fn catalog() -> Value {
             "title": "Read messages",
             "description": "A chat's messages, oldest first, ending with the newest. \
                 To read further back, call again with `before` set to the \
-                `older_before` the previous page gave. Attachments YAYAChats \
-                downloaded name their `file`.",
+                `older_before` the previous page gave. Give `from` and/or `to` \
+                for a date range instead: every message in it comes back in \
+                one answer, past the 500 one page holds. Attachments \
+                YAYAChats downloaded name their `file`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "chat": chat,
                     "limit": limit(MESSAGES_READ),
                     "before": { "type": "integer", "description": "Only messages sent before this Unix time, in seconds." },
+                    "from": { "type": ["integer", "string"], "description": "Range start: a Unix time in seconds, or a local date as 2026-11-01, whose whole day is included. With a range, limit caps the newest that many (20000 at most) and no limit means the whole range." },
+                    "to": { "type": ["integer", "string"], "description": "Range end, included: a Unix time in seconds, or a local date as 2026-11-01, whose whole day is included." },
                 },
                 "required": ["chat"],
             },
@@ -500,6 +625,50 @@ mod tests {
             2
         );
         assert_eq!(count(list_chats(&args(None, true, false), &chats)), 1);
+    }
+
+    #[test]
+    fn a_date_range_covers_whole_local_days_and_swaps_backwards_ends() {
+        let read = |from: Option<&str>, to: Option<&str>, before: Option<i64>| ReadMessages {
+            chat: "x".into(),
+            limit: None,
+            before,
+            from: from.map(|day| DayOrTime::Day(day.into())),
+            to: to.map(|day| DayOrTime::Day(day.into())),
+        };
+        assert_eq!(range_bounds(&read(None, None, None)), Ok(None));
+        let (first, last) = range_bounds(&read(Some("2026-11-01"), Some("2026-11-01"), None))
+            .unwrap()
+            .unwrap();
+        // One whole local day: 23 to 25 hours of seconds, DST or not.
+        assert!((23 * 3600 - 1..=25 * 3600 - 1).contains(&(last - first)));
+        assert_eq!(
+            range_bounds(&read(Some("2026-11-02"), Some("2026-11-01"), None)),
+            range_bounds(&read(Some("2026-11-01"), Some("2026-11-02"), None))
+        );
+        // `before` closes the range earlier, for paging a truncated one.
+        let (_, closed) = range_bounds(&read(Some("2026-11-01"), None, Some(first + 10)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed, first + 9);
+        assert!(range_bounds(&read(Some("1/11/2026"), None, None)).is_err());
+        // A Unix second is taken as it stands, at either end.
+        let timed = ReadMessages {
+            chat: "x".into(),
+            limit: None,
+            before: None,
+            from: Some(DayOrTime::Time(100)),
+            to: Some(DayOrTime::Time(200)),
+        };
+        assert_eq!(range_bounds(&timed), Ok(Some((100, 200))));
+        // And the tool parses both forms off the wire.
+        assert!(
+            Tool::parse(json!({
+                "name": "read_messages",
+                "arguments": { "chat": "x", "from": "2026-11-01", "to": 1796000000 },
+            }))
+            .is_ok()
+        );
     }
 
     #[test]

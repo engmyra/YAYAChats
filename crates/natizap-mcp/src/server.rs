@@ -55,11 +55,16 @@ pub enum Ask {
     Chats(Reply<Vec<Chat>>),
     /// Everyone's names, by each address they are known under.
     Names(Reply<Arc<HashMap<ChatId, PersonName>>>),
-    /// The newest `limit` messages filed under any of `chats`, sent before
-    /// the Unix second `before` when given, oldest first.
+    /// The newest `limit` messages filed under any of `chats`, oldest
+    /// first: sent before the Unix second `before` when given, or, when
+    /// `from` or `until` is given, sent at or after `from` and before
+    /// `until` (either end open when missing, `before` then already
+    /// folded into `until` by the tool).
     History {
         chats: Vec<ChatId>,
         before: Option<i64>,
+        from: Option<i64>,
+        until: Option<i64>,
         limit: usize,
         reply: Reply<Vec<Message>>,
     },
@@ -348,12 +353,16 @@ impl Asker {
         &self,
         chats: Vec<ChatId>,
         before: Option<i64>,
+        from: Option<i64>,
+        until: Option<i64>,
         limit: usize,
         cx: &mut AsyncApp,
     ) -> Result<Vec<Message>, String> {
         self.ask(cx, |reply| Ask::History {
             chats,
             before,
+            from,
+            until,
             limit,
             reply,
         })

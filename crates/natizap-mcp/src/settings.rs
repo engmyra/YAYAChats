@@ -3,14 +3,15 @@
 //! by hand and share their output, and how to add natizap to the agents
 //! people use most.
 
+use chrono::{Duration, Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     ClipboardItem, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, px, rgb,
 };
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{
-    Button, ButtonSize, ButtonVariant, Icon, Switch, TextInput, Tr as _, code_block, fill,
-    separator,
+    Button, ButtonSize, ButtonVariant, DateTimePicker, Icon, Switch, TextInput, Tr as _,
+    code_block, fill, separator,
 };
 use serde_json::{Value, json};
 
@@ -109,6 +110,12 @@ pub struct AgentSettings {
     limit: Entity<TextInput>,
     /// Read only messages before this Unix second; empty is newest.
     before: Entity<TextInput>,
+    /// read_messages: a From/To date range instead of a page.
+    date_range: bool,
+    /// The range's first day, on the small calendar export uses.
+    range_from: Entity<DateTimePicker>,
+    /// The range's last day.
+    range_to: Entity<DateTimePicker>,
     /// The text send_message sends.
     message: Entity<TextInput>,
     /// list_chats: unread chats only.
@@ -143,13 +150,24 @@ impl AgentSettings {
         cx.observe(&server, |_, _, cx| cx.notify()).detach();
         let target = cx.new(|cx| TextInput::new("Chat/contact name, number or id", cx));
         let query = cx.new(|cx| TextInput::new("Search text or name filter", cx));
-        let limit = cx.new(|cx| TextInput::new("Limit (empty = default, max 500)", cx));
+        let limit = cx.new(|cx| TextInput::new("Limit (empty = default)", cx));
         let before = cx.new(|cx| TextInput::new("Before Unix time (optional)", cx));
+        let today = Local::now().date_naive();
+        let range_from = cx.new(|_| DateTimePicker::small_date(today - Duration::days(30)));
+        let range_to = cx.new(|_| DateTimePicker::small_date(today));
         let message = cx.new(|cx| TextInput::new("Message to send", cx).wrapping());
         // Changing any input calls off a send waiting to be confirmed:
         // what was confirmed is no longer what would go.
         for input in [&target, &query, &limit, &before, &message] {
             cx.observe(input, |this, _, cx| {
+                this.confirming_send = false;
+                this.output_copied = false;
+                cx.notify();
+            })
+            .detach();
+        }
+        for picker in [&range_from, &range_to] {
+            cx.observe(picker, |this, _, cx| {
                 this.confirming_send = false;
                 this.output_copied = false;
                 cx.notify();
@@ -165,6 +183,9 @@ impl AgentSettings {
             query,
             limit,
             before,
+            date_range: false,
+            range_from,
+            range_to,
             message,
             unread_only: false,
             include_archived: false,
@@ -378,12 +399,24 @@ impl AgentSettings {
             }
             ToolKind::ReadMessages => {
                 inputs.push(self.target_field(cx));
-                inputs.push(self.field("Limit", &self.limit, cx));
-                inputs.push(self.field(
-                    "Older than (Unix time, from older_before)",
-                    &self.before,
+                inputs.push(self.toggle(
+                    "tool-date-range",
+                    "Date range (From / To days)",
+                    self.date_range,
+                    |this, on| this.date_range = on,
                     cx,
                 ));
+                if self.date_range {
+                    inputs.push(self.range_calendars(cx));
+                }
+                inputs.push(self.field("Limit", &self.limit, cx));
+                if !self.date_range {
+                    inputs.push(self.field(
+                        "Older than (Unix time, from older_before)",
+                        &self.before,
+                        cx,
+                    ));
+                }
             }
             ToolKind::SearchMessages => {
                 inputs.push(self.field("Search text", &self.query, cx));
@@ -412,6 +445,43 @@ impl AgentSettings {
                     .child(cx.tr(label)),
             )
             .child(input.clone())
+    }
+
+    /// The From and To small calendars side by side, whole days
+    /// included, as the export dialog shows them.
+    fn range_calendars(&self, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let labelled = |label: &'static str, picker: &Entity<DateTimePicker>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr(label)),
+                )
+                .child(picker.clone())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(labelled("From", &self.range_from))
+                    .child(labelled("To", &self.range_to)),
+            )
+            .child(self.note(
+                cx.tr(
+                    "Whole days included. Limit empty reads every message in the range, \
+                     past 500.",
+                ),
+                theme,
+            ))
     }
 
     /// A labelled on/off switch of the panel's own.
@@ -716,7 +786,14 @@ impl AgentSettings {
     fn tool_call(&self, cx: &Context<Self>) -> Result<Tool, String> {
         let target = self.target.read(cx).text().trim().to_owned();
         let query = self.query.read(cx).text().trim().to_owned();
-        let limit = parse_limit(self.limit.read(cx).text())?;
+        // A date-range read may pass 500 whole, so its limit cap is
+        // the range cap; every other call keeps the page cap.
+        let cap = if self.tool == ToolKind::ReadMessages && self.date_range {
+            20_000
+        } else {
+            500
+        };
+        let limit = parse_limit(self.limit.read(cx).text(), cap)?;
         let arguments = match self.tool {
             ToolKind::ListChats => json!({
                 "query": (!query.is_empty()).then_some(query),
@@ -732,11 +809,29 @@ impl AgentSettings {
                 if target.is_empty() {
                     return Err("Choose a chat/contact first.".into());
                 }
-                json!({
-                    "chat": target,
-                    "limit": limit,
-                    "before": parse_before(self.before.read(cx).text())?,
-                })
+                if self.date_range {
+                    // Whole days, both included; picked backwards,
+                    // the ends swap rather than read nothing.
+                    let (first, last) = if self.range_from.read(cx).picked_day()
+                        <= self.range_to.read(cx).picked_day()
+                    {
+                        (&self.range_from, &self.range_to)
+                    } else {
+                        (&self.range_to, &self.range_from)
+                    };
+                    json!({
+                        "chat": target,
+                        "limit": limit,
+                        "from": first.read(cx).day_start_timestamp(),
+                        "to": last.read(cx).day_end_timestamp(),
+                    })
+                } else {
+                    json!({
+                        "chat": target,
+                        "limit": limit,
+                        "before": parse_before(self.before.read(cx).text())?,
+                    })
+                }
             }
             ToolKind::SearchMessages => {
                 if query.is_empty() {
@@ -1027,14 +1122,14 @@ impl Render for AgentSettings {
 }
 
 /// The limit field: empty is the tool's default, else a count the panel
-/// caps at 500 so an output stays a size worth sharing.
-fn parse_limit(text: &str) -> Result<Option<usize>, String> {
+/// caps at `cap` so an output stays a size worth sharing.
+fn parse_limit(text: &str, cap: usize) -> Result<Option<usize>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
     match text.parse::<usize>() {
-        Ok(limit) if limit > 0 => Ok(Some(limit.min(500))),
+        Ok(limit) if limit > 0 => Ok(Some(limit.min(cap))),
         _ => Err("Limit must be a whole number above zero.".into()),
     }
 }
@@ -1109,6 +1204,17 @@ fn output_text(tool: &str, value: &Value) -> String {
         if let Some(chat) = value["chat"].as_str() {
             text.push_str(&format!("Chat id: {chat}\n"));
         }
+        if let (Some(from), Some(to)) = (value["from"].as_i64(), value["to"].as_i64()) {
+            text.push_str(&format!(
+                "Range: {} to {} ({} message(s))\n",
+                moment(from),
+                moment(to),
+                messages.len()
+            ));
+            if value["truncated"].as_bool() == Some(true) {
+                text.push_str("Truncated: more messages in the range are older than these.\n");
+            }
+        }
         for message in messages {
             text.push_str(&message_line(message));
             text.push('\n');
@@ -1133,6 +1239,14 @@ fn output_text(tool: &str, value: &Value) -> String {
         }
     }
     text
+}
+
+/// A Unix second as local date and time, for a range's ends.
+fn moment(at: i64) -> String {
+    Local.timestamp_opt(at, 0).single().map_or_else(
+        || at.to_string(),
+        |at| at.format("%Y-%m-%d %H:%M").to_string(),
+    )
 }
 
 /// One message as a line: when, who, what, and its file when downloaded.
@@ -1196,11 +1310,12 @@ mod tests {
 
     #[test]
     fn limit_and_before_parse_or_refuse() {
-        assert_eq!(parse_limit(""), Ok(None));
-        assert_eq!(parse_limit(" 20 "), Ok(Some(20)));
-        assert_eq!(parse_limit("9999"), Ok(Some(500)));
-        assert!(parse_limit("0").is_err());
-        assert!(parse_limit("many").is_err());
+        assert_eq!(parse_limit("", 500), Ok(None));
+        assert_eq!(parse_limit(" 20 ", 500), Ok(Some(20)));
+        assert_eq!(parse_limit("9999", 500), Ok(Some(500)));
+        assert_eq!(parse_limit("9999", 20_000), Ok(Some(9999)));
+        assert!(parse_limit("0", 500).is_err());
+        assert!(parse_limit("many", 500).is_err());
         assert_eq!(parse_before(""), Ok(None));
         assert_eq!(parse_before("1766000000"), Ok(Some(1_766_000_000)));
         assert!(parse_before("yesterday").is_err());

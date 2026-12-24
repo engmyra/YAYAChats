@@ -51,6 +51,16 @@ pub const PT_BR: Catalog = &[
     ("Chat/contact", "Conversa/contato"),
     ("Search text", "Texto da pesquisa"),
     ("Limit", "Limite"),
+    (
+        "Date range (From / To days)",
+        "Intervalo de datas (dias De / Até)",
+    ),
+    ("From", "De"),
+    ("To", "Até"),
+    (
+        "Whole days included. Limit empty reads every message in the range, past 500.",
+        "Dias inteiros incluídos. Limite vazio lê todas as mensagens do intervalo, além de 500.",
+    ),
     ("Message", "Mensagem"),
     ("Run in a terminal:", "Execute em um terminal:"),
     (

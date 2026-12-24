@@ -751,9 +751,17 @@ found there by typing. A group sender filed under a LID is named as an
 export names them — saved name or `~ chosen` with the number beside it,
 paired from whichever message in the page carries their phone-number
 address — and the raw `@lid` shows only when nobody can pair or name
-them. While an agent works, the chats it works in say so, as
-someone typing does: the binary hands `McpServer::at_work` to
-`ChatListView::set_agents_at_work`
+them. `read_messages` also takes a date range, `from` and `to` as a
+local day (`2026-11-01`, whole days included, backwards ends swapped)
+or a Unix second: a range read returns every message in it in one
+answer, past the 500 a plain page holds, up to 20,000, saying
+`truncated` and giving `older_before` to continue when even that is not
+all of it; an explicit `limit` caps a range read at its newest that
+many, and with no range `limit` and `before` page as they always did.
+The panel's Read messages offers the range as a switch with the small
+From/To calendars export uses. While an agent works, the chats it works
+in say so, as someone typing does: the binary hands
+`McpServer::at_work` to `ChatListView::set_agents_at_work`
 and `ConversationView::set_agents_at_work`. It also shows the agents'
 `AgentActivity` in the title strip, a badge that lists what they did lately
 when clicked; its `AgentChatOpened` opens that chat.

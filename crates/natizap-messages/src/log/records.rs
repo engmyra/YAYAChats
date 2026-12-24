@@ -99,6 +99,31 @@ impl MessageLog {
         })
     }
 
+    /// Every message filed under any of `chats` sent at or after the
+    /// Unix second `from` and before `until`, oldest first, at most the
+    /// newest `limit` of them. Read off the UI thread.
+    pub fn history_between(
+        &self,
+        chats: Vec<ChatId>,
+        from: i64,
+        until: i64,
+        limit: usize,
+        cx: &App,
+    ) -> Task<Vec<MessageRecord>> {
+        let path = self.store_path.clone();
+        cx.background_spawn(async move {
+            MessageStore::open_reading(&path)
+                .and_then(|store| store.history_between(&chats, from, until, limit))
+                .map_or_else(
+                    |error| {
+                        tracing::warn!(%error, "could not read a chat's history");
+                        Vec::new()
+                    },
+                    |messages| messages.into_iter().map(MessageRecord::from).collect(),
+                )
+        })
+    }
+
     /// The messages holding `query`, whatever its case, newest first, at
     /// most `limit`: in `chats` when given, else in every chat.
     pub fn find(

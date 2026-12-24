@@ -24,12 +24,23 @@ pub(crate) fn answer(
         Ask::History {
             chats,
             before,
+            from,
+            until,
             limit,
             reply,
         } => {
-            let reading = messages
-                .read(cx)
-                .history(chats.clone(), *before, *limit, cx);
+            let log = messages.read(cx);
+            let reading = if from.is_some() || until.is_some() {
+                log.history_between(
+                    chats.clone(),
+                    from.unwrap_or(i64::MIN),
+                    until.unwrap_or(i64::MAX),
+                    *limit,
+                    cx,
+                )
+            } else {
+                log.history(chats.clone(), *before, *limit, cx)
+            };
             let reply = reply.clone();
             cx.background_spawn(async move { reply.send(records(reading.await)) })
                 .detach();
