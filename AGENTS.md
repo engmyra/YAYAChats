@@ -744,7 +744,11 @@ around them. `list_chats` with archived chats included orders shown and
 archived together by latest message (pinned first) before its limit, so
 archived chats are never cut off behind every shown one, and the panel's
 chat picker loads past any real chat count so an archived chat can be
-found there by typing. While an agent works, the chats it works in say so, as
+found there by typing. A group sender filed under a LID is named as an
+export names them — saved name or `~ chosen` with the number beside it,
+paired from whichever message in the page carries their phone-number
+address — and the raw `@lid` shows only when nobody can pair or name
+them. While an agent works, the chats it works in say so, as
 someone typing does: the binary hands `McpServer::at_work` to
 `ChatListView::set_agents_at_work`
 and `ConversationView::set_agents_at_work`. It also shows the agents'

@@ -160,13 +160,17 @@ impl Tool {
                     .flatten();
                 let summary =
                     Summary::counted(("{count} message", "{count} messages"), messages.len());
+                let senders = directory::Senders::of(&messages);
+                let entries: Vec<_> = messages
+                    .iter()
+                    .map(|message| {
+                        directory::message_entry(message, &target.title, &names, &senders)
+                    })
+                    .collect();
                 let value = json!({
                     "chat": target.id.as_str(),
                     "title": target.title,
-                    "messages": messages
-                        .iter()
-                        .map(|message| directory::message_entry(message, &target.title, &names))
-                        .collect::<Vec<_>>(),
+                    "messages": entries,
                     "older_before": older,
                 });
                 Ok(Ran { value, summary })
@@ -264,6 +268,7 @@ fn list_contacts(args: &ListContacts, names: &HashMap<ChatId, PersonName>) -> Va
 
 /// Messages found, each naming the chat it is in.
 fn search_hits(found: &[Message], chats: &[Chat], names: &HashMap<ChatId, PersonName>) -> Value {
+    let senders = directory::Senders::of(found);
     Value::Array(
         found
             .iter()
@@ -272,7 +277,7 @@ fn search_hits(found: &[Message], chats: &[Chat], names: &HashMap<ChatId, Person
                     .iter()
                     .find(|chat| chat.addresses.contains(&message.chat));
                 let title = chat.map_or(message.chat.as_str(), |chat| &chat.title);
-                let mut entry = directory::message_entry(message, title, names);
+                let mut entry = directory::message_entry(message, title, names, &senders);
                 entry["chat"] = json!(chat.map_or(&message.chat, |chat| &chat.id).as_str());
                 entry["chat_title"] = json!(title);
                 entry

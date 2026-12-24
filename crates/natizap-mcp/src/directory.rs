@@ -38,6 +38,9 @@ pub struct Message {
     pub from_me: bool,
     /// Who sent it, in groups.
     pub sender: Option<ChatId>,
+    /// The sender's phone-number address, when the message carried it
+    /// beside a privacy-preserving LID sender.
+    pub sender_phone: Option<ChatId>,
     /// The name the sender chose, in groups.
     pub author: Option<String>,
     /// When, in Unix seconds.
@@ -206,21 +209,83 @@ pub(crate) fn contact_entry(id: &ChatId, name: &PersonName) -> Value {
     })
 }
 
+/// Everything known about who wrote the messages read together: each
+/// sender's phone-number address and chosen name, from whichever of
+/// their messages carries them. A sender filed under a
+/// privacy-preserving LID is paired with their number this way, as an
+/// export pairs them, so no raw `@lid` shows where a pairing is known.
+pub(crate) struct Senders {
+    phones: HashMap<ChatId, ChatId>,
+    chosen: HashMap<ChatId, String>,
+}
+
+impl Senders {
+    pub(crate) fn of(messages: &[Message]) -> Self {
+        Self {
+            phones: messages
+                .iter()
+                .filter_map(|message| {
+                    Some((message.sender.clone()?, message.sender_phone.clone()?))
+                })
+                .collect(),
+            chosen: messages
+                .iter()
+                .filter_map(|message| Some((message.sender.clone()?, message.author.clone()?)))
+                .collect(),
+        }
+    }
+
+    /// What `sender` is called with their number beside it: the saved
+    /// name or `~ chosen` and the number when both are known, else
+    /// whichever one is, and the raw address only for a LID nobody
+    /// here can pair or name.
+    fn name_and_number(
+        &self,
+        message: &Message,
+        sender: &ChatId,
+        names: &HashMap<ChatId, PersonName>,
+    ) -> String {
+        let phone_address = message
+            .sender_phone
+            .clone()
+            .or_else(|| self.phones.get(sender).cloned())
+            .unwrap_or_else(|| sender.clone());
+        let known = names.get(sender).or_else(|| names.get(&phone_address));
+        let saved = known.and_then(|known| known.saved.as_deref());
+        let chosen = message
+            .author
+            .as_deref()
+            .or_else(|| self.chosen.get(sender).map(String::as_str))
+            .or_else(|| self.chosen.get(&phone_address).map(String::as_str))
+            .or_else(|| known.and_then(|known| known.chosen.as_deref()));
+        let phone = phone_address.phone_number();
+        let name = match (saved, chosen) {
+            (Some(saved), _) => saved.to_owned(),
+            (None, Some(chosen)) => format!("~ {chosen}"),
+            (None, None) => {
+                return phone.unwrap_or_else(|| sender.as_str().to_owned());
+            }
+        };
+        match phone {
+            Some(phone) => format!("{name}  {phone}"),
+            None => name,
+        }
+    }
+}
+
 /// A message in `chat_title`'s chat, for `read_messages` and
 /// `search_messages`.
 pub(crate) fn message_entry(
     message: &Message,
     chat_title: &str,
     names: &HashMap<ChatId, PersonName>,
+    senders: &Senders,
 ) -> Value {
     let from = if message.from_me {
         "me".to_owned()
     } else {
         match &message.sender {
-            Some(sender) => name_of(names, sender)
-                .or_else(|| message.author.clone())
-                .or_else(|| sender.phone_number())
-                .unwrap_or_else(|| sender.as_str().to_owned()),
+            Some(sender) => senders.name_and_number(message, sender, names),
             None => chat_title.to_owned(),
         }
     };
@@ -327,6 +392,7 @@ mod tests {
             id: "A1".into(),
             from_me: false,
             sender: Some(sender),
+            sender_phone: None,
             author: Some("bruno_chosen".into()),
             sent_at: 0,
             kind: ContentKind::Photo,
@@ -334,9 +400,45 @@ mod tests {
             file: None,
             deleted: false,
         };
-        let entry = message_entry(&message, "Family", &names);
-        assert_eq!(entry["from"], "Bruno");
+        let entry = message_entry(&message, "Family", &names, &Senders::of(&[message.clone()]));
+        assert_eq!(entry["from"], "Bruno  +55 21 91234-5678");
         assert_eq!(entry["kind"], "Photo");
         assert!(entry.get("deleted").is_none());
+    }
+
+    #[test]
+    fn a_lid_sender_is_named_by_the_pairing_another_message_carries() {
+        let lid = ChatId::new("78375167217883@lid");
+        let phone = ChatId::new("260978754792@s.whatsapp.net");
+        let names = HashMap::from([(
+            phone.clone(),
+            PersonName {
+                saved: None,
+                chosen: Some("Fleet".into()),
+            },
+        )]);
+        let bare = Message {
+            chat: ChatId::new("1@g.us"),
+            id: "A1".into(),
+            from_me: false,
+            sender: Some(lid.clone()),
+            sender_phone: None,
+            author: None,
+            sent_at: 0,
+            kind: ContentKind::Text,
+            text: Some("voucher".into()),
+            file: None,
+            deleted: false,
+        };
+        let paired = Message {
+            sender_phone: Some(phone),
+            ..bare.clone()
+        };
+        let senders = Senders::of(&[bare.clone(), paired]);
+        let entry = message_entry(&bare, "Fuel", &names, &senders);
+        assert_eq!(entry["from"], "~ Fleet  +260 978 754 792");
+        // Nobody paired or named: the raw address is all there is.
+        let alone = message_entry(&bare, "Fuel", &HashMap::new(), &Senders::of(&[]));
+        assert_eq!(alone["from"], "78375167217883@lid");
     }
 }

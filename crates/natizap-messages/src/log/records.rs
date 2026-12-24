@@ -25,6 +25,9 @@ pub struct MessageRecord {
     pub from_me: bool,
     /// Who sent it, in groups.
     pub sender: Option<ChatId>,
+    /// The sender's phone-number address, when the message carried it
+    /// beside a privacy-preserving LID sender.
+    pub sender_phone: Option<ChatId>,
     /// The name the sender chose, in groups.
     pub author: Option<String>,
     /// When, in Unix seconds.
@@ -46,6 +49,7 @@ impl From<Message> for MessageRecord {
             id: message.id,
             from_me: message.from_me,
             sender: message.sender,
+            sender_phone: message.sender_phone,
             author: message.author,
             sent_at: message.sent_at,
             kind: message.kind,

@@ -81,6 +81,7 @@ fn records(records: Vec<MessageRecord>) -> Vec<Message> {
             id: record.id,
             from_me: record.from_me,
             sender: record.sender,
+            sender_phone: record.sender_phone,
             author: record.author,
             sent_at: record.sent_at,
             kind: record.kind,
