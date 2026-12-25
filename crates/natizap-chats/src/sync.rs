@@ -418,13 +418,42 @@ fn history_changes(history: &LazyHistorySync) -> Vec<ChatChange> {
             changes.push(ChatChange::SameChat(id.clone(), ChatId::new(other)));
         }
         // A business's messages carry the name WhatsApp verified for it.
-        let business = conversation
+        if id.is_group() {
+            // In a group the name belongs to the sender, not the
+            // chat: filed nowhere, a member known only from
+            // history showed a raw `@lid` in bubble and export
+            // while their profile fetched the name live.
+            let mut filed: Vec<ChatId> = Vec::new();
+            for info in conversation
+                .messages
+                .iter()
+                .filter_map(|entry| entry.message.as_option())
+            {
+                let Some(name) = info.verified_biz_name.clone() else {
+                    continue;
+                };
+                let key = info.key.as_option();
+                if key.and_then(|key| key.from_me).unwrap_or(false) {
+                    continue;
+                }
+                let sender = info
+                    .participant
+                    .as_ref()
+                    .or_else(|| key.and_then(|key| key.participant.as_ref()))
+                    .map(|jid| ChatId::new(jid));
+                if let Some(sender) = sender
+                    && !filed.contains(&sender)
+                {
+                    filed.push(sender.clone());
+                    changes.push(ChatChange::BusinessName(sender, name, None));
+                }
+            }
+        } else if let Some(name) = conversation
             .messages
             .iter()
             .filter_map(|entry| entry.message.as_option())
             .find_map(|info| info.verified_biz_name.clone())
-            .filter(|_| !id.is_group());
-        if let Some(name) = business {
+        {
             changes.push(ChatChange::BusinessName(id.clone(), name, None));
         }
         changes.push(ChatChange::History(

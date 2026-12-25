@@ -115,9 +115,22 @@ async fn ask_pairs(
     let mut phones = HashMap::new();
     for batch in lids.chunks(50) {
         let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
-        if let Ok(pairs) = asking.await {
-            phones.extend(pairs);
+        match asking.await {
+            Ok(pairs) => phones.extend(pairs),
+            // Never swallowed: a refused ask and an undisclosed
+            // pairing leave the same raw `@lid`, and only the log
+            // tells them apart.
+            Err(error) => {
+                natizap_ui::log_note(&format!("lid pairing: sender ask refused: {error}"));
+            }
         }
+    }
+    if !lids.is_empty() {
+        natizap_ui::log_note(&format!(
+            "lid pairing: senders asked {}, disclosed {}",
+            lids.len(),
+            phones.len()
+        ));
     }
     phones
 }

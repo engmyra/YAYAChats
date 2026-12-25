@@ -534,33 +534,65 @@ impl MessageLog {
                 }
             };
             let Some(mut group) = group else { return };
-            // Members the roster left under a LID alone: ask for
-            // their pairing as the chat list asks for a chat, so a
-            // name saved (or verified for their business) under
-            // their number names their bubbles instead of the raw
-            // LID their profile press had to resolve live.
-            let unresolved: Vec<ChatId> = group
-                .members
-                .iter()
-                .filter(|member| {
-                    member.phone.is_none() && member.address.as_str().ends_with("@lid")
-                })
-                .map(|member| member.address.clone())
-                .collect();
+            // Members whose other address the roster does not
+            // give: a LID with no number, and a number with no
+            // LID. The second is the one that left a sender raw:
+            // the roster carried him under his number alone
+            // while his history messages are filed under his
+            // LID, so he was never asked for and his bubble
+            // showed the raw `@lid` his profile press resolved
+            // live. Ask both directions, as the chat list asks
+            // for a chat, so a name saved (or verified for
+            // their business) under either address names their
+            // bubbles.
+            let mut unresolved: Vec<ChatId> = Vec::new();
+            for member in &group.members {
+                let by_lid = member.address.as_str().ends_with("@lid");
+                let phone = member
+                    .phone
+                    .clone()
+                    .or_else(|| (!by_lid).then(|| member.address.clone()));
+                let lid_known = group.phones.iter().any(|(address, known)| {
+                    address.as_str().ends_with("@lid") && phone.as_ref() == Some(known)
+                });
+                let ask = if by_lid {
+                    member.phone.is_none()
+                } else {
+                    !lid_known
+                };
+                if ask && !unresolved.contains(&member.address) {
+                    unresolved.push(member.address.clone());
+                }
+            }
+            let mut disclosed = 0usize;
             for batch in unresolved.chunks(50) {
                 let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
-                if let Ok(pairs) = asking.await {
-                    for (lid, phone) in pairs {
-                        if !group.phones.contains(&(lid.clone(), phone.clone())) {
-                            group.phones.push((lid.clone(), phone.clone()));
-                        }
-                        for member in &mut group.members {
-                            if member.address == lid && member.phone.is_none() {
-                                member.phone = Some(phone.clone());
+                match asking.await {
+                    Ok(pairs) => {
+                        disclosed += pairs.len();
+                        for (lid, phone) in pairs {
+                            if !group.phones.contains(&(lid.clone(), phone.clone())) {
+                                group.phones.push((lid.clone(), phone.clone()));
+                            }
+                            for member in &mut group.members {
+                                if member.address == lid && member.phone.is_none() {
+                                    member.phone = Some(phone.clone());
+                                }
                             }
                         }
                     }
+                    Err(error) => {
+                        natizap_ui::log_note(&format!(
+                            "lid pairing: group roster ask refused: {error}"
+                        ));
+                    }
                 }
+            }
+            if !unresolved.is_empty() {
+                natizap_ui::log_note(&format!(
+                    "lid pairing: group roster asked {}, disclosed {disclosed}",
+                    unresolved.len()
+                ));
             }
             let _ = this.update(cx, |log, cx| {
                 let members = Members {

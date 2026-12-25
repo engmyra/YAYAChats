@@ -759,7 +759,11 @@ besides, as the conversation does: history messages carry no pairing
 of their own, so an export without the roster left their senders raw
 `@lid` while the chat named them. A sender still unpaired after
 roster and store — left the group, or the roster would not resolve
-their number — is asked for directly before an export is written or
+their number — and a roster member carried under their number alone,
+whose history messages sit under their LID, is asked for by that
+number when the group loads, the pairing ask naming both directions
+and logging asked/disclosed/refused so a still-raw `@lid` is provable
+— is asked for directly before an export is written or
 an agent read answers, fifty at a time as the chat list asks for a
 chat, and the roster is fetched fresh at export rather than read
 from whenever the pane last loaded it; only a pairing WhatsApp will
