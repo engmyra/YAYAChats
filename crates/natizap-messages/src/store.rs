@@ -1559,6 +1559,23 @@ impl MessageStore {
         Ok(dedupe_by_id(messages))
     }
 
+    /// Every LID sender's phone-number address the store has seen
+    /// beside a message, by LID: history rows carry no pairing, so a
+    /// reader naming an old sender pairs them from any message here
+    /// that carried it.
+    pub(crate) fn sender_phones(&self) -> rusqlite::Result<Vec<(ChatId, ChatId)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT sender, sender_phone FROM messages
+             WHERE sender LIKE '%@lid'
+               AND sender_phone LIKE '%@s.whatsapp.net'",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| row.map(|(lid, phone)| (ChatId::new(&lid), ChatId::new(&phone))))
+            .collect()
+    }
+
     /// How many photos, videos and documents `chats` hold, and the newest
     /// `recent` photos and videos, newest first.
     pub(crate) fn media(

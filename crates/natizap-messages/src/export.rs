@@ -91,6 +91,12 @@ pub(crate) struct Export {
     /// Whether it is a group, whose messages name their senders.
     pub(crate) group: bool,
     pub(crate) names: Arc<HashMap<ChatId, PersonName>>,
+    /// Each group member's phone-number address by their other
+    /// address, from the group's roster and from pairings the store
+    /// holds outside the messages written: history messages carry
+    /// no pairing of their own, and the roster is what names their
+    /// senders in the conversation.
+    pub(crate) phones: HashMap<ChatId, ChatId>,
     pub(crate) words: Words,
     pub(crate) theme: Theme,
     pub(crate) options: ExportOptions,
@@ -103,6 +109,7 @@ impl Export {
     pub(crate) fn write(&self, messages: &[Message], into: &Path) -> std::io::Result<PathBuf> {
         let options = self.options;
         let members = Members {
+            phones: self.phones.clone(),
             names: Arc::clone(&self.names),
             ..Members::default()
         };
@@ -498,6 +505,7 @@ mod tests {
             title: "Ana / Bia".into(),
             group,
             names: Arc::default(),
+            phones: HashMap::new(),
             words: Words {
                 you: "You",
                 deleted: "This message was deleted",
@@ -561,6 +569,29 @@ mod tests {
             text.contains("~ John Kabaghe  +260 964 124 007: ok"),
             "{text}"
         );
+        assert!(!text.contains("@lid"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn group_export_pairs_a_history_sender_from_the_roster() -> std::io::Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("natizap-export-roster-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        // A history message carries no pairing and no chosen name;
+        // the roster's pairing alone names its sender by number.
+        let mut old = text_message("1", 1_000_000, false, "fuel");
+        old.sender = Some(ChatId::new("78375167217883@lid"));
+        let mut export = export(true);
+        export.phones.insert(
+            ChatId::new("78375167217883@lid"),
+            ChatId::new("260978754792@s.whatsapp.net"),
+        );
+        export.write(&[old], &dir)?;
+        let text = fs::read_to_string(dir.join("Ana _ Bia - YAYAChats").join("chat.txt"))?;
+        assert!(text.contains("+260 978 754 792: fuel"), "{text}");
         assert!(!text.contains("@lid"), "{text}");
         let _ = fs::remove_dir_all(&dir);
         Ok(())

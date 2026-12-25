@@ -296,9 +296,18 @@ impl ConversationView {
                 }
             };
             let Ok(writing) = this.update(cx, |this, cx| {
+                // The roster's pairings, as the conversation names
+                // senders by them: an export written without them
+                // left a history sender a raw `@lid`.
+                let phones = this
+                    .log
+                    .read(cx)
+                    .group(this.pane)
+                    .map(|group| group.phones.clone())
+                    .unwrap_or_default();
                 this.log
                     .read(cx)
-                    .export(&chat, only, into, words, theme, options, cx)
+                    .export(&chat, only, into, words, theme, options, phones, cx)
             }) else {
                 return;
             };

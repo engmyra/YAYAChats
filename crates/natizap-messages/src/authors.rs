@@ -233,6 +233,7 @@ impl Author {
             .author
             .as_deref()
             .or_else(|| senders.names.get(sender).copied())
+            .or_else(|| senders.names.get(phone_address).copied())
             .or_else(|| known.and_then(|known| known.chosen.as_deref()));
         let (name, phone) = shown_name(saved, chosen, phone, sender);
         Self {

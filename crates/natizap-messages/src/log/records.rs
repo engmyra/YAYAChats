@@ -1,7 +1,7 @@
 //! Reading what the store keeps for callers outside the conversation on
 //! screen: a chat's history page by page, and the messages holding a text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Task};
@@ -60,6 +60,25 @@ impl From<Message> for MessageRecord {
     }
 }
 
+/// `records` with each LID sender's phone-number address filled in
+/// from `phones` where the message itself carried none: history rows
+/// carry no pairing, so an old sender is paired from any message the
+/// store holds that carried it, not only from the page being read.
+fn paired(records: Vec<MessageRecord>, phones: &HashMap<ChatId, ChatId>) -> Vec<MessageRecord> {
+    records
+        .into_iter()
+        .map(|mut record| {
+            if record.sender_phone.is_none() {
+                record.sender_phone = record
+                    .sender
+                    .as_ref()
+                    .and_then(|sender| phones.get(sender).cloned());
+            }
+            record
+        })
+        .collect()
+}
+
 impl MessageLog {
     /// What `chat` is called, as far as the names kept here say:
     /// what the chat list calls it (a group's name), else a saved
@@ -88,13 +107,25 @@ impl MessageLog {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
             MessageStore::open_reading(&path)
-                .and_then(|store| store.history(&chats, before, limit))
+                .and_then(|store| {
+                    let phones: HashMap<_, _> = store
+                        .sender_phones()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
+                    store.history(&chats, before, limit).map(|messages| {
+                        paired(
+                            messages.into_iter().map(MessageRecord::from).collect(),
+                            &phones,
+                        )
+                    })
+                })
                 .map_or_else(
                     |error| {
                         tracing::warn!(%error, "could not read a chat's history");
                         Vec::new()
                     },
-                    |messages| messages.into_iter().map(MessageRecord::from).collect(),
+                    |records| records,
                 )
         })
     }
@@ -113,13 +144,27 @@ impl MessageLog {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
             MessageStore::open_reading(&path)
-                .and_then(|store| store.history_between(&chats, from, until, limit))
+                .and_then(|store| {
+                    let phones: HashMap<_, _> = store
+                        .sender_phones()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
+                    store
+                        .history_between(&chats, from, until, limit)
+                        .map(|messages| {
+                            paired(
+                                messages.into_iter().map(MessageRecord::from).collect(),
+                                &phones,
+                            )
+                        })
+                })
                 .map_or_else(
                     |error| {
                         tracing::warn!(%error, "could not read a chat's history");
                         Vec::new()
                     },
-                    |messages| messages.into_iter().map(MessageRecord::from).collect(),
+                    |records| records,
                 )
         })
     }
@@ -134,12 +179,21 @@ impl MessageLog {
         cx: &App,
     ) -> Task<Vec<MessageRecord>> {
         let searching = self.search(chats, query, Case::Insensitive, Kind::Any, limit, cx);
+        let path = self.store_path.clone();
         cx.background_spawn(async move {
-            searching
-                .await
+            let phones: HashMap<_, _> = MessageStore::open_reading(&path)
+                .and_then(|store| store.sender_phones())
+                .unwrap_or_default()
                 .into_iter()
-                .map(MessageRecord::from)
-                .collect()
+                .collect();
+            paired(
+                searching
+                    .await
+                    .into_iter()
+                    .map(MessageRecord::from)
+                    .collect(),
+                &phones,
+            )
         })
     }
 
@@ -155,14 +209,16 @@ impl MessageLog {
         words: Words,
         theme: Theme,
         options: ExportOptions,
+        phones: Vec<(ChatId, ChatId)>,
         cx: &App,
     ) -> Task<std::io::Result<PathBuf>> {
         let path = self.store_path.clone();
         let addresses = chat.addresses.clone();
-        let export = Export {
+        let mut export = Export {
             title: chat.title.to_string(),
             group: chat.id.is_group(),
             names: std::sync::Arc::clone(&self.names),
+            phones: phones.into_iter().collect(),
             words,
             theme,
             options,
@@ -171,7 +227,16 @@ impl MessageLog {
             // SQLite reads its limit as a signed number.
             let every = usize::MAX >> 1;
             let mut messages = MessageStore::open_reading(&path)
-                .and_then(|store| store.history(&addresses, None, every))
+                .and_then(|store| {
+                    // Pairings the store holds anywhere, under the
+                    // roster's: a sender of a history message, which
+                    // carries no pairing, is named by their number
+                    // wherever either is known.
+                    for (lid, phone) in store.sender_phones().unwrap_or_default() {
+                        export.phones.entry(lid).or_insert(phone);
+                    }
+                    store.history(&addresses, None, every)
+                })
                 .map_err(std::io::Error::other)?;
             if let Some(only) = &only {
                 messages
