@@ -42,6 +42,21 @@ pub struct ChatWanted {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileClosed;
 
+/// A profile fetch learned the name WhatsApp verified for this
+/// business: the panel shows it live, and the app files it under
+/// every address the person goes by, so their group bubbles,
+/// exports and agent reads name them without a new message or
+/// history sync teaching it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusinessNamed {
+    /// Every address the person is known under here.
+    pub addresses: Vec<ChatId>,
+    /// The verified business name.
+    pub name: String,
+    /// WhatsApp vouches for it with a seal.
+    pub verified: bool,
+}
+
 /// A chat's profile, beside the conversation.
 #[derive(Debug)]
 #[expect(
@@ -95,6 +110,7 @@ pub struct ProfilePanel {
 }
 
 impl EventEmitter<ProfileClosed> for ProfilePanel {}
+impl EventEmitter<BusinessNamed> for ProfilePanel {}
 impl EventEmitter<ChatWanted> for ProfilePanel {}
 impl EventEmitter<crate::members::PersonOpened> for ProfilePanel {}
 impl EventEmitter<crate::sections::TileOpened> for ProfilePanel {}
@@ -139,6 +155,25 @@ impl ProfilePanel {
                     .as_ref()
                     .and_then(|business| business.cover.clone())
                     .map(image);
+                // The verified name this fetch learned is filed
+                // under both addresses, not only shown here: a
+                // sender known in a group by their LID and here
+                // by their number stayed a raw `@lid` in the
+                // bubble while this panel named them.
+                if !panel.chat.is_group()
+                    && let Some(business) = &profile.business
+                    && let Some(name) = business
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                {
+                    cx.emit(BusinessNamed {
+                        addresses: panel.addresses().into_iter().collect(),
+                        name: name.to_owned(),
+                        verified: business.verified,
+                    });
+                }
                 panel.profile = Some(profile);
                 cx.notify();
             });

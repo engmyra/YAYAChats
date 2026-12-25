@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, SharedString, Window};
 use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
-    ChatSettings, ChatSummary, ChatWanted, ContactNotes, ContactNotesChanged,
+    BusinessNamed, ChatSettings, ChatSummary, ChatWanted, ContactNotes, ContactNotesChanged,
     ContactNotesExportRequested, ContactSaveRequested, ContactTag, DisappearingChosen,
     FavouriteToggled, GroupRenamed, MediaRequested, MuteToggled, PersonOpened, ProfileClosed,
     ProfilePanel, StarredRequested, Tile, TileOpened,
@@ -134,6 +134,18 @@ impl Root {
         .detach();
         cx.subscribe(&panel, |root, _, wanted: &ChatWanted, cx| {
             root.chat_with(&wanted.chat, wanted.title.clone(), cx);
+        })
+        .detach();
+        // A verified business name the profile fetch learned is
+        // filed under both addresses, so the person's group
+        // bubbles, exports and agent reads name them too, not
+        // only this panel.
+        cx.subscribe(&panel, |root, _, named: &BusinessNamed, cx| {
+            let (addresses, name, verified) =
+                (named.addresses.clone(), named.name.clone(), named.verified);
+            root.chats.update(cx, |chats, _cx| {
+                chats.note_business_name(&addresses, name, verified)
+            });
         })
         .detach();
         let names = Arc::clone(self.chats.read(cx).names());

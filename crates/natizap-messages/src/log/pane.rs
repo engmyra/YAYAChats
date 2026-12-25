@@ -303,6 +303,18 @@ impl MessageLog {
                 self.rebuild_indexed(&chat);
                 cx.notify();
             }
+            // A pane restored with this group already showing
+            // never loaded its metadata: no roster reached the
+            // worker seat, no pairing was asked, and senders the
+            // names map could not place stayed raw `@lid` with
+            // nothing in the log to say why. Load it now.
+            if chat.id.is_group()
+                && self
+                    .thread(pane)
+                    .is_some_and(|thread| thread.group.is_none())
+            {
+                self.load_group(chat.id.clone(), cx);
+            }
             return;
         }
         if chat.id.is_group() {
@@ -529,7 +541,12 @@ impl MessageLog {
                 }
                 Ok(group) => Some(group),
                 Err(error) => {
-                    tracing::debug!(%error, "group details unavailable");
+                    // In the log file, not only tracing: a group
+                    // whose metadata never lands keeps raw `@lid`
+                    // senders, and the log must say that is why.
+                    natizap_ui::log_note(&format!(
+                        "lid pairing: group load failed, metadata refused: {error}"
+                    ));
                     None
                 }
             };
@@ -588,12 +605,15 @@ impl MessageLog {
                     }
                 }
             }
-            if !unresolved.is_empty() {
-                natizap_ui::log_note(&format!(
-                    "lid pairing: group roster asked {}, disclosed {disclosed}",
-                    unresolved.len()
-                ));
-            }
+            // Always, even when nobody was unresolved: the
+            // absence of this line once hid whether the group
+            // load had run at all, while a sender the roster
+            // does not carry stayed raw `@lid`.
+            natizap_ui::log_note(&format!(
+                "lid pairing: group load members {}, roster asked {}, disclosed {disclosed}",
+                group.members.len(),
+                unresolved.len()
+            ));
             let _ = this.update(cx, |log, cx| {
                 let members = Members {
                     community_admins: if group.community_announcements {
@@ -622,6 +642,177 @@ impl MessageLog {
             });
         })
         .detach();
+    }
+
+    /// Asks WhatsApp for the pairing behind every bubble sender
+    /// in `chat` still named by a raw `@lid`: the roster ask
+    /// covers members only, so a sender who left the group, or
+    /// whom the loaded roster does not carry, was asked nowhere
+    /// and stayed raw while their profile press resolved a name
+    /// and number live. Learned pairs merge into the group's
+    /// phones and reach the worker seat, so the bubbles rename
+    /// in place. Each sender is asked once a run; a refused ask
+    /// may be tried again after a minute.
+    pub(super) fn ask_bubble_senders(
+        &mut self,
+        chat: &ChatId,
+        items: &[Item],
+        cx: &mut Context<Self>,
+    ) {
+        let now = std::time::Instant::now();
+        let known: Vec<ChatId> = self
+            .threads
+            .values()
+            .filter(|thread| thread.open.id == *chat)
+            .filter_map(|thread| thread.group.as_ref())
+            .flat_map(|group| group.phones.iter().map(|(lid, _)| lid.clone()))
+            .collect();
+        let lids: Vec<ChatId> = raw_lid_senders(items)
+            .into_iter()
+            .filter(|lid| !known.contains(lid))
+            .filter(|lid| match self.sender_asked.get(lid) {
+                None => true,
+                Some(None) => false,
+                Some(Some(retry_at)) => *retry_at <= now,
+            })
+            .collect();
+        if lids.is_empty() {
+            return;
+        }
+        // Marked while asking, so a reading landing mid-ask does
+        // not ask the same sender twice.
+        for lid in &lids {
+            self.sender_asked.insert(
+                lid.clone(),
+                Some(now + std::time::Duration::from_secs(3600)),
+            );
+        }
+        let protocol = self.protocol.clone();
+        let chat = chat.clone();
+        cx.spawn(async move |this, cx| {
+            let mut pairs: Vec<(ChatId, ChatId)> = Vec::new();
+            let mut refused = false;
+            for batch in lids.chunks(50) {
+                let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
+                match asking.await {
+                    Ok(found) => pairs.extend(found),
+                    Err(error) => {
+                        refused = true;
+                        natizap_ui::log_note(&format!(
+                            "lid pairing: bubble sender ask refused: {error}"
+                        ));
+                    }
+                }
+            }
+            natizap_ui::log_note(&format!(
+                "lid pairing: bubble senders asked {}, disclosed {}",
+                lids.len(),
+                pairs.len()
+            ));
+            let _ = this.update(cx, |log, cx| {
+                let retry_at =
+                    refused.then(|| std::time::Instant::now() + std::time::Duration::from_secs(60));
+                for lid in &lids {
+                    log.sender_asked.insert(lid.clone(), retry_at);
+                }
+                if pairs.is_empty() {
+                    return;
+                }
+                let mut phones: Vec<(ChatId, ChatId)> = Vec::new();
+                let mut community_admins: Vec<ChatId> = Vec::new();
+                let mut shown = false;
+                for thread in log.threads_of(&chat) {
+                    shown = true;
+                    if let Some(group) = &mut thread.group {
+                        for pair in &pairs {
+                            if !group.phones.contains(pair) {
+                                group.phones.push(pair.clone());
+                            }
+                            for member in &mut group.members {
+                                if member.address == pair.0 && member.phone.is_none() {
+                                    member.phone = Some(pair.1.clone());
+                                }
+                            }
+                        }
+                        phones.clone_from(&group.phones);
+                        if group.community_announcements {
+                            community_admins.clone_from(&group.admins);
+                        }
+                    }
+                }
+                if !shown {
+                    return;
+                }
+                for pair in &pairs {
+                    if !phones.contains(pair) {
+                        phones.push(pair.clone());
+                    }
+                }
+                let members = Members {
+                    community_admins,
+                    phones: phones.into_iter().collect(),
+                    ..Members::default()
+                };
+                log.send_input(Input::Members(chat, members));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// Bubble senders still named by their raw `@lid` address, once
+/// each: nobody here could pair or name them from the roster,
+/// the store or the names map.
+fn raw_lid_senders(items: &[Item]) -> Vec<ChatId> {
+    let mut lids: Vec<ChatId> = Vec::new();
+    for item in items {
+        let Item::Bubble(bubble) = item else { continue };
+        let Some(author) = &bubble.author else {
+            continue;
+        };
+        if is_raw_lid(author) && !lids.contains(&author.id) {
+            lids.push(author.id.clone());
+        }
+    }
+    lids
+}
+
+/// Whether `author` is still named by their raw `@lid` address.
+fn is_raw_lid(author: &crate::authors::Author) -> bool {
+    author.id.as_str().ends_with("@lid") && author.name.as_str() == author.id.as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authors::{Author, Tint};
+
+    fn author(id: &str, name: &str) -> Author {
+        Author {
+            id: ChatId::new(id),
+            profile: ChatId::new(id),
+            name: name.to_owned().into(),
+            phone: None,
+            color: Tint::Muted,
+            role: None,
+        }
+    }
+
+    #[test]
+    fn only_a_sender_named_by_their_lid_is_raw() {
+        assert!(is_raw_lid(&author(
+            "270450215149696@lid",
+            "270450215149696@lid"
+        )));
+        assert!(!is_raw_lid(&author(
+            "270450215149696@lid",
+            "HW GSC Ahsan Younas NK SAMC"
+        )));
+        assert!(!is_raw_lid(&author(
+            "923090200591@s.whatsapp.net",
+            "923090200591@s.whatsapp.net"
+        )));
     }
 }
 

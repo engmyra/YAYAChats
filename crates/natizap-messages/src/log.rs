@@ -547,6 +547,12 @@ pub struct MessageLog {
     /// echoes a rename made here back as a notification, and the line
     /// is written once.
     renamed_recently: HashMap<ChatId, (String, i64)>,
+    /// LID bubble senders whose pairing was already asked this
+    /// run, and when a refused ask may be tried again: a sender
+    /// the roster does not carry (left the group, or metadata
+    /// never resolved them) is asked from their bubble once, not
+    /// on every reading of the chat.
+    sender_asked: HashMap<ChatId, Option<std::time::Instant>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -921,6 +927,7 @@ impl MessageLog {
             photos: Photos::new(TextModels::in_dir(models_dir)),
             translating: Translating::new(models_dir),
             renamed_recently: HashMap::new(),
+            sender_asked: HashMap::new(),
             _tasks: vec![
                 forward.0,
                 forward.1,
@@ -1349,6 +1356,13 @@ impl MessageLog {
                     // shown, and doing that before notifying kept
                     // the just-opened chat blank until it finished.
                     cx.notify();
+                    // A bubble still naming its sender by a raw
+                    // `@lid` was asked for nowhere: the roster ask
+                    // covers members only, and this sender may not
+                    // be one any more. Ask from the bubble itself.
+                    if chat.is_group() {
+                        self.ask_bubble_senders(&chat, &items, cx);
+                    }
                     // Already on disk settles first, rules aside:
                     // the sign must clear without a download.
                     let mut starting: Vec<Fetch> = Vec::new();

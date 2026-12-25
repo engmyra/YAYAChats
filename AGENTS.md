@@ -767,7 +767,16 @@ and logging asked/disclosed/refused so a still-raw `@lid` is provable
 an agent read answers, fifty at a time as the chat list asks for a
 chat, and the roster is fetched fresh at export rather than read
 from whenever the pane last loaded it; only a pairing WhatsApp will
-not disclose leaves the raw `@lid`. `read_messages` also takes a date range, `from` and `to` as a
+not disclose leaves the raw `@lid`. A bubble sender still raw after
+the roster ask — left the group, or the loaded roster does not
+carry them — is asked for from the bubble itself when the chat's
+rows land, once a run, and a pane restored with a group already
+showing loads its metadata rather than sitting roster-less; every
+group load logs its outcome (members, roster asked, disclosed, or
+the metadata refusal) so a still-raw `@lid` is provable from
+`yayachats.log`. A verified business name a profile fetch learns
+is filed under both addresses, not only shown in the panel.
+`read_messages` also takes a date range, `from` and `to` as a
 local day (`2026-11-01`, whole days included, backwards ends swapped)
 or a Unix second: a range read returns every message in it in one
 answer, past the 500 a plain page holds, up to 20,000, saying

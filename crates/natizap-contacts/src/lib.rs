@@ -26,7 +26,7 @@ pub use group_admin::{GroupRenamed, MembersAddRequested};
 pub use i18n::PT_BR;
 pub use members::PersonOpened;
 pub use own::{OwnProfile, OwnProfileAddAccount, OwnProfileClosed, OwnProfileLogOut};
-pub use panel::{ChatWanted, ProfileClosed, ProfilePanel};
+pub use panel::{BusinessNamed, ChatWanted, ProfileClosed, ProfilePanel};
 pub use sections::{
     ChatSettings, ChatSummary, DisappearingChosen, FavouriteToggled, MediaRequested, MuteToggled,
     StarredRequested, Tile, TileOpened,

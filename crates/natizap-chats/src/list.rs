@@ -780,6 +780,36 @@ impl ChatList {
         }
     }
 
+    /// Files the verified business `name` a profile fetch learned
+    /// under every address the person goes by, linking them as
+    /// one person: filed under the number alone, a group sender
+    /// writing under their LID stayed a raw `@lid` in bubble,
+    /// export and agent reads while their profile named them.
+    pub fn note_business_name(&self, addresses: &[ChatId], name: String, verified: bool) {
+        let mut addresses: Vec<ChatId> = addresses
+            .iter()
+            .filter(|address| address.is_conversation() && !address.is_group())
+            .cloned()
+            .collect();
+        addresses.sort();
+        addresses.dedup();
+        if let Some((first, rest)) = addresses.split_first() {
+            for other in rest {
+                self.send(Input::Change(ChatChange::SameChat(
+                    first.clone(),
+                    other.clone(),
+                )));
+            }
+        }
+        for address in addresses {
+            self.send(Input::Change(ChatChange::BusinessName(
+                address,
+                name.clone(),
+                Some(verified),
+            )));
+        }
+    }
+
     /// Renames group `chat` in the list as it is now named on the phone
     /// or here, without moving it: a rename is not news, and a chat
     /// must not jump to the top because its name changed.
