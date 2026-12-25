@@ -1019,6 +1019,24 @@ pub(crate) fn pending_upload(data_dir: &Path) -> Option<Provider> {
         .map(|state| state.provider)
 }
 
+/// Whether `provider` still answers for this sign-in: a live
+/// access token, refreshed first when the kept one has run out.
+/// Asked before packing, so a sign-in that expired days ago
+/// fails in a second instead of after packing a full backup
+/// that then cannot leave — every half hour, silently.
+pub(crate) fn check_access(data_dir: &Path, provider: Provider) -> Result<(), BackupError> {
+    CloudConf::load(data_dir)
+        .access_token(data_dir, provider)
+        .map(|_| ())
+}
+
+/// Whether `error` says the provider no longer knows the
+/// upload session: it expired, and only a fresh session can
+/// send the staged file.
+fn expired_session(error: &BackupError) -> bool {
+    error.to_string().contains("upload session has expired")
+}
+
 /// Uploads the staged backup at `file` to `provider`, in resumable
 /// chunks, telling `progress` the bytes sent of its size. The session
 /// is kept on disk from the first chunk, so calling
@@ -1122,13 +1140,25 @@ pub(crate) fn resume_upload(
         UploadState::clear(data_dir);
         return Ok(false);
     };
-    send_chunks(data_dir, state, progress)?;
-    Ok(true)
+    let (provider, file) = (state.provider, state.file.clone());
+    match send_chunks(data_dir, state, progress) {
+        Ok(()) => Ok(true),
+        // The session died while the app was away: the staged
+        // file is whole, so send it under a fresh session now
+        // instead of leaving a dead pending upload in front of
+        // every scheduled backup that follows.
+        Err(error) if expired_session(&error) => {
+            tracing::warn!("the pending upload session expired; sending the staged file afresh");
+            upload(data_dir, provider, &file, progress)?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Asks the provider how much of the session's file it already holds.
 /// `None` when the upload is already complete there.
-fn session_offset(state: &UploadState) -> Result<Option<u64>, BackupError> {
+fn session_offset(data_dir: &Path, state: &UploadState) -> Result<Option<u64>, BackupError> {
     match state.provider {
         Provider::GoogleDrive => {
             let answer = request(
@@ -1142,9 +1172,15 @@ fn session_offset(state: &UploadState) -> Result<Option<u64>, BackupError> {
             match answer.status {
                 200 | 201 => Ok(None),
                 308 => Ok(Some(range_end(answer.range.as_deref()))),
-                404 => Err(cloud_error(
-                    "the Google Drive upload session has expired — back up again",
-                )),
+                404 => {
+                    // Dead: clear it, or every later resume asks
+                    // the same dead session and no scheduled
+                    // backup ever gets past it.
+                    UploadState::clear(data_dir);
+                    Err(cloud_error(
+                        "the Google Drive upload session has expired — back up again",
+                    ))
+                }
                 status => Err(cloud_error(format!(
                     "Google Drive would not say where the upload stopped (HTTP {status})"
                 ))),
@@ -1161,9 +1197,12 @@ fn session_offset(state: &UploadState) -> Result<Option<u64>, BackupError> {
             )?;
             match answer.status {
                 200 => Ok(Some(next_expected(&answer.body))),
-                404 => Err(cloud_error(
-                    "the OneDrive upload session has expired — back up again",
-                )),
+                404 => {
+                    UploadState::clear(data_dir);
+                    Err(cloud_error(
+                        "the OneDrive upload session has expired — back up again",
+                    ))
+                }
                 status => Err(cloud_error(format!(
                     "OneDrive would not say where the upload stopped (HTTP {status})"
                 ))),
@@ -1204,7 +1243,7 @@ fn send_chunks(
 ) -> Result<(), BackupError> {
     // The provider, not the kept offset, says where to continue: a
     // chunk may have landed just before the interruption.
-    match session_offset(&state)? {
+    match session_offset(data_dir, &state)? {
         None => return finish_upload(data_dir, &state),
         Some(offset) => state.offset = offset.min(state.size),
     }
@@ -1268,7 +1307,7 @@ fn send_chunks(
                     });
                 }
                 std::thread::sleep(Duration::from_secs(1 << failures.min(4)));
-                if let Ok(Some(offset)) = session_offset(&state) {
+                if let Ok(Some(offset)) = session_offset(data_dir, &state) {
                     state.offset = offset.min(state.size);
                 }
                 continue;
@@ -1510,6 +1549,16 @@ mod tests {
         clean_staging(&dir);
         assert!(!staging.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn knows_a_dead_upload_session() {
+        assert!(expired_session(&cloud_error(
+            "the Google Drive upload session has expired — back up again"
+        )));
+        assert!(!expired_session(&cloud_error(
+            "Google Drive refused an upload chunk (HTTP 500)"
+        )));
     }
 
     #[test]

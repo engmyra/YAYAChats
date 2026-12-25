@@ -12,19 +12,24 @@ use gpui::{App, AppContext as _, Context, EventEmitter, SharedString};
 use crate::archive;
 use crate::cloud::{self, CloudBackup, CloudConf, Provider, SignIn};
 use crate::key::{BackupKey, Opener, Sealer};
-use crate::preferences::{Destination, Encryption, Kind, Preferences, Schedule};
+use crate::preferences::{DayTime, Destination, Encryption, Kind, Preferences, Schedule, Weekday};
 
 /// How many backups of each kind stay in the folder; older ones make room.
 const KEPT: usize = 2;
 /// The extension backup files carry. Ones taken before the
 /// rename carry `natizap-backup` and still restore.
 pub(crate) const EXTENSION: &str = "yayachats-backup";
-/// How often the schedule is looked at. A folder on a drive that was away
-/// is tried again then, and an upload left unfinished is resumed.
-const CHECK_EVERY: Duration = Duration::from_mins(30);
+/// How often the schedule is looked at: every minute, so a
+/// backup set for a time of day starts at that time while the
+/// app runs. A folder on a drive that was away is tried again
+/// then, and an upload left unfinished is resumed.
+const CHECK_EVERY: Duration = Duration::from_mins(1);
 /// How long after starting the first look waits, so a backup never slows
-/// natizap's start.
-const FIRST_CHECK: Duration = Duration::from_secs(90);
+/// natizap's start; a moment missed while closed runs then.
+const FIRST_CHECK: Duration = Duration::from_secs(30);
+/// How long a failed scheduled backup waits before trying
+/// again, so checking every minute never packs it every minute.
+const RETRY_AFTER: i64 = 30 * 60;
 
 /// What a running job is doing, and how far it is: `done` of `total`
 /// bytes (a total of 0 means the stage has no measure, like checking a
@@ -164,6 +169,13 @@ pub struct Backups {
     restored_media: Option<(u64, u64)>,
     /// The cloud backups last listed, newest first.
     cloud_list: Vec<CloudBackup>,
+    /// The last schedule note kept in `yayachats.log`, so a
+    /// backup held off for days says why once, not every check.
+    schedule_note: Option<String>,
+    /// The kind of backup running now, when one is.
+    running_kind: Option<Kind>,
+    /// A failed scheduled backup tries again at this time.
+    retry_after: i64,
 }
 
 impl Backups {
@@ -182,22 +194,59 @@ impl Backups {
                 cx.background_executor().timer(wait).await;
                 wait = CHECK_EVERY;
                 let Ok(()) = backups.update(cx, |backups, cx| {
+                    let due = Kind::ALL
+                        .into_iter()
+                        .find(|kind| backups.preferences.due_kind(*kind, now()));
                     if backups.activity.busy() {
+                        if due.is_some() {
+                            backups.note_schedule(
+                                "backup due, waiting for the running backup job to finish"
+                                    .to_owned(),
+                            );
+                        }
                         return;
                     }
                     backups.refresh_cloud();
                     // An upload interrupted by closing the app or losing
                     // the network finishes before a new backup starts.
-                    if backups.pending_upload.is_some() {
+                    if let Some(provider) = backups.pending_upload {
+                        backups.note_schedule(format!(
+                            "backup: resuming the interrupted {} upload first",
+                            provider.name()
+                        ));
                         backups.resume_upload(cx);
-                    } else if backups.ready() {
+                    } else if let Some(kind) = due {
                         // Each kind by its own schedule; the full one
-                        // first, the settings one right after it.
-                        if backups.preferences.due_kind(Kind::Full, now()) {
-                            backups.back_up_scheduled(Kind::Full, cx);
-                        } else if backups.preferences.due_kind(Kind::Light, now()) {
-                            backups.back_up_scheduled(Kind::Light, cx);
+                        // first, the settings one right after it. A
+                        // due backup that cannot run says why, in
+                        // the log and on the backups page: held off
+                        // silently, it reads as a schedule that
+                        // simply stopped.
+                        if now() < backups.retry_after {
+                            backups.note_schedule(format!(
+                                "backup due ({}) but the last try failed; trying again after {}",
+                                kind.name(),
+                                chrono::DateTime::from_timestamp(backups.retry_after, 0)
+                                    .map(|at| at
+                                        .with_timezone(&chrono::Local)
+                                        .format("%H:%M")
+                                        .to_string())
+                                    .unwrap_or_default()
+                            ));
+                        } else if let Some(reason) = backups.not_ready_reason() {
+                            backups.note_schedule(format!(
+                                "backup due ({}) but cannot run: {reason}",
+                                kind.name()
+                            ));
+                            backups.activity = Activity::Failed(reason.into());
+                            cx.notify();
+                        } else {
+                            backups
+                                .note_schedule(format!("backup due ({}): starting", kind.name()));
+                            backups.back_up_scheduled(kind, cx);
                         }
+                    } else {
+                        backups.schedule_note = None;
                     }
                 }) else {
                     return;
@@ -220,6 +269,9 @@ impl Backups {
             reminder: None,
             restored_media: None,
             cloud_list: Vec::new(),
+            schedule_note: None,
+            running_kind: None,
+            retry_after: 0,
         };
         backups.refresh_cloud();
         backups
@@ -298,15 +350,44 @@ impl Backups {
     /// Whether a backup can run now: somewhere to go, and something to
     /// seal it with.
     pub(crate) fn ready(&self) -> bool {
-        let sealed = match self.preferences.encryption {
-            Encryption::Key => self.preferences.lock.is_some(),
-            Encryption::Password => self.password_set,
-        };
-        let somewhere = match self.preferences.destination {
-            Destination::Local => self.preferences.folder.is_some(),
-            destination => Provider::of(destination).is_some_and(|p| self.connected(p)),
-        };
-        sealed && somewhere
+        self.not_ready_reason().is_none()
+    }
+
+    /// Why a backup cannot run now, in words for the log and
+    /// the backups page; `None` when it can.
+    fn not_ready_reason(&self) -> Option<String> {
+        match self.preferences.encryption {
+            Encryption::Key if self.preferences.lock.is_none() => {
+                return Some("no backup key is made yet".to_owned());
+            }
+            Encryption::Password if !self.password_set => {
+                return Some("no backup password is set yet".to_owned());
+            }
+            _ => {}
+        }
+        match self.preferences.destination {
+            Destination::Local if self.preferences.folder.is_none() => {
+                Some("no backup folder is chosen".to_owned())
+            }
+            Destination::Local => None,
+            destination => match Provider::of(destination) {
+                Some(provider) if !self.connected(provider) => Some(format!(
+                    "not signed in to {} — connect it in Settings, Backups",
+                    provider.name()
+                )),
+                _ => None,
+            },
+        }
+    }
+
+    /// Keeps one schedule line in `yayachats.log`, once per
+    /// reason: a backup held off for days must be provable
+    /// from the log, not silent.
+    fn note_schedule(&mut self, note: String) {
+        if self.schedule_note.as_deref() != Some(note.as_str()) {
+            natizap_ui::log_note(&note);
+            self.schedule_note = Some(note);
+        }
     }
 
     /// Makes a new backup key, returning its secret half for the user to
@@ -326,6 +407,20 @@ impl Backups {
         self.change(cx, |preferences| match kind {
             Kind::Full => preferences.schedule = schedule,
             Kind::Light => preferences.light_schedule = schedule,
+        });
+    }
+
+    pub(crate) fn set_schedule_time(&mut self, kind: Kind, time: DayTime, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| match kind {
+            Kind::Full => preferences.schedule_time = time,
+            Kind::Light => preferences.light_schedule_time = time,
+        });
+    }
+
+    pub(crate) fn set_schedule_day(&mut self, kind: Kind, day: Weekday, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| match kind {
+            Kind::Full => preferences.schedule_day = day,
+            Kind::Light => preferences.light_schedule_day = day,
         });
     }
 
@@ -359,14 +454,18 @@ impl Backups {
         cx.notify();
     }
 
-    fn save(&self, cx: &App) {
-        let (conf, text) = (self.conf.clone(), self.preferences.format());
-        cx.background_spawn(async move {
-            if let Err(error) = fs::write(&conf, text) {
-                tracing::error!(%error, "could not save the backup settings");
-            }
-        })
-        .detach();
+    fn save(&self, _cx: &App) {
+        // Kept at once, beside and renamed: the last-backup
+        // times live here, and a background write can be lost
+        // to closing the app or land after a newer one and
+        // put an old schedule, folder or time back.
+        let partial = self.conf.with_extension("conf.partial");
+        let kept = fs::write(&partial, self.preferences.format())
+            .and_then(|()| fs::rename(&partial, &self.conf));
+        if let Err(error) = kept {
+            tracing::error!(%error, "could not save the backup settings");
+            natizap_ui::log_note(&format!("backup settings could not be saved: {error}"));
+        }
     }
 
     /// What seals the next backup, when it can run.
@@ -395,6 +494,7 @@ impl Backups {
         if self.activity.busy() {
             return;
         }
+        self.running_kind = Some(kind);
         self.refresh_cloud();
         // Pressing the button leaves the reminder showing, even
         // when nothing can seal the backup yet: set a password
@@ -415,6 +515,7 @@ impl Backups {
             return;
         }
         let Some(sealer) = self.sealer() else {
+            self.running_kind = None;
             return;
         };
         let (data_dir, destination, folder) = (
@@ -423,6 +524,12 @@ impl Backups {
             self.preferences.folder.clone(),
         );
         self.run(cx, Stage::Packing, move |report| {
+            // A cloud sign-in that expired fails here, in a
+            // second, not after packing a full backup that
+            // then cannot leave.
+            if let Some(provider) = Provider::of(destination) {
+                cloud::check_access(&data_dir, provider)?;
+            }
             let name = format!(
                 "{}{}.{EXTENSION}",
                 kind.prefix(),
@@ -435,9 +542,17 @@ impl Backups {
                         .map_err(|e| crate::BackupError::io(&staging, e))?;
                     staging.join(&name)
                 }
-                None => folder
-                    .ok_or_else(|| crate::BackupError::Cloud("no folder chosen".into()))?
-                    .join(&name),
+                None => {
+                    let folder = folder
+                        .ok_or_else(|| crate::BackupError::Cloud("no folder chosen".into()))?;
+                    // The chosen folder may have been moved or
+                    // deleted since: make it again rather than
+                    // failing every due backup into a folder
+                    // that is not there. A drive that is away
+                    // still fails, and the failure is logged.
+                    fs::create_dir_all(&folder).map_err(|e| crate::BackupError::io(&folder, e))?;
+                    folder.join(&name)
+                }
             };
             let size = archive::pack(&data_dir, &out, &sealer, kind, &|done, total| {
                 report(Progress {
@@ -498,6 +613,7 @@ impl Backups {
         };
         let data_dir = self.data_dir.clone();
         self.announce_full_done = true;
+        self.running_kind = Some(Kind::Full);
         self.run(cx, Stage::Packing, move |report| {
             let name = format!(
                 "{}{}.{EXTENSION}",
@@ -529,6 +645,7 @@ impl Backups {
         }
         let data_dir = self.data_dir.clone();
         let kind = cloud::pending_kind(&data_dir).unwrap_or(Kind::Full);
+        self.running_kind = Some(kind);
         self.run(cx, Stage::Uploading, move |report| {
             cloud::resume_upload(&data_dir, &|done, total| {
                 report(Progress {
@@ -731,6 +848,10 @@ impl Backups {
                                 Done::BackedUp(kind, _, _) => Some(*kind),
                                 _ => None,
                             };
+                            if backed_up.is_some() {
+                                backups.running_kind = None;
+                                backups.retry_after = 0;
+                            }
                             let signed_in = matches!(done, Done::Connected(_));
                             let announce = std::mem::take(&mut backups.announce_full_done)
                                 && matches!(done, Done::BackedUp(Kind::Full, _, _));
@@ -746,6 +867,10 @@ impl Backups {
                                         reminder.path = path;
                                     }
                                     tracing::info!(size, ?kind, "backed up");
+                                    natizap_ui::log_note(&format!(
+                                        "backup done ({}): {size} bytes",
+                                        kind.name()
+                                    ));
                                     backups.change(cx, |preferences| match kind {
                                         Kind::Full => preferences.last = Some(now()),
                                         Kind::Light => {
@@ -781,6 +906,10 @@ impl Backups {
                         }
                         Some(Err(error)) => {
                             tracing::warn!(%error, "the backup job failed");
+                            natizap_ui::log_note(&format!("backup failed: {error}"));
+                            if backups.running_kind.take().is_some() {
+                                backups.retry_after = now() + RETRY_AFTER;
+                            }
                             if std::mem::take(&mut backups.announce_full_done) {
                                 cx.emit(FullBackupDone(false));
                             }

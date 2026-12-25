@@ -842,7 +842,24 @@ folder they choose or the app's own folder in their Google Drive
 schedule or when asked (each kind by its own schedule, the other
 following straight away when both are due), keeping the newest two
 of each kind at the destination and showing
-pack/check/upload/download/restore progress in percent;
+pack/check/upload/download/restore progress in percent. Each kind runs at a chosen time of day
+(`schedule_time`/`light_schedule_time` in `backup.conf`, default
+02:00 local time; a weekly one also on a chosen weekday,
+`schedule_day`/`light_schedule_day`, default Monday), the backups
+page showing when it next runs. The schedule
+is looked at thirty seconds after starting and every minute
+while the app runs, so it starts at its time (closed, nothing runs;
+a moment missed while closed is due at the next start, once), and a
+failed scheduled backup tries again after thirty minutes, not every
+minute, and a due backup that cannot run — no key or
+password, no folder, cloud signed out or its sign-in expired (asked
+before packing, so it fails in a second), a dead pending upload
+session (cleared, the staged file resent under a fresh session) —
+says why once in `yayachats.log` and on the backups page, never
+silently for days; a chosen local folder that went missing is made
+again, and `backup.conf` (schedule, folder, last times) is kept at
+once, beside and renamed, never by a background write that closing
+the app can lose or an older one can overtake;
 its page in the settings is `BackupSettings`, also reachable from the
 pairing screen so a restore can come before linking. Cloud sign-in is
 OAuth PKCE through a loopback redirect (the client IDs in

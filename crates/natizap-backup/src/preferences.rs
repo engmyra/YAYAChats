@@ -4,6 +4,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use chrono::{Datelike as _, Local, NaiveDate, TimeZone as _};
+
 use crate::key::Lock;
 
 /// How often backups run by themselves.
@@ -22,15 +24,6 @@ impl Schedule {
     /// Every choice, as the settings list them.
     pub(crate) const ALL: [Self; 3] = [Self::Off, Self::Daily, Self::Weekly];
 
-    /// How long after one backup the next is due, in seconds.
-    pub(crate) fn every(self) -> Option<i64> {
-        match self {
-            Self::Off => None,
-            Self::Daily => Some(24 * 60 * 60),
-            Self::Weekly => Some(7 * 24 * 60 * 60),
-        }
-    }
-
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Off => "Manually",
@@ -44,6 +37,119 @@ impl Schedule {
             Self::Off => "off",
             Self::Daily => "daily",
             Self::Weekly => "weekly",
+        }
+    }
+}
+
+/// A time of day, local time: when a daily or weekly backup
+/// runs. Kept in `backup.conf` as `HH:MM`, so it rides in
+/// both backups and a restore brings it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DayTime {
+    pub(crate) hour: u8,
+    pub(crate) minute: u8,
+}
+
+impl Default for DayTime {
+    fn default() -> Self {
+        Self { hour: 2, minute: 0 }
+    }
+}
+
+impl DayTime {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (hour, minute) = text.split_once(':')?;
+        let (hour, minute): (u8, u8) = (hour.trim().parse().ok()?, minute.trim().parse().ok()?);
+        (hour < 24 && minute < 60).then_some(Self { hour, minute })
+    }
+
+    pub(crate) fn text(self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    /// The hour stepped by `by`, wrapping the day.
+    pub(crate) fn stepped_hour(self, by: i32) -> Self {
+        Self {
+            hour: (i32::from(self.hour) + by).rem_euclid(24) as u8,
+            ..self
+        }
+    }
+
+    /// The minute stepped by `by`, wrapping the hour.
+    pub(crate) fn stepped_minute(self, by: i32) -> Self {
+        Self {
+            minute: (i32::from(self.minute) + by).rem_euclid(60) as u8,
+            ..self
+        }
+    }
+}
+
+/// The day of the week a weekly backup runs, local time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Weekday {
+    #[default]
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl Weekday {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Monday => "Monday",
+            Self::Tuesday => "Tuesday",
+            Self::Wednesday => "Wednesday",
+            Self::Thursday => "Thursday",
+            Self::Friday => "Friday",
+            Self::Saturday => "Saturday",
+            Self::Sunday => "Sunday",
+        }
+    }
+
+    pub(crate) fn short(self) -> &'static str {
+        &self.name()[..3]
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Monday => "monday",
+            Self::Tuesday => "tuesday",
+            Self::Wednesday => "wednesday",
+            Self::Thursday => "thursday",
+            Self::Friday => "friday",
+            Self::Saturday => "saturday",
+            Self::Sunday => "sunday",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|day| day.key() == key)
+    }
+
+    /// Days from Monday, as chrono counts them.
+    fn from_monday(self) -> i64 {
+        match self {
+            Self::Monday => 0,
+            Self::Tuesday => 1,
+            Self::Wednesday => 2,
+            Self::Thursday => 3,
+            Self::Friday => 4,
+            Self::Saturday => 5,
+            Self::Sunday => 6,
         }
     }
 }
@@ -213,6 +319,14 @@ pub(crate) struct Preferences {
     pub(crate) schedule: Schedule,
     /// How often the settings backup runs by itself.
     pub(crate) light_schedule: Schedule,
+    /// When the full backup runs, local time.
+    pub(crate) schedule_time: DayTime,
+    /// When the settings backup runs, local time.
+    pub(crate) light_schedule_time: DayTime,
+    /// The day a weekly full backup runs.
+    pub(crate) schedule_day: Weekday,
+    /// The day a weekly settings backup runs.
+    pub(crate) light_schedule_day: Weekday,
     /// Kept from when media could be left out: a full backup now
     /// always includes everything, so this no longer changes anything.
     pub(crate) media: bool,
@@ -248,6 +362,26 @@ impl Preferences {
                         preferences.light_schedule = schedule;
                     }
                 }
+                "schedule_time" => {
+                    if let Some(time) = DayTime::parse(value) {
+                        preferences.schedule_time = time;
+                    }
+                }
+                "light_schedule_time" => {
+                    if let Some(time) = DayTime::parse(value) {
+                        preferences.light_schedule_time = time;
+                    }
+                }
+                "schedule_day" => {
+                    if let Some(day) = Weekday::from_key(value) {
+                        preferences.schedule_day = day;
+                    }
+                }
+                "light_schedule_day" => {
+                    if let Some(day) = Weekday::from_key(value) {
+                        preferences.light_schedule_day = day;
+                    }
+                }
                 "media" => preferences.media = value != "off",
                 "destination" => {
                     if let Some(destination) = Destination::from_key(value) {
@@ -279,6 +413,14 @@ impl Preferences {
         let _ = writeln!(text, "encryption={}", self.encryption.key());
         let _ = writeln!(text, "schedule={}", self.schedule.key());
         let _ = writeln!(text, "light_schedule={}", self.light_schedule.key());
+        let _ = writeln!(text, "schedule_time={}", self.schedule_time.text());
+        let _ = writeln!(
+            text,
+            "light_schedule_time={}",
+            self.light_schedule_time.text()
+        );
+        let _ = writeln!(text, "schedule_day={}", self.schedule_day.key());
+        let _ = writeln!(text, "light_schedule_day={}", self.light_schedule_day.key());
         let _ = writeln!(text, "media={}", if self.media { "on" } else { "off" });
         if let Some(lock) = &self.lock {
             let _ = writeln!(text, "lock={}", lock.text());
@@ -299,21 +441,134 @@ impl Preferences {
         self.due_kind(Kind::Full, now)
     }
 
-    /// Whether the `kind` backup is due at `now`, by its own schedule.
+    fn plan(&self, kind: Kind) -> (Schedule, DayTime, Weekday, Option<i64>) {
+        match kind {
+            Kind::Full => (
+                self.schedule,
+                self.schedule_time,
+                self.schedule_day,
+                self.last,
+            ),
+            Kind::Light => (
+                self.light_schedule,
+                self.light_schedule_time,
+                self.light_schedule_day,
+                self.last_light,
+            ),
+        }
+    }
+
+    /// Whether the `kind` backup is due at `now`: its latest
+    /// scheduled moment (today at its time, or its weekday at
+    /// its time, local time) has come and no backup finished
+    /// at or after it. A moment missed while the app was
+    /// closed is due at the next start, once, however many
+    /// were missed.
     pub(crate) fn due_kind(&self, kind: Kind, now: i64) -> bool {
-        let (schedule, last) = match kind {
-            Kind::Full => (self.schedule, self.last),
-            Kind::Light => (self.light_schedule, self.last_light),
+        let (schedule, time, day, last) = self.plan(kind);
+        if schedule == Schedule::Off {
+            return false;
+        }
+        // A last time far in the future (a clock that was wrong
+        // when it was kept) must not hold the backup off for
+        // days: it is not a time a backup can have finished.
+        if last.is_some_and(|last| last - now > 3_600) {
+            return true;
+        }
+        let Some(latest) = latest_instant(schedule, time, day, now) else {
+            return false;
         };
-        schedule
-            .every()
-            .is_some_and(|every| last.is_none_or(|last| now - last >= every))
+        last.is_none_or(|last| last < latest)
+    }
+
+    /// When the `kind` backup next runs, in seconds since the
+    /// epoch; `None` when it is off, or due now (a missed
+    /// moment runs at the next start instead of waiting).
+    pub(crate) fn next_kind(&self, kind: Kind, now: i64) -> Option<i64> {
+        let (schedule, time, day, _) = self.plan(kind);
+        if schedule == Schedule::Off || self.due_kind(kind, now) {
+            return None;
+        }
+        next_instant(schedule, time, day, now)
     }
 
     pub(crate) fn last_of(&self, kind: Kind) -> Option<i64> {
         match kind {
             Kind::Full => self.last,
             Kind::Light => self.last_light,
+        }
+    }
+}
+
+/// The scheduled moment on `date` at `time`, local time, in
+/// seconds since the epoch. A time the clock skips over
+/// (spring forward) runs an hour later that day; a time it
+/// repeats runs at the first of the two.
+fn instant_on(date: NaiveDate, time: DayTime) -> Option<i64> {
+    let naive = date.and_hms_opt(u32::from(time.hour), u32::from(time.minute), 0)?;
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(at) => Some(at.timestamp()),
+        chrono::LocalResult::Ambiguous(first, _) => Some(first.timestamp()),
+        chrono::LocalResult::None => {
+            let later = naive + chrono::Duration::hours(1);
+            Local
+                .from_local_datetime(&later)
+                .earliest()
+                .map(|at| at.timestamp())
+        }
+    }
+}
+
+/// The latest scheduled moment at or before `now`.
+fn latest_instant(schedule: Schedule, time: DayTime, day: Weekday, now: i64) -> Option<i64> {
+    let today = Local.timestamp_opt(now, 0).single()?.date_naive();
+    match schedule {
+        Schedule::Off => None,
+        Schedule::Daily => {
+            let today_at = instant_on(today, time)?;
+            if today_at <= now {
+                Some(today_at)
+            } else {
+                instant_on(today - chrono::Duration::days(1), time)
+            }
+        }
+        Schedule::Weekly => {
+            let back =
+                (today.weekday().num_days_from_monday() as i64 - day.from_monday()).rem_euclid(7);
+            let date = today - chrono::Duration::days(back);
+            let at = instant_on(date, time)?;
+            if at <= now {
+                Some(at)
+            } else {
+                instant_on(date - chrono::Duration::days(7), time)
+            }
+        }
+    }
+}
+
+/// The first scheduled moment after `now`.
+fn next_instant(schedule: Schedule, time: DayTime, day: Weekday, now: i64) -> Option<i64> {
+    let today = Local.timestamp_opt(now, 0).single()?.date_naive();
+    match schedule {
+        Schedule::Off => None,
+        Schedule::Daily => {
+            let today_at = instant_on(today, time)?;
+            if today_at > now {
+                Some(today_at)
+            } else {
+                instant_on(today + chrono::Duration::days(1), time)
+            }
+        }
+        Schedule::Weekly => {
+            let back =
+                (today.weekday().num_days_from_monday() as i64 - day.from_monday()).rem_euclid(7);
+            let date = today - chrono::Duration::days(back);
+            let at = instant_on(date, time)?;
+            if at > now {
+                Some(at)
+            } else {
+                instant_on(date + chrono::Duration::days(7), time)
+            }
         }
     }
 }
@@ -332,6 +587,16 @@ mod tests {
             encryption: Encryption::Password,
             schedule: Schedule::Weekly,
             light_schedule: Schedule::Off,
+            schedule_time: DayTime {
+                hour: 2,
+                minute: 30,
+            },
+            light_schedule_time: DayTime {
+                hour: 23,
+                minute: 45,
+            },
+            schedule_day: Weekday::Friday,
+            light_schedule_day: Weekday::Sunday,
             media: false,
             lock: Some(lock.clone()),
             last: Some(1_700_000_000),
@@ -346,6 +611,17 @@ mod tests {
         assert_eq!(read.lock.map(|lock| lock.text()), Some(lock.text()));
         assert_eq!(read.last, preferences.last);
         assert_eq!(read.light_schedule, Schedule::Off);
+        assert_eq!(read.schedule_time.text(), "02:30");
+        assert_eq!(read.light_schedule_time.text(), "23:45");
+        assert_eq!(read.schedule_day, Weekday::Friday);
+        assert_eq!(read.light_schedule_day, Weekday::Sunday);
+        // A garbled time keeps the default, never a broken one.
+        assert_eq!(
+            Preferences::parse("schedule_time=25:99\n")
+                .schedule_time
+                .text(),
+            "02:00"
+        );
         assert_eq!(read.last_light, preferences.last_light);
         assert_eq!(
             Kind::of_name("natizap-settings-2026-01-01-000000.natizap-backup"),
@@ -379,14 +655,58 @@ mod tests {
 
     #[test]
     fn is_due_once_the_schedule_comes_round() {
+        // Local moments, as the schedule reads them: a Friday.
+        let at = |day: u32, hour: u32, minute: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .single()
+                .expect("a local moment")
+                .timestamp()
+        };
         let mut preferences = Preferences::parse("");
         assert!(preferences.media);
         assert_eq!(preferences.destination, Destination::Local);
-        assert!(preferences.due(0), "never backed up");
-        preferences.last = Some(1_000);
-        assert!(!preferences.due(1_000 + 3_600));
-        assert!(preferences.due(1_000 + 24 * 3_600));
+        assert!(preferences.due(at(25, 12, 0)), "never backed up");
+        // Daily at 02:30: backed up after today's moment, the
+        // next is tomorrow's; missed while closed, it is due
+        // at the next start instead of waiting a day.
+        preferences.schedule_time = DayTime {
+            hour: 2,
+            minute: 30,
+        };
+        preferences.last = Some(at(25, 2, 31));
+        assert!(!preferences.due(at(25, 12, 0)));
+        assert_eq!(
+            preferences.next_kind(Kind::Full, at(25, 12, 0)),
+            Some(at(26, 2, 30))
+        );
+        assert!(preferences.due(at(26, 9, 0)), "missed 02:30, due on start");
+        assert_eq!(preferences.next_kind(Kind::Full, at(26, 9, 0)), None);
+        // Before today's moment, yesterday's was the latest.
+        preferences.last = Some(at(24, 2, 31));
+        assert!(!preferences.due(at(25, 1, 0)));
+        assert_eq!(
+            preferences.next_kind(Kind::Full, at(25, 1, 0)),
+            Some(at(25, 2, 30))
+        );
+        // Weekly on Friday at 02:30 (25/12/2026 is a Friday).
+        preferences.schedule = Schedule::Weekly;
+        preferences.schedule_day = Weekday::Friday;
+        preferences.last = Some(at(25, 2, 31));
+        assert!(!preferences.due(at(28, 12, 0)));
+        assert_eq!(
+            preferences.next_kind(Kind::Full, at(28, 12, 0)),
+            Some(at(1, 2, 30) + 31 * 24 * 3_600)
+        );
+        preferences.last = Some(at(18, 2, 31));
+        assert!(preferences.due(at(26, 9, 0)), "missed Friday, due on start");
         preferences.schedule = Schedule::Off;
-        assert!(!preferences.due(i64::MAX));
+        assert!(!preferences.due(at(26, 9, 0)));
+        assert_eq!(preferences.next_kind(Kind::Full, at(26, 9, 0)), None);
+        // A last time kept by a wrong clock, days ahead, is due
+        // now rather than holding the backup off until it passes.
+        preferences.schedule = Schedule::Daily;
+        preferences.last = Some(at(28, 12, 0));
+        assert!(preferences.due(at(25, 12, 0)));
     }
 }

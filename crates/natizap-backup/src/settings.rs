@@ -19,7 +19,7 @@ mod zip_section;
 use crate::cloud::{CloudBackup, Provider};
 use crate::keeper::{Activity, BackupReminder, Backups, Progress};
 use crate::key::Opener;
-use crate::preferences::{Destination, Encryption, Kind, Schedule};
+use crate::preferences::{Destination, Encryption, Kind, Schedule, Weekday};
 use crate::settings_zip::Summary;
 
 /// The existing media folder the user settled on before linking:
@@ -594,8 +594,125 @@ impl BackupSettings {
                         })
                     })),
             );
+            if chosen != Schedule::Off {
+                page = page.child(self.schedule_time_row(kind, &preferences, theme, cx));
+            }
         }
         page
+    }
+
+    /// When a daily or weekly backup runs: the weekday for a
+    /// weekly one, the time of day (local time) stepped by
+    /// buttons, and when it next runs — or that a missed time
+    /// runs at the next start.
+    fn schedule_time_row(
+        &self,
+        kind: Kind,
+        preferences: &crate::preferences::Preferences,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (schedule, time, day) = match kind {
+            Kind::Full => (
+                preferences.schedule,
+                preferences.schedule_time,
+                preferences.schedule_day,
+            ),
+            Kind::Light => (
+                preferences.light_schedule,
+                preferences.light_schedule_time,
+                preferences.light_schedule_day,
+            ),
+        };
+        let step = |id: String,
+                    icon: Icon,
+                    stepped: crate::preferences::DayTime,
+                    entity: Entity<Backups>| {
+            Button::new(SharedString::from(id))
+                .icon(icon)
+                .variant(ButtonVariant::Secondary)
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |backups, cx| {
+                        backups.set_schedule_time(kind, stepped, cx);
+                    });
+                })
+        };
+        let entity = self.backups.clone();
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        if schedule == Schedule::Weekly {
+            row = row.children(Weekday::ALL.map(|choice| {
+                let backups = entity.clone();
+                Button::new(SharedString::from(format!(
+                    "backup-day-{}-{}",
+                    kind.key(),
+                    choice.name()
+                )))
+                .label(cx.tr(choice.short()))
+                .variant(if choice == day {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .on_click(move |_, _, cx| {
+                    backups.update(cx, |backups, cx| {
+                        backups.set_schedule_day(kind, choice, cx);
+                    });
+                })
+            }));
+        }
+        row = row
+            .child(cx.tr("at"))
+            .child(step(
+                format!("backup-hour-down-{}", kind.key()),
+                Icon::Minus,
+                time.stepped_hour(-1),
+                entity.clone(),
+            ))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(14.0))
+                    .text_color(rgb(theme.text))
+                    .child(format!("{:02}", time.hour)),
+            )
+            .child(step(
+                format!("backup-hour-up-{}", kind.key()),
+                Icon::Plus,
+                time.stepped_hour(1),
+                entity.clone(),
+            ))
+            .child(div().text_color(rgb(theme.text)).child(":"))
+            .child(step(
+                format!("backup-minute-down-{}", kind.key()),
+                Icon::Minus,
+                time.stepped_minute(-1),
+                entity.clone(),
+            ))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(14.0))
+                    .text_color(rgb(theme.text))
+                    .child(format!("{:02}", time.minute)),
+            )
+            .child(step(
+                format!("backup-minute-up-{}", kind.key()),
+                Icon::Plus,
+                time.stepped_minute(1),
+                entity,
+            ));
+        let next = match preferences.next_kind(kind, crate::keeper::now()) {
+            Some(next) => fill(cx.tr("Next backup: {when}"), &[("when", &when(next))]),
+            None => cx
+                .tr("Due now — runs at the next start, or within a minute while YAYAChats runs")
+                .to_owned(),
+        };
+        div().flex().flex_col().gap_2().child(row).child(
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(theme.muted))
+                .child(next),
+        )
     }
 
     /// The reminder a backup button press leaves showing: do not
