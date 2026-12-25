@@ -49,6 +49,8 @@ pub(crate) enum ExportFormat {
     Both,
     /// Both and the attachments, in one zip file.
     Zip,
+    /// JSON in the agent tools' shape, for handing to an AI.
+    Json,
 }
 
 impl ExportFormat {
@@ -58,6 +60,10 @@ impl ExportFormat {
 
     fn page(self) -> bool {
         matches!(self, Self::Page | Self::Both | Self::Zip)
+    }
+
+    fn json(self) -> bool {
+        matches!(self, Self::Json | Self::Zip)
     }
 }
 
@@ -87,6 +93,8 @@ impl Default for ExportOptions {
 /// One chat to write out.
 #[derive(Debug, Clone)]
 pub(crate) struct Export {
+    /// The chat's address, as the agent tools name it.
+    pub(crate) chat: ChatId,
     pub(crate) title: String,
     /// Whether it is a group, whose messages name their senders.
     pub(crate) group: bool,
@@ -152,6 +160,9 @@ impl Export {
                 .as_ref()
                 .map(|sender| Tint::person(sender.as_str()).of(self.theme));
             lines.push(Line {
+                id: message.id.clone(),
+                sent_at: message.sent_at,
+                deleted: message.deleted,
                 at: DateTime::from_timestamp(message.sent_at, 0)
                     .map_or_else(DateTime::default, |at| at.with_timezone(&Local)),
                 who,
@@ -186,10 +197,15 @@ impl Export {
         if options.format.text() {
             fs::write(folder.join("chat.txt"), self.text(&lines))?;
         }
+        if options.format.json() {
+            fs::write(folder.join("chat.json"), self.json(&lines))?;
+        }
         if options.format.page() {
             let page = folder.join("chat.html");
             fs::write(&page, self.page(&lines))?;
             Ok(page)
+        } else if options.format.json() {
+            Ok(folder.join("chat.json"))
         } else {
             Ok(folder.join("chat.txt"))
         }
@@ -205,6 +221,7 @@ impl Export {
         let mut entries: Vec<(String, Vec<u8>)> = vec![
             ("chat.txt".to_owned(), self.text(lines).into_bytes()),
             ("chat.html".to_owned(), self.page(lines).into_bytes()),
+            ("chat.json".to_owned(), self.json(lines).into_bytes()),
         ];
         for line in lines {
             if let (Some(source), Some(name)) = (&line.source, &line.file) {
@@ -218,6 +235,63 @@ impl Export {
         }
         fs::write(&path, zip_bytes(&entries)?)?;
         Ok(path)
+    }
+
+    /// The chat as JSON in `read_messages`' shape — chat, title,
+    /// the chosen range, count, and each message's id, sent_at,
+    /// time, from (name and number together), text, kind, file and
+    /// deleted — plus a media manifest naming every attachment
+    /// copied beside it, so an AI handed the folder or zip can
+    /// match each message to its file under `media/`.
+    fn json(&self, lines: &[Line]) -> String {
+        let messages: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let mut entry = serde_json::json!({
+                    "id": line.id,
+                    "sent_at": line.sent_at,
+                    "time": line.at.format("%Y-%m-%d %H:%M").to_string(),
+                    "from": if line.mine { "me" } else { line.who.as_str() },
+                    "text": if line.deleted { None } else { line.text.as_deref() },
+                });
+                if line.kind != ContentKind::Text {
+                    entry["kind"] = serde_json::json!(line.kind.label());
+                }
+                if let Some(file) = &line.file {
+                    entry["file"] = serde_json::json!(format!("media/{file}"));
+                }
+                if line.deleted {
+                    entry["deleted"] = serde_json::json!(true);
+                }
+                entry
+            })
+            .collect();
+        let media: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let file = line.file.as_ref()?;
+                Some(serde_json::json!({
+                    "message_id": line.id,
+                    "file": format!("media/{file}"),
+                    "kind": line.kind.label(),
+                    "size": line.source.as_ref()
+                        .and_then(|source| fs::metadata(source).ok())
+                        .map(|meta| meta.len()),
+                }))
+            })
+            .collect();
+        let value = serde_json::json!({
+            "chat": self.chat.as_str(),
+            "title": self.title,
+            "from": self.options.from,
+            "to": self.options.to,
+            "count": messages.len(),
+            "truncated": false,
+            "older_before": None::<i64>,
+            "messages": messages,
+            "media": media,
+        });
+        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// `02/12/2026 09:30 - Name: text`, as WhatsApp writes its exports.
@@ -332,6 +406,9 @@ impl Export {
 
 /// One message as the export writes it.
 struct Line {
+    id: String,
+    sent_at: i64,
+    deleted: bool,
     at: DateTime<Local>,
     who: String,
     /// The colour their name is drawn in, in groups.
@@ -502,6 +579,7 @@ mod tests {
 
     fn export(group: bool) -> Export {
         Export {
+            chat: ChatId::new("120363403574135500@g.us"),
             title: "Ana / Bia".into(),
             group,
             names: Arc::default(),
@@ -598,6 +676,50 @@ mod tests {
     }
 
     #[test]
+    fn writes_json_in_the_tool_shape_for_the_range() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("natizap-export-json-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("photo.jpg"), b"one")?;
+        let mut photo = text_message("2", 1_000_060, false, "fuel");
+        photo.kind = ContentKind::Photo;
+        photo.sender = Some(ChatId::new("78375167217883@lid"));
+        photo.sender_phone = Some(ChatId::new("260978754792@s.whatsapp.net"));
+        photo.author = Some("Fleet".into());
+        photo.media_file = Some(dir.join("photo.jpg"));
+        let old = text_message("0", 10, false, "too old");
+        let mut export = export(true);
+        export.options = ExportOptions {
+            format: ExportFormat::Json,
+            include_media: true,
+            from: Some(999_999),
+            to: Some(1_000_120),
+        };
+        let path = export.write(&[old, photo], &dir)?;
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("chat.json")
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path)?).expect("valid json");
+        assert_eq!(value["title"], "Ana / Bia");
+        assert_eq!(value["from"], 999_999);
+        assert_eq!(value["to"], 1_000_120);
+        assert_eq!(value["count"], 1);
+        assert_eq!(value["truncated"], false);
+        let message = &value["messages"][0];
+        assert_eq!(message["from"], "~ Fleet  +260 978 754 792");
+        assert_eq!(message["kind"], "Photo");
+        assert_eq!(message["file"], "media/photo.jpg");
+        assert_eq!(value["media"][0]["message_id"], "2");
+        assert_eq!(value["media"][0]["size"], 3);
+        assert!(path.with_file_name("media/photo.jpg").is_file());
+        assert!(!path.with_file_name("chat.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
     fn zips_only_the_range_asked_for_and_numbers_colliding_names() -> std::io::Result<()> {
         let dir = std::env::temp_dir().join(format!("natizap-export-zip-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -626,6 +748,7 @@ mod tests {
         for name in [
             "chat.txt",
             "chat.html",
+            "chat.json",
             "media/photo.jpg",
             "media/photo (2).jpg",
         ] {

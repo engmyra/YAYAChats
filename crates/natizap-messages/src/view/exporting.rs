@@ -134,6 +134,13 @@ impl ConversationView {
                 },
             ))
             .child(choice(
+                "JSON",
+                exporting.format == ExportFormat::Json,
+                |e| {
+                    e.format = ExportFormat::Json;
+                },
+            ))
+            .child(choice(
                 "ZIP with attachments",
                 exporting.format == ExportFormat::Zip,
                 |e| e.format = ExportFormat::Zip,

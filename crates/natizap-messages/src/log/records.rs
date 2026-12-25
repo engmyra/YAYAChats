@@ -215,6 +215,7 @@ impl MessageLog {
         let path = self.store_path.clone();
         let addresses = chat.addresses.clone();
         let mut export = Export {
+            chat: chat.id.clone(),
             title: chat.title.to_string(),
             group: chat.id.is_group(),
             names: std::sync::Arc::clone(&self.names),

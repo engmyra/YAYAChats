@@ -886,8 +886,9 @@ even while the window is in use and the chat is not on screen; alert
 words notify the same way there, never through a snooze. A message
 in a chat that is not on screen notifies with the box and a chime
 even while the window is in use (the other-chats choice governs
-both); the chat on screen neither boxes nor chimes. Exporting a chat asks its format (text, page, both, or one
-zip with the attachments), whether attachments go too and how far back;
+both); the chat on screen neither boxes nor chimes. Exporting a chat asks its format (text, page, both, JSON in the
+agent tools' shape with a media manifest, or one zip with the
+attachments and the JSON), whether attachments go too and how far back;
 only what is on this computer goes, and a locked chat cannot be
 exported.
 
