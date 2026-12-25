@@ -95,11 +95,13 @@ impl MessageLog {
             let phone = addresses().find_map(|address| address.phone_number());
             let (rank, name, phone) = match (
                 known.and_then(|known| known.saved.clone()),
+                known.and_then(|known| known.business.clone()),
                 known.and_then(|known| known.chosen.clone()),
             ) {
-                (Some(saved), _) => (0, saved, phone),
-                (None, Some(chosen)) => (1, format!("~ {chosen}"), phone),
-                (None, None) => (
+                (Some(saved), _, _) => (0, saved, phone),
+                (None, Some(business), _) => (1, business, phone),
+                (None, None, Some(chosen)) => (1, format!("~ {chosen}"), phone),
+                (None, None, None) => (
                     2,
                     phone
                         .clone()

@@ -508,6 +508,7 @@ impl MessageLog {
 
     fn load_group_attempt(&mut self, chat: ChatId, attempt: u8, cx: &mut Context<Self>) {
         let loading = self.protocol.read(cx).group_info(&chat, cx);
+        let protocol = self.protocol.clone();
         cx.spawn(async move |this, cx| {
             // A group just made (here or on the phone) may not
             // answer metadata at once; asking again a few times
@@ -532,7 +533,35 @@ impl MessageLog {
                     None
                 }
             };
-            let Some(group) = group else { return };
+            let Some(mut group) = group else { return };
+            // Members the roster left under a LID alone: ask for
+            // their pairing as the chat list asks for a chat, so a
+            // name saved (or verified for their business) under
+            // their number names their bubbles instead of the raw
+            // LID their profile press had to resolve live.
+            let unresolved: Vec<ChatId> = group
+                .members
+                .iter()
+                .filter(|member| {
+                    member.phone.is_none() && member.address.as_str().ends_with("@lid")
+                })
+                .map(|member| member.address.clone())
+                .collect();
+            for batch in unresolved.chunks(50) {
+                let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
+                if let Ok(pairs) = asking.await {
+                    for (lid, phone) in pairs {
+                        if !group.phones.contains(&(lid.clone(), phone.clone())) {
+                            group.phones.push((lid.clone(), phone.clone()));
+                        }
+                        for member in &mut group.members {
+                            if member.address == lid && member.phone.is_none() {
+                                member.phone = Some(phone.clone());
+                            }
+                        }
+                    }
+                }
+            }
             let _ = this.update(cx, |log, cx| {
                 let members = Members {
                     community_admins: if group.community_announcements {

@@ -322,6 +322,12 @@ fn shown_participant(
     if let Some(saved) = saved {
         return (saved, phone);
     }
+    let business = [reader, canonical]
+        .into_iter()
+        .find_map(|address| names.get(address).and_then(|name| name.business.clone()));
+    if let Some(business) = business {
+        return (business, phone);
+    }
     let chosen = [reader, canonical]
         .into_iter()
         .find_map(|address| names.get(address).and_then(|name| name.chosen.clone()));
@@ -347,6 +353,7 @@ mod tests {
                     PersonName {
                         saved: saved.map(str::to_owned),
                         chosen: chosen.map(str::to_owned),
+                        business: None,
                     },
                 )
             })

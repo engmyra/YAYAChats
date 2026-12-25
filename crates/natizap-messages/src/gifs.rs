@@ -135,6 +135,7 @@ mod tests {
             PersonName {
                 saved: Some("Ana Souza".into()),
                 chosen: None,
+                business: None,
             },
         )]);
         let messages = [

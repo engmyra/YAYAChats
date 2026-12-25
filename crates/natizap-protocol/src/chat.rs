@@ -63,13 +63,16 @@ impl ChatId {
 }
 
 /// What someone is called: the name saved in the phone's address book,
-/// shown as is, and the one they chose for themselves, shown after a `~`.
+/// shown as is, the name WhatsApp verified for their business, shown
+/// as is, and the one they chose for themselves, shown after a `~`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersonName {
     /// Saved in the address book.
     pub saved: Option<String>,
     /// Chosen by the person.
     pub chosen: Option<String>,
+    /// Verified by WhatsApp for a business account.
+    pub business: Option<String>,
 }
 
 #[cfg(test)]

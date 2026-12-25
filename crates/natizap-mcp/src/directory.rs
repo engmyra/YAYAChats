@@ -180,7 +180,10 @@ fn candidates(chats: &[Chat], names: &HashMap<ChatId, PersonName>) -> Vec<Target
 /// the one they chose.
 pub(crate) fn name_of(names: &HashMap<ChatId, PersonName>, id: &ChatId) -> Option<String> {
     let name = names.get(id)?;
-    name.saved.clone().or_else(|| name.chosen.clone())
+    name.saved
+        .clone()
+        .or_else(|| name.business.clone())
+        .or_else(|| name.chosen.clone())
 }
 
 /// A chat, for `list_chats`.
@@ -205,6 +208,7 @@ pub(crate) fn contact_entry(id: &ChatId, name: &PersonName) -> Value {
         "chat": id.as_str(),
         "name": name.saved,
         "chosen_name": name.chosen,
+        "business_name": name.business,
         "phone": id.phone_number(),
     })
 }
@@ -252,6 +256,7 @@ impl Senders {
             .unwrap_or_else(|| sender.clone());
         let known = names.get(sender).or_else(|| names.get(&phone_address));
         let saved = known.and_then(|known| known.saved.as_deref());
+        let business = known.and_then(|known| known.business.as_deref());
         let chosen = message
             .author
             .as_deref()
@@ -259,10 +264,11 @@ impl Senders {
             .or_else(|| self.chosen.get(&phone_address).map(String::as_str))
             .or_else(|| known.and_then(|known| known.chosen.as_deref()));
         let phone = phone_address.phone_number();
-        let name = match (saved, chosen) {
-            (Some(saved), _) => saved.to_owned(),
-            (None, Some(chosen)) => format!("~ {chosen}"),
-            (None, None) => {
+        let name = match (saved, business, chosen) {
+            (Some(saved), _, _) => saved.to_owned(),
+            (None, Some(business), _) => business.to_owned(),
+            (None, None, Some(chosen)) => format!("~ {chosen}"),
+            (None, None, None) => {
                 return phone.unwrap_or_else(|| sender.as_str().to_owned());
             }
         };
@@ -338,6 +344,7 @@ mod tests {
         PersonName {
             saved: Some(name.to_owned()),
             chosen: None,
+            business: None,
         }
     }
 
@@ -415,6 +422,7 @@ mod tests {
             PersonName {
                 saved: None,
                 chosen: Some("Fleet".into()),
+                business: None,
             },
         )]);
         let bare = Message {

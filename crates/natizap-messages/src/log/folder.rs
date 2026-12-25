@@ -236,7 +236,7 @@ impl MessageLog {
                     .or_else(|| {
                         names
                             .get(&chat)
-                            .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
+                            .and_then(|name| name.saved.clone().or_else(|| name.business.clone()).or_else(|| name.chosen.clone()))
                     })
                     .unwrap_or_else(|| entry.chat_title.clone());
                 // Same layout as a normal download: a sender
@@ -1283,7 +1283,7 @@ impl MessageLog {
         }
         self.names
             .get(chat)
-            .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
+            .and_then(|name| name.saved.clone().or_else(|| name.business.clone()).or_else(|| name.chosen.clone()))
             .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
             // A person chat WhatsApp addresses by LID and never paired
             // has neither: the list calls it "Unknown contact", and so
@@ -2375,6 +2375,7 @@ mod tests {
             PersonName {
                 saved: Some("Ana / work: plans".to_owned()),
                 chosen: None,
+                business: None,
             },
         );
         assert_eq!(

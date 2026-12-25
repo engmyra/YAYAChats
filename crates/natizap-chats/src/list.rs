@@ -261,7 +261,12 @@ fn named_preview(text: &str, names: &HashMap<ChatId, PersonName>) -> String {
         [format!("{digits}@lid"), format!("{digits}@s.whatsapp.net")]
             .iter()
             .find_map(|address| names.get(&ChatId::new(address)))
-            .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
+            .and_then(|name| {
+                name.saved
+                    .clone()
+                    .or_else(|| name.business.clone())
+                    .or_else(|| name.chosen.clone())
+            })
     });
     marked.text
 }
@@ -1760,6 +1765,7 @@ mod tests {
                 PersonName {
                     saved: Some("Christopher Rollout LTS".to_owned()),
                     chosen: None,
+                    business: None,
                 },
             ),
             (
@@ -1767,6 +1773,7 @@ mod tests {
                 PersonName {
                     saved: None,
                     chosen: Some("Gift TL".to_owned()),
+                    business: None,
                 },
             ),
         ]);

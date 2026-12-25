@@ -84,7 +84,12 @@ impl ChatList {
     fn first_name(&self, person: &ChatId, cx: &App) -> String {
         self.names()
             .get(person)
-            .and_then(|name| name.saved.as_deref().or(name.chosen.as_deref()))
+            .and_then(|name| {
+                name.saved
+                    .as_deref()
+                    .or(name.business.as_deref())
+                    .or(name.chosen.as_deref())
+            })
             .and_then(|name| name.split_whitespace().next())
             .map(str::to_owned)
             .or_else(|| person.phone_number())

@@ -748,13 +748,22 @@ archived together by latest message (pinned first) before its limit, so
 archived chats are never cut off behind every shown one, and the panel's
 chat picker loads past any real chat count so an archived chat can be
 found there by typing. A group sender filed under a LID is named as an
-export names them — saved name or `~ chosen` with the number beside it,
+export names them — saved name, else the name WhatsApp verified for
+their business (kept with their other names and learned from group
+messages too, not only one-to-one chats or a live profile fetch),
+else `~ chosen`, with the number beside it,
 paired from whichever message in the store carries their phone-number
 address — and the raw `@lid` shows only when nobody can pair or name
 them. An export pairs them the same way and from the group's roster
 besides, as the conversation does: history messages carry no pairing
 of their own, so an export without the roster left their senders raw
-`@lid` while the chat named them. `read_messages` also takes a date range, `from` and `to` as a
+`@lid` while the chat named them. A sender still unpaired after
+roster and store — left the group, or the roster would not resolve
+their number — is asked for directly before an export is written or
+an agent read answers, fifty at a time as the chat list asks for a
+chat, and the roster is fetched fresh at export rather than read
+from whenever the pane last loaded it; only a pairing WhatsApp will
+not disclose leaves the raw `@lid`. `read_messages` also takes a date range, `from` and `to` as a
 local day (`2026-11-01`, whole days included, backwards ends swapped)
 or a Unix second: a range read returns every message in it in one
 answer, past the 500 a plain page holds, up to 20,000, saying

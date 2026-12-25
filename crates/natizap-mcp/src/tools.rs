@@ -368,7 +368,7 @@ fn list_contacts(args: &ListContacts, names: &HashMap<ChatId, PersonName>) -> Va
     let wanted = args.query.as_deref().map(str::to_lowercase);
     let mut people: Vec<_> = names
         .iter()
-        .filter(|(_, name)| name.saved.is_some() || name.chosen.is_some())
+        .filter(|(_, name)| name.saved.is_some() || name.chosen.is_some() || name.business.is_some())
         .filter(|(id, _)| {
             wanted.as_ref().is_none_or(|wanted| {
                 directory::name_of(names, id)

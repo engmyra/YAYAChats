@@ -1322,8 +1322,10 @@ impl ChatBook {
                 let name = PersonName {
                     saved: named(&person.contact_name),
                     chosen: named(&person.push_name),
+                    business: named(&person.business_name),
                 };
-                (name.saved.is_some() || name.chosen.is_some()).then(|| (id.clone(), name))
+                (name.saved.is_some() || name.chosen.is_some() || name.business.is_some())
+                    .then(|| (id.clone(), name))
             })
             .collect();
         // A person saved under their phone number is the same person
@@ -1345,8 +1347,12 @@ impl ChatBook {
                         .get(alias)
                         .and_then(|name| name.chosen.clone())
                         .or_else(|| names.get(chat).and_then(|name| name.chosen.clone())),
+                    business: names
+                        .get(alias)
+                        .and_then(|name| name.business.clone())
+                        .or_else(|| names.get(chat).and_then(|name| name.business.clone())),
                 };
-                if merged.saved.is_none() && merged.chosen.is_none() {
+                if merged.saved.is_none() && merged.chosen.is_none() && merged.business.is_none() {
                     continue;
                 }
                 for address in [alias, chat] {
@@ -1691,10 +1697,7 @@ mod tests {
         // still read); the bot address has no alias row at all,
         // so backup/restore/relink cannot carry a self-alias.
         assert!(!book.aliases.contains_key(&id("123@bot")));
-        assert!(book
-            .take_dirty()
-            .removed_aliases
-            .contains(&id("123@bot")));
+        assert!(book.take_dirty().removed_aliases.contains(&id("123@bot")));
         let addresses = book.addresses();
         let aliases = addresses.get(&id("123@bot")).expect("bot aliases");
         assert!(aliases.contains(&&id("13135550002@s.whatsapp.net")));
@@ -2498,6 +2501,7 @@ mod tests {
                 Some(&PersonName {
                     saved: Some("Ana".into()),
                     chosen: Some("aninha".into()),
+                    business: None,
                 }),
                 "{address}"
             );
@@ -2679,6 +2683,7 @@ mod tests {
             Some(&PersonName {
                 saved: Some("Ana Souza".into()),
                 chosen: Some("aninha".into()),
+                business: None,
             })
         );
         assert_eq!(names.len(), 1);

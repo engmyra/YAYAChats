@@ -249,7 +249,12 @@ impl Directory {
     fn author_name(&self, arrival: &Arrival, tr: &dyn Fn(&'static str) -> &'static str) -> String {
         let known = arrival.author.iter().find_map(|id| self.names.get(id));
         known
-            .and_then(|name| name.saved.clone().or_else(|| name.chosen.clone()))
+            .and_then(|name| {
+                name.saved
+                    .clone()
+                    .or_else(|| name.business.clone())
+                    .or_else(|| name.chosen.clone())
+            })
             .or_else(|| (!arrival.push_name.is_empty()).then(|| arrival.push_name.clone()))
             .or_else(|| arrival.author.iter().find_map(ChatId::phone_number))
             .unwrap_or_else(|| tr("Someone").to_owned())
@@ -355,6 +360,7 @@ mod tests {
                     PersonName {
                         saved: Some("Ana".into()),
                         chosen: Some("Aninha".into()),
+                        business: None,
                     },
                 ),
                 (
@@ -362,6 +368,7 @@ mod tests {
                     PersonName {
                         saved: None,
                         chosen: Some("Gift TL".into()),
+                        business: None,
                     },
                 ),
                 (
@@ -369,6 +376,7 @@ mod tests {
                     PersonName {
                         saved: None,
                         chosen: Some("Beto".into()),
+                        business: None,
                     },
                 ),
                 (
@@ -376,6 +384,7 @@ mod tests {
                     PersonName {
                         saved: Some("Bruno".into()),
                         chosen: None,
+                        business: None,
                     },
                 ),
             ])),

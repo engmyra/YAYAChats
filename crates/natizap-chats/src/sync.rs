@@ -324,6 +324,30 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
         if let Some(alternate) = &alternate {
             changes.push(ChatChange::SameChat(sender.clone(), alternate.clone()));
         }
+        // A business sender's verified name belongs to the sender
+        // too: filed only from one-to-one chats, a member known
+        // only from a group showed a raw LID in their bubble and
+        // export while their profile fetched the name live.
+        let business = inbound
+            .info
+            .verified_name
+            .as_ref()
+            .and_then(|verified| verified.name.clone());
+        if let Some(name) = business {
+            let vouched = inbound.info.verified_level.as_deref() == Some("high");
+            changes.push(ChatChange::BusinessName(
+                sender.clone(),
+                name.clone(),
+                Some(vouched),
+            ));
+            if let Some(alternate) = &alternate {
+                changes.push(ChatChange::BusinessName(
+                    alternate.clone(),
+                    name,
+                    Some(vouched),
+                ));
+            }
+        }
         let push_name = inbound.info.push_name.trim();
         if !push_name.is_empty() {
             changes.push(ChatChange::PushName(sender, push_name.to_owned()));

@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Task};
-use natizap_protocol::{ChatId, ContentKind};
+use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
+use natizap_protocol::{ChatId, ContentKind, Protocol};
 use natizap_ui::theme::Theme;
 
 use super::{MessageLog, OpenChat};
@@ -79,6 +79,49 @@ fn paired(records: Vec<MessageRecord>, phones: &HashMap<ChatId, ChatId>) -> Vec<
         .collect()
 }
 
+/// LID senders in `senders` (sender, pairing the message carried)
+/// that neither the message nor `phones` pairs with a number.
+fn unresolved_lids<'a>(
+    senders: impl Iterator<Item = (Option<&'a ChatId>, Option<&'a ChatId>)>,
+    phones: &HashMap<ChatId, ChatId>,
+) -> Vec<ChatId> {
+    let mut lids: Vec<ChatId> = Vec::new();
+    for (sender, carried) in senders {
+        let Some(sender) = sender else { continue };
+        if sender.as_str().ends_with("@lid")
+            && carried.is_none()
+            && !phones.contains_key(sender)
+            && !lids.contains(sender)
+        {
+            lids.push(sender.clone());
+        }
+    }
+    lids
+}
+
+/// Asks WhatsApp for the pairing behind each of `lids`, fifty at a
+/// time as the chat list asks: first the mappings the library keeps
+/// on disk, then the contacts service. A group sender who left the
+/// group, or whose number the roster would not resolve, is asked
+/// nowhere else — the chat list asks only for chats and saved
+/// contacts — so without this an export or an agent read left them
+/// a raw `@lid` even where WhatsApp would disclose the number.
+/// Undisclosed stays undisclosed: no pair comes back.
+async fn ask_pairs(
+    protocol: &Entity<Protocol>,
+    lids: &[ChatId],
+    cx: &mut AsyncApp,
+) -> HashMap<ChatId, ChatId> {
+    let mut phones = HashMap::new();
+    for batch in lids.chunks(50) {
+        let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
+        if let Ok(pairs) = asking.await {
+            phones.extend(pairs);
+        }
+    }
+    phones
+}
+
 impl MessageLog {
     /// What `chat` is called, as far as the names kept here say:
     /// what the chat list calls it (a group's name), else a saved
@@ -105,7 +148,8 @@ impl MessageLog {
         cx: &App,
     ) -> Task<Vec<MessageRecord>> {
         let path = self.store_path.clone();
-        cx.background_spawn(async move {
+        let protocol = self.protocol.clone();
+        let reading = cx.background_spawn(async move {
             MessageStore::open_reading(&path)
                 .and_then(|store| {
                     let phones: HashMap<_, _> = store
@@ -127,6 +171,17 @@ impl MessageLog {
                     },
                     |records| records,
                 )
+        });
+        cx.spawn(async move |cx| {
+            let records = reading.await;
+            let lids = unresolved_lids(
+                records
+                    .iter()
+                    .map(|record| (record.sender.as_ref(), record.sender_phone.as_ref())),
+                &HashMap::new(),
+            );
+            let phones = ask_pairs(&protocol, &lids, cx).await;
+            paired(records, &phones)
         })
     }
 
@@ -142,7 +197,8 @@ impl MessageLog {
         cx: &App,
     ) -> Task<Vec<MessageRecord>> {
         let path = self.store_path.clone();
-        cx.background_spawn(async move {
+        let protocol = self.protocol.clone();
+        let reading = cx.background_spawn(async move {
             MessageStore::open_reading(&path)
                 .and_then(|store| {
                     let phones: HashMap<_, _> = store
@@ -166,6 +222,17 @@ impl MessageLog {
                     },
                     |records| records,
                 )
+        });
+        cx.spawn(async move |cx| {
+            let records = reading.await;
+            let lids = unresolved_lids(
+                records
+                    .iter()
+                    .map(|record| (record.sender.as_ref(), record.sender_phone.as_ref())),
+                &HashMap::new(),
+            );
+            let phones = ask_pairs(&protocol, &lids, cx).await;
+            paired(records, &phones)
         })
     }
 
@@ -180,7 +247,8 @@ impl MessageLog {
     ) -> Task<Vec<MessageRecord>> {
         let searching = self.search(chats, query, Case::Insensitive, Kind::Any, limit, cx);
         let path = self.store_path.clone();
-        cx.background_spawn(async move {
+        let protocol = self.protocol.clone();
+        let reading = cx.background_spawn(async move {
             let phones: HashMap<_, _> = MessageStore::open_reading(&path)
                 .and_then(|store| store.sender_phones())
                 .unwrap_or_default()
@@ -194,6 +262,17 @@ impl MessageLog {
                     .collect(),
                 &phones,
             )
+        });
+        cx.spawn(async move |cx| {
+            let records = reading.await;
+            let lids = unresolved_lids(
+                records
+                    .iter()
+                    .map(|record| (record.sender.as_ref(), record.sender_phone.as_ref())),
+                &HashMap::new(),
+            );
+            let phones = ask_pairs(&protocol, &lids, cx).await;
+            paired(records, &phones)
         })
     }
 
@@ -224,7 +303,9 @@ impl MessageLog {
             theme,
             options,
         };
-        cx.background_spawn(async move {
+        let protocol = self.protocol.clone();
+        let group = chat.id.is_group().then(|| chat.id.clone());
+        let reading = cx.background_spawn(async move {
             // SQLite reads its limit as a signed number.
             let every = usize::MAX >> 1;
             let mut messages = MessageStore::open_reading(&path)
@@ -243,7 +324,58 @@ impl MessageLog {
                 messages
                     .retain(|message| only.contains(&message.id) && message.view_once.is_none());
             }
-            export.write(&messages, &into)
+            Ok::<_, std::io::Error>((export, messages))
+        });
+        cx.spawn(async move |cx| {
+            let (mut export, messages) = reading.await?;
+            // The roster as WhatsApp reports it now, not only as
+            // the pane last loaded it: an export pressed before
+            // the group metadata landed, or after it changed,
+            // named senders from an empty or stale roster.
+            if let Some(group) = &group {
+                let loading = protocol.read_with(cx, |protocol, cx| protocol.group_info(group, cx));
+                if let Ok(info) = loading.await {
+                    for (lid, phone) in info.phones {
+                        export.phones.entry(lid).or_insert(phone);
+                    }
+                }
+            }
+            // Whoever is still unpaired — left the group, or the
+            // roster would not resolve their number — is asked
+            // for directly, as the chat list asks for a chat.
+            let lids = unresolved_lids(
+                messages
+                    .iter()
+                    .map(|message| (message.sender.as_ref(), message.sender_phone.as_ref())),
+                &export.phones,
+            );
+            for (lid, phone) in ask_pairs(&protocol, &lids, cx).await {
+                export.phones.entry(lid).or_insert(phone);
+            }
+            cx.background_executor()
+                .spawn(async move { export.write(&messages, &into) })
+                .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_lids_are_the_unpaired_lid_senders_once() {
+        let lid = ChatId::new("270450215149696@lid");
+        let phone = ChatId::new("260777000000@s.whatsapp.net");
+        let paired_lid = ChatId::new("111@lid");
+        let phones = HashMap::from([(paired_lid.clone(), phone.clone())]);
+        let senders = [
+            (Some(&lid), None),
+            (Some(&lid), None),
+            (Some(&paired_lid), None),
+            (Some(&phone), None),
+            (None, None),
+        ];
+        assert_eq!(unresolved_lids(senders.into_iter(), &phones), [lid]);
     }
 }

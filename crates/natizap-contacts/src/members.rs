@@ -75,6 +75,8 @@ pub(crate) fn listed(
                 ("You".to_owned(), None)
             } else if let Some(saved) = &saved {
                 (saved.clone(), None)
+            } else if let Some(business) = known.and_then(|known| known.business.as_ref()) {
+                (business.clone(), phone)
             } else if let Some(chosen) = known.and_then(|known| known.chosen.as_ref()) {
                 (format!("~ {chosen}"), phone)
             } else {
@@ -326,6 +328,7 @@ fn origin(group: &GroupInfo, names: &HashMap<ChatId, PersonName>, cx: &App) -> O
         let known = names.get(creator);
         known
             .and_then(|known| known.saved.clone())
+            .or_else(|| known.and_then(|known| known.business.clone()))
             .or_else(|| {
                 known.and_then(|known| known.chosen.as_ref().map(|name| format!("~ {name}")))
             })
@@ -375,6 +378,7 @@ mod tests {
                 PersonName {
                     saved: Some("Bia".into()),
                     chosen: None,
+                    business: None,
                 },
             ),
             (
@@ -382,6 +386,7 @@ mod tests {
                 PersonName {
                     saved: None,
                     chosen: Some("Caio".into()),
+                    business: None,
                 },
             ),
         ]);

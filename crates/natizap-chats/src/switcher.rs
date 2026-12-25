@@ -453,6 +453,7 @@ mod tests {
         let person = |saved: Option<&str>| PersonName {
             saved: saved.map(str::to_owned),
             chosen: None,
+            business: None,
         };
         let ana = ChatId::new("5511900000001@s.whatsapp.net");
         let anabel = ChatId::new("5511900000002@s.whatsapp.net");

@@ -458,6 +458,7 @@ impl ProfilePanel {
         let known = self.names.get(person);
         known
             .and_then(|known| known.saved.clone())
+            .or_else(|| known.and_then(|known| known.business.clone()))
             .or_else(|| {
                 known.and_then(|known| known.chosen.as_ref().map(|name| format!("~ {name}")))
             })

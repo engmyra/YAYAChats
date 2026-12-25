@@ -110,7 +110,7 @@ impl<'a> Senders<'a> {
 
     /// What is known of `person`'s name, under either address, and the
     /// name they chose on a message here under either address.
-    fn naming(&self, person: &ChatId) -> (Option<&str>, Option<&str>, ChatId) {
+    fn naming(&self, person: &ChatId) -> (Option<&str>, Option<&str>, Option<&str>, ChatId) {
         let phone_address = self.phone_address(person);
         let known = self
             .members
@@ -124,17 +124,24 @@ impl<'a> Senders<'a> {
             .copied()
             .or_else(|| self.names.get(&phone_address).copied())
             .or_else(|| known.and_then(|known| known.chosen.as_deref()));
-        (saved, chosen, phone_address)
+        let business = known.and_then(|known| known.business.as_deref());
+        (saved, chosen, business, phone_address)
     }
 }
 
 impl Senders<'_> {
     /// What `person` is called, as their messages would name them.
     pub(crate) fn name_of(&self, person: &ChatId) -> SharedString {
-        let (saved, chosen, phone_address) = self.naming(person);
-        shown_name(saved, chosen, phone_address.phone_number(), person)
-            .0
-            .into()
+        let (saved, chosen, business, phone_address) = self.naming(person);
+        shown_name(
+            saved,
+            chosen,
+            business,
+            phone_address.phone_number(),
+            person,
+        )
+        .0
+        .into()
     }
 
     /// What `person` is called with their number beside it, for an
@@ -142,9 +149,9 @@ impl Senders<'_> {
     /// are known, else whichever one is, and the raw address only for
     /// a LID nobody here can pair or name.
     pub(crate) fn name_and_number(&self, person: &ChatId) -> String {
-        let (saved, chosen, phone_address) = self.naming(person);
+        let (saved, chosen, business, phone_address) = self.naming(person);
         let phone = phone_address.phone_number();
-        let (name, _) = shown_name(saved, chosen, phone.clone(), person);
+        let (name, _) = shown_name(saved, chosen, business, phone.clone(), person);
         match phone {
             Some(phone) if name != phone => format!("{name}  {phone}"),
             _ => name,
@@ -179,6 +186,7 @@ impl Senders<'_> {
                 .find_map(|address| self.members.names.get(address));
             let name = known
                 .and_then(|known| known.saved.clone())
+                .or_else(|| known.and_then(|known| known.business.clone()))
                 .or_else(|| self.names.get(&person).map(|&chosen| chosen.to_owned()))
                 .or_else(|| known.and_then(|known| known.chosen.clone()))
                 // Only a number its country's plan knows comes back
@@ -205,13 +213,15 @@ impl Senders<'_> {
 fn shown_name(
     saved: Option<&str>,
     chosen: Option<&str>,
+    business: Option<&str>,
     phone: Option<String>,
     id: &ChatId,
 ) -> (String, Option<String>) {
-    match (saved, chosen) {
-        (Some(saved), _) => (saved.to_owned(), None),
-        (None, Some(chosen)) => (format!("~ {chosen}"), phone),
-        (None, None) => (phone.unwrap_or_else(|| id.as_str().to_owned()), None),
+    match (saved, business, chosen) {
+        (Some(saved), _, _) => (saved.to_owned(), None),
+        (None, Some(business), _) => (business.to_owned(), phone),
+        (None, None, Some(chosen)) => (format!("~ {chosen}"), phone),
+        (None, None, None) => (phone.unwrap_or_else(|| id.as_str().to_owned()), None),
     }
 }
 
@@ -229,13 +239,14 @@ impl Author {
         // As on the phone: the address book's name, else the one the
         // person chose, marked with `~` and shown with their number.
         let saved = known.and_then(|known| known.saved.as_deref());
+        let business = known.and_then(|known| known.business.as_deref());
         let chosen = message
             .author
             .as_deref()
             .or_else(|| senders.names.get(sender).copied())
             .or_else(|| senders.names.get(phone_address).copied())
             .or_else(|| known.and_then(|known| known.chosen.as_deref()));
-        let (name, phone) = shown_name(saved, chosen, phone, sender);
+        let (name, phone) = shown_name(saved, chosen, business, phone, sender);
         Self {
             id: sender.clone(),
             profile: phone_address.clone(),
