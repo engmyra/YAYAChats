@@ -193,6 +193,7 @@ impl Listed {
             version: Version::parse(version)
                 .map_err(|_| UpdateError::Version(published.tag_name.clone()))?,
             page: published.html_url,
+            notes: clean_notes(published.body.as_deref()),
             assets: published.assets,
         })
     }

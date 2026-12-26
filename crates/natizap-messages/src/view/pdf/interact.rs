@@ -11,7 +11,7 @@ use natizap_ui::Tr as _;
 use natizap_ui::{Submitted, TextInput};
 
 use super::super::ConversationView;
-use crate::pdf::{PdfDrag, SearchHit, selected_text};
+use crate::pdf::{PdfDocument, PdfDrag, SearchHit, selected_text};
 
 impl ConversationView {
     /// The character nearest a press at `at` in the window, on page
