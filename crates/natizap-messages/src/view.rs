@@ -234,15 +234,11 @@ pub struct ConversationView {
     flash: Option<(SharedString, Instant)>,
     /// The sticker shown large.
     viewing: Option<MediaView>,
-    /// The PDF open over the window.
-    pdf: Option<crate::pdf::PdfView>,
-    /// The attachment the open PDF came in, for its viewer's
-    /// Reply, Forward and Go to message; `None` when the
-    /// document's message is not known here.
-    pdf_media: Option<MediaView>,
+    /// The document reader open over the window, with its tabs.
+    pdf: Option<crate::pdf::Reader>,
     /// A document asked to open, waiting for its file: when it
-    /// lands in the viewer, this names the message it came in.
-    pending_pdf: Option<MediaView>,
+    /// lands in the reader, this names the message it came in.
+    pending_document: Option<MediaView>,
     /// The photo or video open over the window, among the chat's others.
     carousel: Option<Carousel>,
     /// The search in the open chat, while its bar shows.
@@ -457,8 +453,8 @@ impl ConversationView {
             this.keep_ticking(cx);
         })
         .detach();
-        // A PDF that is here, or has just been downloaded, opens in the
-        // viewer rather than the system's app.
+        // A document the reader reads, here or just downloaded, opens
+        // in a reader tab rather than the system's app.
         cx.subscribe(&log, |this, _, ready: &DocumentReady, cx| {
             let name = ready
                 .file
@@ -470,10 +466,10 @@ impl ConversationView {
             // the message for the viewer's Reply, Forward and
             // Go to message, which the file alone cannot.
             let media = this
-                .pending_pdf
+                .pending_document
                 .take()
                 .filter(|media| media.fetch.message_id == ready.message_id);
-            this.open_pdf(name, ready.file.clone(), media, cx);
+            this.open_document(name, ready.file.clone(), media, cx);
         })
         .detach();
         // Which GIFs are favorites, for the menus of the GIFs in chats.
@@ -535,8 +531,7 @@ impl ConversationView {
             flash: None,
             viewing: None,
             pdf: None,
-            pdf_media: None,
-            pending_pdf: None,
+            pending_document: None,
             carousel: None,
             find: None,
             contact_filter: None,
@@ -728,19 +723,18 @@ impl ConversationView {
             self.view_media(media, cx);
             return;
         }
-        // Only a PDF lands in the viewer here; another document
-        // opens in the system's app and must not leave its name
-        // waiting for a later document's arrival.
+        // Only a document the reader reads lands in it here; another
+        // document opens in the system's app and must not leave its
+        // name waiting for a later document's arrival.
         if media.fetch.kind == ContentKind::Document
-            && (media.fetch.media.mime.as_deref() == Some("application/pdf")
-                || media
-                    .fetch
-                    .media
-                    .file_name
-                    .as_deref()
-                    .is_some_and(|name| name.to_lowercase().ends_with(".pdf")))
+            && media
+                .fetch
+                .media
+                .file_name
+                .as_deref()
+                .is_some_and(|name| crate::office::DocumentKind::of_name(name).is_some())
         {
-            self.pending_pdf = Some(media.clone());
+            self.pending_document = Some(media.clone());
         }
         let (fetch, file) = (media.fetch.clone(), media.file.clone());
         self.log
@@ -831,9 +825,10 @@ impl ConversationView {
                 carousel.scanning = gpui::Task::ready(());
             }
             cx.notify();
-        } else if self.pdf.take().is_some() {
-            // The PDF viewer answers Escape before what is under it.
-            cx.notify();
+        } else if self.pdf.is_some() {
+            // The document reader answers Escape before what is under
+            // it, closing every tab and deleting their drawn pages.
+            self.close_reader(cx);
         } else if self.carousel.is_some() {
             self.close_carousel(cx);
         } else if self.viewing.take().is_some() || self.browsing.take().is_some() {

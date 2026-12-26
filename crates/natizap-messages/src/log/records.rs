@@ -3,12 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
-use natizap_protocol::{ChatId, ContentKind, Protocol};
+use natizap_protocol::{ChatId, ContentKind, PersonName, Protocol};
 use natizap_ui::theme::Theme;
 
 use super::{MessageLog, OpenChat};
+use crate::authors::MentionNamer;
 use crate::export::{Export, ExportOptions, Words};
 use crate::message::Message;
 use crate::store::MessageStore;
@@ -99,6 +101,64 @@ fn unresolved_lids<'a>(
     lids
 }
 
+/// Names the mentions in `records`' texts, from `names`, the
+/// pairings in `phones` and the chosen names the records' own
+/// senders carry: an agent read or search answers `@` and the
+/// person's name with their number beside it, never the raw digits
+/// WhatsApp wrote, where either is known.
+fn mention_namer(
+    records: &[MessageRecord],
+    names: &Arc<HashMap<ChatId, PersonName>>,
+    phones: &HashMap<ChatId, ChatId>,
+) -> MentionNamer {
+    let mut chosen: HashMap<ChatId, String> = HashMap::new();
+    for record in records {
+        if let Some(author) = &record.author {
+            if let Some(sender) = &record.sender {
+                chosen
+                    .entry(sender.clone())
+                    .or_insert_with(|| author.clone());
+            }
+            if let Some(phone) = &record.sender_phone {
+                chosen
+                    .entry(phone.clone())
+                    .or_insert_with(|| author.clone());
+            }
+        }
+    }
+    MentionNamer::new(Arc::clone(names), phones.clone(), chosen)
+}
+
+/// `records` with each text's mentions named, as above.
+fn named_mentions(
+    records: Vec<MessageRecord>,
+    names: &Arc<HashMap<ChatId, PersonName>>,
+    phones: &HashMap<ChatId, ChatId>,
+) -> Vec<MessageRecord> {
+    let namer = mention_namer(&records, names, phones);
+    records
+        .into_iter()
+        .map(|mut record| {
+            if !record.deleted {
+                record.text = record.text.as_deref().map(|text| namer.name_text(text));
+            }
+            record
+        })
+        .collect()
+}
+
+/// The LIDs `records` mention that `phones` does not pair, to ask
+/// for beside the unpaired senders: a mentioned person who sent
+/// nothing in the page is asked for nowhere else.
+fn unresolved_mention_lids(
+    records: &[MessageRecord],
+    names: &Arc<HashMap<ChatId, PersonName>>,
+    phones: &HashMap<ChatId, ChatId>,
+) -> Vec<ChatId> {
+    mention_namer(records, names, phones)
+        .unresolved_lids(records.iter().map(|record| record.text.as_deref()))
+}
+
 /// Asks WhatsApp for the pairing behind each of `lids`, fifty at a
 /// time as the chat list asks: first the mappings the library keeps
 /// on disk, then the contacts service. A group sender who left the
@@ -171,30 +231,41 @@ impl MessageLog {
                         .into_iter()
                         .collect();
                     store.history(&chats, before, limit).map(|messages| {
-                        paired(
-                            messages.into_iter().map(MessageRecord::from).collect(),
-                            &phones,
+                        (
+                            paired(
+                                messages.into_iter().map(MessageRecord::from).collect(),
+                                &phones,
+                            ),
+                            phones,
                         )
                     })
                 })
                 .map_or_else(
                     |error| {
                         tracing::warn!(%error, "could not read a chat's history");
-                        Vec::new()
+                        (Vec::new(), HashMap::new())
                     },
                     |records| records,
                 )
         });
+        let names = Arc::clone(&self.names);
         cx.spawn(async move |cx| {
-            let records = reading.await;
-            let lids = unresolved_lids(
+            let (records, mut phones) = reading.await;
+            let mut lids = unresolved_lids(
                 records
                     .iter()
                     .map(|record| (record.sender.as_ref(), record.sender_phone.as_ref())),
-                &HashMap::new(),
+                &phones,
             );
-            let phones = ask_pairs(&protocol, &lids, cx).await;
-            paired(records, &phones)
+            for lid in unresolved_mention_lids(&records, &names, &phones) {
+                if !lids.contains(&lid) {
+                    lids.push(lid);
+                }
+            }
+            let asked = ask_pairs(&protocol, &lids, cx).await;
+            let records = paired(records, &asked);
+            phones.extend(asked);
+            named_mentions(records, &names, &phones)
         })
     }
 
@@ -222,30 +293,41 @@ impl MessageLog {
                     store
                         .history_between(&chats, from, until, limit)
                         .map(|messages| {
-                            paired(
-                                messages.into_iter().map(MessageRecord::from).collect(),
-                                &phones,
+                            (
+                                paired(
+                                    messages.into_iter().map(MessageRecord::from).collect(),
+                                    &phones,
+                                ),
+                                phones,
                             )
                         })
                 })
                 .map_or_else(
                     |error| {
                         tracing::warn!(%error, "could not read a chat's history");
-                        Vec::new()
+                        (Vec::new(), HashMap::new())
                     },
                     |records| records,
                 )
         });
+        let names = Arc::clone(&self.names);
         cx.spawn(async move |cx| {
-            let records = reading.await;
-            let lids = unresolved_lids(
+            let (records, mut phones) = reading.await;
+            let mut lids = unresolved_lids(
                 records
                     .iter()
                     .map(|record| (record.sender.as_ref(), record.sender_phone.as_ref())),
-                &HashMap::new(),
+                &phones,
             );
-            let phones = ask_pairs(&protocol, &lids, cx).await;
-            paired(records, &phones)
+            for lid in unresolved_mention_lids(&records, &names, &phones) {
+                if !lids.contains(&lid) {
+                    lids.push(lid);
+                }
+            }
+            let asked = ask_pairs(&protocol, &lids, cx).await;
+            let records = paired(records, &asked);
+            phones.extend(asked);
+            named_mentions(records, &names, &phones)
         })
     }
 
@@ -267,25 +349,36 @@ impl MessageLog {
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            paired(
-                searching
-                    .await
-                    .into_iter()
-                    .map(MessageRecord::from)
-                    .collect(),
-                &phones,
+            (
+                paired(
+                    searching
+                        .await
+                        .into_iter()
+                        .map(MessageRecord::from)
+                        .collect(),
+                    &phones,
+                ),
+                phones,
             )
         });
+        let names = Arc::clone(&self.names);
         cx.spawn(async move |cx| {
-            let records = reading.await;
-            let lids = unresolved_lids(
+            let (records, mut phones) = reading.await;
+            let mut lids = unresolved_lids(
                 records
                     .iter()
                     .map(|record| (record.sender.as_ref(), record.sender_phone.as_ref())),
-                &HashMap::new(),
+                &phones,
             );
-            let phones = ask_pairs(&protocol, &lids, cx).await;
-            paired(records, &phones)
+            for lid in unresolved_mention_lids(&records, &names, &phones) {
+                if !lids.contains(&lid) {
+                    lids.push(lid);
+                }
+            }
+            let asked = ask_pairs(&protocol, &lids, cx).await;
+            let records = paired(records, &asked);
+            phones.extend(asked);
+            named_mentions(records, &names, &phones)
         })
     }
 
@@ -356,12 +449,25 @@ impl MessageLog {
             // Whoever is still unpaired — left the group, or the
             // roster would not resolve their number — is asked
             // for directly, as the chat list asks for a chat.
-            let lids = unresolved_lids(
+            let mut lids = unresolved_lids(
                 messages
                     .iter()
                     .map(|message| (message.sender.as_ref(), message.sender_phone.as_ref())),
                 &export.phones,
             );
+            // A mentioned person who sent nothing here is asked
+            // for the same way, so their mention is written with
+            // their number beside their name too.
+            let namer = MentionNamer::new(
+                Arc::clone(&export.names),
+                export.phones.clone(),
+                HashMap::new(),
+            );
+            for lid in namer.unresolved_lids(messages.iter().map(|m| m.text.as_deref())) {
+                if !lids.contains(&lid) {
+                    lids.push(lid);
+                }
+            }
             for (lid, phone) in ask_pairs(&protocol, &lids, cx).await {
                 export.phones.entry(lid).or_insert(phone);
             }

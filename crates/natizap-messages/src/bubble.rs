@@ -3,7 +3,8 @@
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Corners, Div, FontWeight, Hsla,
-    MouseButton, SharedString, Stateful, WeakEntity, div, point, px, relative, rgb, svg,
+    MouseButton, PathBuilder, SharedString, Stateful, WeakEntity, canvas, div, point, px, relative,
+    rgb, svg,
 };
 use natizap_protocol::{ContentKind, Extra, Forwarding};
 use natizap_ui::motion::ease_out;
@@ -556,7 +557,7 @@ fn render_bubble(
         .flex()
         .items_center()
         .gap_1()
-        .pt(px(if bubble.starts_burst { 8.0 } else { 2.0 }))
+        .pt(px(if bubble.starts_burst { 8.0 } else { 3.0 }))
         .when(bubble.from_me, Styled::justify_end)
         .children(gutter)
         .map(|row| {
@@ -863,7 +864,8 @@ fn padded(bubble: &Bubble, view: &WeakEntity<ConversationView>, theme: Theme, cx
     frame(bubble, theme)
         .gap_1()
         .px(px(10.0))
-        .py(px(6.0))
+        .pt(px(6.0))
+        .pb(px(5.0))
         .children(author(bubble, view, theme, cx))
         .children(forwarded(bubble, theme, cx))
 }
@@ -902,23 +904,66 @@ fn forwarded(bubble: &Bubble, theme: Theme, cx: &App) -> Option<Div> {
     )
 }
 
-/// How round a bubble's corners are.
-const BUBBLE_CORNER: f32 = 14.0;
+/// How round a bubble's corners are, as Zeus (the ZapFast fork) draws
+/// its WhatsApp-style bubbles: a 10px radius, the tail corner square.
+const BUBBLE_CORNER: f32 = 10.0;
 /// How round the corner pointing at the sender is on a burst's first
-/// bubble.
-const SHARP_CORNER: f32 = 4.0;
+/// bubble: square, where the tail leaves it.
+const SHARP_CORNER: f32 = 0.0;
+/// How far a burst's first bubble's tail reaches out from its side,
+/// and down from its top, as Zeus draws it.
+const TAIL_WIDTH: f32 = 8.0;
+const TAIL_HEIGHT: f32 = 11.0;
+
+/// The tail on a burst's first bubble: a wedge at its top corner
+/// pointing at the sender, filled with the bubble's own colour so the
+/// two read as one shape. It stands outside the bubble's box, in the
+/// row's side room, and takes no layout space of its own.
+fn tail(from_me: bool, fill: u32) -> Div {
+    div()
+        .absolute()
+        .top(px(0.0))
+        .when(from_me, |tail| tail.right(px(-TAIL_WIDTH)))
+        .when(!from_me, |tail| tail.left(px(-TAIL_WIDTH)))
+        .w(px(TAIL_WIDTH))
+        .h(px(TAIL_HEIGHT))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    let (x, y) = (bounds.origin.x, bounds.origin.y);
+                    let inner = if from_me { x } else { x + px(TAIL_WIDTH) };
+                    let tip = if from_me { x + px(TAIL_WIDTH) } else { x };
+                    let mut wedge = PathBuilder::fill();
+                    wedge.move_to(point(inner, y));
+                    wedge.line_to(point(tip, y));
+                    wedge.line_to(point(inner, y + px(TAIL_HEIGHT)));
+                    wedge.close();
+                    if let Ok(path) = wedge.build() {
+                        window.paint_path(path, rgb(fill));
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
 
 /// The bubble's background and corners.
 fn frame(bubble: &Bubble, theme: Theme) -> Div {
+    let fill = if bubble.from_me {
+        theme.outgoing
+    } else {
+        theme.incoming
+    };
     div()
+        .relative()
         .flex()
         .flex_col()
         .rounded(px(BUBBLE_CORNER))
-        .bg(rgb(if bubble.from_me {
-            theme.outgoing
-        } else {
-            theme.incoming
-        }))
+        .bg(rgb(fill))
+        .when(bubble.starts_burst, |shape| {
+            shape.child(tail(bubble.from_me, fill))
+        })
         .map(|surface| theme.glass_low(surface))
         .text_size(px(14.5))
         .line_height(relative(1.4))

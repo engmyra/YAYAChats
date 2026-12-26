@@ -22,13 +22,13 @@ mod upcoming;
 
 pub use add_contact::ContactSaveRequested;
 pub use crm::{ContactNotes, ContactNotesChanged, ContactNotesExportRequested, ContactTag};
-pub use group_admin::{GroupRenamed, MembersAddRequested};
+pub use group_admin::{GroupRenamed, HistoryShareRequested, MembersAddRequested};
 pub use i18n::PT_BR;
 pub use members::PersonOpened;
 pub use own::{OwnProfile, OwnProfileAddAccount, OwnProfileClosed, OwnProfileLogOut};
 pub use panel::{BusinessNamed, ChatWanted, ProfileClosed, ProfilePanel};
 pub use sections::{
-    ChatSettings, ChatSummary, DisappearingChosen, FavouriteToggled, MediaRequested, MuteToggled,
-    StarredRequested, Tile, TileOpened,
+    BubbleToggled, ChatSettings, ChatSummary, DisappearingChosen, FavouriteToggled, MediaRequested,
+    MuteToggled, StarredRequested, Tile, TileOpened,
 };
 pub use upcoming::Upcoming;

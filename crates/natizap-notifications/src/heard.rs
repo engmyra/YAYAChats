@@ -205,6 +205,27 @@ impl Quiet {
             && !mentioned
     }
 
+    /// Whether `arrival` bubbles up as a floating chat-head pill
+    /// over the desktop instead of the ordinary popup: its chat
+    /// was chosen for that in its profile, natizap is in the
+    /// background (minimized, in the tray, or behind another
+    /// app -- the window is not the one in use), and the message
+    /// is live, not queued while offline. Muting, snoozing,
+    /// archiving and Do Not Disturb keep it down exactly as they
+    /// keep a popup down, alert words and allowed mentions
+    /// breaking through as they do there. The popup style does
+    /// not govern it: choosing a chat for bubbles is the choice,
+    /// so it bubbles even with popups set to the system's or
+    /// off, and instead of that popup, never beside it. While
+    /// the app or the chat is locked the notifier keeps the
+    /// named bubble down itself and the nameless popup stands.
+    pub(crate) fn bubbles(&self, arrival: &Arrival, preferences: &Preferences) -> bool {
+        !self.focused
+            && !arrival.offline
+            && preferences.bubbles(&arrival.chat)
+            && !self.is_silent(arrival, preferences.archived_mentions)
+    }
+
     pub(crate) fn is_open(&self, arrival: &Arrival) -> bool {
         arrival.chat.iter().any(|id| self.open.contains(id))
     }
@@ -463,6 +484,60 @@ pub(crate) mod tests {
         assert!(muted.tone_for(&mention, &on).is_some());
         assert!(!muted.shows(&mention, &Preferences::default()));
     }
+    #[test]
+    fn only_a_chosen_chat_bubbles_and_only_in_the_background() {
+        let chosen = Preferences {
+            bubble_chats: vec![ChatId::new(PERSON), ChatId::new(GROUP)],
+            ..Preferences::default()
+        };
+        // Background, chosen: bubbles, by either address, group
+        // or person, whatever the popup style says.
+        let away = quiet(false, &[PERSON], &[]);
+        assert!(away.bubbles(&arrival(&["1234@lid", PERSON]), &chosen));
+        assert!(away.bubbles(&arrival(&[GROUP]), &chosen));
+        let off = Preferences {
+            popup_style: crate::PopupStyle::Off,
+            ..chosen.clone()
+        };
+        assert!(away.bubbles(&arrival(&[PERSON]), &off));
+        // Not chosen, window in use, or queued while offline: no
+        // bubble; the ordinary popup rules stand instead.
+        assert!(!away.bubbles(&arrival(&[OTHER]), &chosen));
+        assert!(!quiet(true, &[], &[]).bubbles(&arrival(&[PERSON]), &chosen));
+        let queued = Arrival {
+            offline: true,
+            ..arrival(&[PERSON])
+        };
+        assert!(!away.bubbles(&queued, &chosen));
+    }
+
+    #[test]
+    fn muting_snoozing_and_do_not_disturb_keep_a_bubble_down() {
+        let chosen = Preferences {
+            bubble_chats: vec![ChatId::new(GROUP)],
+            ..Preferences::default()
+        };
+        // Muted or archived: down, unless an alert word breaks
+        // through as it does for a popup.
+        assert!(!quiet(false, &[], &[GROUP]).bubbles(&arrival(&[GROUP]), &chosen));
+        assert!(quiet(false, &[], &[GROUP]).bubbles(&alerted(&[GROUP]), &chosen));
+        // Snoozed: down either way. Do Not Disturb: down unless
+        // the chat is let through it.
+        let mut snoozed = quiet(false, &[], &[]);
+        snoozed.snoozed = [ChatId::new(GROUP)].into();
+        assert!(!snoozed.bubbles(&alerted(&[GROUP]), &chosen));
+        let hushed = Quiet {
+            hush: Some(HashSet::new()),
+            ..quiet(false, &[], &[])
+        };
+        assert!(!hushed.bubbles(&arrival(&[GROUP]), &chosen));
+        let let_through = Quiet {
+            hush: Some([ChatId::new(GROUP)].into()),
+            ..quiet(false, &[], &[])
+        };
+        assert!(let_through.bubbles(&arrival(&[GROUP]), &chosen));
+    }
+
     #[test]
     fn breakthrough_shows_the_box_while_in_use() {
         // App focused, another chat open: an alert word in a muted

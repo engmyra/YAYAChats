@@ -262,3 +262,235 @@ impl Author {
         }
     }
 }
+
+/// Names the people a text mentions, for writing a message out where
+/// its bubble is not there to name them: an export, an agent read or
+/// search. WhatsApp writes `@` and the person's number, or their
+/// LID's digits; written out, the mention reads `@` and their name
+/// with their number beside it, as a sender is named — saved name,
+/// else verified business name, else `~ chosen`, else the number
+/// alone — and keeps its digits only when nobody can pair or name
+/// them, never inventing a phone number out of a LID's digits.
+pub(crate) struct MentionNamer {
+    names: Arc<HashMap<ChatId, PersonName>>,
+    /// Each person's phone-number address by their other address.
+    phones: HashMap<ChatId, ChatId>,
+    /// The name each sender chose, by either of their addresses.
+    chosen: HashMap<ChatId, String>,
+}
+
+impl MentionNamer {
+    pub(crate) fn new(
+        names: Arc<HashMap<ChatId, PersonName>>,
+        phones: HashMap<ChatId, ChatId>,
+        chosen: HashMap<ChatId, String>,
+    ) -> Self {
+        Self {
+            names,
+            phones,
+            chosen,
+        }
+    }
+
+    /// `text` with each mention named, as above.
+    pub(crate) fn name_text(&self, text: &str) -> String {
+        if !text.contains('@') {
+            return text.to_owned();
+        }
+        let mut marked = natizap_protocol::Marked::parse(text);
+        marked.name_mentions(|digits| self.mentioned(digits));
+        marked.text
+    }
+
+    /// The LID addresses `texts` mention that no pairing here pairs
+    /// with a number, once each: asked for directly before the
+    /// writing, as an unpaired sender is, so a mentioned person who
+    /// sent nothing in the page still gets their number beside
+    /// their name where WhatsApp discloses it. Digits a country's
+    /// plan knows are a number already, not a LID to ask after.
+    pub(crate) fn unresolved_lids<'a>(
+        &self,
+        texts: impl Iterator<Item = Option<&'a str>>,
+    ) -> Vec<ChatId> {
+        let mut lids: Vec<ChatId> = Vec::new();
+        for text in texts.flatten() {
+            if !text.contains('@') {
+                continue;
+            }
+            let mut marked = natizap_protocol::Marked::parse(text);
+            let mentions = marked.name_mentions(|_| None);
+            for (_, digits) in mentions {
+                let lid = ChatId::new(&format!("{digits}@lid"));
+                let numbered = ChatId::new(&format!("{digits}@s.whatsapp.net"))
+                    .phone_number()
+                    .is_some_and(|shown| shown.contains(' '));
+                if !numbered && !self.phones.contains_key(&lid) && !lids.contains(&lid) {
+                    lids.push(lid);
+                }
+            }
+        }
+        lids
+    }
+
+    /// What a mention's `digits` are written as, without the `@`.
+    fn mentioned(&self, digits: &str) -> Option<String> {
+        let lid = ChatId::new(&format!("{digits}@lid"));
+        let numbered = ChatId::new(&format!("{digits}@s.whatsapp.net"));
+        // The mention may be written with either address's digits,
+        // and the pairing may be known only the other way round: a
+        // sender filed under their LID, mentioned by their number.
+        let reverse = self
+            .phones
+            .iter()
+            .find(|(_, phone)| **phone == numbered)
+            .map(|(other, _)| other.clone());
+        for person in [Some(lid), reverse, Some(numbered.clone())]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(named) = self.named(&person) {
+                // Mentioned by their number, named from their other
+                // address, with no pairing kept: the number is the
+                // digits themselves, and still sits beside the name.
+                if let Some(phone) = numbered.phone_number().filter(|shown| shown.contains(' '))
+                    && named != phone
+                    && !named.ends_with(&phone)
+                {
+                    return Some(format!("{named}  {phone}"));
+                }
+                return Some(named);
+            }
+        }
+        None
+    }
+
+    /// What `person` is written as, when a name or a pairing knows
+    /// them; `None` for an address nobody here can pair or name, so
+    /// the mention keeps its digits rather than a made-up number.
+    fn named(&self, person: &ChatId) -> Option<String> {
+        let phone_address = self
+            .phones
+            .get(person)
+            .cloned()
+            .unwrap_or_else(|| person.clone());
+        let known = self
+            .names
+            .get(person)
+            .or_else(|| self.names.get(&phone_address));
+        let saved = known.and_then(|known| known.saved.as_deref());
+        let business = known.and_then(|known| known.business.as_deref());
+        let chosen = self
+            .chosen
+            .get(person)
+            .map(String::as_str)
+            .or_else(|| self.chosen.get(&phone_address).map(String::as_str))
+            .or_else(|| known.and_then(|known| known.chosen.as_deref()));
+        let phone = phone_address.phone_number();
+        let name = match (saved, business, chosen) {
+            (Some(saved), _, _) => saved.to_owned(),
+            (None, Some(business), _) => business.to_owned(),
+            (None, None, Some(chosen)) => format!("~ {chosen}"),
+            (None, None, None) => {
+                // The number alone, only where it is truly theirs: a
+                // pairing says so, or the digits are a number their
+                // country's plan knows, spaced as it writes it. An
+                // unpaired LID's digits are not a number.
+                let paired = self.phones.contains_key(person);
+                return phone.filter(|shown| paired || shown.contains(' '));
+            }
+        };
+        match phone {
+            Some(phone) if name != phone => Some(format!("{name}  {phone}")),
+            _ => Some(name),
+        }
+    }
+}
+
+impl Senders<'_> {
+    /// Names mentions in the messages laid out together, from the
+    /// same names, pairings and chosen names their senders are
+    /// named from.
+    pub(crate) fn mention_namer(&self) -> MentionNamer {
+        let mut phones = self.members.phones.clone();
+        for (other, phone) in &self.phones {
+            phones.entry(other.clone()).or_insert_with(|| phone.clone());
+        }
+        MentionNamer::new(
+            Arc::clone(&self.members.names),
+            phones,
+            self.names
+                .iter()
+                .map(|(person, chosen)| ((*person).clone(), (*chosen).to_owned()))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    fn person(saved: Option<&str>, chosen: Option<&str>) -> PersonName {
+        PersonName {
+            saved: saved.map(str::to_owned),
+            chosen: chosen.map(str::to_owned),
+            business: None,
+        }
+    }
+
+    #[test]
+    fn mentions_are_written_with_name_and_number() {
+        let lid = ChatId::new("63639285448766@lid");
+        let phone = ChatId::new("260978754792@s.whatsapp.net");
+        let namer = MentionNamer::new(
+            Arc::new(HashMap::from([(
+                lid.clone(),
+                person(Some("John Kabaghe"), None),
+            )])),
+            HashMap::from([(lid, phone)]),
+            HashMap::new(),
+        );
+        // By LID digits, as WhatsApp writes a group mention, and by
+        // number digits: both name the person with their number.
+        assert_eq!(
+            namer.name_text("Approved 70 @63639285448766"),
+            "Approved 70 @John Kabaghe  +260 978 754 792"
+        );
+        assert_eq!(
+            namer.name_text("Approved 70 @260978754792"),
+            "Approved 70 @John Kabaghe  +260 978 754 792"
+        );
+        // Nobody known: the digits stay, no number invented from a LID.
+        assert_eq!(
+            namer.name_text("ask @11122233344455"),
+            "ask @11122233344455"
+        );
+        assert_eq!(
+            namer.unresolved_lids(
+                [
+                    Some("Approved 70 @63639285448766"),
+                    Some("ask @11122233344455")
+                ]
+                .into_iter()
+            ),
+            [ChatId::new("11122233344455@lid")]
+        );
+    }
+
+    #[test]
+    fn a_chosen_name_keeps_its_mark_and_number() {
+        let phone = ChatId::new("260964124007@s.whatsapp.net");
+        let namer = MentionNamer::new(
+            Arc::new(HashMap::from([(
+                phone.clone(),
+                person(None, Some("John K")),
+            )])),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        assert_eq!(
+            namer.name_text("@260964124007 done"),
+            "@~ John K  +260 964 124 007 done"
+        );
+    }
+}

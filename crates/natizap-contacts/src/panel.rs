@@ -92,6 +92,9 @@ pub struct ProfilePanel {
     pub(crate) settings: Option<ChatSettings>,
     /// A status saver favourite, as the binary last told it.
     pub(crate) favourite: bool,
+    /// New messages bubble up over the desktop in the
+    /// background, as the binary last told it.
+    pub(crate) bubble: bool,
     /// Where the disappearing messages choices are open.
     pub(crate) timer_menu: Option<Point<Pixels>>,
     /// The chat's security code, while its dialog is open.
@@ -198,6 +201,7 @@ impl ProfilePanel {
             summary: None,
             settings: None,
             favourite: false,
+            bubble: false,
             timer_menu: None,
             upcoming: Vec::new(),
             admin: crate::group_admin::Admin::default(),
@@ -237,6 +241,15 @@ impl ProfilePanel {
         cx.notify();
     }
 
+    /// Shows whether this chat's new messages bubble up over
+    /// the desktop while the app is in the background.
+    pub fn set_bubble(&mut self, bubble: bool, cx: &mut Context<Self>) {
+        if self.bubble != bubble {
+            self.bubble = bubble;
+            cx.notify();
+        }
+    }
+
     /// Shows whether this contact is a status saver favourite.
     pub fn set_favourite(&mut self, favourite: bool, cx: &mut Context<Self>) {
         if self.favourite != favourite {
@@ -248,6 +261,7 @@ impl ProfilePanel {
 
 impl EventEmitter<MuteToggled> for ProfilePanel {}
 impl EventEmitter<crate::sections::FavouriteToggled> for ProfilePanel {}
+impl EventEmitter<crate::sections::BubbleToggled> for ProfilePanel {}
 impl EventEmitter<DisappearingChosen> for ProfilePanel {}
 
 impl Render for ProfilePanel {

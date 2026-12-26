@@ -470,7 +470,10 @@ impl ProfilePanel {
     pub(crate) fn group_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut shown = Vec::new();
         if let Some(menu) = self.admin.member_menu.clone() {
-            shown.push(member_menu(&menu, cx));
+            shown.push(self.member_menu(&menu, cx));
+        }
+        if let Some(menu) = self.admin.share_counts.clone() {
+            shown.push(share_counts_menu(&menu, cx));
         }
         if let Some(position) = self.admin.picture_menu {
             shown.push(self.picture_menu(position, cx));
@@ -581,37 +584,95 @@ fn edit_rows(theme: Theme, cx: &mut Context<ProfilePanel>) -> [gpui::Stateful<Di
     ]
 }
 
-/// What an admin may do to a member, where they clicked.
-fn member_menu(menu: &MemberMenu, cx: &mut Context<ProfilePanel>) -> AnyElement {
-    let (rank, remove, dismiss) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-    let (ranked, removed) = (menu.member.clone(), menu.member.clone());
-    let change = if menu.admin {
-        MemberChange::Demote
-    } else {
-        MemberChange::Promote
-    };
-    Menu::new()
-        .action(
-            Icon::Admin,
-            cx.tr(if menu.admin {
-                "Dismiss as admin"
+impl ProfilePanel {
+    /// What this account may do to a member, where they clicked:
+    /// running the group for an admin, and sharing its recent
+    /// messages where the group's rule allows this account to.
+    fn member_menu(&self, menu: &MemberMenu, cx: &mut Context<Self>) -> AnyElement {
+        let dismiss = cx.weak_entity();
+        let mut shown = Menu::new();
+        if self.can_share_history(cx) {
+            let (share, member) = (cx.weak_entity(), menu.clone());
+            shown = shown.action(
+                Icon::Forward,
+                cx.tr("Share recent messages"),
+                move |_, cx| {
+                    let _ = share.update(cx, |panel, cx| {
+                        panel.admin.member_menu = None;
+                        panel.admin.share_counts = Some(member.clone());
+                        cx.notify();
+                    });
+                },
+            );
+        }
+        if self.own_admin() {
+            let (rank, remove) = (cx.weak_entity(), cx.weak_entity());
+            let (ranked, removed) = (menu.member.clone(), menu.member.clone());
+            let change = if menu.admin {
+                MemberChange::Demote
             } else {
-                "Make group admin"
-            }),
+                MemberChange::Promote
+            };
+            shown = shown
+                .action(
+                    Icon::Admin,
+                    cx.tr(if menu.admin {
+                        "Dismiss as admin"
+                    } else {
+                        "Make group admin"
+                    }),
+                    move |_, cx| {
+                        let _ = rank.update(cx, |panel, cx| {
+                            panel.change_members(change, std::slice::from_ref(&ranked), cx);
+                        });
+                    },
+                )
+                .danger(Icon::Trash, cx.tr("Remove from group"), move |_, cx| {
+                    let _ = remove.update(cx, |panel, cx| {
+                        panel.change_members(
+                            MemberChange::Remove,
+                            std::slice::from_ref(&removed),
+                            cx,
+                        );
+                    });
+                });
+        }
+        shown
+            .on_dismiss(move |_, cx| {
+                let _ = dismiss.update(cx, |panel, cx| {
+                    panel.admin.member_menu = None;
+                    cx.notify();
+                });
+            })
+            .at(menu.at)
+            .into_any_element()
+    }
+}
+
+/// How many recent messages to share, where the member was clicked.
+/// Only plain text goes, and WhatsApp may send fewer than asked.
+fn share_counts_menu(menu: &MemberMenu, cx: &mut Context<ProfilePanel>) -> AnyElement {
+    let dismiss = cx.weak_entity();
+    let mut shown = Menu::new();
+    for count in [25_usize, 50, 100] {
+        let (share, member) = (cx.weak_entity(), menu.member.clone());
+        shown = shown.action(
+            Icon::Forward,
+            natizap_ui::fill(
+                cx.tr("Last {count} messages"),
+                &[("count", &count.to_string())],
+            ),
             move |_, cx| {
-                let _ = rank.update(cx, |panel, cx| {
-                    panel.change_members(change, std::slice::from_ref(&ranked), cx);
+                let _ = share.update(cx, |panel, cx| {
+                    panel.request_history_share(member.clone(), count, cx);
                 });
             },
-        )
-        .danger(Icon::Trash, cx.tr("Remove from group"), move |_, cx| {
-            let _ = remove.update(cx, |panel, cx| {
-                panel.change_members(MemberChange::Remove, std::slice::from_ref(&removed), cx);
-            });
-        })
+        );
+    }
+    shown
         .on_dismiss(move |_, cx| {
             let _ = dismiss.update(cx, |panel, cx| {
-                panel.admin.member_menu = None;
+                panel.admin.share_counts = None;
                 cx.notify();
             });
         })
@@ -620,7 +681,7 @@ fn member_menu(menu: &MemberMenu, cx: &mut Context<ProfilePanel>) -> AnyElement 
 }
 
 impl ProfilePanel {
-    /// Opens `member`'s menu at `at`, for an admin.
+    /// Opens `member`'s menu at `at`.
     pub(crate) fn open_member_menu(
         &mut self,
         member: ChatId,

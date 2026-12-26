@@ -2934,6 +2934,7 @@ pub(crate) use scheduled::Scheduled;
 mod activity;
 mod forget;
 mod gifs;
+mod history_share;
 mod library;
 pub(crate) use library::{ContactCount, LibraryPage, LibraryQuery, Shelf, ShelfTotals};
 mod rows;

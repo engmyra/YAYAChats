@@ -90,6 +90,13 @@ sonora = "0.3"
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 # Must match the version GPUI uses for RenderImage frames.
 hayro = "0.9"
+# Reads the XML parts of an Office document in the reader; already in
+# the tree, at this version, through other crates.
+quick-xml = { version = "0.41", default-features = false }
+# Opens an Office document, a zip of XML parts, in the reader; already
+# in the tree through candle, deflate added for the parts as Office
+# writes them.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 # A RenderImage's frames, as GPUI takes them.
 smallvec = "1"

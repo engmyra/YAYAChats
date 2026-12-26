@@ -235,6 +235,31 @@ pub const PT_BR: Catalog = &[
         "The text could not be read from this PDF.",
         "Não foi possível ler o texto deste PDF.",
     ),
+    // The document reader's tabs, search and text documents.
+    ("Open in new tab", "Abrir em nova guia"),
+    ("Close tab", "Fechar guia"),
+    ("Close reader", "Fechar leitor"),
+    ("Search in document", "Pesquisar no documento"),
+    ("Searching…", "Pesquisando…"),
+    ("Previous result", "Resultado anterior"),
+    ("Next result", "Próximo resultado"),
+    (
+        "Nothing found in the written text; a scanned page's words are a picture.",
+        "Nada encontrado no texto escrito; as palavras de uma página digitalizada são uma imagem.",
+    ),
+    ("Opening the document…", "Abrindo o documento…"),
+    ("Reading the document…", "Lendo o documento…"),
+    ("Drawing page", "Desenhando a página"),
+    ("Show more", "Mostrar mais"),
+    ("Selected text copied.", "Texto selecionado copiado."),
+    (
+        "Scroll to read; drag to select text; click a side to turn the page",
+        "Role para ler; arraste para selecionar o texto; clique num lado para virar a página",
+    ),
+    (
+        "That file cannot be read here. Open it external instead.",
+        "Esse arquivo não pode ser lido aqui. Abra-o externamente.",
+    ),
     (
         "Auto-translate this chat",
         "Traduzir esta conversa automaticamente",

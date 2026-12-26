@@ -84,6 +84,14 @@ pub struct MediaRequested;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FavouriteToggled(pub bool);
 
+/// The user chose whether new messages in this chat bubble up
+/// as a floating chat-head pill over the desktop while
+/// YAYAChats is in the background (`true`), or not; the panel
+/// already shows it. The binary keeps the choice locally in
+/// the notification settings, like a hidden preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BubbleToggled(pub bool);
+
 /// The user asked to see the messages they starred in the chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StarredRequested;
@@ -109,6 +117,24 @@ impl ProfilePanel {
                         let _ = panel.update(cx, |panel, cx| {
                             panel.favourite = favourite;
                             cx.emit(FavouriteToggled(favourite));
+                            cx.notify();
+                        });
+                    }
+                }),
+            ));
+        }
+        // Bubble new messages: this chat's new messages float
+        // up as a chat-head pill over the desktop while the app
+        // is in the background, instead of the ordinary popup.
+        // Your own chat sends itself nothing to bubble.
+        if !self.own {
+            sections = sections.child(row(Icon::Chats, cx.tr("Bubble new messages"), theme).child(
+                Switch::new("bubble-new-messages", self.bubble).on_toggle({
+                    let panel = cx.weak_entity();
+                    move |bubble, _, cx| {
+                        let _ = panel.update(cx, |panel, cx| {
+                            panel.bubble = bubble;
+                            cx.emit(BubbleToggled(bubble));
                             cx.notify();
                         });
                     }

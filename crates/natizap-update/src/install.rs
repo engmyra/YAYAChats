@@ -150,9 +150,11 @@ impl Install {
         release.download(asset, &file)?;
         if let Self::Archive(executable) = self {
             let part = executable.with_extension("part");
-            let unpacked = unpack_executable(&file, &part);
+            // The archive goes only once its executable is out:
+            // kept on a failed unpack, the next look reuses it
+            // instead of downloading the package again.
+            unpack_executable(&file, &part)?;
             std::fs::remove_file(&file)?;
-            unpacked?;
             make_executable(&part)?;
             std::fs::rename(&part, executable)?;
             return Ok(Some(Staged::Replaced(executable.clone())));

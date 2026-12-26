@@ -6,10 +6,10 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, SharedString, Window};
 use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
-    BusinessNamed, ChatSettings, ChatSummary, ChatWanted, ContactNotes, ContactNotesChanged,
-    ContactNotesExportRequested, ContactSaveRequested, ContactTag, DisappearingChosen,
-    FavouriteToggled, GroupRenamed, MediaRequested, MuteToggled, PersonOpened, ProfileClosed,
-    ProfilePanel, StarredRequested, Tile, TileOpened,
+    BubbleToggled, BusinessNamed, ChatSettings, ChatSummary, ChatWanted, ContactNotes,
+    ContactNotesChanged, ContactNotesExportRequested, ContactSaveRequested, ContactTag,
+    DisappearingChosen, FavouriteToggled, GroupRenamed, HistoryShareRequested, MediaRequested, MuteToggled, PersonOpened,
+    ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
 use natizap_protocol::{ActionError, ChatId};
@@ -211,6 +211,17 @@ impl Root {
             .iter()
             .any(|address| self.status.read(cx).is_favourite(address));
         panel.update(cx, |panel, cx| panel.set_favourite(favourite, cx));
+    }
+
+    /// Keeps the open profile's bubble switch in step with the
+    /// notifier's kept choice, told on every draw as the star
+    /// is: the settings file may land after the profile opens.
+    pub(super) fn tell_profile_bubble(&self, cx: &mut Context<Self>) {
+        let Some(panel) = self.profile.clone() else {
+            return;
+        };
+        let bubble = self.notifier.read(cx).bubbles(&panel.read(cx).addresses());
+        panel.update(cx, |panel, cx| panel.set_bubble(bubble, cx));
     }
 
     /// Opens the chat with `address`, even one not in the list yet, named
@@ -445,6 +456,23 @@ impl Root {
             })
             .detach();
         }
+        // Bubble new messages: shown from the notifier's kept
+        // choice, and written back to it under either address
+        // the chat goes by, for a group as for a person and
+        // whether or not the chat has a row in the list yet.
+        {
+            let addresses = [chat.clone(), seen_as.clone()];
+            let bubble = self.notifier.read(cx).bubbles(&addresses);
+            panel.update(cx, |panel, cx| panel.set_bubble(bubble, cx));
+            let kept_under = chat.clone();
+            cx.subscribe(panel, move |root, _, BubbleToggled(on), cx| {
+                let on = *on;
+                root.notifier.update(cx, |notifier, cx| {
+                    notifier.set_bubble(&kept_under, &addresses, on, cx);
+                });
+            })
+            .detach();
+        }
         let Some(row) = self
             .chats
             .read(cx)
@@ -467,6 +495,38 @@ impl Root {
                 let last_active = reading.await;
                 shown.update(cx, |panel, cx| panel.set_last_active(last_active, cx));
             })
+            .detach();
+            // Sharing recent messages with a member who joined
+            // lately: the panel asks, the history here supplies the
+            // words, WhatsApp decides who may receive them.
+            let (addresses, group) = (row.addresses.to_vec(), chat.clone());
+            cx.subscribe(
+                panel,
+                move |root, panel, request: &HistoryShareRequested, cx| {
+                    let request = request.clone();
+                    let reading = root.messages.read(cx).recent_text_history(
+                        addresses.clone(),
+                        request.count,
+                        cx,
+                    );
+                    let (protocol, group, shown) =
+                        (root.protocol.clone(), group.clone(), panel.clone());
+                    cx.spawn(async move |_, cx| {
+                        let messages = reading.await;
+                        let sharing = cx.update(|cx| {
+                            protocol.read(cx).share_recent_history(
+                                &group,
+                                &request.member,
+                                messages,
+                                cx,
+                            )
+                        });
+                        let result = sharing.await;
+                        let _ = shown.update(cx, |panel, cx| panel.history_share_done(result, cx));
+                    })
+                    .detach();
+                },
+            )
             .detach();
         }
         let settings = ChatSettings {

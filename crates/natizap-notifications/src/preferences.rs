@@ -35,6 +35,11 @@ pub struct Preferences {
     /// Chats whose notifications show neither text nor image preview,
     /// whatever the choices above say, in the order they were hidden.
     pub preview_hidden: Vec<ChatId>,
+    /// Chats whose new messages bubble up as a floating chat-head
+    /// pill over the desktop while natizap is in the background,
+    /// in the order they were chosen. Local to this computer,
+    /// like `preview_hidden`; the phone knows nothing of it.
+    pub bubble_chats: Vec<ChatId>,
     /// Whether an archived group still notifies when it mentions the
     /// user or replies to one of their messages. Off keeps archived
     /// chats silent, as before.
@@ -58,6 +63,7 @@ impl Default for Preferences {
             contacts_preview: Preview::default(),
             groups_preview: Preview::default(),
             preview_hidden: Vec::new(),
+            bubble_chats: Vec::new(),
             archived_mentions: false,
             custom_sound: None,
         }
@@ -155,6 +161,17 @@ impl Preferences {
         if image { preview.image } else { preview.text }
     }
 
+    /// Whether a new message in the chat at `addresses` bubbles
+    /// up over the desktop while natizap is in the background:
+    /// the chat was chosen for it in its profile, under any of
+    /// the addresses it is known by.
+    #[must_use]
+    pub fn bubbles(&self, addresses: &[ChatId]) -> bool {
+        addresses
+            .iter()
+            .any(|address| self.bubble_chats.contains(address))
+    }
+
     /// Reads the file's `text`. Unknown lines, such as ones a newer version
     /// wrote, are skipped, and missing ones keep their default.
     pub(crate) fn parse(text: &str) -> Self {
@@ -220,6 +237,12 @@ impl Preferences {
                         preferences.preview_hidden.push(chat);
                     }
                 }
+                ("bubble_chat", _) if !value.is_empty() => {
+                    let chat = ChatId::new(value);
+                    if !preferences.bubble_chats.contains(&chat) {
+                        preferences.bubble_chats.push(chat);
+                    }
+                }
                 ("archived_mentions", Some(on)) => preferences.archived_mentions = on,
                 ("messages_tone", _) => {
                     if let Some(tone) = Tone::from_key(value) {
@@ -279,6 +302,11 @@ impl Preferences {
             text.push_str(chat.as_str());
             text.push('\n');
         }
+        for chat in &self.bubble_chats {
+            text.push_str("bubble_chat=");
+            text.push_str(chat.as_str());
+            text.push('\n');
+        }
         text
     }
 }
@@ -315,6 +343,7 @@ mod tests {
                 ChatId::new("5511900000001@s.whatsapp.net"),
                 ChatId::new("120363000000000001@g.us"),
             ],
+            bubble_chats: vec![ChatId::new("5511900000001@s.whatsapp.net")],
             archived_mentions: true,
             custom_sound: Some("/home/ana/chime.ogg".into()),
             popup_style: super::PopupStyle::System,
@@ -322,6 +351,23 @@ mod tests {
             float_place: Some((120.5, 640.0)),
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
+    }
+
+    #[test]
+    fn a_bubble_chat_is_known_by_either_of_its_addresses() {
+        let chosen = ChatId::new("5511900000001@s.whatsapp.net");
+        let preferences = Preferences {
+            bubble_chats: vec![chosen.clone()],
+            ..Preferences::default()
+        };
+        assert!(preferences.bubbles(&[ChatId::new("1234@lid"), chosen]));
+        assert!(!preferences.bubbles(&[ChatId::new("5511900000002@s.whatsapp.net")]));
+        assert!(!Preferences::default().bubbles(&[ChatId::new("1234@lid")]));
+        // A repeated or empty line in the file chooses it once.
+        let read = Preferences::parse(
+            "bubble_chat=5511900000001@s.whatsapp.net\nbubble_chat=5511900000001@s.whatsapp.net\nbubble_chat=\n",
+        );
+        assert_eq!(read.bubble_chats.len(), 1);
     }
 
     #[test]

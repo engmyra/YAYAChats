@@ -41,6 +41,9 @@ pub(crate) struct Release {
     pub(crate) version: Version,
     /// The release's page, to download it by hand.
     pub(crate) page: String,
+    /// Its release notes as plain text, for the changelog card
+    /// shown once after the update installs.
+    pub(crate) notes: String,
     assets: Vec<Asset>,
     /// Its [`CHECKSUMS`], as signed.
     sums: String,
@@ -51,6 +54,7 @@ pub(crate) struct Release {
 struct Listed {
     version: Version,
     page: String,
+    notes: String,
     assets: Vec<Asset>,
 }
 
@@ -67,6 +71,7 @@ pub(crate) struct Asset {
 struct Published {
     tag_name: String,
     html_url: String,
+    body: Option<String>,
     assets: Vec<Asset>,
 }
 
@@ -88,9 +93,31 @@ impl Release {
         Ok(Self {
             version: listed.version,
             page: listed.page,
+            notes: listed.notes,
             assets: listed.assets,
             sums,
         })
+    }
+
+    /// The release notes for `version`, asked of GitHub by its tag:
+    /// for a copy updated by hand, or by a version from before the
+    /// notes were kept beside the download, so its first start can
+    /// still show the changelog card once. Display only; nothing is
+    /// installed from this answer.
+    pub(crate) fn notes_for(version: &Version) -> Result<String, UpdateError> {
+        let body = ureq::get(format!(
+            "https://api.github.com/repos/{REPOSITORY}/releases/tags/v{version}"
+        ))
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .call()?
+        .body_mut()
+        .read_to_string()?;
+        let listed = Listed::parse(&body)?;
+        if listed.version != *version {
+            return Err(UpdateError::Version(listed.version.to_string()));
+        }
+        Ok(listed.notes)
     }
 
     /// The file whose name ends with `suffix`, e.g. `_arm64.deb`.
@@ -99,30 +126,53 @@ impl Release {
     }
 
     /// Downloads `asset` to `destination`, checking it against the
-    /// release's checksums; a file that does not match is removed.
+    /// release's checksums. A copy already there from an earlier
+    /// look (the update was put off with Later, auto update was
+    /// off, or installing failed) is kept when its checksum still
+    /// matches, so the package itself is never downloaded twice;
+    /// only the small release answer is asked again. The download
+    /// lands in a `.part` file beside the destination and is
+    /// renamed over it only once its checksum matches, so closing
+    /// YAYAChats mid-download leaves no half package where the
+    /// installer would be run from.
     pub(crate) fn download(&self, asset: &Asset, destination: &Path) -> Result<(), UpdateError> {
         let expected = checksum_in(&self.sums, &asset.name)
             .ok_or_else(|| UpdateError::Missing(format!("{CHECKSUMS}: {}", asset.name)))?;
-        let mut response = ureq::get(&asset.url)
-            .header("User-Agent", USER_AGENT)
-            .call()?;
-        let mut reader = response.body_mut().as_reader();
-        let mut file = BufWriter::new(File::create(destination)?);
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            let read = reader.read(&mut buffer)?;
-            if read == 0 {
-                break;
+        if file_checksum(destination).as_deref() == Some(expected.as_str()) {
+            tracing::info!(file = %asset.name, "update package already downloaded, keeping it");
+            return Ok(());
+        }
+        let mut part_name = destination.as_os_str().to_owned();
+        part_name.push(".part");
+        let part = std::path::PathBuf::from(part_name);
+        if file_checksum(&part).as_deref() != Some(expected.as_str()) {
+            let mut response = ureq::get(&asset.url)
+                .header("User-Agent", USER_AGENT)
+                .call()?;
+            let mut reader = response.body_mut().as_reader();
+            let mut file = BufWriter::new(File::create(&part)?);
+            let mut hasher = Sha256::new();
+            let mut buffer = vec![0; 64 * 1024];
+            loop {
+                let read = reader.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                file.write_all(&buffer[..read])?;
             }
-            hasher.update(&buffer[..read]);
-            file.write_all(&buffer[..read])?;
+            file.flush()?;
+            drop(file);
+            if hex(&hasher.finalize()) != expected {
+                std::fs::remove_file(&part)?;
+                return Err(UpdateError::Checksum(asset.name.clone()));
+            }
         }
-        file.flush()?;
-        if hex(&hasher.finalize()) != expected {
+        // Windows will not rename over a file that is there.
+        if destination.exists() {
             std::fs::remove_file(destination)?;
-            return Err(UpdateError::Checksum(asset.name.clone()));
         }
+        std::fs::rename(&part, destination)?;
         Ok(())
     }
 }
@@ -157,6 +207,58 @@ impl Listed {
             .body_mut()
             .read_to_string()?)
     }
+}
+
+/// The SHA-256 of the file at `path`, when it can be read.
+fn file_checksum(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(hex(&hasher.finalize()))
+}
+
+/// A release body as the plain text the changelog card shows:
+/// Markdown headings and bullets flattened, emphasis marks
+/// dropped, and the whole capped so a long body cannot make the
+/// card endless (the card scrolls what is kept).
+fn clean_notes(body: Option<&str>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in body.unwrap_or_default().lines() {
+        let mut line = raw.trim().trim_start_matches('#').trim().to_owned();
+        for bullet in ["- ", "* ", "+ "] {
+            if let Some(rest) = line.strip_prefix(bullet) {
+                line = format!("\u{2022} {}", rest.trim());
+                break;
+            }
+        }
+        line = line.replace("**", "").replace('`', "");
+        if line.is_empty() && lines.last().is_some_and(|last: &String| last.is_empty()) {
+            continue;
+        }
+        lines.push(line);
+        if lines.len() >= 60 {
+            break;
+        }
+    }
+    while lines.first().is_some_and(|line| line.is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let mut notes = lines.join("\n");
+    if notes.chars().count() > 6000 {
+        notes = notes.chars().take(6000).collect();
+        notes.push_str("\n\u{2026}");
+    }
+    notes
 }
 
 /// The file of `assets` whose name ends with `suffix`.
@@ -205,6 +307,7 @@ mod tests {
         let json = r#"{
             "tag_name": "v0.2.1",
             "html_url": "https://github.com/engmyra/YAYAChats/releases/tag/v0.2.1",
+            "body": "What is new\n- **Faster** chats\n- Calls",
             "assets": [
                 {"name": "natizap_0.2.1_amd64.deb", "browser_download_url": "https://x/deb"},
                 {"name": "SHA256SUMS", "browser_download_url": "https://x/sums"}
@@ -224,6 +327,15 @@ mod tests {
                 })
             ))
         );
+    }
+
+    #[test]
+    fn release_notes_are_plain_text_for_the_changelog_card() {
+        assert_eq!(
+            clean_notes(Some("## What is new\n\n- **Faster** chats\n- `Calls`\n")),
+            "What is new\n\n\u{2022} Faster chats\n\u{2022} Calls"
+        );
+        assert_eq!(clean_notes(None), "");
     }
 
     #[test]

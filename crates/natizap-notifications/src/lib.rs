@@ -1,7 +1,10 @@
 //! Notifications: a chime when a message arrives that the user is not
 //! looking at, as the phone sounds for messages outside the open chat, a
 //! system notification while natizap is in the background, and the
-//! settings that choose when and how.
+//! settings that choose when and how. A chat chosen in its profile
+//! ([`Notifier::set_bubble`]) bubbles its new messages up as a
+//! floating chat-head pill over the desktop while natizap is in
+//! the background, instead of the ordinary popup.
 //!
 //! [`Notifier`] hears new messages itself; the binary tells it what is on
 //! screen ([`Notifier::set_focused`], [`Notifier::set_open`]), which chats
@@ -236,8 +239,15 @@ impl Notifier {
         }
         self.preferences = preferences;
         if self.preferences.popup_style != PopupStyle::Floating {
-            self.cards.clear();
-            self.close_float(cx);
+            // Ordinary cards go with the style that made them;
+            // a chosen chat's bubble is its own choice and stays
+            // until it expires or is dismissed.
+            self.cards.retain(|card| card.bubble);
+            if self.cards.is_empty() {
+                self.close_float(cx);
+            } else {
+                self.show_float(cx);
+            }
         } else if self.float_window.is_some() {
             self.show_float(cx);
         }
@@ -263,6 +273,37 @@ impl Notifier {
             preferences.preview_hidden.push(chat.clone());
         }
         self.set_preferences(preferences, cx);
+    }
+
+    /// Chooses whether new messages in `chat` bubble up as a
+    /// floating chat-head pill over the desktop while natizap
+    /// is in the background, instead of the ordinary popup.
+    /// `addresses` is every address the chat is known under, so
+    /// a choice kept under another of them is lifted too. Kept
+    /// locally in the notification settings, like a hidden
+    /// preview; the phone knows nothing of it.
+    pub fn set_bubble(
+        &mut self,
+        chat: &ChatId,
+        addresses: &[ChatId],
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut preferences = self.preferences.clone();
+        preferences
+            .bubble_chats
+            .retain(|kept| kept != chat && !addresses.contains(kept));
+        if on {
+            preferences.bubble_chats.push(chat.clone());
+        }
+        self.set_preferences(preferences, cx);
+    }
+
+    /// Whether new messages in the chat at `addresses` bubble
+    /// up over the desktop while natizap is in the background.
+    #[must_use]
+    pub fn bubbles(&self, addresses: &[ChatId]) -> bool {
+        self.preferences.bubbles(addresses)
     }
 
     /// The chats whose notification preview is hidden, by the title
@@ -471,7 +512,7 @@ impl Notifier {
             PopupStyle::System => {
                 cx.show_system_notification(responses::tagged(self.number, popup));
             }
-            PopupStyle::Floating => self.float(popup, thumbnail, cx),
+            PopupStyle::Floating => self.float(popup, thumbnail, false, cx),
         }
     }
 
@@ -484,10 +525,11 @@ impl Notifier {
         &mut self,
         popup: SystemNotification,
         thumbnail: Option<Option<Arc<[u8]>>>,
+        bubble: bool,
         cx: &mut Context<Self>,
     ) {
         self.card_seq += 1;
-        let card = floating::Card::of(self.card_seq, &popup, thumbnail);
+        let card = floating::Card::of(self.card_seq, &popup, thumbnail, bubble);
         let seq = card.seq;
         self.cards.retain(|kept| kept.tag != card.tag);
         self.cards.push_back(card);
@@ -768,11 +810,23 @@ impl Notifier {
     /// Shows `arrivals` in the system's notifications, as far as they
     /// deserve it.
     fn notify(&mut self, arrivals: &[Arrival], cx: &mut Context<Self>) {
+        // A chosen chat's live message in the background bubbles
+        // up as a chat-head pill instead of the ordinary popup,
+        // whatever the popup style says -- but never while the
+        // app or that chat is locked: the named bubble stays
+        // down and the nameless popup below stands, so a lock
+        // leaks neither name nor preview through a bubble.
+        let (bubbles, rest): (Vec<&Arrival>, Vec<&Arrival>) =
+            arrivals.iter().partition(|arrival| {
+                self.quiet.bubbles(arrival, &self.preferences)
+                    && !self.directory.private
+                    && !self.directory.is_locked(&arrival.chat)
+            });
         // Queued-while-offline messages get one summary box, except a
         // breakthrough (alert word, or a muted/archived mention): that
         // one shows its own box, as it would live.
-        let (offline, live): (Vec<&Arrival>, Vec<&Arrival>) = arrivals
-            .iter()
+        let (offline, live): (Vec<&Arrival>, Vec<&Arrival>) = rest
+            .into_iter()
             .filter(|arrival| self.quiet.shows(arrival, &self.preferences))
             .partition(|arrival| {
                 arrival.offline
@@ -785,7 +839,7 @@ impl Notifier {
         // preview, gated as its words are; a locked chat's popup
         // is the nameless one, whose tag matches no chat here.
         let mut thumbnails: HashMap<String, Option<Option<Arc<[u8]>>>> = HashMap::new();
-        for arrival in &live {
+        for arrival in live.iter().chain(bubbles.iter()) {
             if let Some(chat) = arrival.chat.first() {
                 thumbnails.insert(
                     chat.as_str().to_owned(),
@@ -799,6 +853,18 @@ impl Notifier {
         {
             let thumbnail = thumbnails.remove(popup.tag.as_ref()).flatten();
             self.deliver(popup, thumbnail, cx);
+        }
+        // The bubbles themselves: the same words the popup would
+        // carry -- preview choices and a hidden preview alike --
+        // drawn as pills in the floating stack, taking no
+        // focus, gone by themselves in eight seconds, a press
+        // opening the chat and the close dismissing the pill.
+        for popup in self
+            .directory
+            .popups(&bubbles, &self.preferences, &|text| cx.tr(text))
+        {
+            let thumbnail = thumbnails.remove(popup.tag.as_ref()).flatten();
+            self.float(popup, thumbnail, true, cx);
         }
         let now = Instant::now();
         let told = self

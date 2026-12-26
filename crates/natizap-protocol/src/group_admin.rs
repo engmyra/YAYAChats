@@ -7,12 +7,13 @@ use std::sync::Arc;
 use gpui::{App, Task};
 use whatsapp_rust::Jid;
 use whatsapp_rust::PreviousDescription;
-use whatsapp_rust::prelude::Client;
+use whatsapp_rust::prelude::{Client, MessageField, wa};
 use whatsapp_rust::wacore::iq::groups::{
     GROUP_DESCRIPTION_MAX_LENGTH, GROUP_SUBJECT_MAX_LENGTH, GroupCreateOptions, GroupDescription,
     GroupParticipantOptions, GroupSubject, MemberAddMode, MemberLinkMode, MemberShareHistoryMode,
     MembershipApprovalMode, ParticipantChangeResponse,
 };
+use whatsapp_rust::{GroupHistoryShareOutcome, GroupHistorySkipReason};
 
 use crate::actions::jid;
 use crate::{ActionError, ChatId, Protocol};
@@ -51,6 +52,158 @@ pub enum GroupRule {
     AdminsOnlyHistory,
     /// New members need an admin's approval to join.
     AdminApproval,
+}
+
+/// One plain-text group message as history sharing needs it: what
+/// WhatsApp called it, who wrote it, when, and its words. Only
+/// acknowledged text can be shared; the caller reads these from the
+/// history on this computer, newest last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryText {
+    /// WhatsApp's id for the message.
+    pub id: String,
+    /// This account wrote it.
+    pub from_me: bool,
+    /// Who wrote it, in the group; `None` for this account's own.
+    pub sender: Option<ChatId>,
+    /// When it was sent, in Unix seconds.
+    pub sent_at: i64,
+    /// Its words.
+    pub text: String,
+}
+
+/// How sharing recent messages with a member who joined lately ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryShareResult {
+    /// WhatsApp accepted the bundle and its notice; this many
+    /// messages went, after WhatsApp's own count and age limits.
+    Shared(usize),
+    /// Nothing was sent, for the reason named: the member joined too
+    /// long ago or was already sent history, this account may not
+    /// share, sharing is off for the account or group, or no message
+    /// here could be shared.
+    Skipped(String),
+    /// Sharing was tried and did not land; the words say why, as far
+    /// as WhatsApp told us. Trying again from the member's menu is
+    /// safe: WhatsApp refuses a second history for the same member.
+    Failed(String),
+}
+
+/// Why WhatsApp would not share, in words for the person who asked.
+fn skip_reason(reason: GroupHistorySkipReason) -> &'static str {
+    match reason {
+        GroupHistorySkipReason::NoOptedInSuccessfulRecipients => {
+            "they are no longer in the group, or joined too long ago to receive recent messages"
+        }
+        GroupHistorySkipReason::SenderNotAuthorized => {
+            "this account is not allowed to share message history in this group"
+        }
+        GroupHistorySkipReason::UnsupportedGroup => {
+            "recent messages cannot be shared in this kind of group"
+        }
+        GroupHistorySkipReason::AccountPropsUnavailable
+        | GroupHistorySkipReason::GroupMetadataUnavailable
+        | GroupHistorySkipReason::GroupPropsUnavailable => {
+            "WhatsApp did not answer with this group's sharing settings; try again in a moment"
+        }
+        GroupHistorySkipReason::InvalidProperties => {
+            "WhatsApp sent sharing limits YAYAChats cannot use"
+        }
+        GroupHistorySkipReason::SharingDisabled => {
+            "sharing recent messages is turned off for this account or group"
+        }
+        GroupHistorySkipReason::NoEligibleMessages => "no recent text messages here can be shared",
+        _ => "WhatsApp would not share recent messages with them",
+    }
+}
+
+/// `outcome` as the person who asked should hear it. Retry tokens
+/// WhatsApp hands back are dropped on purpose: they live only in
+/// memory, and asking again from the member's menu re-checks who may
+/// receive history before anything is sent.
+fn share_result(outcome: GroupHistoryShareOutcome) -> HistoryShareResult {
+    match outcome {
+        GroupHistoryShareOutcome::Shared { message_count, .. } => {
+            HistoryShareResult::Shared(message_count)
+        }
+        GroupHistoryShareOutcome::NotRequested => {
+            HistoryShareResult::Skipped("nobody was chosen to receive recent messages".into())
+        }
+        GroupHistoryShareOutcome::Skipped(reason) => {
+            HistoryShareResult::Skipped(skip_reason(reason).into())
+        }
+        GroupHistoryShareOutcome::PreparationFailed { error }
+        | GroupHistoryShareOutcome::UploadFailed { error, .. }
+        | GroupHistoryShareOutcome::BundleNotSent { error, .. }
+        | GroupHistoryShareOutcome::NoticeNotSent { error, .. }
+        | GroupHistoryShareOutcome::RetryRecordsNotStored { error, .. } => {
+            HistoryShareResult::Failed(error)
+        }
+        GroupHistoryShareOutcome::BundleRejected { error, code, .. }
+        | GroupHistoryShareOutcome::NoticeRejected { error, code, .. } => {
+            HistoryShareResult::Failed(match (error, code) {
+                (Some(error), _) => error,
+                (None, Some(code)) => format!("WhatsApp refused it (code {code})"),
+                (None, None) => "WhatsApp refused it".into(),
+            })
+        }
+        GroupHistoryShareOutcome::BundleRetryableRejection { error, .. }
+        | GroupHistoryShareOutcome::NoticeRetryableRejection { error, .. } => {
+            HistoryShareResult::Failed(
+                error.unwrap_or_else(|| "WhatsApp asked to try again later".into()),
+            )
+        }
+        GroupHistoryShareOutcome::BundleIndeterminate { .. }
+        | GroupHistoryShareOutcome::NoticeIndeterminate { .. } => HistoryShareResult::Failed(
+            "WhatsApp did not confirm it; it may still have arrived".into(),
+        ),
+        GroupHistoryShareOutcome::BundlePartialFanout {
+            encrypted_devices,
+            addressed_devices,
+            ..
+        } => HistoryShareResult::Failed(format!(
+            "it reached only {encrypted_devices} of {addressed_devices} devices"
+        )),
+        _ => HistoryShareResult::Failed("WhatsApp did not confirm it".into()),
+    }
+}
+
+/// `messages` as the records WhatsApp's history bundle carries:
+/// plain text only, each naming the group, its author and its time,
+/// marked accepted — the caller only hands over messages WhatsApp
+/// already accepted, never ones still sending or failed. A message
+/// from someone else with no author named is left out rather than
+/// attributed to the wrong person.
+fn history_records(group: &Jid, messages: &[HistoryText]) -> Vec<wa::WebMessageInfo> {
+    messages
+        .iter()
+        .filter(|message| {
+            !message.id.is_empty()
+                && !message.text.is_empty()
+                && message.sent_at > 0
+                && (message.from_me || message.sender.is_some())
+        })
+        .map(|message| {
+            let participant = message
+                .sender
+                .as_ref()
+                .map(|sender| sender.as_str().to_owned());
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some(group.to_string());
+            key.from_me = Some(message.from_me);
+            key.id = Some(message.id.clone());
+            key.participant.clone_from(&participant);
+            let mut content = wa::Message::default();
+            content.conversation = Some(message.text.clone());
+            let mut info = wa::WebMessageInfo::default();
+            info.key = MessageField::some(key);
+            info.message = MessageField::some(content);
+            info.message_timestamp = u64::try_from(message.sent_at).ok();
+            info.status = Some(wa::web_message_info::Status::SERVER_ACK);
+            info.participant = participant;
+            info
+        })
+        .collect()
 }
 
 fn rejected(error: &dyn std::fmt::Display) -> ActionError {
@@ -311,6 +464,49 @@ impl Protocol {
         })
     }
 
+    /// Shares `messages`, the recent text of group `chat` read from
+    /// this computer, with `member`, who joined lately. WhatsApp
+    /// decides who may receive it — joined recently, not already
+    /// sent history, and this account allowed to share by the
+    /// group's rule — and how many of the messages fit its count and
+    /// age limits; the result says what it did. Only plain text
+    /// goes, as WhatsApp's own sharing sends.
+    pub fn share_recent_history(
+        &self,
+        chat: &ChatId,
+        member: &ChatId,
+        messages: Vec<HistoryText>,
+        cx: &App,
+    ) -> Task<Result<HistoryShareResult, ActionError>> {
+        let member = match jid(member) {
+            Ok(member) => member,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        self.on_group(chat, cx, move |client, group| async move {
+            let records = history_records(&group, &messages);
+            let offered = records.len();
+            let outcome = client
+                .groups()
+                .share_group_history_with_members(group, &[member], &records)
+                .await
+                .map_err(|error| rejected(&error))?;
+            let result = share_result(outcome);
+            // Counts and the outcome only: no words, no addresses.
+            match &result {
+                HistoryShareResult::Shared(count) => {
+                    tracing::info!(offered, shared = count, "recent group messages shared");
+                }
+                HistoryShareResult::Skipped(reason) => {
+                    tracing::info!(offered, %reason, "recent group messages not shared");
+                }
+                HistoryShareResult::Failed(reason) => {
+                    tracing::warn!(offered, %reason, "sharing recent group messages failed");
+                }
+            }
+            Ok(result)
+        })
+    }
+
     /// Leaves group `chat`.
     pub fn leave_group(&self, chat: &ChatId, cx: &App) -> Task<Result<(), ActionError>> {
         self.on_group(chat, cx, |client, group| async move {
@@ -320,5 +516,79 @@ impl Protocol {
                 .await
                 .map_err(|error| rejected(&error))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HistoryShareResult, HistoryText, history_records, share_result};
+    use crate::ChatId;
+    use whatsapp_rust::{GroupHistoryShareOutcome, GroupHistorySkipReason, Jid};
+
+    fn text(id: &str, from_me: bool, sender: Option<&str>) -> HistoryText {
+        HistoryText {
+            id: id.into(),
+            from_me,
+            sender: sender.map(ChatId::new),
+            sent_at: 1_700_000_000,
+            text: "hello".into(),
+        }
+    }
+
+    #[test]
+    fn records_name_the_group_author_and_time() {
+        let group: Jid = "120363000000000001@g.us".parse().expect("group address");
+        let records = history_records(
+            &group,
+            &[
+                text("A", false, Some("5511@s.whatsapp.net")),
+                text("B", true, None),
+                // No author named: left out, never misattributed.
+                text("C", false, None),
+            ],
+        );
+        assert_eq!(records.len(), 2);
+        let key = records[0].key.as_option().expect("key");
+        assert_eq!(key.remote_jid.as_deref(), Some("120363000000000001@g.us"));
+        assert_eq!(key.participant.as_deref(), Some("5511@s.whatsapp.net"));
+        assert_eq!(key.from_me, Some(false));
+        assert_eq!(
+            records[0]
+                .message
+                .as_option()
+                .and_then(|message| message.conversation.as_deref()),
+            Some("hello")
+        );
+        assert_eq!(records[0].message_timestamp, Some(1_700_000_000));
+        assert_eq!(
+            records[1].key.as_option().and_then(|key| key.from_me),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn outcomes_say_what_happened() {
+        assert_eq!(
+            share_result(GroupHistoryShareOutcome::Shared {
+                bundle_message_id: "bundle".into(),
+                notice_message_id: "notice".into(),
+                message_count: 25,
+            }),
+            HistoryShareResult::Shared(25)
+        );
+        assert!(matches!(
+            share_result(GroupHistoryShareOutcome::Skipped(
+                GroupHistorySkipReason::SharingDisabled
+            )),
+            HistoryShareResult::Skipped(_)
+        ));
+        assert!(matches!(
+            share_result(GroupHistoryShareOutcome::BundleRejected {
+                bundle_message_id: "bundle".into(),
+                error: None,
+                code: Some("403".into()),
+            }),
+            HistoryShareResult::Failed(reason) if reason.contains("403")
+        ));
     }
 }

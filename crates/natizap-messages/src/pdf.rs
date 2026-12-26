@@ -1,10 +1,11 @@
-//! PDFs shown in the app: a document read once, its pages drawn one at a
-//! time, off the UI thread.
+//! PDFs shown in the app, and the reader they share with Office and
+//! text documents: tabs of documents, a PDF's pages stacked for
+//! continuous scrolling and drawn lazily near the ones showing, off the
+//! UI thread.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-use gpui::{Bounds, Entity, FocusHandle, Pixels, Point, ScrollHandle};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
@@ -16,7 +17,6 @@ use hayro::kurbo::{BezPath, Rect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use image::RgbaImage;
-use natizap_ui::TextInput;
 
 /// How wide a page is drawn at fit width, in points: a comfortable reading
 /// column that the zoom scales from.
@@ -92,6 +92,43 @@ impl PdfDocument {
     /// How many pages it has.
     pub(crate) fn pages(&self) -> usize {
         catch_unwind(AssertUnwindSafe(|| self.pdf.pages().len())).unwrap_or(0)
+    }
+
+    /// Every page's size in points, in order, so the stacked pages can
+    /// be laid out before any of them is drawn.
+    pub(crate) fn page_sizes(&self) -> Vec<(f32, f32)> {
+        let pages = self.pages();
+        (0..pages)
+            .map(|index| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    self.pdf
+                        .pages()
+                        .get(index)
+                        .map(|page| page.render_dimensions())
+                }))
+                .ok()
+                .flatten()
+                .unwrap_or((0.0, 0.0))
+            })
+            .collect()
+    }
+
+    /// Every place `query` is written in the document, in reading
+    /// order, case-insensitively and across line breaks. A scanned
+    /// page holds no written text, so nothing is found on it. Blocks
+    /// while it reads; run it off the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when reading a page trips over the file.
+    pub(crate) fn search(&self, query: &str) -> Result<Vec<SearchHit>, PdfError> {
+        let cache = InterpreterCache::new();
+        let mut hits = Vec::new();
+        for index in 0..self.pages() {
+            let (_, _, collector) = self.collect(index, &cache)?;
+            hits.extend(find_hits(index, &collector.written, query));
+        }
+        Ok(hits)
     }
 
     /// The text written on page `index`, line by line as it is laid out.
@@ -241,6 +278,72 @@ pub(crate) fn selected_text(written: &[Written]) -> String {
     text_of_written(written)
 }
 
+/// One place a search found its words: the page, the written
+/// characters it covers as places in that page's words, and how far
+/// down the page it stands, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SearchHit {
+    pub(crate) page: usize,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) y: f64,
+}
+
+/// The places `query` stands in one page's `written` characters,
+/// case-insensitively, a phrase across a line break counting as the
+/// words it is. Matches do not overlap.
+pub(crate) fn find_hits(page: usize, written: &[Written], query: &str) -> Vec<SearchHit> {
+    let query: Vec<char> = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() || written.is_empty() {
+        return Vec::new();
+    }
+    // The page as searchable characters, each naming the written
+    // character it came from; a word gap or a line break between
+    // written characters becomes the single space a typed phrase has.
+    let mut text: Vec<char> = Vec::new();
+    let mut owner: Vec<usize> = Vec::new();
+    for (index, character) in written.iter().enumerate() {
+        if index > 0 {
+            let before = &written[index - 1];
+            let size = character.size.max(before.size).max(1.0);
+            let apart = (character.y - before.y).abs() > size * 0.5
+                || character.x - before.end > size * 0.25;
+            if apart && text.last() != Some(&' ') {
+                text.push(' ');
+                owner.push(index - 1);
+            }
+        }
+        for lower in character.text.chars().flat_map(char::to_lowercase) {
+            text.push(lower);
+            owner.push(index);
+        }
+    }
+    let mut hits = Vec::new();
+    let mut at = 0;
+    while at + query.len() <= text.len() {
+        if text[at..at + query.len()] == query[..] {
+            let from = owner[at];
+            let to = owner[at + query.len() - 1];
+            hits.push(SearchHit {
+                page,
+                from,
+                to,
+                y: written[from].y,
+            });
+            at += query.len();
+        } else {
+            at += 1;
+        }
+    }
+    hits
+}
+
 /// Characters as text: a new line where the writing drops to another
 /// line, a space where a word gap stands with no space written in it.
 fn text_of_written(written: &[Written]) -> String {
@@ -354,110 +457,9 @@ impl Device<'_> for TextCollector {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// The viewer open over a conversation: which page shows, how wide it is
-/// drawn, and the page drawn last.
-#[derive(Debug)]
-pub(crate) struct PdfView {
-    /// What the document is called, for the header.
-    pub(crate) name: String,
-    /// Where it is on disk, for opening it outside.
-    pub(crate) path: PathBuf,
-    /// Where its drawn pages are kept.
-    pub(crate) dir: PathBuf,
-    /// How many pages it has.
-    pub(crate) pages: usize,
-    /// The page shown, from zero.
-    pub(crate) page: usize,
-    /// How wide a page is drawn, in points.
-    pub(crate) width: f32,
-    /// The page drawn, with the width it was drawn at.
-    pub(crate) drawn: Option<(usize, f32)>,
-    /// The file the page was drawn into, once it is.
-    pub(crate) image: Option<PathBuf>,
-    /// A page is being drawn.
-    pub(crate) drawing: bool,
-    /// Why the document, or the page, cannot be shown.
-    pub(crate) error: Option<PdfError>,
-    /// Counts the drawings asked for, so a late one is dropped.
-    pub(crate) generation: u64,
-    /// The field a page number is typed into, once asked for.
-    pub(crate) jump: Option<Entity<TextInput>>,
-    /// The page's or the document's text is being read for copying.
-    pub(crate) copying: bool,
-    /// What copying last did, in the reader's words, once it did.
-    pub(crate) copy_notice: Option<&'static str>,
-    /// The keyboard while the viewer shows, so Left and Right turn
-    /// pages instead of moving the composer caret behind it.
-    pub(crate) focus: FocusHandle,
-    /// The shown page's written characters with their places, once
-    /// read, for selecting text over the drawn page.
-    pub(crate) words: Vec<Written>,
-    /// The shown page's size in points, for placing the selection
-    /// over the drawn page at any zoom.
-    pub(crate) page_size: (f32, f32),
-    /// The selected characters, anchor and moving end as places in
-    /// `words`, while text is selected.
-    pub(crate) selection: Option<(usize, usize)>,
-    /// A press on the page being followed: a click turns the page, a
-    /// drag past a few points selects text instead.
-    pub(crate) drag: Option<PdfDrag>,
-    /// Where the drawn page stands in the window, last painted, so a
-    /// press can be placed on the page.
-    pub(crate) bounds: Option<Bounds<Pixels>>,
-    /// The page body's scroll, so zooming can keep the point under
-    /// the cursor where it is.
-    pub(crate) scroll: ScrollHandle,
-}
+mod state;
 
-/// A press on the drawn page, followed until it lifts.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PdfDrag {
-    /// Where the press began, in the window.
-    pub(crate) start: Point<Pixels>,
-    /// The character the press began on, as a place in the words.
-    pub(crate) anchor: usize,
-    /// The press has moved far enough to be a selection, not a click.
-    pub(crate) moved: bool,
-}
-
-impl PdfView {
-    /// The viewer for the PDF at `path`, showing its first page at fit
-    /// width, with nothing drawn yet; `dir` is where its pages are kept.
-    pub(crate) fn new(name: String, path: PathBuf, dir: PathBuf, focus: FocusHandle) -> Self {
-        Self {
-            name,
-            path,
-            dir,
-            pages: 0,
-            page: 0,
-            width: FIT_WIDTH,
-            drawn: None,
-            image: None,
-            drawing: false,
-            error: None,
-            generation: 0,
-            jump: None,
-            copying: false,
-            copy_notice: None,
-            focus,
-            words: Vec::new(),
-            page_size: (0.0, 0.0),
-            selection: None,
-            drag: None,
-            bounds: None,
-            scroll: ScrollHandle::new(),
-        }
-    }
-
-    /// Whether page `index` is the one shown and already drawn at the width
-    /// it would be drawn at.
-    pub(crate) fn is_drawn(&self, index: usize, width: f32) -> bool {
-        self.image.as_ref().is_some_and(|path| path.exists())
-            && self
-                .drawn
-                .is_some_and(|(drawn, at)| drawn == index && (at - width).abs() < 0.5)
-    }
-}
+pub(crate) use state::{PAGE_GAP, PdfDrag, PdfView, Reader, ReaderError, page_at, stack};
 
 #[cfg(test)]
 mod tests {
@@ -545,5 +547,30 @@ trailer << /Root 1 0 R >>
             Some(PdfError::Unreadable)
         );
         Ok(())
+    }
+    #[test]
+    fn search_finds_words_across_lines_and_case() -> TestResult {
+        let document = PdfDocument::from_bytes(WRITTEN.as_bytes().to_vec())?;
+        let hits = document.search("hello pdf")?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].page, 0);
+        // Across the line break, and in another case.
+        assert_eq!(document.search("PDF second")?.len(), 1);
+        assert_eq!(document.search("SECOND LINE")?.len(), 1);
+        assert!(document.search("absent")?.is_empty());
+        assert!(document.search("  ")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_stack_lays_pages_out_and_names_the_page_scrolled_to() {
+        let sizes = [(100.0, 200.0), (100.0, 100.0), (0.0, 0.0)];
+        let (tops, heights) = super::stack(&sizes, 3, 50.0);
+        assert_eq!(heights, vec![100.0, 50.0, 65.0]);
+        assert_eq!(tops, vec![0.0, 116.0, 182.0]);
+        assert_eq!(super::page_at(&tops, 0.0), 0);
+        assert_eq!(super::page_at(&tops, 115.0), 0);
+        assert_eq!(super::page_at(&tops, 116.0), 1);
+        assert_eq!(super::page_at(&tops, 10_000.0), 2);
     }
 }

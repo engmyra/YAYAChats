@@ -12,7 +12,8 @@ use gpui::{
     Point, SharedString, Task, Window,
 };
 use natizap_protocol::{
-    ActionError, ChatId, GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, MemberChange, Who,
+    ActionError, ChatId, GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, HistoryShareResult,
+    MemberChange, Who,
 };
 use natizap_ui::{Submitted, TextInput, Tr as _, fill};
 
@@ -22,6 +23,19 @@ use crate::panel::{ProfilePanel, image};
 /// asks who, and hands them to [`ProfilePanel::add_members`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MembersAddRequested;
+
+/// The user wants the group's recent messages shared with a member
+/// who joined lately: the app reads them from its history and hands
+/// them to WhatsApp, then answers with
+/// [`ProfilePanel::history_share_done`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryShareRequested {
+    /// The member to receive them.
+    pub member: ChatId,
+    /// How many of the newest text messages to offer: 25, 50 or 100.
+    /// WhatsApp's own count and age limits may send fewer.
+    pub count: usize,
+}
 
 /// The group was renamed here and WhatsApp took it: the chat list, the
 /// header and every tab showing the group have to say the new name
@@ -68,6 +82,9 @@ pub(crate) struct Admin {
     /// Why the last change failed, or who could not be added.
     pub(crate) note: Option<SharedString>,
     pub(crate) member_menu: Option<MemberMenu>,
+    /// The member whose share-recent-messages counts are open, and
+    /// where: the second menu the first one leads to.
+    pub(crate) share_counts: Option<MemberMenu>,
     /// Where the picture's menu is open.
     pub(crate) picture_menu: Option<Point<Pixels>>,
     /// The invite link, once asked for.
@@ -81,6 +98,7 @@ pub(crate) struct Admin {
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
+impl EventEmitter<HistoryShareRequested> for ProfilePanel {}
 impl EventEmitter<GroupRenamed> for ProfilePanel {}
 
 impl ProfilePanel {
@@ -109,6 +127,75 @@ impl ProfilePanel {
                         .is_some_and(|phone| protocol.is_own(phone))
             })
         })
+    }
+
+    /// Whether this account may share the group's recent messages
+    /// with a member who joined lately: an admin always, a member
+    /// only where the group lets everyone — WhatsApp leaves the mode
+    /// out when it was never changed, and then only admins share.
+    /// While messages disappear in this group the choice stays
+    /// hidden: the history here does not say which messages were
+    /// set to disappear, and those must never be shared.
+    pub(crate) fn can_share_history(&self, cx: &App) -> bool {
+        let disappearing = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.disappearing.is_some());
+        !disappearing
+            && self.is_member(cx)
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.own_admin || group.share_history == Some(Who::Everyone))
+    }
+
+    /// Asks the app to share the last `count` text messages with
+    /// `member`, saying so while it runs.
+    pub(crate) fn request_history_share(
+        &mut self,
+        member: ChatId,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.admin.member_menu = None;
+        self.admin.share_counts = None;
+        self.admin.busy = true;
+        self.admin.note = Some(cx.tr("Sharing recent messages…").into());
+        cx.emit(HistoryShareRequested { member, count });
+        cx.notify();
+    }
+
+    /// Sharing recent messages ended: say what WhatsApp did.
+    pub fn history_share_done(
+        &mut self,
+        result: Result<HistoryShareResult, ActionError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.admin.busy = false;
+        self.admin.note = Some(match result {
+            Ok(HistoryShareResult::Shared(count)) => fill(
+                cx.tr("Shared {count} recent messages with them."),
+                &[("count", &count.to_string())],
+            )
+            .into(),
+            Ok(HistoryShareResult::Skipped(reason)) => fill(
+                cx.tr("Recent messages were not shared: {reason}."),
+                &[("reason", &reason)],
+            )
+            .into(),
+            Ok(HistoryShareResult::Failed(reason)) => fill(
+                cx.tr("Sharing recent messages failed: {reason}"),
+                &[("reason", &reason)],
+            )
+            .into(),
+            Err(error) => fill(
+                cx.tr("Sharing recent messages failed: {error}"),
+                &[("error", &error.to_string())],
+            )
+            .into(),
+        });
+        self.reload_group(cx);
+        cx.notify();
     }
 
     /// Asks WhatsApp again what the group is, after a change.
@@ -271,6 +358,7 @@ impl ProfilePanel {
         cx: &mut Context<Self>,
     ) {
         self.admin.member_menu = None;
+        self.admin.share_counts = None;
         if people.is_empty() {
             return;
         }

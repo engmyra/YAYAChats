@@ -97,6 +97,7 @@ pub const PT_BR: Catalog = &[
     ("Starred messages", "Mensagens favoritas"),
     ("Status favourite", "Favorito de status"),
     ("Mute notifications", "Silenciar notificações"),
+    ("Bubble new messages", "Bolha para mensagens novas"),
     ("Disappearing messages", "Mensagens temporárias"),
     ("Off", "Desativadas"),
     ("COMING UP", "EM BREVE"),
@@ -171,6 +172,28 @@ pub const PT_BR: Catalog = &[
         "Você deixará de receber as mensagens dele. Um admin pode adicionar você de novo.",
     ),
     ("Cancel", "Cancelar"),
+    ("Share recent messages", "Compartilhar mensagens recentes"),
+    ("Last {count} messages", "Últimas {count} mensagens"),
+    (
+        "Sharing recent messages…",
+        "Compartilhando mensagens recentes…",
+    ),
+    (
+        "Shared {count} recent messages with them.",
+        "{count} mensagens recentes compartilhadas com a pessoa.",
+    ),
+    (
+        "Recent messages were not shared: {reason}.",
+        "As mensagens recentes não foram compartilhadas: {reason}.",
+    ),
+    (
+        "Sharing recent messages failed: {reason}",
+        "Falha ao compartilhar mensagens recentes: {reason}",
+    ),
+    (
+        "Sharing recent messages failed: {error}",
+        "Falha ao compartilhar mensagens recentes: {error}",
+    ),
     ("Make group admin", "Tornar admin do grupo"),
     ("Dismiss as admin", "Remover como admin"),
     ("Remove from group", "Remover do grupo"),

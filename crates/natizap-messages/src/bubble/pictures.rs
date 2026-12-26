@@ -493,7 +493,7 @@ impl Fill {
             if !reaches {
                 px(0.0)
             } else if top && self.sharp == Some(side) {
-                px(SHARP_CORNER - 1.0)
+                px((SHARP_CORNER - 1.0).max(0.0))
             } else {
                 px(INNER_CORNER)
             }
@@ -537,9 +537,9 @@ fn framed(
             // long captions wrap under it instead of spilling past it.
             let caption = div()
                 .w_full()
-                .px(px(12.0))
+                .px(px(10.0))
                 .pt(px(6.0))
-                .pb(px(7.0))
+                .pb(px(5.0))
                 .flex()
                 .flex_wrap()
                 .items_end()

@@ -108,6 +108,253 @@ impl Root {
         )
     }
 
+    /// The changelog card on the first start of a newer version,
+    /// like the azan card over whatever place is open: what
+    /// changed in this version, once, until dismissed. Its
+    /// minimize button shrinks it to a pill in the window's
+    /// corner; the pill's chevron expands it again and its cross
+    /// dismisses it for good. Nothing on any later start.
+    pub(super) fn changelog_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (version, notes, minimized) = self.shared.updater.read(cx).changelog()?;
+        let theme = *cx.theme();
+        let updater = self.shared.updater.clone();
+        if minimized {
+            return Some(
+                div()
+                    .absolute()
+                    .top(natizap_ui::TITLE_STRIP_HEIGHT + px(8.0))
+                    .right(px(12.0))
+                    .child(
+                        theme
+                            .glass(div())
+                            .id("changelog-minimized")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(18.0))
+                            .bg(rgb(theme.raised))
+                            .border_1()
+                            .border_color(rgb(theme.accent))
+                            .text_color(rgb(theme.text))
+                            .child(
+                                div()
+                                    .size(px(28.0))
+                                    .rounded_full()
+                                    .bg(rgb(theme.accent))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path(Icon::Download.path())
+                                            .size(px(16.0))
+                                            .text_color(rgb(theme.accent_ink)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("Updated to {version}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(theme.muted))
+                                            .child("What's new"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("changelog-expand")
+                                    .icon(Icon::ChevronUp)
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .round()
+                                    .tooltip("Expand")
+                                    .on_click({
+                                        let updater = updater.clone();
+                                        move |_, _, cx| {
+                                            updater.update(cx, |updater, cx| {
+                                                updater.set_changelog_minimized(false, cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("changelog-minimized-dismiss")
+                                    .icon(Icon::Close)
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .round()
+                                    .tooltip("Dismiss")
+                                    .on_click(move |_, _, cx| {
+                                        updater.update(cx, |updater, cx| {
+                                            updater.dismiss_changelog(cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        let lines: Vec<Div> = if notes.is_empty() {
+            vec![div().child("This version is installed. Its release notes could not be loaded.")]
+        } else {
+            notes
+                .lines()
+                .map(|line| {
+                    if line.is_empty() {
+                        div().h(px(8.0))
+                    } else {
+                        div().w_full().min_w_0().child(line.to_owned())
+                    }
+                })
+                .collect()
+        };
+        let card = theme
+            .glass(div())
+            .id("changelog-card")
+            .relative()
+            .w(px(420.0))
+            .max_w_full()
+            .overflow_hidden()
+            .rounded_2xl()
+            .bg(rgb(theme.raised))
+            .occlude()
+            .child(
+                div()
+                    .relative()
+                    .px_5()
+                    .pt_6()
+                    .pb_5()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(52.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(theme.accent))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path(Icon::Download.path())
+                                            .size(px(26.0))
+                                            .text_color(rgb(theme.accent_ink)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .font_family(DISPLAY_FONT)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(20.0))
+                                            .child(format!("Updated to YAYAChats {version}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(theme.muted))
+                                            .child("What's new in this version"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("changelog-notes")
+                            .mt_4()
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
+                            .pr_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_size(px(13.5))
+                            .line_height(gpui::relative(1.45))
+                            .children(lines),
+                    )
+                    .child(
+                        div()
+                            .pt_5()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("changelog-release-page")
+                                    .label("View release")
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click({
+                                        let updater = updater.clone();
+                                        move |_, _, cx| {
+                                            updater.update(cx, |updater, cx| {
+                                                updater.open_changelog_page(cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("changelog-ok")
+                                    .label("OK")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(move |_, _, cx| {
+                                        updater.update(cx, |updater, cx| {
+                                            updater.dismiss_changelog(cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                div().absolute().top(px(6.0)).right(px(6.0)).child(
+                    Button::new("changelog-minimize")
+                        .icon(Icon::Minimize)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Small)
+                        .round()
+                        .tooltip("Minimize")
+                        .on_click({
+                            let updater = self.shared.updater.clone();
+                            move |_, _, cx| {
+                                updater.update(cx, |updater, cx| {
+                                    updater.set_changelog_minimized(true, cx);
+                                });
+                            }
+                        }),
+                ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(rise_in(
+                    SharedString::from(format!("changelog-card-{version}")),
+                    card,
+                    -12.0,
+                )),
+        )
+    }
+
     /// The azan ringing now, as a card like an incoming call over
     /// whatever place is open: the prayer, its time and details, and
     /// Silence, Open Prayer and Dismiss under it. Nothing while no
@@ -132,6 +379,8 @@ impl Root {
                         &call,
                         theme,
                         cx.listener(|root, _, _, cx| {
+                            root.azan_auto_minimized = None;
+                            root.azan_float_expanded = None;
                             if let Some(pane) = root.places.prayer.clone() {
                                 pane.update(cx, |pane, cx| {
                                     pane.restore_azan();
@@ -185,6 +434,8 @@ impl Root {
                 cx.notify();
             }),
             cx.listener(|root, _, _, cx| {
+                root.azan_auto_minimized = None;
+                root.azan_float_expanded = None;
                 if let Some(pane) = root.places.prayer.clone() {
                     pane.update(cx, |pane, cx| {
                         pane.minimize_azan(cx);
@@ -670,6 +921,8 @@ impl Render for AzanFloatView {
         };
         if call.minimized {
             let expand_pane = self.pane.clone();
+            let expand_root = self.root.clone();
+            let expand_key = format!("{}-{}", call.name, call.time);
             let dismiss_pane = self.pane.clone();
             return div()
                 .size_full()
@@ -680,6 +933,14 @@ impl Render for AzanFloatView {
                     &call,
                     theme,
                     move |_, window, cx| {
+                        // Marked before the pane answers, so the
+                        // reconcile it wakes keeps this azan the
+                        // full floating card instead of putting
+                        // the pill straight back.
+                        let _ = expand_root.update(cx, |root, _| {
+                            root.azan_auto_minimized = None;
+                            root.azan_float_expanded = Some(expand_key.clone());
+                        });
                         expand_pane.update(cx, |pane, cx| {
                             pane.restore_azan();
                             cx.notify();
@@ -698,6 +959,7 @@ impl Render for AzanFloatView {
         }
         let silence_pane = self.pane.clone();
         let minimize_pane = self.pane.clone();
+        let minimize_root = self.root.clone();
         let open_pane = self.pane.clone();
         let open_root = self.root.clone();
         let main = self.main;
@@ -737,6 +999,10 @@ impl Render for AzanFloatView {
                         window.remove_window();
                     },
                     move |_, window, cx| {
+                        let _ = minimize_root.update(cx, |root, _| {
+                            root.azan_auto_minimized = None;
+                            root.azan_float_expanded = None;
+                        });
                         minimize_pane.update(cx, |pane, cx| {
                             pane.minimize_azan(cx);
                             cx.notify();
@@ -756,20 +1022,49 @@ impl Root {
     /// places as the floating azkar pill: the prayer pane (an
     /// azan due, silenced, dismissed or ended) and the main
     /// window's visibility and activation. While the main window
-    /// is presented the in-window card shows instead, never both;
-    /// minimizing or hiding it to the tray mid-azan moves the
-    /// card out over the desktop, and bringing the window back
-    /// moves it in again.
+    /// is presented the in-window card shows instead, never both.
+    /// Away from the window the azan shows minimized by itself,
+    /// as the small pill in the desktop's corner, never the full
+    /// card centered over whatever the user went to do; its
+    /// chevron expands the full floating card, which then stays
+    /// until minimized, dismissed or the window comes back.
+    /// Bringing the window back moves the azan in again, full
+    /// when the window itself minimized it, still a pill when
+    /// the user did.
     pub(super) fn reconcile_azan_float(&mut self, cx: &mut Context<Self>) {
         let away = !self.main_visible || !self.main_active;
-        let showing = (away && natizap_ui::prayer_enabled())
+        let current = natizap_ui::prayer_enabled()
             .then(|| self.places.prayer.clone())
             .flatten()
             .and_then(|pane| pane.read(cx).azan_call().map(|call| (pane, call)));
-        let Some((pane, call)) = showing else {
+        let Some((pane, mut call)) = current else {
+            self.azan_auto_minimized = None;
+            self.azan_float_expanded = None;
             self.close_azan_float(cx);
             return;
         };
+        let azan_key = format!("{}-{}", call.name, call.time);
+        if !away {
+            self.azan_float_expanded = None;
+            if self.azan_auto_minimized.as_deref() == Some(azan_key.as_str()) {
+                self.azan_auto_minimized = None;
+                if call.minimized {
+                    // No pane notify: this reconcile is the redraw,
+                    // and notifying would wake it again.
+                    pane.update(cx, |pane, _| pane.restore_azan());
+                }
+            }
+            self.close_azan_float(cx);
+            return;
+        }
+        if !call.minimized && self.azan_float_expanded.as_deref() != Some(azan_key.as_str()) {
+            // Away, the pill by itself: minimizing here also
+            // starts the watch that closes it when the sound
+            // ends. No pane notify, as above.
+            pane.update(cx, |pane, cx| pane.minimize_azan(cx));
+            call.minimized = true;
+            self.azan_auto_minimized = Some(azan_key);
+        }
         let key = format!(
             "{}-{}-{}",
             call.name,

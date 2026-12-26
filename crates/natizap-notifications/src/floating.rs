@@ -86,6 +86,13 @@ pub(crate) struct Card {
     /// is hidden, so the card leaks neither picture nor kind.
     pub(crate) photo: bool,
     pub(crate) thumbnail: Option<Arc<Image>>,
+    /// A chat-head bubble for a chat chosen in its profile:
+    /// drawn as a pill -- avatar, name, preview, close -- with
+    /// no Reply or Mark as read buttons; a press opens the
+    /// chat, the close dismisses it, and it goes by itself
+    /// like any card. It stands in the same stack, in the same
+    /// no-focus window, whatever the popup style says.
+    pub(crate) bubble: bool,
 }
 
 impl Card {
@@ -93,16 +100,21 @@ impl Card {
         seq: u64,
         popup: &SystemNotification,
         thumbnail: Option<Option<Arc<[u8]>>>,
+        bubble: bool,
     ) -> Self {
         let tag = popup.tag.to_string();
         let chat = (![AWAY_TAG, HIDDEN_TAG, ""].contains(&tag.as_str())).then(|| ChatId::new(&tag));
         Self {
             seq,
-            actions: chat.is_some()
+            // A bubble carries no buttons but its close: the
+            // press itself opens the chat.
+            actions: !bubble
+                && chat.is_some()
                 && popup
                     .actions
                     .iter()
                     .any(|action| action.id.as_ref() == REPLY),
+            bubble,
             chat,
             tag,
             title: {
@@ -299,6 +311,11 @@ impl FloatView {
             .bg(rgb(theme.raised))
             .border_1()
             .border_color(rgb(theme.line))
+            // A bubble is a pill, ringed in the accent so it
+            // reads as the chat head it is, not a popup card.
+            .when(card.bubble, |body| {
+                body.rounded_full().border_color(rgb(theme.accent))
+            })
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| view.act(seq, CardAction::Open, cx)))
             .child(
@@ -540,7 +557,7 @@ mod tests {
                 label: "Reply".into(),
             }],
         };
-        let card = Card::of(1, &popup, None);
+        let card = Card::of(1, &popup, None, false);
         assert!(!card.photo && card.thumbnail.is_none());
         assert_eq!(card.title, "Ana & Co");
         assert_eq!(card.body, "a < b && c");
@@ -559,10 +576,33 @@ mod tests {
                 actions: Vec::new(),
             },
             None,
+            false,
         );
         assert_eq!(nameless.title, "YAYAChats");
         assert!(!nameless.actions);
         let _ = SharedString::default();
+    }
+
+    #[test]
+    fn a_bubble_card_is_a_pill_with_no_buttons_but_its_close() {
+        let popup = SystemNotification {
+            tag: "5511@s.whatsapp.net".into(),
+            title: "Ana".into(),
+            body: "see you at six".into(),
+            actions: vec![SystemNotificationAction {
+                id: "reply".into(),
+                label: "Reply".into(),
+            }],
+        };
+        let card = Card::of(4, &popup, None, true);
+        assert!(card.bubble);
+        assert!(!card.actions);
+        assert_eq!(card.title, "Ana");
+        assert_eq!(card.body, "see you at six");
+        assert_eq!(
+            card.chat.map(|chat| chat.as_str().to_owned()),
+            Some("5511@s.whatsapp.net".to_owned())
+        );
     }
 
     #[test]
@@ -600,6 +640,7 @@ mod tests {
                 }],
             },
             Some(Some(std::sync::Arc::<[u8]>::from(&[0xff, 0xd8][..]))),
+            false,
         );
         assert!(card.photo && card.thumbnail.is_some());
         assert_eq!(card.title, "Ana");

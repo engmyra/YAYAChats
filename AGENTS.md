@@ -92,15 +92,20 @@ A long azkar wraps inside both pills (the in-window pill takes
 its full 460px width, the floating text shrinks with min_w_0);
 never let the single line run past the pill and cut its ends.
 The azan card likewise floats over
-the desktop, centered and taking no focus, while the main window
-is minimized, hidden in the tray or behind another app, with the
-same Silence, Open Prayer (bringing the window back) and Dismiss;
-never both cards at once, and restoring the window moves a
-ringing azan back inside. The card's minimize button shrinks it
-to a small pill (in the window's corner, or the desktop's while
-floating) while the sound keeps playing; the pill closes by
-itself when the sound ends, and its chevron expands the card
-again.
+the desktop, taking no focus, while the main window is
+minimized, hidden in the tray or behind another app, but away
+from the window it shows minimized by itself, as the small pill
+in the desktop's corner, never the full card centered over
+another app; its chevron expands the full floating card, with
+the same Silence, Open Prayer (bringing the window back) and
+Dismiss, which stays until minimized, dismissed or the window
+comes back. Never both cards at once, and restoring the window
+moves a ringing azan back inside, full when the window itself
+minimized it, still a pill when the user did. The card's
+minimize button shrinks it to the same small pill (in the
+window's corner, or the desktop's while floating) while the
+sound keeps playing; the pill closes by itself when the sound
+ends, and its chevron expands the card again.
 
 ## Language
 
@@ -164,7 +169,7 @@ Each feature crate owns its GPUI views, logic and local cache together
 share. Local data lives in the platform's per-user data directory, one
 file per owner (`session.db` for protocol keys, `chats.db` for the chat
 list, `labels.conf` for the colored labels put on chats, synced with the phone's custom lists (the built-in lists stay the phone's; sync can be turned off in the settings' Labels page, and a failed send never undoes a local change, the failure shows in the Labels settings with the send button as retry, and a label counts as on the phone only once a send landed or the phone sent it back; eight labels in total at most — making a ninth is refused with a message, a set already past eight is kept and scrolls, and none can be made until deletions bring it below eight; a pill's right-click menu moves it left or right among the pills, the arrangement is kept in `labels.conf` and sent to the phone for labels it holds), `crm.conf` for the contact notes, tags and follow-ups kept here (a picked date, or a no-reply timer from my last outgoing message that their reply cancels; due ones ring through the `Notifier` and group in the chat list's Follow-ups filter), `messages.db` for messages, `notifications.conf` for notification
-settings (a custom sound file may replace the built-in chime tones for messages and groups alike, falling back to the chosen tone when it cannot be read; whether a system notification shows a message's text or a photo's preview is chosen apart for contacts and for groups, and a chat hidden from its menu or the settings list shows neither even when its kind may) and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone or a custom ringtone file in its place, falling back to the default tone when it cannot be read and ringing for the file's own length, the floating ringing box choice, the block-all-incoming-calls choice (turned down unseen, filed as missed), devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place, and whether an incoming one-to-one call is answered by itself with a recorded message — one of several custom audio files chosen (several at once) or recorded in the Calls settings, the kept list and the one played both in `calls.conf`, a recording kept as `call-message.ogg` beside it — played to the caller in the microphone's place, the microphone itself never heard, then hung up; with that automatic answering off, a ringing one-to-one call still offers a Reject with message button (ring card and floating box) that answers, plays the message and hangs up the same way, as long as a message file is chosen; group calls are never answered this way, and a message file that cannot be read leaves the call ringing as usual), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
+settings (a custom sound file may replace the built-in chime tones for messages and groups alike, falling back to the chosen tone when it cannot be read; whether a system notification shows a message's text or a photo's preview is chosen apart for contacts and for groups, and a chat hidden from its menu or the settings list shows neither even when its kind may, and the chats chosen in their profile to bubble new messages up over the desktop) and the alert words that notify even in muted and archived chats but never through a snooze, a locked chat or the app lock, `focus.conf` for Do Not Disturb (by hand, its schedule and the chats let through), `calls.conf` for the call settings (ringtone or a custom ringtone file in its place, falling back to the default tone when it cannot be read and ringing for the file's own length, the floating ringing box choice, the block-all-incoming-calls choice (turned down unseen, filed as missed), devices, volumes, the ringing card's place, the docked call's height, the floating one's width and the small floating call window's place, the floating ringing box's place, and whether an incoming one-to-one call is answered by itself with a recorded message — one of several custom audio files chosen (several at once) or recorded in the Calls settings, the kept list and the one played both in `calls.conf`, a recording kept as `call-message.ogg` beside it — played to the caller in the microphone's place, the microphone itself never heard, then hung up; with that automatic answering off, a ringing one-to-one call still offers a Reject with message button (ring card and floating box) that answers, plays the message and hangs up the same way, as long as a message file is chosen; group calls are never answered this way, and a message file that cannot be read leaves the call ringing as usual), `conversation.conf` for chat settings (the translation target, whether translation is online — Google's free service, message text leaving the computer, asked once before the first message goes and never for auto-translate before that agreement, a failed or blocked translation naming its reason under the message (rate-limited, refused, the online or local detail, no agreement yet, models not downloaded) instead of a bare failure — or by the local models, the chats set to auto-translate, and the smart-reply switch, its per-chat hides and the user's templates; kept translations live in `messages.db`), `themes.conf` for the chosen theme, language, glass and motion and `themes/` for the user's own, `stickers.db` for favorite stickers, `status.db` for the last
 day's status updates, the status saver's favourites, its auto-save
 switch and the copies it kept, and `media/status/` for their files
 (a saved copy is copied into the chosen download folder under the
@@ -526,7 +531,14 @@ join requests, and group tools: member list CSV (name, number as
 `+` and digits, admin, saved contact, joined blank; all, saved-only
 or unsaved-only, and copying the numbers), inactive members by the
 history on this computer only, and adding members in bulk one by one from
-pasted numbers; non-admins see why those are not theirs) and lets anyone leave; its `MembersAddRequested` the binary
+pasted numbers; non-admins see why those are not theirs), and a member's
+menu there shares the group's recent messages with a member who joined
+lately (last 25, 50 or 100 text messages from the history on this
+computer, accepted and neither deleted nor edited, never while messages
+disappear in the group; an admin always, a member only where the group's
+history rule lets everyone, and WhatsApp still decides who may receive
+them and how many fit its limits, the result said in the profile) and
+lets anyone leave; its `MembersAddRequested` the binary
 answers with the chats' `ChatPicker::people`, handing the people chosen
 to `ProfilePanel::add_members`. `Notifier` hears
 new messages itself; the binary tells it whether the window is focused,
@@ -539,7 +551,7 @@ setting allows and remembered there, at most three, each gone by
 itself in eight seconds, Reply/Mark as read/Open on the card, no
 focus taken, the window existing only while a card shows), or the
 system's notifications, or no popup, as the Notifications settings
-choose; never both — showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings), its mentions named as the bubble and the chat list's preview name them (the saved name, else the chosen one, else the number as its country writes it, unknown digits kept), in the reply window's quoted lines and in reminders too; clicking one emits
+choose; never both — except a chat whose profile's Bubble new messages switch is on: while the window is in the background (minimized, in the tray or behind another app) its live new messages float up instead as a chat-head pill in that same stack (avatar, name, preview, close; a press opens the chat, the close dismisses it, gone by itself in eight seconds, no focus taken), whatever the popup style says and never beside the ordinary popup; muting, snoozing, archiving and Do Not Disturb keep it down as they keep a popup down, and while the app or that chat is locked the named pill stays down and the nameless popup stands — showing a message's text or a photo's preview as the contacts and groups choices in the notification settings allow, and neither for a chat whose preview is hidden (`PreviewHiddenToggled` from its menu, listed and liftable in those settings), its mentions named as the bubble and the chat list's preview name them (the saved name, else the chosen one, else the number as its country writes it, unknown digits kept), in the reply window's quoted lines and in reminders too; clicking one emits
 `NotificationOpened`, which the binary answers by opening that chat. Its
 Mark as read button emits `NotificationMarkedRead`, which the binary
 answers through `ChatList`; its Reply button emits `ReplyRequested`,
@@ -663,7 +675,19 @@ the title strip. It reads releases only from Mahmoud's fork
 (`engmyra/natizap-arabic`, named in `natizap-update`, never the
 workspace repository metadata) and refuses a release page outside
 that fork, so upstream natizap can never overwrite YAYAChats;
-Settings → About says so and opens the fork's releases page. The `Calendar` hears messages itself and reads plans agreed
+Settings → About says so and opens the fork's releases page.
+A downloaded update installs on Restart, or on a real close
+(the tray's Exit, or the close warning answered) when auto
+update is on and it was not put off with Later; hiding to the
+tray installs nothing yet. Its package is kept in `updates/`
+and reused by checksum on a later look, never downloaded
+twice, and lands through a `.part` file so a close
+mid-download leaves no half package. The offered version's
+release notes are kept in `updates/update-notes.txt`; the
+first start of a newer version shows them once on a changelog
+card like the azan card (minimize to a pill, expand, dismiss,
+View release), fetching that version's notes from GitHub when
+none were kept, and no later start shows it again. The `Calendar` hears messages itself and reads plans agreed
 in them by rules, on this computer; the binary hands it the messages sent
 from here (`Calendar::heard_sent`, from `MessageSent`) and what people
 are called. Its Calendar button on the rail shows the calendar's
@@ -780,7 +804,13 @@ and logging asked/disclosed/refused so a still-raw `@lid` is provable
 an agent read answers, fifty at a time as the chat list asks for a
 chat, and the roster is fetched fresh at export rather than read
 from whenever the pane last loaded it; only a pairing WhatsApp will
-not disclose leaves the raw `@lid`. A bubble sender still raw after
+not disclose leaves the raw `@lid`. A mention inside the text is
+written out the same way in an export (text, page and JSON alike)
+and in an agent read or search: `@` and the person's name with
+their number beside it, paired from roster, store or a direct ask
+for a mentioned person who sent nothing in the page, and the raw
+digits WhatsApp wrote stay only when nobody can pair or name them;
+a LID's digits are never written as a made-up phone number. A bubble sender still raw after
 the roster ask — left the group, or the loaded roster does not
 carry them — is asked for from the bubble itself when the chat's
 rows land, once a run, and a pane restored with a group already
@@ -982,6 +1012,37 @@ behind a hidden window. A chat's own window closes only
 itself. Only one natizap runs per
 data directory: a later launch asks the running one to show itself and
 exits.
+
+## Document reader
+
+Documents open inside the app, from a chat and from the media, links and
+docs window alike, in one reader with tabs: opening another document adds
+a tab instead of replacing the one showing (the same file already open is
+switched to, not duplicated), the tab strip switches and closes tabs, and
+its "Open in new tab" button picks files from disk into new tabs. Closing
+the reader — its X, Escape, a click outside, Reply, Forward or Go to
+message — closes every tab and deletes every tab's drawn pages. A PDF
+scrolls continuously, its pages stacked and drawn lazily near the ones
+showing (never the whole document at once), the page number following the
+scroll; clicking a page's left or right half still turns to the page
+before or after it, a drag still selects its written text, and the
+arrows, page jump, zoom (buttons, Ctrl+wheel and pinch at the cursor),
+copy page/all text and the header's Reply, Forward and Go to message all
+keep working per tab. PDF text search (the search button or Ctrl+F)
+counts its hits, steps next and previous through them, scrolls to each
+and lights it up on its page; a scanned page holds no written text to
+find, and the reader says so rather than finding nothing in silence.
+Word, Excel and PowerPoint files (`.docx`, `.xlsx`, `.pptx`, read as the
+zip of XML they are, with `zip` and `quick-xml`), Markdown and plain text
+open in the same reader as text: headings, lists, tables, sheets and
+slides in reading order, zoom scaling the text, copy all text, and a
+"Show more" step for a long document instead of drawing it whole. It is a
+reader, not Office: layout, pictures, charts, formulas as written, number
+formats (dates, currency, percent show as the stored number) and slide
+positions are not reproduced, and "Open external" remains for the whole
+document. Reading is capped (part size, text, blocks, sheet rows and
+columns) and a cut document says it was cut. Other document kinds keep
+opening in the system's app.
 
 ## Architecture: one crate per feature
 

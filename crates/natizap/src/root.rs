@@ -233,6 +233,16 @@ pub(crate) struct Root {
     /// The floating azan card over the desktop, while an azan
     /// rings and the main window is away, as the azkar pill is.
     azan_float: Option<extras::AzanFloat>,
+    /// The azan (name and time) the window itself minimized
+    /// because the main window went away, so bringing the window
+    /// back expands it again; one the user minimized by hand
+    /// stays a pill.
+    azan_auto_minimized: Option<String>,
+    /// The azan (name and time) the user expanded from its
+    /// floating pill while the main window was away, so it stays
+    /// the full floating card until minimized, dismissed or the
+    /// window comes back.
+    azan_float_expanded: Option<String>,
     /// This window's own handle, so the floating azan card's
     /// Open Prayer can bring it back from minimized or the tray.
     main_window: gpui::AnyWindowHandle,
@@ -569,6 +579,8 @@ impl Root {
             main_active: window.is_window_active(),
             azkar_float: None,
             azan_float: None,
+            azan_auto_minimized: None,
+            azan_float_expanded: None,
             main_window: window.window_handle(),
             logout_restart: false,
         }
@@ -1107,6 +1119,7 @@ impl Render for Root {
         self.tell_blur(cx);
         self.tell_header_notes(cx);
         self.tell_profile_favourite(cx);
+        self.tell_profile_bubble(cx);
         self.arrangement.note_focus(window);
         self.keep_keyboard_on_pane(window, cx);
         self.remember_panes(cx);

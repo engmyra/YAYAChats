@@ -122,6 +122,10 @@ impl Export {
             ..Members::default()
         };
         let senders = Senders::of(messages, &members);
+        // Mentions written out named, with the number beside the
+        // name, in every format: the text, the page and the JSON
+        // all read the same line.
+        let namer = senders.mention_namer();
         let messages: Vec<&Message> = messages
             .iter()
             .filter(|message| {
@@ -172,7 +176,7 @@ impl Export {
                 text: if message.deleted {
                     Some(self.words.deleted.to_owned())
                 } else {
-                    message.text.clone()
+                    message.text.as_deref().map(|text| namer.name_text(text))
                 },
                 file: file.as_ref().map(|(_, name)| name.clone()),
                 source: file.map(|(source, _)| source),

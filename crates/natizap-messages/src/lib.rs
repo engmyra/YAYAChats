@@ -29,6 +29,7 @@ mod media;
 mod media_browser;
 mod media_view;
 mod message;
+mod office;
 mod overview;
 mod pdf;
 mod photo_drafts;

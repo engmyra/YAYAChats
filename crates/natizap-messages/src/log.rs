@@ -7,7 +7,8 @@ use natizap_ocr::TextModels;
 use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::whatsapp_rust::types::events::EventKind;
 use natizap_protocol::{
-    Anchor, ChatId, ContentKind, Forward, PersonName, Protocol, Received, Typing, Unread,
+    Anchor, ChatId, ContentKind, Forward, HistoryText, PersonName, Protocol, Received, Typing,
+    Unread,
 };
 use natizap_speech::SpeechModel;
 
@@ -1007,6 +1008,22 @@ impl MessageLog {
     pub fn last_active(&self, addresses: Vec<ChatId>, cx: &App) -> Task<HashMap<ChatId, i64>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move { overview::read_last_active(&path, &addresses) })
+    }
+
+    /// The newest `limit` shareable text messages of the chat filed
+    /// under `addresses`, oldest first, read off the UI thread: what
+    /// sharing recent messages with a member who joined lately
+    /// sends.
+    pub fn recent_text_history(
+        &self,
+        addresses: Vec<ChatId>,
+        limit: usize,
+        cx: &App,
+    ) -> Task<Vec<HistoryText>> {
+        let path = self.store_path.clone();
+        cx.background_spawn(
+            async move { overview::read_recent_text_history(&path, &addresses, limit) },
+        )
     }
 
     /// Everything `addresses`' chat shared: media, docs and links. Read off

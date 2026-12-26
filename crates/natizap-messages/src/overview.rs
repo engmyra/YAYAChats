@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{Image, ImageSource, SharedString};
-use natizap_protocol::{ChatId, ContentKind};
+use natizap_protocol::{ChatId, ContentKind, HistoryText};
 
 use crate::items::{MediaView, media_view};
 use crate::message::Message;
@@ -109,5 +109,23 @@ pub(crate) fn read_last_active(path: &Path, chats: &[ChatId]) -> HashMap<ChatId,
     read().unwrap_or_else(|error| {
         tracing::warn!(%error, "could not read who last wrote in the chat");
         HashMap::new()
+    })
+}
+
+/// The newest `limit` shareable text messages in `chats`, oldest
+/// first, from the store at `path`: what sharing recent messages
+/// with a member who joined lately sends. Blocks on the database;
+/// run it off the UI thread.
+pub(crate) fn read_recent_text_history(
+    path: &Path,
+    chats: &[ChatId],
+    limit: usize,
+) -> Vec<HistoryText> {
+    let read = || -> rusqlite::Result<Vec<HistoryText>> {
+        MessageStore::open_reading(path)?.recent_text_history(chats, limit)
+    };
+    read().unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the chat's recent messages");
+        Vec::new()
     })
 }

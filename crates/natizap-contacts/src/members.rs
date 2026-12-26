@@ -143,7 +143,9 @@ impl ProfilePanel {
         } else {
             total.min(FIRST_MEMBERS)
         };
-        let admin = self.own_admin();
+        // The menu on a member: running the group for an admin, and
+        // sharing recent messages where the group's rule allows.
+        let menu = self.own_admin() || self.can_share_history(cx);
         let rows: Vec<Stateful<Div>> = listed
             .iter()
             .take(shown)
@@ -165,8 +167,8 @@ impl ProfilePanel {
                     .cursor_pointer()
                     .hover(|row| row.bg(rgb(theme.raised)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(opened.clone())));
-                if admin {
-                    Self::admin_controls(row, member, index, theme, cx)
+                if menu {
+                    Self::member_controls(row, member, index, theme, cx)
                 } else {
                     row
                 }
@@ -220,16 +222,16 @@ impl ProfilePanel {
 }
 
 impl ProfilePanel {
-    /// `row` with the ways an admin runs `member`: a right click, or the
+    /// `row` with the menu for `member`: a right click, or the
     /// button at its end.
-    fn admin_controls(
+    fn member_controls(
         row: Stateful<Div>,
         member: &Listed,
         index: usize,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        // An admin runs each member from a right click or the
+        // Each member's menu opens from a right click or the
         // button at the row's end.
         let (address, ranked) = (member.address.clone(), member.role != Role::Member);
         let pressed = address.clone();

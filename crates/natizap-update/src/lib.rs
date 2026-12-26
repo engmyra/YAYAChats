@@ -37,6 +37,11 @@ const OFF_LOOK: Duration = Duration::from_secs(60);
 /// version last run, and a version whose install was started, whose
 /// "update done" the next start shows once.
 const STATE: &str = "update.conf";
+/// The release notes of the version last offered, kept beside
+/// [`STATE`] (its version on the first line, the notes after it)
+/// so the first start of that version can show them on the
+/// changelog card once, even offline.
+const NOTES: &str = "update-notes.txt";
 
 /// Why an update could not be found or applied.
 #[derive(Debug, thiserror::Error)]
@@ -84,15 +89,21 @@ enum Stage {
         version: Version,
         staged: Staged,
         page: String,
+        notes: String,
     },
     /// The package manager is installing it.
     Installing,
     /// A newer version exists, to download by hand from `page`: this copy
     /// was not installed in a way natizap can update, or updating failed.
-    Offered { version: Version, page: String },
+    Offered {
+        version: Version,
+        page: String,
+        notes: String,
+    },
     /// This start is the first of a newer version than the last run:
-    /// "update done", shown once, until dismissed or replaced.
-    Done { version: Version },
+    /// "update done" with its release notes, shown once on the
+    /// changelog card, until dismissed or replaced.
+    Done { version: Version, notes: String },
 }
 
 /// Who applies an update once it is ready.
@@ -120,6 +131,9 @@ pub struct Updater {
     /// A version the user put off with Later: hidden, and not installed
     /// on close, until the next start.
     dismissed: Option<Version>,
+    /// The changelog card shrunk to its pill by its minimize
+    /// button; the chevron on the pill expands it again.
+    changelog_minimized: bool,
     _looking: Task<()>,
 }
 
@@ -162,6 +176,41 @@ impl Updater {
             kept.pending = None;
         }
         kept.write(&state);
+        let notes = if done {
+            read_notes(&state, &current)
+        } else {
+            String::new()
+        };
+        if done && notes.is_empty() && applied == Applied::ByUser {
+            // Updated by hand, or by a version from before the
+            // notes were kept: ask GitHub for this version's notes
+            // so the card can still say what changed. Offline, the
+            // card shows without them.
+            let (version, wanted, state) = (current.clone(), current.clone(), state.clone());
+            cx.spawn(async move |this, cx| {
+                let fetched = cx
+                    .background_spawn(async move { Release::notes_for(&version) })
+                    .await;
+                if let Ok(notes) = fetched
+                    && !notes.is_empty()
+                {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Stage::Done {
+                            version: shown,
+                            notes: held,
+                        } = &mut this.stage
+                            && *shown == wanted
+                            && held.is_empty()
+                        {
+                            *held = notes.clone();
+                            write_notes(&state, shown, &notes);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         tracing::info!(?install, ?applied, auto = kept.auto, "updates");
         let looking = Self::look(install.clone(), cache, cx);
         Self {
@@ -169,6 +218,7 @@ impl Updater {
             stage: if done {
                 Stage::Done {
                     version: current.clone(),
+                    notes,
                 }
             } else {
                 Stage::Current
@@ -178,6 +228,7 @@ impl Updater {
             state,
             seen: current,
             dismissed: None,
+            changelog_minimized: false,
             _looking: looking,
         }
     }
@@ -223,12 +274,20 @@ impl Updater {
     }
 
     fn show(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        // Keep the offered version's notes beside the download:
+        // its first start shows them on the changelog card once.
+        match &stage {
+            Stage::Ready { version, notes, .. } | Stage::Offered { version, notes, .. } => {
+                write_notes(&self.state, version, notes);
+            }
+            Stage::Current | Stage::Installing | Stage::Done { .. } => {}
+        }
         self.stage = stage;
         cx.notify();
         if self.applied == Applied::Unattended {
             match &self.stage {
                 Stage::Ready { .. } => self.apply(cx),
-                Stage::Offered { version, page } => {
+                Stage::Offered { version, page, .. } => {
                     tracing::warn!(%version, %page, "update by hand: this copy cannot install it");
                 }
                 Stage::Current | Stage::Installing | Stage::Done { .. } => {}
@@ -275,6 +334,46 @@ impl Updater {
         cx.notify();
     }
 
+    /// The changelog card this start owes, when it is the first
+    /// start of a newer version: that version, its release notes
+    /// (empty when none could be had), and whether the card is
+    /// shrunk to its pill. Shown once: the version is already
+    /// kept as seen, so the next start owes nothing.
+    #[must_use]
+    pub fn changelog(&self) -> Option<(Version, String, bool)> {
+        match &self.stage {
+            Stage::Done { version, notes } => {
+                Some((version.clone(), notes.clone(), self.changelog_minimized))
+            }
+            _ => None,
+        }
+    }
+
+    /// Shrinks the changelog card to its pill, or expands it back.
+    pub fn set_changelog_minimized(&mut self, minimized: bool, cx: &mut Context<Self>) {
+        self.changelog_minimized = minimized;
+        cx.notify();
+    }
+
+    /// Dismisses the changelog card for good: this version's card
+    /// never shows again.
+    pub fn dismiss_changelog(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.stage, Stage::Done { .. }) {
+            self.stage = Stage::Current;
+            self.changelog_minimized = false;
+            cx.notify();
+        }
+    }
+
+    /// Opens this version's release page, from the changelog card.
+    pub fn open_changelog_page(&self, cx: &mut Context<Self>) {
+        if let Stage::Done { version, .. } = &self.stage {
+            cx.open_url(&format!(
+                "https://github.com/engmyra/YAYAChats/releases/tag/v{version}"
+            ));
+        }
+    }
+
     /// The user is closing natizap for real (the close warning, when
     /// one was owed, already answered): installs a downloaded update
     /// now when auto update is on and it was not put off with Later.
@@ -289,6 +388,7 @@ impl Updater {
             version,
             staged,
             page,
+            notes,
         } = self.stage.clone()
         else {
             return false;
@@ -308,7 +408,7 @@ impl Updater {
                         true
                     }
                     Err(error) => {
-                        self.failed(&error, version, page, cx);
+                        self.failed(&error, version, page, notes, cx);
                         true
                     }
                 }
@@ -324,7 +424,7 @@ impl Updater {
                     let _ = this.update(cx, |this, cx| match installed {
                         // Closed on purpose: do not start it again.
                         Ok(_) => cx.quit(),
-                        Err(error) => this.failed(&error, version, page, cx),
+                        Err(error) => this.failed(&error, version, page, notes, cx),
                     });
                 })
                 .detach();
@@ -374,11 +474,12 @@ impl Updater {
                 staged: Staged::Installer(file),
                 version,
                 page,
+                notes,
             } => {
                 if matches!(self.install, Install::Setup) {
                     match Install::run_setup(&file) {
                         Ok(()) => cx.quit(),
-                        Err(error) => self.failed(&error, version, page, cx),
+                        Err(error) => self.failed(&error, version, page, notes, cx),
                     }
                     return;
                 }
@@ -391,7 +492,7 @@ impl Updater {
                         .await;
                     let _ = this.update(cx, |this, cx| match installed {
                         Ok(executable) => this.relaunch(executable, cx),
-                        Err(error) => this.failed(&error, version, page, cx),
+                        Err(error) => this.failed(&error, version, page, notes, cx),
                     });
                 })
                 .detach();
@@ -406,16 +507,56 @@ impl Updater {
         error: &UpdateError,
         version: Version,
         page: String,
+        notes: String,
         cx: &mut Context<Self>,
     ) {
         tracing::error!(%error, "update not installed");
-        self.show(Stage::Offered { version, page }, cx);
+        self.show(
+            Stage::Offered {
+                version,
+                page,
+                notes,
+            },
+            cx,
+        );
     }
 }
 
 /// This copy's version.
 fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
+}
+
+/// Where the kept release notes sit, beside [`STATE`].
+fn notes_path(state: &std::path::Path) -> PathBuf {
+    state.with_file_name(NOTES)
+}
+
+/// Keeps `version`'s release notes for its first start's
+/// changelog card. Empty notes keep nothing.
+fn write_notes(state: &std::path::Path, version: &Version, notes: &str) {
+    if notes.is_empty() {
+        return;
+    }
+    let path = notes_path(state);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(error) = std::fs::write(&path, format!("{version}\n{notes}\n")) {
+        tracing::warn!(%error, path = %path.display(), "could not keep the release notes");
+    }
+}
+
+/// The kept release notes for `version`, empty when none were
+/// kept or the kept ones are another version's.
+fn read_notes(state: &std::path::Path, version: &Version) -> String {
+    let Ok(text) = std::fs::read_to_string(notes_path(state)) else {
+        return String::new();
+    };
+    match text.split_once('\n') {
+        Some((kept, notes)) if kept.trim() == version.to_string() => notes.trim().to_owned(),
+        _ => String::new(),
+    }
 }
 
 /// The choices kept in [`STATE`], one `key=value` a line.
@@ -513,7 +654,7 @@ impl Render for UpdateSettings {
                                     "YAYAChats looks for a new signed version, downloads it \
                                      in the background, and installs it when you close \
                                      YAYAChats or press Restart to update. After it starts \
-                                     again it says update done once. Off, nothing is \
+                                     again it shows what changed once. Off, nothing is \
                                      looked for or downloaded.",
                                 )),
                         ),
@@ -542,12 +683,14 @@ fn find(
     let offered = Stage::Offered {
         version: release.version.clone(),
         page: release.page.clone(),
+        notes: release.notes.clone(),
     };
     match install.stage(&release, cache) {
         Ok(Some(staged)) => Ok(Some(Stage::Ready {
             version: release.version,
             staged,
             page: release.page,
+            notes: release.notes,
         })),
         Ok(None) => Ok(Some(offered)),
         Err(error) => {
@@ -567,14 +710,9 @@ impl Render for Updater {
         }
         let (note, action): (SharedString, Option<&'static str>) = match &self.stage {
             Stage::Current => return div().into_any_element(),
-            Stage::Done { version } => (
-                fill(
-                    cx.tr("Update done — YAYAChats {version}"),
-                    &[("version", &version.to_string())],
-                )
-                .into(),
-                None,
-            ),
+            // The changelog card over the window says it, with
+            // the release notes; the title strip stays quiet.
+            Stage::Done { .. } => return div().into_any_element(),
             Stage::Ready { version, .. } => (
                 fill(
                     cx.tr("YAYAChats {version} is ready"),
@@ -649,6 +787,17 @@ mod tests {
         };
         kept.write(&path);
         assert_eq!(Kept::read(&path), kept);
+        // Release notes kept for one version read back for that
+        // version alone, so the changelog card shows once and
+        // never another version's notes.
+        let version = Version::parse("1.0.2").unwrap_or_else(|_| Version::new(0, 0, 0));
+        write_notes(&path, &version, "What is new\n\u{2022} Faster chats");
+        assert_eq!(
+            read_notes(&path, &version),
+            "What is new\n\u{2022} Faster chats"
+        );
+        let other = Version::parse("1.0.3").unwrap_or_else(|_| Version::new(0, 0, 0));
+        assert_eq!(read_notes(&path, &other), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -65,7 +65,7 @@ impl ConversationView {
         self.viewing = None;
         // A document gone to from its own viewer closes it too,
         // as the carousel does.
-        self.close_pdf(cx);
+        self.close_reader(cx);
         if self.carousel.take().is_some() {
             natizap_ui::release_pictures(natizap_ui::PictureSize::Full, cx);
             natizap_ui::release_pictures(natizap_ui::PictureSize::Tile, cx);
