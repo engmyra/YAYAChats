@@ -2,7 +2,9 @@ use super::*;
 use crate::text_search::{Case, Kind};
 use std::path::PathBuf;
 
-use natizap_protocol::{ContentKind, Extra, HdThumbnail, LinkPreview, Poll};
+use natizap_protocol::{
+    CallDetails, CallOutcome, ContentKind, Extra, HdThumbnail, LinkPreview, Poll,
+};
 
 fn message(chat: &str, id: &str, sent_at: i64, text: &str) -> Message {
     Message {
@@ -1825,5 +1827,44 @@ fn links_page_by_link_and_search_and_starred_and_status_page_too() -> rusqlite::
     assert_eq!(contacts[0].chat.as_str(), "ana@s.whatsapp.net");
     assert_eq!(contacts[0].author.as_deref(), Some("Ana"));
     let _ = std::fs::remove_file(&file);
+    Ok(())
+}
+
+#[test]
+fn a_call_answered_on_the_phone_corrects_its_missed_bubble() -> rusqlite::Result<()> {
+    // Filed missed first (stale offer replay), then the later word:
+    // answered on another device. The bubble must take the
+    // correction, and a later missed copy must not downgrade it.
+    let mut store = MessageStore::in_memory()?;
+    let call = |outcome| {
+        let mut message = message("1@s.whatsapp.net", "CALL1", 10, "");
+        message.kind = ContentKind::VoiceCall;
+        message.extra = Some(Extra::Call(CallDetails {
+            incoming: true,
+            outcome,
+            seconds: None,
+        }));
+        MessageChange::Received(message)
+    };
+    store.apply(&[call(CallOutcome::Missed)])?;
+    store.apply(&[call(CallOutcome::AnsweredElsewhere)])?;
+    let chats = [ChatId::new("1@s.whatsapp.net")];
+    let kept = store.latest(&chats, 1)?;
+    assert!(matches!(
+        kept[0].extra,
+        Some(Extra::Call(CallDetails {
+            outcome: CallOutcome::AnsweredElsewhere,
+            ..
+        }))
+    ));
+    store.apply(&[call(CallOutcome::Missed)])?;
+    let kept = store.latest(&chats, 1)?;
+    assert!(matches!(
+        kept[0].extra,
+        Some(Extra::Call(CallDetails {
+            outcome: CallOutcome::AnsweredElsewhere,
+            ..
+        }))
+    ));
     Ok(())
 }

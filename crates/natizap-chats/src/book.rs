@@ -834,6 +834,27 @@ impl ChatBook {
                     let same_call = current
                         .is_some_and(|current| current.id.is_some() && current.id == preview.id);
                     let latest = current.is_none_or(|current| preview.sent_at >= current.sent_at);
+                    if same_call {
+                        // The later word on the same call: answered
+                        // on another device after it previewed as
+                        // missed takes the missed unread back.
+                        let was_missed = current.is_some_and(|current| {
+                            matches!(
+                                current.kind,
+                                ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall
+                            )
+                        });
+                        let now_missed = matches!(
+                            preview.kind,
+                            ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall
+                        );
+                        if was_missed
+                            && !now_missed
+                            && chat.read_until.is_none_or(|until| preview.sent_at > until)
+                        {
+                            chat.unread = chat.unread.saturating_sub(1);
+                        }
+                    }
                     if !same_call && latest {
                         let missed = matches!(
                             preview.kind,
@@ -2059,6 +2080,19 @@ mod tests {
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
         book.apply(ChatChange::Call(chat.clone(), missed("C2", 20)));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // The later word on C2: answered on the phone after all.
+        // Its missed unread comes back off.
+        book.apply(ChatChange::Call(chat.clone(), missed("C9", 25)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        let mut corrected = missed("C9", 25);
+        corrected.kind = ContentKind::VoiceCall;
+        book.apply(ChatChange::Call(chat.clone(), corrected));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|c| c.preview.as_ref().map(|p| p.kind)),
+            Some(ContentKind::VoiceCall)
+        );
         // An answered or outgoing call is news, not unread.
         let mut answered = missed("C3", 30);
         answered.kind = ContentKind::VoiceCall;

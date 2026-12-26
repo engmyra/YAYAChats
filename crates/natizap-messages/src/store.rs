@@ -2799,7 +2799,22 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                  media_hd_thumbnail_sha256 = coalesce(media_hd_thumbnail_sha256, excluded.media_hd_thumbnail_sha256),
                  media_hd_thumbnail_enc_sha256 = coalesce(media_hd_thumbnail_enc_sha256, excluded.media_hd_thumbnail_enc_sha256),
                  sender_phone = coalesce(sender_phone, excluded.sender_phone),
-                 extra = coalesce(extra, excluded.extra),
+                 extra = CASE
+                     WHEN extra LIKE 'call' || char(9) || '%'
+                      AND excluded.extra LIKE 'call' || char(9) || '%'
+                      AND (extra LIKE '%' || char(9) || 'missed' || char(9) || '%'
+                        OR extra LIKE '%' || char(9) || 'declined' || char(9) || '%')
+                      AND (excluded.extra LIKE '%' || char(9) || 'answered' || char(9) || '%'
+                        OR excluded.extra LIKE '%' || char(9) || 'answered_elsewhere' || char(9) || '%')
+                     THEN excluded.extra
+                     ELSE coalesce(extra, excluded.extra) END,
+                 kind = CASE
+                     WHEN kind IN ('Missed voice call', 'Missed video call')
+                      AND excluded.kind IN ('Voice call', 'Video call')
+                      AND excluded.extra LIKE 'call' || char(9) || '%'
+                      AND (excluded.extra LIKE '%' || char(9) || 'answered' || char(9) || '%'
+                        OR excluded.extra LIKE '%' || char(9) || 'answered_elsewhere' || char(9) || '%')
+                     THEN excluded.kind ELSE kind END,
                  forwarding = coalesce(forwarding, excluded.forwarding),
                  media_pages = coalesce(media_pages, excluded.media_pages),
                  link_url = coalesce(link_url, excluded.link_url),

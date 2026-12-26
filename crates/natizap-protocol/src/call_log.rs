@@ -1,7 +1,7 @@
 //! The account's call history: every call that rang on its devices or was
 //! made from its phone, how it ended and how long it lasted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use whatsapp_rust::prelude::{Event, EventKind, wa};
 use whatsapp_rust::wacore::types::call::{CallAction, ElsewhereOutcome};
@@ -86,13 +86,21 @@ struct Ringing {
 pub struct CallFollower {
     ringing: HashMap<String, Ringing>,
     answered: AnsweredHere,
+    /// Calls already reported, newest last: a later word on one of
+    /// them — answered on the phone after a missed report, say —
+    /// is reported again as a correction, never dropped.
+    ended: VecDeque<CallRecord>,
 }
+
+/// How many ended calls stay correctable.
+const ENDED_KEPT: usize = 128;
 
 impl CallFollower {
     pub(crate) fn new(answered: AnsweredHere) -> Self {
         Self {
             ringing: HashMap::new(),
             answered,
+            ended: VecDeque::new(),
         }
     }
 
@@ -113,18 +121,26 @@ impl CallFollower {
                 self.action(&call.action, peer, at).into_iter().collect()
             }
             Event::CallEndedElsewhere(ended) => {
+                let outcome = match ended.outcome {
+                    ElsewhereOutcome::Accepted => CallOutcome::AnsweredElsewhere,
+                    ElsewhereOutcome::Rejected => CallOutcome::Declined,
+                    _ => return Vec::new(),
+                };
                 if let Some(ringing) = self.ringing.get_mut(&ended.call_id) {
-                    ringing.outcome = match ended.outcome {
-                        ElsewhereOutcome::Accepted => Some(CallOutcome::AnsweredElsewhere),
-                        ElsewhereOutcome::Rejected => Some(CallOutcome::Declined),
-                        _ => ringing.outcome,
-                    };
+                    ringing.outcome = Some(outcome);
+                    Vec::new()
+                } else {
+                    // The call was already reported, missed say, and
+                    // only now says another device dealt with it:
+                    // report the correction.
+                    self.correct(&ended.call_id, outcome, None)
+                        .into_iter()
+                        .collect()
                 }
-                Vec::new()
             }
             // A call that rang while natizap was offline, replayed without
             // its offer: whether it was a video call is lost.
-            Event::MissedCall(missed) => vec![CallRecord {
+            Event::MissedCall(missed) => vec![self.remember(CallRecord {
                 id: missed.call_id.clone(),
                 peer: ChatId::new(&missed.from.to_non_ad().to_string()),
                 group: None,
@@ -133,16 +149,52 @@ impl CallFollower {
                 outcome: CallOutcome::Missed,
                 at: missed.timestamp.as_secs(),
                 seconds: None,
-            }],
+            })],
             Event::HistorySync(history) => history.get().map_or_else(Vec::new, |history| {
                 history
                     .call_log_records
                     .iter()
                     .filter_map(from_history)
+                    .map(|record| self.remember(record))
                     .collect()
             }),
             _ => Vec::new(),
         }
+    }
+
+    /// Keeps `record` correctable and hands it back to report.
+    fn remember(&mut self, record: CallRecord) -> CallRecord {
+        self.ended.retain(|kept| kept.id != record.id);
+        self.ended.push_back(record.clone());
+        while self.ended.len() > ENDED_KEPT {
+            self.ended.pop_front();
+        }
+        record
+    }
+
+    /// The later word on an already-reported call: the same record
+    /// with `outcome`, when that changes anything. An answered call
+    /// is never corrected back to missed or declined.
+    fn correct(
+        &mut self,
+        call_id: &str,
+        outcome: CallOutcome,
+        seconds: Option<u32>,
+    ) -> Option<CallRecord> {
+        let kept = self.ended.iter().find(|kept| kept.id == call_id)?.clone();
+        let answered = matches!(
+            kept.outcome,
+            CallOutcome::Answered | CallOutcome::AnsweredElsewhere
+        );
+        if kept.outcome == outcome || answered {
+            return None;
+        }
+        let mut record = kept;
+        record.outcome = outcome;
+        if seconds.is_some() {
+            record.seconds = seconds;
+        }
+        Some(self.remember(record))
     }
 
     fn action(&mut self, action: &CallAction, peer: ChatId, at: i64) -> Option<CallRecord> {
@@ -181,8 +233,12 @@ impl CallFollower {
             CallAction::Accept { call_id, .. } => {
                 if let Some(ringing) = self.ringing.get_mut(call_id) {
                     ringing.outcome = Some(CallOutcome::AnsweredElsewhere);
+                    None
+                } else {
+                    // Answered on another device after the call was
+                    // already reported missed: correct it.
+                    self.correct(call_id, CallOutcome::AnsweredElsewhere, None)
                 }
-                None
             }
             // `busy` is one device that cannot take the call, while the
             // others keep ringing; no reason is the user declining.
@@ -202,7 +258,18 @@ impl CallFollower {
                 duration,
                 ..
             } => {
-                let ringing = self.ringing.remove(call_id)?;
+                let Some(ringing) = self.ringing.remove(call_id) else {
+                    // No ring here — already reported, missed say —
+                    // but the ending says another device answered
+                    // or declined: correct the earlier report.
+                    let outcome = match reason.as_deref() {
+                        Some("accepted_elsewhere") => CallOutcome::AnsweredElsewhere,
+                        Some("rejected_elsewhere") => CallOutcome::Declined,
+                        _ => return None,
+                    };
+                    let seconds = duration.map(|millis| millis.saturating_add(500) / 1000);
+                    return self.correct(call_id, outcome, seconds);
+                };
                 let answered_here = self
                     .answered
                     .contains(call_id)
@@ -213,25 +280,27 @@ impl CallFollower {
                     (None, Some("rejected_elsewhere")) => CallOutcome::Declined,
                     (None, _) => CallOutcome::Missed,
                 };
-                Some(CallRecord {
-                    id: call_id.clone(),
-                    peer: ringing.peer,
-                    group: ringing.group,
-                    incoming: true,
-                    video: ringing.video,
-                    outcome,
-                    at: ringing.at,
-                    // The stanza gives the length in milliseconds, unlike the
-                    // call history, which gives seconds.
-                    seconds: duration
-                        .map(|millis| millis.saturating_add(500) / 1000)
-                        .filter(|_| {
-                            matches!(
-                                outcome,
-                                CallOutcome::Answered | CallOutcome::AnsweredElsewhere
-                            )
-                        }),
-                })
+                Some(
+                    self.remember(CallRecord {
+                        id: call_id.clone(),
+                        peer: ringing.peer,
+                        group: ringing.group,
+                        incoming: true,
+                        video: ringing.video,
+                        outcome,
+                        at: ringing.at,
+                        // The stanza gives the length in milliseconds, unlike the
+                        // call history, which gives seconds.
+                        seconds: duration
+                            .map(|millis| millis.saturating_add(500) / 1000)
+                            .filter(|_| {
+                                matches!(
+                                    outcome,
+                                    CallOutcome::Answered | CallOutcome::AnsweredElsewhere
+                                )
+                            }),
+                    }),
+                )
             }
             _ => None,
         }
@@ -283,7 +352,9 @@ fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
 #[cfg(test)]
 mod tests {
     use whatsapp_rust::Jid;
-    use whatsapp_rust::wacore::types::call::IncomingCall;
+    use whatsapp_rust::wacore::types::call::{
+        CallEndedElsewhere, ElsewhereOutcome, IncomingCall, MissedCall, MissedReason,
+    };
 
     use super::*;
 
@@ -384,6 +455,76 @@ mod tests {
             ended(&mut follower, &terminate(None, None)),
             Some((CallOutcome::Declined, None))
         );
+    }
+
+    fn missed_event() -> Event {
+        Event::MissedCall(MissedCall::new(
+            caller(),
+            "CALL1".into(),
+            whatsapp_rust::time::now_utc(),
+            MissedReason::Offline,
+        ))
+    }
+
+    #[test]
+    fn a_missed_report_is_corrected_when_the_phone_answered() {
+        // The offer replayed stale while the app was offline, so the
+        // call reported missed; then WhatsApp says another device
+        // answered it. The correction must be reported, not dropped.
+        let mut follower = CallFollower::new(AnsweredHere::default());
+        assert_eq!(
+            ended(&mut follower, &missed_event()),
+            Some((CallOutcome::Missed, None))
+        );
+        let elsewhere = Event::CallEndedElsewhere(CallEndedElsewhere::new(
+            caller(),
+            "CALL1".into(),
+            whatsapp_rust::time::now_utc(),
+            ElsewhereOutcome::Accepted,
+        ));
+        assert_eq!(
+            ended(&mut follower, &elsewhere),
+            Some((CallOutcome::AnsweredElsewhere, None))
+        );
+        // The same word again corrects nothing.
+        assert_eq!(follower.hear(&elsewhere), Vec::new());
+    }
+
+    #[test]
+    fn a_missed_report_is_corrected_by_a_late_accepted_elsewhere_ending() {
+        let mut follower = CallFollower::new(AnsweredHere::default());
+        follower.hear(&offer());
+        assert_eq!(
+            ended(&mut follower, &terminate(Some("timeout"), None)),
+            Some((CallOutcome::Missed, None))
+        );
+        assert_eq!(
+            ended(
+                &mut follower,
+                &terminate(Some("accepted_elsewhere"), Some(42_000))
+            ),
+            Some((CallOutcome::AnsweredElsewhere, Some(42)))
+        );
+    }
+
+    #[test]
+    fn an_answered_call_is_never_corrected_back_to_missed() {
+        let mut follower = CallFollower::new(AnsweredHere::default());
+        follower.hear(&offer());
+        assert_eq!(
+            ended(
+                &mut follower,
+                &terminate(Some("accepted_elsewhere"), Some(5_000))
+            ),
+            Some((CallOutcome::AnsweredElsewhere, Some(5)))
+        );
+        let elsewhere = Event::CallEndedElsewhere(CallEndedElsewhere::new(
+            caller(),
+            "CALL1".into(),
+            whatsapp_rust::time::now_utc(),
+            ElsewhereOutcome::Rejected,
+        ));
+        assert_eq!(follower.hear(&elsewhere), Vec::new());
     }
 
     #[test]
