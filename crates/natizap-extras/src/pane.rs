@@ -246,6 +246,9 @@ pub struct AzanCall {
     pub details: String,
     /// Whether the user silenced this azan from the card or the pane.
     pub silenced: bool,
+    /// Whether the card is minimized to a small pill while the
+    /// azan sounds; it closes by itself when the sound ends.
+    pub minimized: bool,
     /// When the card goes by itself, silencing what still sounds.
     until: Instant,
 }
@@ -929,6 +932,54 @@ impl ExtrasPane {
         }
     }
 
+    /// Minimizes the azan card to a small pill: the sound keeps
+    /// playing, and the pill closes by itself when the sound
+    /// ends. A card already silent stays minimized until it is
+    /// expanded, dismissed or its time runs out, as before.
+    pub fn minimize_azan(&mut self, cx: &mut Context<Self>) {
+        if let Some(call) = &mut self.azan_call {
+            call.minimized = true;
+        }
+        if !self.azan_sounding() {
+            return;
+        }
+        // Watch for the sound's end once a second, only while
+        // minimized: expanding or dismissing ends the watch, and
+        // silencing counts as the sound ending.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_spawn(async {
+                    std::thread::sleep(Duration::from_secs(1));
+                })
+                .await;
+                let keep = this
+                    .update(cx, |pane, cx| {
+                        if !pane.azan_call.as_ref().is_some_and(|call| call.minimized) {
+                            return false;
+                        }
+                        if pane.azan_sounding() {
+                            return true;
+                        }
+                        pane.dismiss_azan();
+                        cx.notify();
+                        false
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Expands a minimized azan card back to the full card.
+    pub fn restore_azan(&mut self) {
+        if let Some(call) = &mut self.azan_call {
+            call.minimized = false;
+        }
+    }
+
     /// Dismisses the azan card, silencing what still sounds.
     pub fn dismiss_azan(&mut self) {
         self.stop_azan();
@@ -1020,6 +1071,7 @@ impl ExtrasPane {
             time: hhmm(at),
             details: self.azan_details(away),
             silenced: !self.azan_ring,
+            minimized: false,
             until: Instant::now() + Duration::from_secs(for_secs),
         });
     }

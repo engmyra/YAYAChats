@@ -6,7 +6,7 @@ use gpui::{
     AppContext as _, Bounds, Context, Div, FontWeight, SharedString, Window, WindowBounds,
     WindowHandle, WindowKind, div, point, px, rgb, size, svg,
 };
-use natizap_extras::{ExtrasMode, ExtrasPane};
+use natizap_extras::{AzanCall, ExtrasMode, ExtrasPane};
 use natizap_ui::motion::{fade_in, rise_in};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
@@ -37,6 +37,7 @@ impl Root {
             // shows over any place the moment the reminder fires.
             cx.observe(&pane, |root, _, cx| {
                 root.reconcile_azkar_float(cx);
+                root.reconcile_azan_float(cx);
                 cx.notify();
             })
             .detach();
@@ -100,153 +101,86 @@ impl Root {
     /// azan rings, and nothing at all while the remote prayer switch
     /// is false (the pane also silences it then).
     pub(super) fn azan_card(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !natizap_ui::prayer_enabled() {
+        // While the floating card shows over the desktop, the
+        // in-window one stays down: never both at once.
+        if self.azan_float.is_some() || !natizap_ui::prayer_enabled() {
             return None;
         }
         let pane = self.places.prayer.clone()?;
         let call = pane.read(cx).azan_call()?;
         let theme = *cx.theme();
-        let card = theme
-            .glass(div())
-            .id("azan-card")
-            .relative()
-            .w(px(340.0))
-            .overflow_hidden()
-            .rounded_2xl()
-            .bg(rgb(theme.raised))
-            .occlude()
-            .child(
+        if call.minimized {
+            return Some(
                 div()
-                    .relative()
-                    .px_5()
-                    .pt_6()
-                    .pb_5()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .size(px(84.0))
-                            .rounded_full()
-                            .bg(rgb(theme.accent))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                svg()
-                                    .path(Icon::Prayer.path())
-                                    .size(px(40.0))
-                                    .text_color(rgb(theme.accent_ink)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pt_4()
-                            .max_w_full()
-                            .truncate()
-                            .font_family(DISPLAY_FONT)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(20.0))
-                            .child(format!("{} · {}", call.name, call.time)),
-                    )
-                    .child(
-                        div()
-                            .pt_1()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(px(12.5))
-                            .text_color(rgb(theme.muted))
-                            .child(
-                                svg()
-                                    .path(Icon::Bell.path())
-                                    .size(px(13.0))
-                                    .text_color(rgb(theme.accent)),
-                            )
-                            .child(if call.silenced {
-                                "Azan silenced".to_owned()
-                            } else {
-                                "Azan ringing".to_owned()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .pt_1()
-                            .max_w_full()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .text_color(rgb(theme.muted))
-                            .child(call.details.clone()),
-                    )
-                    .child(
-                        div()
-                            .pt_6()
-                            .w_full()
-                            .flex()
-                            .justify_around()
-                            .child(azan_answer(
-                                (
-                                    "azan-silence",
-                                    Icon::Muted,
-                                    if call.silenced {
-                                        ButtonVariant::Ghost
-                                    } else {
-                                        ButtonVariant::Danger
-                                    },
-                                    if call.silenced { "Silenced" } else { "Silence" },
-                                ),
-                                theme,
-                                cx.listener(|root, _, _, cx| {
-                                    if let Some(pane) = root.places.prayer.clone() {
-                                        pane.update(cx, |pane, cx| {
-                                            pane.silence_azan();
-                                            cx.notify();
-                                        });
-                                    }
+                    .absolute()
+                    .top(natizap_ui::TITLE_STRIP_HEIGHT + px(8.0))
+                    .right(px(12.0))
+                    .child(azan_minimized_pill(
+                        &call,
+                        theme,
+                        cx.listener(|root, _, _, cx| {
+                            if let Some(pane) = root.places.prayer.clone() {
+                                pane.update(cx, |pane, cx| {
+                                    pane.restore_azan();
                                     cx.notify();
-                                }),
-                            ))
-                            .child(azan_answer(
-                                (
-                                    "azan-open-prayer",
-                                    Icon::Prayer,
-                                    ButtonVariant::Primary,
-                                    "Open Prayer",
-                                ),
-                                theme,
-                                cx.listener(|root, _, _, cx| {
-                                    // The pane itself carries the banner
-                                    // and Stop azan from here; the sound
-                                    // keeps ringing unless silenced.
-                                    if let Some(pane) = root.places.prayer.clone() {
-                                        pane.update(cx, |pane, cx| {
-                                            pane.dismiss_azan_keep_sound();
-                                            cx.notify();
-                                        });
-                                    }
-                                    root.show_extras_place(Place::Prayer, cx);
-                                }),
-                            ))
-                            .child(azan_answer(
-                                (
-                                    "azan-dismiss",
-                                    Icon::Close,
-                                    ButtonVariant::Secondary,
-                                    "Dismiss",
-                                ),
-                                theme,
-                                cx.listener(|root, _, _, cx| {
-                                    if let Some(pane) = root.places.prayer.clone() {
-                                        pane.update(cx, |pane, cx| {
-                                            pane.dismiss_azan();
-                                            cx.notify();
-                                        });
-                                    }
+                                });
+                            }
+                            cx.notify();
+                        }),
+                        cx.listener(|root, _, _, cx| {
+                            if let Some(pane) = root.places.prayer.clone() {
+                                pane.update(cx, |pane, cx| {
+                                    pane.dismiss_azan();
                                     cx.notify();
-                                }),
-                            )),
-                    ),
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    )),
             );
+        }
+        let card = azan_card_div(
+            &call,
+            theme,
+            cx.listener(|root, _, _, cx| {
+                if let Some(pane) = root.places.prayer.clone() {
+                    pane.update(cx, |pane, cx| {
+                        pane.silence_azan();
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }),
+            cx.listener(|root, _, _, cx| {
+                // The pane itself carries the banner and Stop azan
+                // from here; the sound keeps ringing unless silenced.
+                if let Some(pane) = root.places.prayer.clone() {
+                    pane.update(cx, |pane, cx| {
+                        pane.dismiss_azan_keep_sound();
+                        cx.notify();
+                    });
+                }
+                root.show_extras_place(Place::Prayer, cx);
+            }),
+            cx.listener(|root, _, _, cx| {
+                if let Some(pane) = root.places.prayer.clone() {
+                    pane.update(cx, |pane, cx| {
+                        pane.dismiss_azan();
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }),
+            cx.listener(|root, _, _, cx| {
+                if let Some(pane) = root.places.prayer.clone() {
+                    pane.update(cx, |pane, cx| {
+                        pane.minimize_azan(cx);
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }),
+        );
         Some(
             div()
                 .absolute()
@@ -261,6 +195,224 @@ impl Root {
                 )),
         )
     }
+}
+
+/// The azan card itself, shared by the window and the floating
+/// card over the desktop, so both show the same prayer, time,
+/// details and answers.
+fn azan_card_div(
+    call: &AzanCall,
+    theme: Theme,
+    on_silence: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_open: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_dismiss: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_minimize: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let card = theme
+        .glass(div())
+        .id("azan-card")
+        .relative()
+        .w(px(340.0))
+        .overflow_hidden()
+        .rounded_2xl()
+        .bg(rgb(theme.raised))
+        .occlude()
+        .child(
+            div()
+                .relative()
+                .px_5()
+                .pt_6()
+                .pb_5()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(84.0))
+                        .rounded_full()
+                        .bg(rgb(theme.accent))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path(Icon::Prayer.path())
+                                .size(px(40.0))
+                                .text_color(rgb(theme.accent_ink)),
+                        ),
+                )
+                .child(
+                    div()
+                        .pt_4()
+                        .max_w_full()
+                        .truncate()
+                        .font_family(DISPLAY_FONT)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(20.0))
+                        .child(format!("{} · {}", call.name, call.time)),
+                )
+                .child(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(
+                            svg()
+                                .path(Icon::Bell.path())
+                                .size(px(13.0))
+                                .text_color(rgb(theme.accent)),
+                        )
+                        .child(if call.silenced {
+                            "Azan silenced".to_owned()
+                        } else {
+                            "Azan ringing".to_owned()
+                        }),
+                )
+                .child(
+                    div()
+                        .pt_1()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(call.details.clone()),
+                )
+                .child(
+                    div()
+                        .pt_6()
+                        .w_full()
+                        .flex()
+                        .justify_around()
+                        .child(azan_answer(
+                            (
+                                "azan-silence",
+                                Icon::Muted,
+                                if call.silenced {
+                                    ButtonVariant::Ghost
+                                } else {
+                                    ButtonVariant::Danger
+                                },
+                                if call.silenced { "Silenced" } else { "Silence" },
+                            ),
+                            theme,
+                            on_silence,
+                        ))
+                        .child(azan_answer(
+                            (
+                                "azan-open-prayer",
+                                Icon::Prayer,
+                                ButtonVariant::Primary,
+                                "Open Prayer",
+                            ),
+                            theme,
+                            on_open,
+                        ))
+                        .child(azan_answer(
+                            (
+                                "azan-dismiss",
+                                Icon::Close,
+                                ButtonVariant::Secondary,
+                                "Dismiss",
+                            ),
+                            theme,
+                            on_dismiss,
+                        )),
+                ),
+        )
+        .child(
+            div().absolute().top(px(6.0)).right(px(6.0)).child(
+                Button::new("azan-minimize")
+                    .icon(Icon::Minimize)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .round()
+                    .tooltip("Minimize")
+                    .on_click(on_minimize),
+            ),
+        );
+    card
+}
+
+/// The minimized azan: a small pill naming the prayer while the
+/// sound plays, closing by itself when the sound ends. The
+/// chevron expands it back to the full card; the cross dismisses
+/// it, silencing what still sounds.
+fn azan_minimized_pill(
+    call: &AzanCall,
+    theme: Theme,
+    on_expand: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_dismiss: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    theme
+        .glass(div())
+        .id("azan-minimized")
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(px(18.0))
+        .bg(rgb(theme.raised))
+        .border_1()
+        .border_color(rgb(theme.accent))
+        .text_color(rgb(theme.text))
+        .child(
+            div()
+                .size(px(28.0))
+                .rounded_full()
+                .bg(rgb(theme.accent))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path(Icon::Prayer.path())
+                        .size(px(16.0))
+                        .text_color(rgb(theme.accent_ink)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} \u{b7} {}", call.name, call.time)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.muted))
+                        .child(if call.silenced {
+                            "Azan silenced"
+                        } else {
+                            "Azan ringing"
+                        }),
+                ),
+        )
+        .child(
+            Button::new("azan-expand")
+                .icon(Icon::ChevronUp)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Small)
+                .round()
+                .tooltip("Expand")
+                .on_click(on_expand),
+        )
+        .child(
+            Button::new("azan-minimized-dismiss")
+                .icon(Icon::Close)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Small)
+                .round()
+                .tooltip("Dismiss")
+                .on_click(on_dismiss),
+        )
 }
 
 /// How wide the floating azkar pill is, over the desktop's
@@ -453,6 +605,225 @@ impl Root {
         // update, removing it at once would update the root again.
         cx.defer(move |cx| {
             // Already closed by a click on it, when this fails.
+            let _ = float
+                .window
+                .update(cx, |_, window, _| window.remove_window());
+        });
+        cx.notify();
+    }
+}
+
+/// The floating azan card's window size: the 340px card and a
+/// transparent margin around it for its shadow.
+const AZAN_FLOAT_SIZE: (f32, f32) = (364.0, 324.0);
+
+/// The floating azan card while it is open, and which azan it
+/// carries, so a newer one replaces it and the same one is not
+/// opened twice.
+pub(super) struct AzanFloat {
+    window: WindowHandle<AzanFloatView>,
+    key: String,
+}
+
+/// The azan card in a window of its own, over the desktop while
+/// the main window is minimized, hidden in the tray or behind
+/// another app, as the floating azkar pill is. The same card and
+/// the same Silence, Open Prayer and Dismiss as in the window;
+/// Open Prayer brings the main window back on the Prayer place.
+pub(super) struct AzanFloatView {
+    pane: gpui::Entity<ExtrasPane>,
+    root: gpui::WeakEntity<Root>,
+    main: gpui::AnyWindowHandle,
+}
+
+impl Render for AzanFloatView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let Some(call) = self.pane.read(cx).azan_call() else {
+            // Ended or dismissed: the root removes this window;
+            // nothing shows in the beat before it goes.
+            return div().size_full().into_any_element();
+        };
+        if call.minimized {
+            let expand_pane = self.pane.clone();
+            let dismiss_pane = self.pane.clone();
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(azan_minimized_pill(
+                    &call,
+                    theme,
+                    move |_, window, cx| {
+                        expand_pane.update(cx, |pane, cx| {
+                            pane.restore_azan();
+                            cx.notify();
+                        });
+                        window.remove_window();
+                    },
+                    move |_, window, cx| {
+                        dismiss_pane.update(cx, |pane, cx| {
+                            pane.dismiss_azan();
+                            cx.notify();
+                        });
+                        window.remove_window();
+                    },
+                ))
+                .into_any_element();
+        }
+        let silence_pane = self.pane.clone();
+        let minimize_pane = self.pane.clone();
+        let open_pane = self.pane.clone();
+        let open_root = self.root.clone();
+        let main = self.main;
+        let dismiss_pane = self.pane.clone();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(rise_in(
+                SharedString::from(format!("azan-float-{}-{}", call.name, call.time)),
+                azan_card_div(
+                    &call,
+                    theme,
+                    move |_, _, cx| {
+                        silence_pane.update(cx, |pane, cx| {
+                            pane.silence_azan();
+                            cx.notify();
+                        });
+                    },
+                    move |_, window, cx| {
+                        open_pane.update(cx, |pane, cx| {
+                            pane.dismiss_azan_keep_sound();
+                            cx.notify();
+                        });
+                        let _ = open_root.update(cx, |root, cx| {
+                            root.show_extras_place(Place::Prayer, cx);
+                        });
+                        let _ = main.update(cx, |_, window, _| window.activate_window());
+                        window.remove_window();
+                    },
+                    move |_, window, cx| {
+                        dismiss_pane.update(cx, |pane, cx| {
+                            pane.dismiss_azan();
+                            cx.notify();
+                        });
+                        window.remove_window();
+                    },
+                    move |_, window, cx| {
+                        minimize_pane.update(cx, |pane, cx| {
+                            pane.minimize_azan(cx);
+                            cx.notify();
+                        });
+                        window.remove_window();
+                    },
+                ),
+                -12.0,
+            ))
+            .into_any_element()
+    }
+}
+
+impl Root {
+    /// Shows or removes the floating azan card as the window and
+    /// the azan now stand. Event-driven only, heard from the same
+    /// places as the floating azkar pill: the prayer pane (an
+    /// azan due, silenced, dismissed or ended) and the main
+    /// window's visibility and activation. While the main window
+    /// is presented the in-window card shows instead, never both;
+    /// minimizing or hiding it to the tray mid-azan moves the
+    /// card out over the desktop, and bringing the window back
+    /// moves it in again.
+    pub(super) fn reconcile_azan_float(&mut self, cx: &mut Context<Self>) {
+        let away = !self.main_visible || !self.main_active;
+        let showing = (away && natizap_ui::prayer_enabled())
+            .then(|| self.places.prayer.clone())
+            .flatten()
+            .and_then(|pane| pane.read(cx).azan_call().map(|call| (pane, call)));
+        let Some((pane, call)) = showing else {
+            self.close_azan_float(cx);
+            return;
+        };
+        let key = format!(
+            "{}-{}-{}",
+            call.name,
+            call.time,
+            if call.minimized { "min" } else { "full" }
+        );
+        if self
+            .azan_float
+            .as_ref()
+            .is_some_and(|float| float.key == key)
+        {
+            return;
+        }
+        self.close_azan_float(cx);
+        // Minimized, the pill sits small in the desktop's corner
+        // like the azkar pill; full, the card centers.
+        let float_size = if call.minimized {
+            size(px(320.0), px(76.0))
+        } else {
+            size(px(AZAN_FLOAT_SIZE.0), px(AZAN_FLOAT_SIZE.1))
+        };
+        // Above every other window, out of the taskbar, taking no
+        // focus, as the floating azkar pill: its buttons still
+        // answer a click without stealing the keyboard from what
+        // the user minimized natizap to do.
+        let mut options = crate::window_options("YAYAChats azan", float_size, float_size, cx);
+        options.kind = WindowKind::PopUp;
+        options.focus = false;
+        options.is_resizable = false;
+        options.is_minimizable = false;
+        // Full: centered on the primary display's visible
+        // bounds, as the card centers in the window and an
+        // incoming call asks for its answer. Minimized: the
+        // bottom-right corner, clear of the taskbar, out of the
+        // way until the sound ends and it closes by itself.
+        let minimized = call.minimized;
+        let origin = cx
+            .primary_display()
+            .map_or(point(px(24.0), px(24.0)), |display| {
+                let area = display.visible_bounds();
+                if minimized {
+                    point(
+                        area.right() - float_size.width - AZKAR_FLOAT_CORNER,
+                        area.bottom() - float_size.height - AZKAR_FLOAT_CORNER,
+                    )
+                } else {
+                    point(
+                        area.origin.x + (area.size.width - float_size.width) / 2.0,
+                        area.origin.y + (area.size.height - float_size.height) / 2.0,
+                    )
+                }
+            });
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, float_size)));
+        let root = cx.weak_entity();
+        let main = self.main_window;
+        match cx.open_window(options, |_, cx| {
+            cx.new(|cx| {
+                // Silencing from the card itself, or the azan
+                // ending, redraws it saying so.
+                cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+                AzanFloatView { pane, root, main }
+            })
+        }) {
+            Ok(window) => self.azan_float = Some(AzanFloat { window, key }),
+            Err(error) => {
+                tracing::error!(?error, "could not open the floating azan card");
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_azan_float(&mut self, cx: &mut Context<Self>) {
+        let Some(float) = self.azan_float.take() else {
+            return;
+        };
+        // As the floating azkar pill closes: deferred, and already
+        // closed by its own buttons when this fails.
+        cx.defer(move |cx| {
             let _ = float
                 .window
                 .update(cx, |_, window, _| window.remove_window());

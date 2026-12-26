@@ -88,6 +88,16 @@ pills at once, and restoring the window moves a showing azkar
 back to the window's top. The floating pill is event-driven
 only, reusing the pane's existing timer: no polling, and its
 window exists only while an azkar shows away from the window.
+The azan card likewise floats over
+the desktop, centered and taking no focus, while the main window
+is minimized, hidden in the tray or behind another app, with the
+same Silence, Open Prayer (bringing the window back) and Dismiss;
+never both cards at once, and restoring the window moves a
+ringing azan back inside. The card's minimize button shrinks it
+to a small pill (in the window's corner, or the desktop's while
+floating) while the sound keeps playing; the pill closes by
+itself when the sound ends, and its chevron expands the card
+again.
 
 ## Language
 

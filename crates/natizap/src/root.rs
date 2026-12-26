@@ -230,6 +230,12 @@ pub(crate) struct Root {
     /// shows and the main window is away. It exists only for the
     /// azkar's five seconds.
     azkar_float: Option<extras::AzkarFloat>,
+    /// The floating azan card over the desktop, while an azan
+    /// rings and the main window is away, as the azkar pill is.
+    azan_float: Option<extras::AzanFloat>,
+    /// This window's own handle, so the floating azan card's
+    /// Open Prayer can bring it back from minimized or the tray.
+    main_window: gpui::AnyWindowHandle,
     /// The last account logged out and its private data is being
     /// deleted: restart or close is the only way on, so relinking
     /// or adding an account cannot mix new data with the old.
@@ -423,6 +429,7 @@ impl Root {
         cx.observe_window_activation(window, |root, window, cx| {
             root.main_active = window.is_window_active();
             root.reconcile_azkar_float(cx);
+            root.reconcile_azan_float(cx);
             if window.is_window_active() {
                 if root.place == Place::Chats {
                     root.messages
@@ -443,6 +450,7 @@ impl Root {
         cx.observe_window_visibility(window, |root, visibility, _, cx| {
             root.main_visible = visibility.is_visible();
             root.reconcile_azkar_float(cx);
+            root.reconcile_azan_float(cx);
         })
         .detach();
         // Do Not Disturb or the app lock turning on takes the
@@ -450,10 +458,12 @@ impl Root {
         // itself, the next azkar due decides.
         cx.observe(&shared.focus, |root, _, cx| {
             root.reconcile_azkar_float(cx);
+            root.reconcile_azan_float(cx);
         })
         .detach();
         cx.observe(&shared.lock, |root, _, cx| {
             root.reconcile_azkar_float(cx);
+            root.reconcile_azan_float(cx);
         })
         .detach();
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
@@ -529,6 +539,7 @@ impl Root {
                     });
                     cx.observe(&pane, |root, _, cx| {
                         root.reconcile_azkar_float(cx);
+                        root.reconcile_azan_float(cx);
                         cx.notify();
                     })
                     .detach();
@@ -557,6 +568,8 @@ impl Root {
             main_visible: window.visibility().is_visible(),
             main_active: window.is_window_active(),
             azkar_float: None,
+            azan_float: None,
+            main_window: window.window_handle(),
             logout_restart: false,
         }
     }
