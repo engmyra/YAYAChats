@@ -3,8 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AppContext as _, Bounds, Context, Div, FontWeight, SharedString, Window, WindowBounds,
-    WindowHandle, WindowKind, div, point, px, rgb, size, svg,
+    AppContext as _, Bounds, Context, Div, FontWeight, SharedString, Stateful, Window,
+    WindowBounds, WindowHandle, WindowKind, div, point, px, rgb, size, svg,
 };
 use natizap_extras::{AzanCall, ExtrasMode, ExtrasPane};
 use natizap_ui::motion::{fade_in, rise_in};
@@ -207,7 +207,7 @@ fn azan_card_div(
     on_open: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_dismiss: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_minimize: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> Div {
+) -> Stateful<Div> {
     let card = theme
         .glass(div())
         .id("azan-card")
@@ -345,7 +345,7 @@ fn azan_minimized_pill(
     theme: Theme,
     on_expand: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_dismiss: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> Div {
+) -> Stateful<Div> {
     theme
         .glass(div())
         .id("azan-minimized")
