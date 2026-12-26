@@ -62,17 +62,23 @@ impl Root {
         let pane = self.places.prayer.clone()?;
         let (text, seq) = pane.read(cx).azkar()?;
         let theme = *cx.theme();
+        // A long azkar takes the pill's full width so its text
+        // wraps inside it: shrink-to-fit let the single line run
+        // past the pill and cut both ends off (fix315).
+        let long = azkar_lines(&text) > 1;
         Some(
             div()
                 .absolute()
                 .top(natizap_ui::TITLE_STRIP_HEIGHT + px(8.0))
                 .right(px(12.0))
                 .max_w(px(460.0))
+                .when(long, |pill| pill.w(px(460.0)))
                 .child(fade_in(
                     SharedString::from(format!("azkar-pill-{seq}")),
                     theme
                         .glass(div())
                         .id("azkar-pill")
+                        .w_full()
                         .px_4()
                         .py_2()
                         .rounded(px(18.0))
@@ -81,7 +87,14 @@ impl Root {
                         .border_color(rgb(theme.accent))
                         .text_size(px(15.0))
                         .line_height(gpui::relative(1.5))
-                        .child(div().max_w_full().text_center().child(text))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .max_w_full()
+                                .text_center()
+                                .child(text),
+                        )
                         .on_click(cx.listener(|root, _, _, cx| {
                             if let Some(pane) = root.places.prayer.clone() {
                                 pane.update(cx, |pane, cx| {
@@ -511,7 +524,18 @@ impl Render for AzkarFloatView {
                     .line_height(gpui::relative(1.5))
                     .text_color(rgb(theme.text))
                     .cursor_pointer()
-                    .child(div().text_center().child(self.text.clone()))
+                    // flex_1 + min_w_0: without them the text
+                    // keeps its single-line width inside the
+                    // flex pill, centered, and overflow_hidden
+                    // cuts both ends instead of wrapping (fix315).
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w_full()
+                            .text_center()
+                            .child(self.text.clone()),
+                    )
                     .on_click(move |_, window, cx| {
                         pane.update(cx, |pane, cx| {
                             pane.dismiss_azkar();

@@ -88,6 +88,9 @@ pills at once, and restoring the window moves a showing azkar
 back to the window's top. The floating pill is event-driven
 only, reusing the pane's existing timer: no polling, and its
 window exists only while an azkar shows away from the window.
+A long azkar wraps inside both pills (the in-window pill takes
+its full 460px width, the floating text shrinks with min_w_0);
+never let the single line run past the pill and cut its ends.
 The azan card likewise floats over
 the desktop, centered and taking no focus, while the main window
 is minimized, hidden in the tray or behind another app, with the
