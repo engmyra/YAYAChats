@@ -8,8 +8,9 @@ use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
     BubbleToggled, BusinessNamed, ChatSettings, ChatSummary, ChatWanted, ContactNotes,
     ContactNotesChanged, ContactNotesExportRequested, ContactSaveRequested, ContactTag,
-    DisappearingChosen, FavouriteToggled, GroupRenamed, HistoryShareRequested, MediaRequested,
-    MuteToggled, PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
+    DisappearingChosen, FavouriteToggled, GroupRenamed, HistoryShareRequested,
+    InviteLinkSendRequested, MediaRequested, MuteToggled, PersonOpened, ProfileClosed,
+    ProfilePanel, StarredRequested, Tile, TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
 use natizap_protocol::{ActionError, ChatId};
@@ -535,6 +536,34 @@ impl Root {
                         });
                         let result = sharing.await;
                         let _ = shown.update(cx, |panel, cx| panel.history_share_done(result, cx));
+                    })
+                    .detach();
+                },
+            )
+            .detach();
+            // Invite link to privacy-refused people: sent through
+            // the message log, so it is filed and shown in each
+            // person's chat like any sent message.
+            cx.subscribe(
+                panel,
+                move |root, panel, request: &InviteLinkSendRequested, cx| {
+                    let request = request.clone();
+                    let (messages, shown) = (root.messages.clone(), panel.clone());
+                    cx.spawn(async move |_, cx| {
+                        let (mut sent, mut failed) = (Vec::new(), Vec::new());
+                        for person in request.people {
+                            let sending = cx.update(|cx| {
+                                messages.update(cx, |log, cx| {
+                                    log.send_to(person.clone(), request.text.clone(), cx)
+                                })
+                            });
+                            match sending.await {
+                                Ok(_) => sent.push(person),
+                                Err(_) => failed.push(person),
+                            }
+                        }
+                        let _ =
+                            shown.update(cx, |panel, cx| panel.invite_link_done(sent, failed, cx));
                     })
                     .detach();
                 },

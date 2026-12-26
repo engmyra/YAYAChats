@@ -278,7 +278,7 @@ impl ConversationView {
                     Button::new("pdf-open-tab")
                         .label(cx.tr("Open in new tab"))
                         .size(ButtonSize::Small)
-                        .variant(ButtonVariant::Secondary)
+                        .variant(ButtonVariant::Primary)
                         .tooltip(cx.tr("Open in a main tab, like a chat"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.request_document_tab(cx);

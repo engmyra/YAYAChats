@@ -60,7 +60,11 @@ pub(super) fn sticker_bubble(
                     cx,
                 ))
                 .children(sound_badge(media, view, sound, theme, cx))
-                .child(time_capsule(meta, theme).bottom_0().right_0()),
+                .child(
+                    time_capsule(meta, theme)
+                        .bottom(px(CAPSULE_INSET))
+                        .right(px(CAPSULE_INSET)),
+                ),
         )
 }
 
@@ -92,7 +96,7 @@ fn sound_badge(
         capsule(theme)
             .id("sticker-sound")
             .absolute()
-            .bottom(px(CAPSULE_INSET))
+            .top(px(CAPSULE_INSET))
             .left(px(CAPSULE_INSET))
             .h(px(28.0))
             .px(px(9.0))

@@ -298,8 +298,19 @@ impl StickerShelf {
     fn adopt(&mut self, stickers: Vec<Sticker>, cx: &mut Context<Self>) {
         let mut found = false;
         for sticker in stickers {
+            // Never downgrade: sounds learned from old stored or
+            // history stickers may carry expired links, and an
+            // expired copy must not overwrite a fresh sound or a
+            // fresh sticker link learned live (that made sounding
+            // favorites go silent at every startup).
             if let Some(sound) = &sticker.media.sound {
-                self.heard.insert(sticker.hash.clone(), sound.clone());
+                let better = match self.heard.get(&sticker.hash) {
+                    None => true,
+                    Some(kept) => kept.link_expired() && !sound.link_expired(),
+                };
+                if better {
+                    self.heard.insert(sticker.hash.clone(), sound.clone());
+                }
             }
             let Some(favorite) = self
                 .favorites
@@ -308,18 +319,21 @@ impl StickerShelf {
             else {
                 continue;
             };
-            if favorite.file.is_none() {
-                let sound = sticker
-                    .media
-                    .sound
-                    .clone()
-                    .or_else(|| favorite.sticker.media.sound.clone());
+            let sound_better = match (&favorite.sticker.media.sound, &sticker.media.sound) {
+                (None, Some(_)) => true,
+                (Some(kept), Some(sound)) => kept.link_expired() && !sound.link_expired(),
+                _ => false,
+            };
+            if favorite.file.is_none() && !sticker.media.link_expired() {
+                let sound = if sound_better {
+                    sticker.media.sound.clone()
+                } else {
+                    favorite.sticker.media.sound.clone()
+                };
                 favorite.sticker.media = sticker.media;
                 favorite.sticker.media.sound = sound;
                 found = true;
-            } else if sticker.media.sound.is_some()
-                && favorite.sticker.media.sound != sticker.media.sound
-            {
+            } else if sound_better {
                 favorite.sticker.media.sound = sticker.media.sound;
                 found = true;
             }

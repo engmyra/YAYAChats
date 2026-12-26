@@ -193,8 +193,13 @@ impl ChatList {
                 let updated = this.update(cx, |list, cx| {
                     list.link_own(cx);
                     list.refresh_blocklist(cx);
-                    // Groups renamed while YAYAChats was away.
-                    list.refresh_group_names(cx);
+                    // Groups renamed while YAYAChats was away,
+                    // read once a run: every reconnect asking
+                    // again is needless load on the session.
+                    if !list.group_names_read {
+                        list.group_names_read = true;
+                        list.refresh_group_names(cx);
+                    }
                     // A pairing WhatsApp would not disclose before
                     // may disclose now the connection is up, even
                     // if no snapshot lands to ask again.

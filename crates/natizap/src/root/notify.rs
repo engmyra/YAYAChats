@@ -92,11 +92,11 @@ impl Root {
                 .flat_map(|row| addresses(row).map(|id| (id, row.title.clone())))
                 .collect();
             let names = Arc::clone(chats.names());
-            directory.update(cx, |notifier, _| {
+            directory.update(cx, |notifier, cx| {
                 notifier.set_muted(muted);
                 notifier.set_snoozed(snoozed);
                 notifier.set_archived(archived);
-                notifier.set_titles(titles);
+                notifier.set_titles(titles, cx);
                 notifier.set_names(names);
             });
         })

@@ -4,6 +4,7 @@
 //! where the user allows it, and gone by themselves. The window
 //! exists only while a card shows; nothing polls.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -25,11 +26,13 @@ use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
 /// card. The stack window is sized from this same height.
 pub(crate) const CARD_WIDTH: f32 = 380.0;
 pub(crate) const CARD_HEIGHT: f32 = 104.0;
-/// A bubble is compact, not a card stretched into an oval: a
-/// short pill, avatar, name and one preview line, as Zeus's
-/// round chat heads read at a glance.
-pub(crate) const BUBBLE_WIDTH: f32 = 288.0;
-pub(crate) const BUBBLE_HEIGHT: f32 = 64.0;
+/// A bubble is a Zeus-style chat head: a round 56px account or
+/// group picture in a transparent pad, the close disc outside
+/// its top-left corner and an unread badge outside its top-right.
+/// It stands while the chat's bubble is enabled, message or not.
+pub(crate) const BUBBLE_HEAD: f32 = 56.0;
+pub(crate) const BUBBLE_WIDTH: f32 = 84.0;
+pub(crate) const BUBBLE_HEIGHT: f32 = 84.0;
 /// The most preview characters a card carries. Two lines at the
 /// card's width show far fewer; the cap only bounds what layout
 /// ever sees, so a very long message, one unbroken word, or a
@@ -126,6 +129,10 @@ pub(crate) struct Card {
     /// like any card. It stands in the same stack, in the same
     /// no-focus window, whatever the popup style says.
     pub(crate) bubble: bool,
+    /// A bubble head's account/group picture, where one is kept.
+    pub(crate) picture: Option<PathBuf>,
+    /// Messages arrived for a bubble head since it was opened.
+    pub(crate) unread: u32,
 }
 
 impl Card {
@@ -148,6 +155,8 @@ impl Card {
                     .iter()
                     .any(|action| action.id.as_ref() == REPLY),
             bubble,
+            picture: None,
+            unread: 0,
             chat,
             tag,
             title: {
@@ -168,6 +177,26 @@ impl Card {
                 };
                 Arc::new(Image::from_bytes(format, bytes.to_vec()))
             }),
+        }
+    }
+}
+
+impl Card {
+    /// A standing bubble head for `chat`: round picture, title
+    /// for its tooltip, no preview until a message arrives.
+    pub(crate) fn head(seq: u64, chat: ChatId, title: String, picture: Option<PathBuf>) -> Self {
+        Self {
+            seq,
+            tag: chat.as_str().to_owned(),
+            title,
+            body: String::new(),
+            chat: Some(chat),
+            actions: false,
+            photo: false,
+            thumbnail: None,
+            bubble: true,
+            picture,
+            unread: 0,
         }
     }
 }
@@ -315,6 +344,142 @@ impl Render for FloatView {
 }
 
 impl FloatView {
+    /// A standing chat head, Zeus style: the round account or
+    /// group picture, close disc outside its top-left corner,
+    /// unread badge outside its top-right. A press opens the
+    /// chat; the close turns this chat's bubble off.
+    fn head(
+        &self,
+        card: &Card,
+        movable: bool,
+        theme: natizap_ui::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let seq = card.seq;
+        let mut body = div()
+            .id(SharedString::from(format!("bubble-head-{seq}")))
+            .relative()
+            .w(px(BUBBLE_WIDTH))
+            .h(px(BUBBLE_HEIGHT))
+            .self_end()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .tooltip(natizap_ui::Tooltip::text(card.title.clone()))
+            .on_click(cx.listener(move |view, _, _, cx| view.act(seq, CardAction::Open, cx)))
+            .child(
+                div()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(if card.unread > 0 {
+                        theme.accent
+                    } else {
+                        theme.line
+                    }))
+                    .child(avatar(
+                        &card.tag,
+                        &card.title,
+                        card.picture.clone(),
+                        px(BUBBLE_HEAD),
+                    )),
+            )
+            .when(card.unread > 0, |body| {
+                body.child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .right(px(2.0))
+                        .min_w(px(20.0))
+                        .h(px(20.0))
+                        .px_1()
+                        .rounded_full()
+                        .bg(rgb(theme.accent))
+                        .text_color(rgb(theme.accent_ink))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if card.unread > 99 {
+                            "99+".to_owned()
+                        } else {
+                            card.unread.to_string()
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(SharedString::from(format!("bubble-close-{seq}")))
+                            .icon(Icon::Close)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Small)
+                            .round()
+                            .tooltip(cx.tr("Remove bubble"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.act(seq, CardAction::Dismiss, cx);
+                            })),
+                    ),
+            );
+        if movable {
+            body = body
+                .cursor(CursorStyle::OpenHand)
+                .window_control_area(WindowControlArea::Drag)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, _| {
+                        view.armed = true;
+                        let origin = window.bounds().origin;
+                        view.press_place = Some((f32::from(origin.x), f32::from(origin.y)));
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        view.armed = false;
+                        let origin = window.bounds().origin;
+                        let place = (f32::from(origin.x), f32::from(origin.y));
+                        if view
+                            .press_place
+                            .take()
+                            .is_some_and(|pressed| pressed != place)
+                        {
+                            let notifier = view.notifier.clone();
+                            cx.defer(move |cx| {
+                                let _ = notifier.update(cx, |notifier, cx| {
+                                    notifier.float_moved(place);
+                                    notifier.float_place_kept(cx);
+                                });
+                            });
+                        }
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, _| {
+                        view.armed = false;
+                        view.press_place = None;
+                    }),
+                )
+                .on_mouse_move(
+                    cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
+                        if view.armed && event.dragging() {
+                            view.armed = false;
+                            window.start_window_move();
+                        }
+                    }),
+                );
+        }
+        body
+    }
+
     fn card(
         &self,
         card: &Card,
@@ -322,6 +487,9 @@ impl FloatView {
         theme: natizap_ui::theme::Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        if card.bubble {
+            return self.head(card, movable, theme, cx);
+        }
         let seq = card.seq;
         let seed = if card.tag.is_empty() {
             card.title.clone()

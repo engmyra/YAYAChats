@@ -323,6 +323,9 @@ pub struct ChatList {
     asked: HashSet<ChatId>,
     /// Nameless groups whose name was already asked for this run.
     pub(crate) group_names_asked: HashSet<ChatId>,
+    /// Whether every group's name was already read this run:
+    /// once is enough, reconnects must not burst the same ask.
+    pub(crate) group_names_read: bool,
     /// Whether a question is in flight.
     asking: bool,
     /// Addresses already asked for their LID/phone pairing, with
@@ -501,6 +504,7 @@ impl ChatList {
             protocol: protocol.clone(),
             asked: HashSet::new(),
             group_names_asked: HashSet::new(),
+            group_names_read: false,
             asking: false,
             lid_asked: HashMap::new(),
             lid_asking: false,

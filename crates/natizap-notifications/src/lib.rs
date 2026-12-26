@@ -39,6 +39,7 @@ use gpui::{
     Task, WindowBounds, WindowHandle, WindowKind, point, px, size,
 };
 use natizap_playback::{Clip, sound_samples};
+use natizap_profiles::ProfilePictures;
 use natizap_protocol::whatsapp_rust::prelude::EventKind;
 use natizap_protocol::{ChatId, PersonName, Protocol};
 use natizap_ui::Tr as _;
@@ -102,6 +103,9 @@ pub struct Notifier {
     /// The floating cards now showing, oldest first, and the window
     /// they stack in; both empty while none shows.
     cards: VecDeque<floating::Card>,
+    /// Account/group pictures for bubble heads, once the binary
+    /// hands them over.
+    pictures: Option<Entity<ProfilePictures>>,
     card_seq: u64,
     float_window: Option<WindowHandle<floating::FloatView>>,
     /// Where the floating stack rests while it shows: its left
@@ -171,6 +175,7 @@ impl Notifier {
                 notifier.preferences = preferences;
                 notifier.quiet.alerts_through_focus = alert_words.through_focus();
                 notifier.alert_words = alert_words;
+                notifier.sync_bubble_heads(cx);
                 cx.notify();
             });
         });
@@ -191,6 +196,7 @@ impl Notifier {
             number,
             recent: HashMap::new(),
             cards: VecDeque::new(),
+            pictures: None,
             card_seq: 0,
             float_window: None,
             float_anchor: None,
@@ -251,6 +257,7 @@ impl Notifier {
         } else if self.float_window.is_some() {
             self.show_float(cx);
         }
+        self.sync_bubble_heads(cx);
         self.keep(cx);
     }
 
@@ -304,6 +311,73 @@ impl Notifier {
     #[must_use]
     pub fn bubbles(&self, addresses: &[ChatId]) -> bool {
         self.preferences.bubbles(addresses)
+    }
+
+    /// Hands over the account/group pictures bubble heads draw,
+    /// and keeps heads' pictures current as they arrive.
+    pub fn set_pictures(&mut self, pictures: Entity<ProfilePictures>, cx: &mut Context<Self>) {
+        cx.observe(&pictures, |notifier, _, cx| notifier.sync_bubble_heads(cx))
+            .detach();
+        self.pictures = Some(pictures);
+        self.sync_bubble_heads(cx);
+    }
+
+    /// Standing bubble heads follow the enabled chats at once:
+    /// enabling shows the round head immediately and it stays
+    /// while enabled, message or not; disabling, locking the
+    /// chat, or locking the app takes it down.
+    fn sync_bubble_heads(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<ChatId> = if self.directory.private {
+            Vec::new()
+        } else {
+            self.preferences
+                .bubble_chats
+                .iter()
+                .filter(|chat| !self.directory.is_locked(std::slice::from_ref(chat)))
+                .cloned()
+                .collect()
+        };
+        let before = self.cards.len();
+        self.cards
+            .retain(|card| !card.bubble || card.chat.as_ref().is_some_and(|c| wanted.contains(c)));
+        let mut changed = self.cards.len() != before;
+        for chat in &wanted {
+            let title = self
+                .directory
+                .titles
+                .get(chat)
+                .map(|title| title.to_string())
+                .unwrap_or_else(|| {
+                    chat.phone_number()
+                        .unwrap_or_else(|| chat.as_str().to_owned())
+                });
+            let picture = self.pictures.clone().and_then(|pictures| {
+                pictures.update(cx, |pictures, cx| pictures.picture(chat, cx))
+            });
+            if let Some(head) = self
+                .cards
+                .iter_mut()
+                .find(|card| card.bubble && card.chat.as_ref() == Some(chat))
+            {
+                if head.title != title {
+                    head.title = title;
+                    changed = true;
+                }
+                if picture.is_some() && head.picture != picture {
+                    head.picture = picture;
+                    changed = true;
+                }
+            } else {
+                self.card_seq += 1;
+                let seq = self.card_seq;
+                self.cards
+                    .push_back(floating::Card::head(seq, chat.clone(), title, picture));
+                changed = true;
+            }
+        }
+        if changed {
+            self.show_float(cx);
+        }
     }
 
     /// The chats whose notification preview is hidden, by the title
@@ -402,8 +476,9 @@ impl Notifier {
     }
 
     /// Each chat's title, by every address it is known under.
-    pub fn set_titles(&mut self, titles: HashMap<ChatId, SharedString>) {
+    pub fn set_titles(&mut self, titles: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
         self.directory.titles = titles;
+        self.sync_bubble_heads(cx);
     }
 
     /// Everyone's names, by every address they are known under.
@@ -413,14 +488,16 @@ impl Notifier {
 
     /// Every address of every locked chat: their notifications say only
     /// that a message arrived, not who sent it nor what it says.
-    pub fn set_hidden(&mut self, addresses: HashSet<ChatId>) {
+    pub fn set_hidden(&mut self, addresses: HashSet<ChatId>, cx: &mut Context<Self>) {
         self.directory.hidden = addresses;
+        self.sync_bubble_heads(cx);
     }
 
     /// Whether natizap is locked: while it is, no notification says who
     /// wrote or what.
-    pub fn set_private(&mut self, private: bool) {
+    pub fn set_private(&mut self, private: bool, cx: &mut Context<Self>) {
         self.directory.private = private;
+        self.sync_bubble_heads(cx);
     }
 
     /// The account this notifier speaks for, named in its popups
@@ -528,13 +605,35 @@ impl Notifier {
         bubble: bool,
         cx: &mut Context<Self>,
     ) {
+        if bubble {
+            // A message for a standing head: badge and preview
+            // update, the head itself stays while enabled.
+            self.sync_bubble_heads(cx);
+            if let Some(head) = self
+                .cards
+                .iter_mut()
+                .find(|card| card.bubble && card.tag == popup.tag.as_ref())
+            {
+                head.title = popup.title.to_string();
+                head.body = popup.body.to_string();
+                head.unread = head.unread.saturating_add(1);
+            }
+            self.show_float(cx);
+            cx.notify();
+            return;
+        }
         self.card_seq += 1;
         let card = floating::Card::of(self.card_seq, &popup, thumbnail, bubble);
         let seq = card.seq;
-        self.cards.retain(|kept| kept.tag != card.tag);
+        self.cards
+            .retain(|kept| kept.bubble || kept.tag != card.tag);
         self.cards.push_back(card);
-        while self.cards.len() > floating::MOST_CARDS {
-            self.cards.pop_front();
+        while self.cards.iter().filter(|card| !card.bubble).count() > floating::MOST_CARDS {
+            if let Some(at) = self.cards.iter().position(|card| !card.bubble) {
+                self.cards.remove(at);
+            } else {
+                break;
+            }
         }
         self.show_float(cx);
         let expiry = cx.spawn(async move |this, cx| {
@@ -577,6 +676,28 @@ impl Notifier {
             return;
         };
         self._card_tasks.remove(&seq);
+        if card.bubble {
+            match action {
+                floating::CardAction::Open => {
+                    floating::raise(self, &card, action, cx);
+                    if let Some(head) = self.cards.iter_mut().find(|kept| kept.seq == seq) {
+                        head.unread = 0;
+                    }
+                    self.show_float(cx);
+                }
+                // The close outside the circle turns this chat's
+                // bubble off; the switch unticks with it.
+                floating::CardAction::Dismiss => {
+                    if let Some(chat) = &card.chat {
+                        let chat = chat.clone();
+                        self.set_bubble(&chat, std::slice::from_ref(&chat), false, cx);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         floating::raise(self, &card, action, cx);
         self.cards.retain(|kept| kept.seq != seq);
         self.show_float(cx);
@@ -663,7 +784,10 @@ impl Notifier {
             },
             // One card tall at the least, whatever height it opens
             // at, so expiry can always shrink the stack back.
-            window_min_size: Some(size(px(floating::CARD_WIDTH), px(floating::CARD_HEIGHT))),
+            window_min_size: Some(size(
+                px(floating::BUBBLE_WIDTH),
+                px(floating::BUBBLE_HEIGHT),
+            )),
             ..Default::default()
         };
         options.kind = WindowKind::PopUp;

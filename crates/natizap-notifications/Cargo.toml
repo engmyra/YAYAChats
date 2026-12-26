@@ -11,6 +11,7 @@ repository.workspace = true
 chrono.workspace = true
 gpui.workspace = true
 natizap-playback.workspace = true
+natizap-profiles.workspace = true
 natizap-protocol.workspace = true
 natizap-ui.workspace = true
 tracing.workspace = true

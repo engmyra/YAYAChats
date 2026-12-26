@@ -5594,6 +5594,7 @@ dependencies = [
  "chrono",
  "gpui",
  "natizap-playback",
+ "natizap-profiles",
  "natizap-protocol",
  "natizap-ui",
  "tracing",

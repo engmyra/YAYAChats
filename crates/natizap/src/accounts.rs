@@ -91,6 +91,9 @@ impl Account {
         let pictures =
             cx.new(|cx| ProfilePictures::new(protocol.clone(), path.join("avatars"), cx));
         let notifier = cx.new(|cx| Notifier::new(&protocol, path.join("notifications.conf"), cx));
+        notifier.update(cx, |notifier, cx| {
+            notifier.set_pictures(pictures.clone(), cx)
+        });
         // Built here, not in Stores: headless runs Stores alone, and a
         // task clock there would mark reminders rung with nobody to ring.
         let tasks = cx.new(|cx| TaskBook::new(path.join("tasks.db"), cx));
@@ -283,9 +286,9 @@ fn guard_locked_chats(
                 list.unlock_all();
             }
             let hidden = list.locked_addresses();
-            notifier.update(cx, |notifier, _| {
-                notifier.set_hidden(hidden);
-                notifier.set_private(locked);
+            notifier.update(cx, |notifier, cx| {
+                notifier.set_hidden(hidden, cx);
+                notifier.set_private(locked, cx);
             });
         }
     };

@@ -218,7 +218,15 @@ fn refused(responses: &[ParticipantChangeResponse]) -> Vec<ChatId> {
     responses
         .iter()
         .filter(|response| !response.is_ok())
-        .map(|response| ChatId::new(&response.jid.to_string()))
+        .map(|response| {
+            ChatId::new(
+                &response
+                    .phone_number
+                    .as_ref()
+                    .unwrap_or(&response.jid)
+                    .to_string(),
+            )
+        })
         .collect()
 }
 
@@ -353,7 +361,14 @@ impl Protocol {
                 MemberChange::Demote => groups.demote_participants(group, &people).await,
             }
             .map_err(|error| rejected(&error))?;
-            Ok(refused(&responses))
+            let refused = refused(&responses);
+            tracing::info!(
+                ?change,
+                asked = people.len(),
+                refused = refused.len(),
+                "group member change answered"
+            );
+            Ok(refused)
         })
     }
 

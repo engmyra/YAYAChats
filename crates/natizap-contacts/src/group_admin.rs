@@ -37,6 +37,19 @@ pub struct HistoryShareRequested {
     pub count: usize,
 }
 
+/// The user wants the invite link direct-messaged to people
+/// privacy would not let be added: the app sends it through the
+/// message log, so it is filed and shown in each person's chat
+/// like any sent message, then answers with
+/// [`ProfilePanel::invite_link_done`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteLinkSendRequested {
+    /// The people to receive it, by phone address.
+    pub people: Vec<ChatId>,
+    /// The message carrying the link.
+    pub text: String,
+}
+
 /// The group was renamed here and WhatsApp took it: the chat list, the
 /// header and every tab showing the group have to say the new name
 /// without being reopened.
@@ -105,6 +118,7 @@ pub(crate) struct Admin {
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
 impl EventEmitter<HistoryShareRequested> for ProfilePanel {}
+impl EventEmitter<InviteLinkSendRequested> for ProfilePanel {}
 impl EventEmitter<GroupRenamed> for ProfilePanel {}
 
 impl ProfilePanel {
@@ -184,17 +198,45 @@ impl ProfilePanel {
     /// shows every member to pick the new one from; where the
     /// group's rule forbids it, it says that instead.
     pub(crate) fn explain_share_history(&mut self, cx: &mut Context<Self>) {
-        self.all_members = true;
-        self.admin.note = Some(match self.share_history_block(cx) {
-            Some(reason) => fill(
-                cx.tr("Recent messages cannot be shared here: {reason}."),
-                &[("reason", cx.tr(reason))],
-            )
-            .into(),
-            None => cx
-                .tr("Press the menu beside the new member, then Share recent messages.")
+        // Direct action, not a signpost: pressing the row offers
+        // the members here, each with the count choice, the same
+        // offer shown right after adding. Just-added members
+        // already offered stay first.
+        if let Some(reason) = self.share_history_block(cx) {
+            self.admin.note = Some(
+                fill(
+                    cx.tr("Recent messages cannot be shared here: {reason}."),
+                    &[("reason", cx.tr(reason))],
+                )
                 .into(),
-        });
+            );
+            cx.notify();
+            return;
+        }
+        let protocol = self.protocol.read(cx);
+        if let Some(group) = &self.group {
+            for member in &group.members {
+                if self.admin.share_offer.len() >= 10 {
+                    break;
+                }
+                let own = protocol.is_own(&member.address)
+                    || member
+                        .phone
+                        .as_ref()
+                        .is_some_and(|phone| protocol.is_own(phone));
+                let person = member
+                    .phone
+                    .clone()
+                    .unwrap_or_else(|| member.address.clone());
+                if !own && !self.admin.share_offer.contains(&person) {
+                    self.admin.share_offer.push(person);
+                }
+            }
+        }
+        self.admin.note = Some(
+            cx.tr("Choose the new member below, then how many recent messages to send them.")
+                .into(),
+        );
         cx.notify();
     }
 
@@ -593,62 +635,65 @@ impl ProfilePanel {
             let link = match held {
                 Some(link) => Ok(link),
                 None => {
-                    let asking = cx.update(|cx| {
-                        protocol.read(cx).group_invite_link(&chat, false, cx)
-                    });
+                    let asking =
+                        cx.update(|cx| protocol.read(cx).group_invite_link(&chat, false, cx));
                     asking.await.map_err(|error| error.to_string())
                 }
             };
-            let (mut sent, mut failed) = (Vec::new(), Vec::new());
             match link {
                 Ok(link) => {
-                    let _ = this.update(cx, |panel, _| panel.admin.invite = Some(link.clone()));
-                    for person in people {
-                        let text = format!("Join {title}: {link}");
-                        let sending = cx.update(|cx| {
-                            protocol.read(cx).send_text(&person, text, None, &[], false, cx)
-                        });
-                        let result = sending.await.map(|_| ());
-                        match result {
-                            Ok(()) => sent.push(person),
-                            Err(_) => failed.push(person),
-                        }
-                    }
+                    let text = format!("Join {title}: {link}");
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.admin.invite = Some(link);
+                        cx.emit(InviteLinkSendRequested { people, text });
+                    });
                 }
-                Err(_) => failed = people,
+                Err(_) => {
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.invite_link_done(Vec::new(), people, cx);
+                    });
+                }
             }
-            let _ = this.update(cx, |panel, cx| {
-                panel.admin.busy = false;
-                panel.admin.invite_for = failed.clone();
-                panel.admin.note = Some(if failed.is_empty() {
-                    fill(
-                        cx.tr(
-                            "Invite link sent to {count}. They join by tapping it; share recent messages only after they join.",
-                        ),
-                        &[("count", &sent.len().to_string())],
-                    )
-                    .into()
-                } else if sent.is_empty() {
-                    cx.tr(
-                        "The invite link could not be sent. Copy it from Invite via link and send it to them yourself.",
-                    )
-                    .into()
-                } else {
-                    fill(
-                        cx.tr(
-                            "Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.",
-                        ),
-                        &[
-                            ("sent", &sent.len().to_string()),
-                            ("failed", &failed.len().to_string()),
-                        ],
-                    )
-                    .into()
-                });
-                cx.notify();
-            });
         })
         .detach();
+    }
+
+    /// Sending the invite link ended: say who it reached. The
+    /// message itself stands in each reached person's chat.
+    pub fn invite_link_done(
+        &mut self,
+        sent: Vec<ChatId>,
+        failed: Vec<ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.admin.busy = false;
+        self.admin.invite_for = failed.clone();
+        self.admin.note = Some(if failed.is_empty() {
+            fill(
+                cx.tr(
+                    "Invite link sent to {count}. They join by tapping it; share recent messages only after they join.",
+                ),
+                &[("count", &sent.len().to_string())],
+            )
+            .into()
+        } else if sent.is_empty() {
+            cx.tr(
+                "The invite link could not be sent. Copy it from Invite via link and send it to them yourself.",
+            )
+            .into()
+        } else {
+            fill(
+                cx.tr(
+                    "Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.",
+                ),
+                &[
+                    ("sent", &sent.len().to_string()),
+                    ("failed", &failed.len().to_string()),
+                ],
+            )
+            .into()
+        });
+        cx.notify();
     }
 
     /// Copies the invite link for the refused people, as the

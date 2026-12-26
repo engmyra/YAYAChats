@@ -175,14 +175,32 @@ pub const PT_BR: Catalog = &[
     ),
     ("Cancel", "Cancelar"),
     ("Share recent messages", "Compartilhar mensagens recentes"),
-    ("Send recent messages to {name}?", "Enviar mensagens recentes para {name}?"),
+    (
+        "Send recent messages to {name}?",
+        "Enviar mensagens recentes para {name}?",
+    ),
     ("Not now", "Agora não"),
-    ("Send invite link to them", "Enviar link de convite para eles"),
+    (
+        "Send invite link to them",
+        "Enviar link de convite para eles",
+    ),
     ("Copy invite link", "Copiar link de convite"),
-    ("Sending the invite link\u{2026}", "Enviando o link de convite\u{2026}"),
-    ("Invite link sent to {count}. They join by tapping it; share recent messages only after they join.", "Link de convite enviado para {count}. Eles entram tocando nele; compartilhe mensagens recentes somente depois que entrarem."),
-    ("The invite link could not be sent. Copy it from Invite via link and send it to them yourself.", "Não foi possível enviar o link de convite. Copie em Convidar por link e envie você mesmo."),
-    ("Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.", "Link de convite enviado para {sent}; {failed} não puderam ser alcançados. Copie em Convidar por link para eles."),
+    (
+        "Sending the invite link\u{2026}",
+        "Enviando o link de convite\u{2026}",
+    ),
+    (
+        "Invite link sent to {count}. They join by tapping it; share recent messages only after they join.",
+        "Link de convite enviado para {count}. Eles entram tocando nele; compartilhe mensagens recentes somente depois que entrarem.",
+    ),
+    (
+        "The invite link could not be sent. Copy it from Invite via link and send it to them yourself.",
+        "Não foi possível enviar o link de convite. Copie em Convidar por link e envie você mesmo.",
+    ),
+    (
+        "Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.",
+        "Link de convite enviado para {sent}; {failed} não puderam ser alcançados. Copie em Convidar por link para eles.",
+    ),
     (
         "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Invite link copied: send it to them, and share recent messages only after they join.",
         "{count} não puderam ser adicionados: as configurações de privacidade deles não permitem. Eles não estão no grupo e não receberam nada. Link de convite copiado: envie para eles e compartilhe mensagens recentes somente depois que entrarem.",
@@ -212,6 +230,10 @@ pub const PT_BR: Catalog = &[
     (
         "Press the menu beside the new member, then Share recent messages.",
         "Pressione o menu ao lado do novo membro e depois Compartilhar mensagens recentes.",
+    ),
+    (
+        "Choose the new member below, then how many recent messages to send them.",
+        "Escolha o novo membro abaixo e quantas mensagens recentes enviar.",
     ),
     (
         "Member added. Recent messages cannot be shared here: {reason}.",

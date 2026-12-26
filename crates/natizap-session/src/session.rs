@@ -89,7 +89,7 @@ enum Update {
     Paired,
     Connected,
     Disconnected,
-    LoggedOut,
+    LoggedOut(String),
     Failed(SessionError),
 }
 
@@ -106,7 +106,10 @@ impl Update {
             Event::QrScannedWithoutMultidevice(_) => Self::Failed(SessionError::NoMultiDevice),
             Event::Connected(_) => Self::Connected,
             Event::Disconnected(_) => Self::Disconnected,
-            Event::LoggedOut(_) => Self::LoggedOut,
+            Event::LoggedOut(out) => Self::LoggedOut(format!(
+                "reason={:?} on_connect={}",
+                out.reason, out.on_connect
+            )),
             Event::StreamReplaced(_) => Self::Failed(SessionError::Replaced),
             Event::ClientOutdated(_) => Self::Failed(SessionError::Outdated),
             Event::ConnectFailure(f) => Self::Failed(SessionError::Refused(
@@ -215,8 +218,8 @@ impl Session {
                     _ => return,
                 }
             }
-            Update::LoggedOut => {
-                tracing::warn!("device was unlinked");
+            Update::LoggedOut(detail) => {
+                tracing::warn!(%detail, "device was unlinked by WhatsApp");
                 SessionState::LoggedOut
             }
             Update::Failed(error) => {

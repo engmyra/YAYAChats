@@ -24,6 +24,7 @@ pub const PT_BR: Catalog = &[
     ("Groups", "Grupos"),
     ("Play a sound", "Tocar um som"),
     ("Bubble", "Bolha"),
+    ("Remove bubble", "Remover bolha"),
     ("Marimba", "Marimba"),
     ("Soft", "Suave"),
     ("Sounds for other chats", "Sons de outras conversas"),
