@@ -2083,7 +2083,7 @@ fn record_upload(tx: &rusqlite::Transaction<'_>, id: &str, media: &Media) -> rus
         sound.and_then(|sound| sound.mime.clone()),
         sound.and_then(|sound| sound.size.and_then(|size| i64::try_from(size).ok())),
         sound.and_then(|sound| sound.seconds.map(i64::from)),
-        sound.and_then(|sound| sound.direct_path.clone()),
+        sound.map(|sound| sound.direct_path.clone()),
         sound.map(|sound| sound.media_key.clone()),
         sound.map(|sound| sound.file_sha256.clone()),
         sound.map(|sound| sound.file_enc_sha256.clone()),

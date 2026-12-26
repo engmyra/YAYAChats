@@ -1138,12 +1138,12 @@ mod tests {
             assert_eq!((resting_left, resting_bottom), (left, bottom));
             assert_eq!(resting_bottom - height, bottom - height);
         }
-        assert_eq!(stack_height(&[plain(false)]), CARD_HEIGHT);
+        assert_eq!(stack_height(&[plain(false)], false), CARD_HEIGHT);
         assert_eq!(
-            stack_height(&[plain(false), plain(false), plain(false)]),
+            stack_height(&[plain(false), plain(false), plain(false)], false),
             3.0 * CARD_HEIGHT + 2.0 * CARD_GAP
         );
-        assert_eq!(stack_height(&[plain(true)]), BUBBLE_HEIGHT);
+        assert_eq!(stack_height(&[plain(true)], false), BUBBLE_HEIGHT);
         assert_eq!(stack_width(&[plain(true)], false), BUBBLE_WIDTH);
         // The open mini card stands beside the circles at Zeus's
         // size, however few circles there are.
@@ -1159,19 +1159,19 @@ mod tests {
                 1800.0,
                 1080.0,
                 380.0,
-                stack_height(&[plain(false), plain(false)]),
+                stack_height(&[plain(false), plain(false)], false),
                 area
             ),
             (1920.0 - 380.0, 1032.0)
         );
         // Dragged off the left and top edges likewise.
         assert_eq!(
-            resting_place(-100.0, 50.0, 380.0, stack_height(&[plain(false)]), area),
+            resting_place(-100.0, 50.0, 380.0, stack_height(&[plain(false)], false), area),
             (0.0, CARD_HEIGHT)
         );
         // No display known: the resting place stands as asked.
         assert_eq!(
-            resting_place(left, bottom, 380.0, stack_height(&[plain(false)]), None),
+            resting_place(left, bottom, 380.0, stack_height(&[plain(false)], false), None),
             (left, bottom)
         );
     }
