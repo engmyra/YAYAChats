@@ -177,12 +177,19 @@ impl Stores {
         let messages = self.messages.read(cx);
         let statuses = messages.stored_statuses(now - DAY, cx);
         let calls = messages.stored_missed_calls(cx);
-        let (status, log) = (self.status.clone(), self.calls.clone());
+        let sounding = messages.stored_sounding_stickers(cx);
+        let (status, log, stickers) = (
+            self.status.clone(),
+            self.calls.clone(),
+            self.stickers.clone(),
+        );
         cx.spawn(async move |cx| {
             let posts: Vec<Post> = statuses.await.into_iter().map(post).collect();
             status.update(cx, |status, _| status.import(posts));
             let calls = calls.await;
             log.update(cx, |log, _| log.import(calls));
+            let sounding = sounding.await;
+            stickers.update(cx, |shelf, cx| shelf.learn_sounds(sounding, cx));
         })
         .detach();
     }

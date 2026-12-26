@@ -9,7 +9,7 @@ use gpui::{
 use natizap_protocol::{ChatId, GroupRule, MemberChange, Who};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{
-    AlertDialog, Button, ButtonSize, ButtonVariant, Icon, Menu, Switch, Tr as _, separator,
+    AlertDialog, Button, ButtonSize, ButtonVariant, Icon, Menu, Switch, Tr as _, fill, separator,
 };
 
 use super::{GroupField, MemberMenu, MembersAddRequested};
@@ -41,6 +41,114 @@ impl ProfilePanel {
                 theme,
                 cx,
             ));
+        }
+        if self.is_member(cx) {
+            // Always shown to a member, allowed or not: after
+            // adding someone this is where the eye lands, and a
+            // hidden choice reads as a missing feature.
+            section = section.child(
+                clickable(
+                    row(Icon::Forward, cx.tr("Share recent messages"), theme),
+                    "share-recent",
+                    theme,
+                )
+                .on_click(cx.listener(|panel, _, _, cx| panel.explain_share_history(cx))),
+            );
+        }
+        for person in self.admin.share_offer.clone() {
+            // Right after adding, like the phone: send them the
+            // recent messages, choosing how many, or not at all.
+            let name = self
+                .names
+                .get(&person)
+                .and_then(|name| {
+                    name.saved
+                        .clone()
+                        .or_else(|| name.business.clone())
+                        .or_else(|| name.chosen.clone())
+                })
+                .unwrap_or_else(|| {
+                    person
+                        .phone_number()
+                        .unwrap_or_else(|| person.as_str().to_owned())
+                });
+            let mut offer = div()
+                .w_full()
+                .px_2()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(rgb(theme.text))
+                        .child(fill(
+                            cx.tr("Send recent messages to {name}?"),
+                            &[("name", &name)],
+                        )),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(
+                    [25_usize, 50, 100].into_iter().map(|count| {
+                        let person = person.clone();
+                        Button::new(gpui::SharedString::from(format!(
+                            "share-offer-{count}-{}",
+                            person.as_str()
+                        )))
+                        .label(fill(
+                            cx.tr("Last {count} messages"),
+                            &[("count", &count.to_string())],
+                        ))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.request_history_share(person.clone(), count, cx);
+                        }))
+                    }),
+                ));
+            let person = person.clone();
+            offer = offer.child(
+                Button::new(gpui::SharedString::from(format!(
+                    "share-offer-no-{}",
+                    person.as_str()
+                )))
+                .label(cx.tr("Not now"))
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |panel, _, _, cx| {
+                    panel.admin.share_offer.retain(|offered| offered != &person);
+                    cx.notify();
+                })),
+            );
+            section = section.child(offer);
+        }
+        if !self.admin.invite_for.is_empty() {
+            // Privacy refused the direct add: offer the invite
+            // link instead, sent to them by direct message on
+            // this press, or copied to send by hand.
+            section = section.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("send-invite-link")
+                            .label(cx.tr("Send invite link to them"))
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.send_invite_link(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("copy-invite-link")
+                            .label(cx.tr("Copy invite link"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.copy_invite_link(cx);
+                            })),
+                    ),
+            );
         }
         if group.own_admin {
             section = section.children(self.requests(theme, cx));
@@ -603,6 +711,14 @@ impl ProfilePanel {
                         cx.notify();
                     });
                 },
+            );
+        } else if let Some(reason) = self.share_history_block(cx) {
+            shown = shown.disabled_action(
+                Icon::Forward,
+                fill(
+                    cx.tr("Share recent messages ({reason})"),
+                    &[("reason", cx.tr(reason))],
+                ),
             );
         }
         if self.own_admin() {

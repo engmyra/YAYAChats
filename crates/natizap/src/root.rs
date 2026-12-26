@@ -17,7 +17,7 @@ use natizap_chats::{
     ContactAddRequested, EarlierRequested, FilesDroppedOnChat, HideChatsRequested,
     NewChatRequested, PickerDismissed, RecoverRequested,
 };
-use natizap_contacts::{OwnProfile, ProfilePanel};
+use natizap_contacts::{GroupsInCommon, OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
 use natizap_mcp::AgentActivity;
 use natizap_messages::{
@@ -98,6 +98,7 @@ pub(crate) struct Features {
     pub(crate) tasks: Entity<TaskBook>,
     pub(crate) channels: Entity<ChannelBook>,
     pub(crate) communities: Entity<CommunityBook>,
+    pub(crate) groups_in_common: Entity<GroupsInCommon>,
     pub(crate) desk: Entity<CallDesk>,
 }
 
@@ -180,6 +181,7 @@ pub(crate) struct Root {
     tasks: Entity<TaskBook>,
     channels: Entity<ChannelBook>,
     communities: Entity<CommunityBook>,
+    groups_in_common: Entity<GroupsInCommon>,
     desk: Entity<CallDesk>,
     /// The call under way and ringing.
     call_views: CallViews,
@@ -288,6 +290,7 @@ impl Root {
             tasks,
             channels,
             communities,
+            groups_in_common,
             desk,
         } = features;
         let (messages, pictures) = (&messages, &pictures);
@@ -477,6 +480,7 @@ impl Root {
         })
         .detach();
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
+        Self::follow_bubble_chats(&notifier, &chats, &chat_list, cx);
         Self::follow_calendar(&calendar, &chats, cx);
         Self::follow_tasks(&tasks, &chats, cx);
         Self::follow_communities(&communities, &chats, cx);
@@ -531,6 +535,7 @@ impl Root {
             tasks,
             channels,
             communities,
+            groups_in_common,
             places: {
                 // The prayer pane from the start, not on first opening
                 // its place: the azan reminder and the azkar pill at
@@ -772,6 +777,7 @@ impl Root {
             tasks: self.tasks.clone(),
             channels: self.channels.clone(),
             communities: self.communities.clone(),
+            groups_in_common: self.groups_in_common.clone(),
             desk: self.desk.clone(),
         };
         let row = row.clone();

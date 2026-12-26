@@ -30,10 +30,10 @@ pub use list::{ChatList, ChatRow};
 pub use picker::{ChatPicker, ChatsPicked, PickerDismissed};
 pub use switcher::{ChatSwitcher, NewChat, PersonChosen, SwitchChat};
 pub use view::{
-    AllMediaRequested, ChatAt, ChatForgotten, ChatHit, ChatHovered, ChatListView, ChatOpenedBeside,
-    ChatOpenedInTab, ChatOpenedInWindow, ChatSelected, ChatStep, ContactAddRequested, DraggedChat,
-    EarlierRequested, FilesDroppedOnChat, HideChatsRequested, HitChatsChanged, LetThroughToggled,
-    LockPasswordRequested, LockedChatRequested, NewChatRequested, NextChat, NextUnreadChat,
-    PreviewHiddenToggled, PreviousChat, QueryChanged, RecoverRequested, SearchChatOpened,
-    StatusRequested,
+    AllMediaRequested, BubbleChatToggled, ChatAt, ChatForgotten, ChatHit, ChatHovered,
+    ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, ChatSelected, ChatStep,
+    ContactAddRequested, DraggedChat, EarlierRequested, FilesDroppedOnChat, HideChatsRequested,
+    HitChatsChanged, LetThroughToggled, LockPasswordRequested, LockedChatRequested,
+    NewChatRequested, NextChat, NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged,
+    RecoverRequested, SearchChatOpened, StatusRequested,
 };

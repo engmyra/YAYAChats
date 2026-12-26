@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 mod phone;
@@ -75,9 +76,48 @@ pub struct PersonName {
     pub business: Option<String>,
 }
 
+impl PersonName {
+    /// What the person going by any of `addresses` is called in `names`,
+    /// merged field by field: the address book often saves someone under
+    /// their phone number while the name they chose, or WhatsApp verified
+    /// for their business, is known under their LID. A chosen name under
+    /// one address must never hide a saved name under another.
+    #[must_use]
+    pub fn among<'a>(
+        names: &HashMap<ChatId, Self>,
+        addresses: impl IntoIterator<Item = &'a ChatId>,
+    ) -> Self {
+        let mut found = Self::default();
+        for known in addresses.into_iter().filter_map(|id| names.get(id)) {
+            found.saved = found.saved.or_else(|| known.saved.clone());
+            found.chosen = found.chosen.or_else(|| known.chosen.clone());
+            found.business = found.business.or_else(|| known.business.clone());
+        }
+        found
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_chosen_under_one_address_does_not_hide_one_saved_under_another() {
+        let (lid, phone) = (ChatId::new("5@lid"), ChatId::new("5511@s.whatsapp.net"));
+        let name = |saved: Option<&str>, chosen: Option<&str>, business: Option<&str>| PersonName {
+            saved: saved.map(Into::into),
+            chosen: chosen.map(Into::into),
+            business: business.map(Into::into),
+        };
+        let names = HashMap::from([
+            (lid.clone(), name(None, Some("aninha"), Some("Ana Shop"))),
+            (phone.clone(), name(Some("Ana Souza"), None, None)),
+        ]);
+        assert_eq!(
+            PersonName::among(&names, [&lid, &phone]),
+            name(Some("Ana Souza"), Some("aninha"), Some("Ana Shop"))
+        );
+    }
 
     #[test]
     fn device_suffix_does_not_split_a_chat() {

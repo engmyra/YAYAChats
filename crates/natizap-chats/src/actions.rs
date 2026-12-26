@@ -137,8 +137,52 @@ impl ChatList {
         .detach();
     }
 
-    /// Reads who is blocked, and files the account's own chat under both
-    /// its addresses, each time the connection comes up.
+    /// Reads what the groups are called when one shows that has no name: a
+    /// group the history sync did not bring says none in its messages, so
+    /// it would stay "Group" until opened or renamed.
+    pub(crate) fn name_new_groups(&mut self, cx: &mut Context<Self>) {
+        let nameless: Vec<ChatId> = self
+            .rows()
+            .iter()
+            .chain(self.archived().iter())
+            .chain(self.snoozed().iter())
+            .chain(self.locked().iter())
+            .filter(|row| {
+                row.id.is_group()
+                    && row.title.as_ref() == "Group"
+                    && !self.group_names_asked.contains(&row.id)
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        if !nameless.is_empty() {
+            self.group_names_asked.extend(nameless);
+            self.refresh_group_names(cx);
+        }
+    }
+
+    /// Reads what every group is called now. A rename is not activity:
+    /// rows keep their place, only their names follow.
+    fn refresh_group_names(&self, cx: &mut Context<Self>) {
+        let reading = self.protocol.read(cx).group_names(cx);
+        cx.spawn(async move |this, cx| match reading.await {
+            Ok(names) => {
+                let _ = this.update(cx, |list, _| {
+                    for (group, name) in names {
+                        if !name.trim().is_empty() {
+                            list.send(Input::Change(ChatChange::Renamed(group, name)));
+                        }
+                    }
+                });
+            }
+            // Asked again on the next connection.
+            Err(error) => tracing::debug!(%error, "could not read the groups' names"),
+        })
+        .detach();
+    }
+
+    /// Reads who is blocked, what the groups are called, and files the
+    /// account's own chat under both its addresses, each time the
+    /// connection comes up.
     pub(crate) fn follow_connections(
         protocol: &Entity<Protocol>,
         cx: &mut Context<Self>,
@@ -149,6 +193,8 @@ impl ChatList {
                 let updated = this.update(cx, |list, cx| {
                     list.link_own(cx);
                     list.refresh_blocklist(cx);
+                    // Groups renamed while YAYAChats was away.
+                    list.refresh_group_names(cx);
                     // A pairing WhatsApp would not disclose before
                     // may disclose now the connection is up, even
                     // if no snapshot lands to ask again.

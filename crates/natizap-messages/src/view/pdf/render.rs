@@ -110,8 +110,8 @@ impl ConversationView {
                 }),
             )
             .occlude()
-            .w(px(880.0))
-            .h(px(760.0))
+            .when(self.reader_in_tab, |panel| panel.size_full())
+            .when(!self.reader_in_tab, |panel| panel.w(px(880.0)).h(px(760.0)))
             .flex()
             .flex_col()
             .gap_2()
@@ -139,6 +139,11 @@ impl ConversationView {
         // links and docs window, the reader must come in front of
         // it, not behind it; closing it leaves that window
         // showing again, as the photo viewer does.
+        if self.reader_in_tab {
+            // In a main tab the reader is the pane itself: no
+            // dialog, no dimmed chat behind it.
+            return Some(panel.into_any_element());
+        }
         Some(
             dialog_viewer(
                 window,

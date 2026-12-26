@@ -123,6 +123,9 @@ fn skip_reason(reason: GroupHistorySkipReason) -> &'static str {
 /// receive history before anything is sent.
 fn share_result(outcome: GroupHistoryShareOutcome) -> HistoryShareResult {
     match outcome {
+        GroupHistoryShareOutcome::Shared {
+            message_count: 0, ..
+        } => HistoryShareResult::Skipped("no recent text messages here can be shared".into()),
         GroupHistoryShareOutcome::Shared { message_count, .. } => {
             HistoryShareResult::Shared(message_count)
         }
@@ -484,6 +487,13 @@ impl Protocol {
         };
         self.on_group(chat, cx, move |client, group| async move {
             let records = history_records(&group, &messages);
+            if records.is_empty() {
+                // Nothing shareable here: say so, never a success
+                // with nothing sent.
+                return Ok(HistoryShareResult::Skipped(
+                    "no recent text messages here can be shared".into(),
+                ));
+            }
             let offered = records.len();
             let outcome = client
                 .groups()

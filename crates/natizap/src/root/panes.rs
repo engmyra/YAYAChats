@@ -289,7 +289,11 @@ impl Root {
         self.chats.read(cx).open(Some(chat.id.clone()));
         let (id, pane) = (chat.id.clone(), self.focused_pane());
         let focused = self.panes.tree.focused();
-        self.tabs_mut(focused).look_at(TabChat(chat.clone()));
+        self.tabs_mut(focused).look_at(TabChat(chat.clone(), None));
+        // A chat shown over a document's tab leaves the reader:
+        // the document tab stays, showing it again reopens it.
+        self.focused_view()
+            .update(cx, |view, cx| view.leave_document_tab(cx));
         self.messages
             .update(cx, |messages, cx| messages.open(pane, chat, cx));
         self.chat_list

@@ -6,9 +6,9 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, Window};
 use natizap_chats::{ChatList, ChatListView, ChatPicker, ChatRow, ChatsPicked, PickerDismissed};
 use natizap_messages::{
-    CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView, MaximizeToggled,
-    MediaBrowserChanged, MessageLog, MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken,
-    PlayRequested,
+    CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView,
+    DocumentTabClosed, DocumentTabRequested, MaximizeToggled, MediaBrowserChanged, MessageLog,
+    MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken, PlayRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
@@ -95,6 +95,20 @@ impl Root {
         Self::open_profiles(&view, window, cx);
         Self::open_numbers(&view, cx);
         Self::follow_chat_menu(&view, pane, cx);
+        // A document asked into a main tab like a chat's, and its
+        // reader's close closing that tab.
+        cx.subscribe(&view, move |root, _, request: &DocumentTabRequested, cx| {
+            if let Some(id) = root.own_pane(pane) {
+                root.open_document_tab(id, request.clone(), cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&view, move |root, _, _: &DocumentTabClosed, cx| {
+            if let Some(id) = root.own_pane(pane) {
+                root.close_document_tab(id, cx);
+            }
+        })
+        .detach();
         Self::place_calls(&view, cx);
         Self::take_plans(&view, cx);
         Self::share_drafts(&view, &wiring.chat_list, cx);

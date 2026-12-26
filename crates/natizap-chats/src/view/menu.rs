@@ -101,6 +101,20 @@ pub struct LetThroughToggled {
     pub let_through: bool,
 }
 
+/// The user chose this chat's new messages to bubble up over the
+/// desktop while the app is in the background, or stopped choosing
+/// it: the same choice as the profile's Bubble new messages switch,
+/// from the chat's right-click menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BubbleChatToggled {
+    /// The chat.
+    pub chat: ChatId,
+    /// Every address it is known under.
+    pub addresses: Arc<[ChatId]>,
+    /// Whether its new messages bubble now.
+    pub on: bool,
+}
+
 /// The user hid a chat's notification preview from its menu, or
 /// stopped hiding it: its notifications then show neither the
 /// message's text nor a photo's preview, whatever the notification
@@ -130,6 +144,15 @@ impl ChatListView {
     pub fn set_preview_hidden(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
         if self.preview_hidden != chats {
             self.preview_hidden = chats;
+            cx.notify();
+        }
+    }
+
+    /// Every address of the chats whose new messages bubble up, so
+    /// their menus tick Bubble new messages.
+    pub fn set_bubble_chats(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
+        if self.bubble_chats != chats {
+            self.bubble_chats = chats;
             cx.notify();
         }
     }
@@ -584,7 +607,8 @@ impl ChatListView {
             .chain([&row.id])
             .any(|address| self.preview_hidden.contains(address));
         let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
-        menu.action(
+        let preview_view = view.clone();
+        let menu = menu.action(
             Icon::Bell,
             cx.tr(if hidden {
                 "Show notification preview"
@@ -592,7 +616,7 @@ impl ChatListView {
                 "Hide notification preview"
             }),
             move |_, cx| {
-                let _ = view.update(cx, |this, cx| {
+                let _ = preview_view.update(cx, |this, cx| {
                     this.close_popup(cx);
                     cx.emit(PreviewHiddenToggled {
                         chat: chat.clone(),
@@ -601,7 +625,31 @@ impl ChatListView {
                     });
                 });
             },
-        )
+        );
+        // Bubble new messages, the profile switch in the menu too:
+        // ticked while this chat's new messages float up as a
+        // chat-head pill over the desktop in the background.
+        let bubbling = row
+            .addresses
+            .iter()
+            .chain([&row.id])
+            .any(|address| self.bubble_chats.contains(address));
+        let label = if bubbling {
+            format!("\u{2713} {}", cx.tr("Bubble new messages"))
+        } else {
+            cx.tr("Bubble new messages").to_owned()
+        };
+        let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
+        menu.action(Icon::Chats, label, move |_, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.close_popup(cx);
+                cx.emit(BubbleChatToggled {
+                    chat: chat.clone(),
+                    addresses: Arc::clone(&addresses),
+                    on: !bubbling,
+                });
+            });
+        })
     }
 
     /// Blocking, clearing and deleting, which ask first; unblocking does

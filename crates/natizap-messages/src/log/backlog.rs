@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, SharedString, Task};
-use natizap_protocol::{CallOutcome, CallRecord, ChatId, ContentKind, Media, PersonName};
+use natizap_protocol::{CallOutcome, CallRecord, ChatId, ContentKind, Media, PersonName, Sticker};
 use natizap_ui::Tr as _;
 
 use super::Pane;
@@ -240,6 +240,20 @@ impl MessageLog {
                         mine: message.from_me,
                     })
                 })
+                .collect()
+        })
+    }
+
+    /// The stickers the store kept that carried a sound, oldest first:
+    /// their favorites learn the sound from them. Read off the UI thread.
+    pub fn stored_sounding_stickers(&self, cx: &App) -> Task<Vec<Sticker>> {
+        let path = self.store_path.clone();
+        cx.background_spawn(async move {
+            read(&path, MessageStore::sounding_stickers)
+                .into_iter()
+                .filter_map(|message| message.media)
+                .filter(|media| media.sound.is_some())
+                .map(Sticker::of)
                 .collect()
         })
     }

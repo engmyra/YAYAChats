@@ -10,6 +10,7 @@ use natizap_backup::Backups;
 use natizap_calls::{CallDesk, RecordingAnnounced};
 use natizap_channels::ChannelBook;
 use natizap_chats::{ChatList, FollowUpDue};
+use natizap_contacts::GroupsInCommon;
 use natizap_groups::CommunityBook;
 use natizap_layout::Layout;
 use natizap_lock::AppLock;
@@ -147,6 +148,7 @@ impl Account {
         });
         let communities =
             cx.new(|cx| CommunityBook::new(protocol.clone(), &path.join("communities.db"), cx));
+        let groups_in_common = cx.new(|cx| GroupsInCommon::new(&protocol, cx));
         let desk = cx.new(|cx| {
             CallDesk::new(
                 protocol.clone(),
@@ -194,6 +196,7 @@ impl Account {
             tasks,
             channels,
             communities,
+            groups_in_common,
             desk,
         };
         let known = dir.known();

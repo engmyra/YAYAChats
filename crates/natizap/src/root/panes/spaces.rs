@@ -63,8 +63,10 @@ impl Spaces {
                 .tabs
                 .iter_mut()
                 .filter_map(|(id, tabs)| {
-                    while let Some(at) =
-                        tabs.items().iter().position(|TabChat(chat)| matching(chat))
+                    while let Some(at) = tabs
+                        .items()
+                        .iter()
+                        .position(|TabChat(chat, _)| matching(chat))
                     {
                         let _ = tabs.take(at);
                     }
@@ -166,10 +168,12 @@ impl Root {
     fn unread_in(&self, panes: &Panes, cx: &Context<Self>) -> u32 {
         let list = self.chats.read(cx);
         let held = panes.tabs.values().flat_map(Tabs::items);
-        let unread = held.filter(|TabChat(chat)| {
-            list.rows()
-                .iter()
-                .any(|row| row.id == chat.id && row.unread > 0)
+        let unread = held.filter(|TabChat(chat, document)| {
+            document.is_none()
+                && list
+                    .rows()
+                    .iter()
+                    .any(|row| row.id == chat.id && row.unread > 0)
         });
         u32::try_from(unread.count()).unwrap_or(u32::MAX)
     }

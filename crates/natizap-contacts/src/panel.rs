@@ -110,6 +110,8 @@ pub struct ProfilePanel {
     copied: Option<SharedString>,
     /// Add to contacts: the form and how the last save went.
     pub(crate) add_contact: crate::add_contact::AddContactState,
+    /// The groups shared with this person, when listed.
+    pub(crate) shared: crate::groups_in_common::Shared,
 }
 
 impl EventEmitter<ProfileClosed> for ProfilePanel {}
@@ -209,6 +211,7 @@ impl ProfilePanel {
             tools: crate::group_tools::ToolsState::default(),
             copied: None,
             add_contact: crate::add_contact::AddContactState::default(),
+            shared: crate::groups_in_common::Shared::default(),
         };
         if panel.chat.is_group() {
             panel.reload_group(cx);
@@ -321,7 +324,8 @@ impl Render for ProfilePanel {
                             .children((!self.crm.at_top).then(|| self.crm_section(cx)).flatten())
                             .children(self.group_admin(cx))
                             .children(self.group.clone().map(|group| self.members(&group, cx)))
-                            .children(self.group_tools(cx)),
+                            .children(self.group_tools(cx))
+                            .children(self.groups_in_common(cx)),
                     ),
             )
             .when(self.enlarged, |panel| {

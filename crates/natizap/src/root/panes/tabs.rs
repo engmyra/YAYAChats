@@ -4,10 +4,10 @@
 //! opened in a tab on purpose, keeps its tab.
 
 use gpui::prelude::*;
-use gpui::{ClickEvent, Context, Div, MouseButton, SharedString, div, px};
+use gpui::{ClickEvent, Context, Div, MouseButton, SharedString, div, px, rgb, svg};
 use natizap_chats::ChatRow;
 use natizap_layout::{PaneId, Tabs};
-use natizap_messages::OpenChat;
+use natizap_messages::{DocumentMedia, DocumentTabRequested, OpenChat};
 use natizap_protocol::ChatId;
 use natizap_ui::theme::Theme;
 use natizap_ui::{
@@ -19,14 +19,33 @@ use super::open_chat;
 use super::tab_drag::DraggedTab;
 use crate::root::{Place, Root};
 
-/// A chat held in a tab: tabs tell chats apart by their address alone, so
-/// the same chat never takes two tabs.
+/// A document held in a main tab like a chat's: its name and file,
+/// and the attachment it came in for the reader's Reply, Forward
+/// and Go to message. The chat beside it is where it came from,
+/// opened behind the reader so those actions land in it.
 #[derive(Debug, Clone)]
-pub(in crate::root) struct TabChat(pub(in crate::root) OpenChat);
+pub(in crate::root) struct TabDocument {
+    pub(in crate::root) name: String,
+    pub(in crate::root) file: std::path::PathBuf,
+    pub(in crate::root) media: Option<DocumentMedia>,
+}
+
+/// A chat held in a tab: tabs tell chats apart by their address alone, so
+/// the same chat never takes two tabs. A document tab is told by its
+/// file, and never equals its source chat's tab.
+#[derive(Debug, Clone)]
+pub(in crate::root) struct TabChat(
+    pub(in crate::root) OpenChat,
+    pub(in crate::root) Option<TabDocument>,
+);
 
 impl PartialEq for TabChat {
     fn eq(&self, other: &Self) -> bool {
-        self.0.id == other.0.id
+        match (&self.1, &other.1) {
+            (Some(document), Some(other)) => document.file == other.file,
+            (None, None) => self.0.id == other.0.id,
+            _ => false,
+        }
     }
 }
 
@@ -40,20 +59,26 @@ impl Root {
                 .iter()
                 .chain(list.archived().iter())
                 .chain(list.snoozed().iter())
+                .chain(list.locked().iter())
                 .map(|row| (row.id.clone(), row.title.clone()))
                 .collect()
         };
         let mut renamed = false;
-        for tabs in self.panes.tabs.values_mut() {
-            for TabChat(chat) in tabs.items_mut() {
-                if let Some(title) = titles.get(&chat.id)
-                    && *title != chat.title
-                {
-                    chat.title = title.clone();
-                    renamed = true;
+        let shown = std::iter::once(&mut self.panes).chain(self.spaces.parked.iter_mut().flatten());
+        for panes in shown {
+            for tabs in panes.tabs.values_mut() {
+                for TabChat(chat, _) in tabs.items_mut() {
+                    if let Some(title) = titles.get(&chat.id)
+                        && *title != chat.title
+                    {
+                        chat.title = title.clone();
+                        renamed = true;
+                    }
                 }
             }
         }
+        // The conversation header follows too, without reopening the chat.
+        self.messages.update(cx, |log, cx| log.retitle(&titles, cx));
         if renamed {
             cx.notify();
         }
@@ -72,11 +97,73 @@ impl Root {
             .tabs
             .get(&id)
             .and_then(Tabs::active)
-            .map(|TabChat(chat)| self.fresh(chat, cx));
+            .map(|tab| (self.fresh(&tab.0, cx), tab.1.clone()));
+        let document = shown.as_ref().and_then(|(_, document)| document.clone());
         self.messages.update(cx, |log, cx| match shown {
-            Some(chat) => log.open(self.pane(id), chat, cx),
+            Some((chat, _)) => log.open(self.pane(id), chat, cx),
             None => log.close(self.pane(id), cx),
         });
+        if let Some(view) = self.panes.views.get(&id).cloned() {
+            view.update(cx, |view, cx| match document {
+                Some(document) => {
+                    view.show_document_in_tab(document.name, document.file, document.media, cx)
+                }
+                None => view.leave_document_tab(cx),
+            });
+        }
+    }
+
+    /// Opens a document in a main tab of `pane`'s pane, like a
+    /// chat's tab: right of the tab showing, kept, the reader
+    /// filling the pane. The same file already tabbed shows its
+    /// tab. With no source chat to stand behind it, the reader
+    /// dialog opens where it was asked instead.
+    pub(in crate::root) fn open_document_tab(
+        &mut self,
+        pane: PaneId,
+        request: DocumentTabRequested,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = request.source.clone().or_else(|| {
+            self.panes
+                .tabs
+                .get(&pane)
+                .and_then(Tabs::active)
+                .map(|tab| tab.0.clone())
+        }) else {
+            if let Some(view) = self.panes.views.get(&pane).cloned() {
+                view.update(cx, |view, cx| {
+                    view.open_document_dialog(request.name, request.file, request.media, cx)
+                });
+            }
+            return;
+        };
+        self.drop_profile(cx);
+        self.arrangement.drawer = false;
+        self.place = Place::Chats;
+        self.focus_pane(pane, cx);
+        self.tabs_mut(pane).open(TabChat(
+            source,
+            Some(TabDocument {
+                name: request.name,
+                file: request.file,
+                media: request.media,
+            }),
+        ));
+        self.show_tab(pane, cx);
+        self.light_focused(cx);
+        cx.notify();
+    }
+
+    /// Closes `pane`'s document tab, as its reader's close asks.
+    pub(in crate::root) fn close_document_tab(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let at = self.panes.tabs.get(&pane).and_then(|tabs| {
+            tabs.active()
+                .map(|tab| (tabs.active_index(), tab.1.is_some()))
+        });
+        if let Some((index, true)) = at {
+            self.close_tab(pane, index, cx);
+        }
     }
 
     /// `chat` as the list knows it now: its unread count and silence
@@ -104,10 +191,11 @@ impl Root {
         let holding = self.panes.tabs.iter().find_map(|(id, tabs)| {
             tabs.items()
                 .iter()
-                .position(|TabChat(chat)| {
-                    chat.id == row.id
-                        || row.addresses.contains(&chat.id)
-                        || chat.addresses.contains(&row.id)
+                .position(|TabChat(chat, document)| {
+                    document.is_none()
+                        && (chat.id == row.id
+                            || row.addresses.contains(&chat.id)
+                            || chat.addresses.contains(&row.id))
                 })
                 .map(|index| (*id, index))
         });
@@ -118,7 +206,7 @@ impl Root {
         }
         self.history.visit(row.id.clone());
         let focused = self.panes.tree.focused();
-        self.tabs_mut(focused).open(TabChat(open_chat(row)));
+        self.tabs_mut(focused).open(TabChat(open_chat(row), None));
         self.show_tab(focused, cx);
         self.light_focused(cx);
         cx.notify();
@@ -176,7 +264,7 @@ impl Root {
                 tabs.items()
                     .iter()
                     .enumerate()
-                    .filter(|(_, TabChat(chat))| matching(chat))
+                    .filter(|(_, TabChat(chat, _))| matching(chat))
                     .map(|(index, _)| (*id, index))
             })
             .collect();
@@ -200,7 +288,10 @@ impl Root {
             let list = self.chats.read(cx);
             tabs.items()
                 .iter()
-                .map(|TabChat(chat)| {
+                .map(|TabChat(chat, document)| {
+                    if document.is_some() {
+                        return 0;
+                    }
                     list.rows()
                         .iter()
                         .find(|row| row.id == chat.id)
@@ -211,22 +302,26 @@ impl Root {
         let pictures: Vec<_> = tabs
             .items()
             .iter()
-            .map(|TabChat(chat)| {
+            .map(|TabChat(chat, _)| {
                 self.pictures
                     .update(cx, |pictures, cx| pictures.picture(&chat.id, cx))
             })
             .collect();
         let passing_note = cx.tr("Passing tab: send a message or double click to keep it");
         let mut row = tab_row(format!("tabs-{}", id.0));
-        for (index, (TabChat(chat), picture)) in tabs.items().iter().zip(pictures).enumerate() {
+        for (index, (TabChat(chat, document), picture)) in
+            tabs.items().iter().zip(pictures).enumerate()
+        {
             let active = index == tabs.active_index();
             let passing = tabs.passing_index() == Some(index);
             let count = unread[index];
             // A blurred name hides in its tab too, picture and all;
             // opening the chat and hovering it there reveals it.
-            let blurred = self.name_blurred(&chat.id, cx);
+            let blurred = document.is_none() && self.name_blurred(&chat.id, cx);
             let face = TabFace {
-                title: if blurred {
+                title: if let Some(document) = document {
+                    document.name.clone().into()
+                } else if blurred {
                     "••••••".into()
                 } else {
                     chat.title.clone()
@@ -235,7 +330,14 @@ impl Root {
                 active,
                 passing,
             };
-            let picture = if blurred {
+            let picture = if document.is_some() {
+                svg()
+                    .path(Icon::File.path())
+                    .size(px(TAB_PICTURE))
+                    .flex_none()
+                    .text_color(rgb(theme.muted))
+                    .into_any_element()
+            } else if blurred {
                 blur_disc(TAB_PICTURE, theme).into_any_element()
             } else {
                 avatar(chat.id.as_str(), &chat.title, picture, px(TAB_PICTURE)).into_any_element()
@@ -244,7 +346,7 @@ impl Root {
             let dragged = DraggedTab {
                 from: id,
                 index,
-                title: chat.title.clone(),
+                title: face.title.clone(),
             };
             let shown = tab(
                 format!("tab-{}-{index}", id.0),
@@ -297,7 +399,7 @@ impl Root {
             let held = tabs
                 .items()
                 .iter()
-                .position(|TabChat(open)| open.id == *chat || open.addresses.contains(chat));
+                .position(|TabChat(open, _)| open.id == *chat || open.addresses.contains(chat));
             if let Some(index) = held {
                 tabs.keep(index);
             }

@@ -592,8 +592,10 @@ impl Notifier {
             // bottom edge, at the height it stands now, is where
             // later cards grow upward from.
             if !self.cards.is_empty() {
-                self.float_anchor =
-                    Some((place.0, place.1 + floating::stack_height(self.cards.len())));
+                self.float_anchor = Some((
+                    place.0,
+                    place.1 + floating::stack_height(&self.float_cards()),
+                ));
             }
         }
     }
@@ -625,9 +627,10 @@ impl Notifier {
             self.close_float(cx);
             return;
         }
+        let cards_now = self.float_cards();
         let stack = size(
-            px(floating::CARD_WIDTH),
-            px(floating::stack_height(self.cards.len())),
+            px(floating::stack_width(&cards_now)),
+            px(floating::stack_height(&cards_now)),
         );
         let origin = self.float_origin(stack, cx);
         let cards = self.float_cards();

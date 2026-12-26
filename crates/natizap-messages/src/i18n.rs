@@ -452,6 +452,11 @@ pub const PT_BR: Catalog = &[
     ("Open with system player", "Abrir no player do sistema"),
     ("Open in other app", "Abrir em outro aplicativo"),
     ("Open file", "Abrir arquivo"),
+    ("Open file\u{2026}", "Abrir arquivo\u{2026}"),
+    (
+        "Open in a main tab, like a chat",
+        "Abrir em uma guia principal, como uma conversa",
+    ),
     ("Forward", "Encaminhar"),
     ("Pin", "Fixar"),
     ("Unpin", "Desafixar"),

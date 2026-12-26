@@ -700,6 +700,24 @@ fn with_saving(
     // No Open with system player row (fix270): it called the
     // same open_media_external as Open file below, an exact
     // duplicate for video and audio.
+    // A document the reader reads can take a main tab like a
+    // chat's, not only the reader dialog over this chat.
+    let readable = media.fetch.kind == ContentKind::Document
+        && media
+            .fetch
+            .media
+            .file_name
+            .as_deref()
+            .is_some_and(|name| crate::office::DocumentKind::of_name(name).is_some());
+    if readable {
+        let (tabbing, tabbed) = (view.clone(), media.clone());
+        menu = menu.action(Icon::Plus, cx.tr("Open in new tab"), move |_, cx| {
+            let _ = tabbing.update(cx, |view, cx| {
+                view.close_message_popup(cx);
+                view.open_media_in_tab(&tabbed, cx);
+            });
+        });
+    }
     let (opening, opened) = (view.clone(), media.clone());
     menu = menu.action(Icon::PopOut, cx.tr("Open file"), move |_, cx| {
         let _ = opening.update(cx, |view, cx| {

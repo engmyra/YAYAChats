@@ -239,6 +239,12 @@ pub struct ConversationView {
     /// A document asked to open, waiting for its file: when it
     /// lands in the reader, this names the message it came in.
     pending_document: Option<MediaView>,
+    /// The pending document was asked into a main tab, not the
+    /// reader dialog over the chat.
+    pending_document_tab: bool,
+    /// The reader fills this pane as a main tab's document, not a
+    /// dialog over the chat behind it.
+    reader_in_tab: bool,
     /// The photo or video open over the window, among the chat's others.
     carousel: Option<Carousel>,
     /// The search in the open chat, while its bar shows.
@@ -340,6 +346,32 @@ pub struct ProfileRequested {
 }
 
 impl EventEmitter<ProfileRequested> for ConversationView {}
+
+/// The attachment a document came in, kept opaque for the window
+/// to hand back when the document's main tab shows: Reply, Forward
+/// and Go to message in the reader need the message it names.
+#[derive(Debug, Clone)]
+pub struct DocumentMedia(pub(crate) MediaView);
+
+/// The user asked this document into a main tab like a chat's:
+/// from its message menu, or the reader's Open in new tab. The
+/// file is on disk; `source` is the chat open where it was asked.
+#[derive(Debug, Clone)]
+pub struct DocumentTabRequested {
+    pub name: String,
+    pub file: std::path::PathBuf,
+    pub media: Option<DocumentMedia>,
+    pub source: Option<crate::log::OpenChat>,
+}
+
+impl EventEmitter<DocumentTabRequested> for ConversationView {}
+
+/// The reader in a main tab was closed from its own header: the
+/// window closes that tab, as its tab button would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentTabClosed;
+
+impl EventEmitter<DocumentTabClosed> for ConversationView {}
 impl EventEmitter<DraftsChanged> for ConversationView {}
 
 /// The conversation takes the keyboard in its composer, where the user
@@ -469,7 +501,22 @@ impl ConversationView {
                 .pending_document
                 .take()
                 .filter(|media| media.fetch.message_id == ready.message_id);
-            this.open_document(name, ready.file.clone(), media, cx);
+            // Only the document asked into a tab goes there; a
+            // different one landing first opens as it always did
+            // and the ask stays waiting for its own.
+            let asked_tab = this.pending_document_tab && media.is_some();
+            if asked_tab {
+                this.pending_document_tab = false;
+                let source = this.log.read(cx).open_chat(this.pane).cloned();
+                cx.emit(DocumentTabRequested {
+                    name,
+                    file: ready.file.clone(),
+                    media: media.map(DocumentMedia),
+                    source,
+                });
+            } else {
+                this.open_document(name, ready.file.clone(), media, cx);
+            }
         })
         .detach();
         // Which GIFs are favorites, for the menus of the GIFs in chats.
@@ -532,6 +579,8 @@ impl ConversationView {
             viewing: None,
             pdf: None,
             pending_document: None,
+            pending_document_tab: false,
+            reader_in_tab: false,
             carousel: None,
             find: None,
             contact_filter: None,
@@ -741,6 +790,31 @@ impl ConversationView {
             .update(cx, |log, cx| log.open_media(fetch, file.as_deref(), cx));
     }
 
+    /// Opens a document attachment in a main tab like a chat's,
+    /// downloading it first: when it lands the window is asked for
+    /// the tab instead of the reader dialog opening here.
+    pub(crate) fn open_media_in_tab(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        if self.media_refused(media, cx) {
+            return;
+        }
+        let readable = media.fetch.kind == ContentKind::Document
+            && media
+                .fetch
+                .media
+                .file_name
+                .as_deref()
+                .is_some_and(|name| crate::office::DocumentKind::of_name(name).is_some());
+        if !readable {
+            self.open_media(media, cx);
+            return;
+        }
+        self.pending_document = Some(media.clone());
+        self.pending_document_tab = true;
+        let (fetch, file) = (media.fetch.clone(), media.file.clone());
+        self.log
+            .update(cx, |log, cx| log.open_media(fetch, file.as_deref(), cx));
+    }
+
     /// Closes the quick reactions, the emoji picker, the speed menu and
     /// the attach menu.
     pub(crate) fn close_popups(&mut self, cx: &mut Context<Self>) {
@@ -918,6 +992,17 @@ impl Render for ConversationView {
         let log = self.log.read(cx);
         let members = log.members_line(self.pane, cx);
         let presence = log.presence_line(self.pane, cx);
+        if self.reader_in_tab && self.pdf.is_some() {
+            // A document's main tab: the reader is the pane, as a
+            // chat is in its tab, not a dialog over the chat.
+            return div()
+                .size_full()
+                .relative()
+                .bg(rgb(theme.pane))
+                .children(self.pdf_viewer(window, cx))
+                .children(self.media_notice_pill(window, cx))
+                .into_any_element();
+        }
         let Some(chat) = log.open_chat(self.pane).cloned() else {
             // No chat open: the app shows its own empty state, but a
             // window opened over this pane (the all-chats media

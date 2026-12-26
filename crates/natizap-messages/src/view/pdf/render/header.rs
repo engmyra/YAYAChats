@@ -6,7 +6,7 @@ use natizap_ui::Tr as _;
 use natizap_ui::theme::Theme;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
 
-use super::super::super::ConversationView;
+use super::super::super::{ConversationView, DocumentTabClosed};
 use crate::pdf::{FIT_WIDTH, PdfView};
 
 impl ConversationView {
@@ -74,7 +74,7 @@ impl ConversationView {
             .child(
                 Button::new("reader-open-tab")
                     .icon(Icon::Plus)
-                    .label(cx.tr("Open in new tab"))
+                    .label(cx.tr("Open file\u{2026}"))
                     .size(ButtonSize::Small)
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -273,13 +273,30 @@ impl ConversationView {
                     .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| this.open_pdf_external(cx))),
             )
+            .when(!self.reader_in_tab, |header| {
+                header.child(
+                    Button::new("pdf-open-tab")
+                        .label(cx.tr("Open in new tab"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .tooltip(cx.tr("Open in a main tab, like a chat"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_document_tab(cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("pdf-close")
                     .icon(Icon::Close)
                     .size(ButtonSize::Small)
                     .variant(ButtonVariant::Ghost)
                     .tooltip(cx.tr("Close reader"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_reader(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.reader_in_tab {
+                            cx.emit(DocumentTabClosed);
+                        }
+                        this.close_reader(cx);
+                    })),
             )
             .into_any_element()
     }

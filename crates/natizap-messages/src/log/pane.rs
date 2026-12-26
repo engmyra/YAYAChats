@@ -1,5 +1,6 @@
 //! The chats on screen, one per pane, each with what is known of it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Local;
@@ -135,6 +136,32 @@ impl MessageLog {
             items.push(Item::Note(Box::new(note.clone())));
             thread.items = items.into();
             shown = true;
+        }
+        if shown {
+            cx.notify();
+        }
+    }
+
+    /// Calls the chats on screen by `titles`, by address, as the list now
+    /// does: a group may be renamed, or named only after its first message.
+    pub fn retitle(
+        &mut self,
+        titles: &HashMap<ChatId, gpui::SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut shown = false;
+        for thread in self.threads.values_mut() {
+            let title = thread
+                .open
+                .addresses
+                .iter()
+                .find_map(|address| titles.get(address));
+            if let Some(title) = title
+                && thread.open.title != *title
+            {
+                thread.open.title = title.clone();
+                shown = true;
+            }
         }
         if shown {
             cx.notify();

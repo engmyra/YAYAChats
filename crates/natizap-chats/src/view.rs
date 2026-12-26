@@ -40,8 +40,8 @@ pub use labels::AllMediaRequested;
 use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
 pub use menu::{
-    ChatForgotten, ContactAddRequested, EarlierRequested, LetThroughToggled, LockPasswordRequested,
-    PreviewHiddenToggled, RecoverRequested,
+    BubbleChatToggled, ChatForgotten, ContactAddRequested, EarlierRequested, LetThroughToggled,
+    LockPasswordRequested, PreviewHiddenToggled, RecoverRequested,
 };
 use row::{Line, chat_row, folded_row};
 pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
@@ -85,6 +85,8 @@ pub struct ChatListView {
     let_through: HashSet<ChatId>,
     /// Every address of the chats whose notification preview is hidden.
     preview_hidden: HashSet<ChatId>,
+    /// Every address of the chats whose new messages bubble up.
+    bubble_chats: HashSet<ChatId>,
     /// How far the list is scrolled, for its scrollbar.
     scroll: UniformListScrollHandle,
     /// Row ids as last drawn, with the folder/filter/query they
@@ -197,6 +199,7 @@ impl EventEmitter<QueryChanged> for ChatListView {}
 impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
 impl EventEmitter<PreviewHiddenToggled> for ChatListView {}
+impl EventEmitter<BubbleChatToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
 impl EventEmitter<RecoverRequested> for ChatListView {}
 impl EventEmitter<ContactAddRequested> for ChatListView {}
@@ -238,6 +241,7 @@ impl ChatListView {
             lock_available: false,
             let_through: HashSet::new(),
             preview_hidden: HashSet::new(),
+            bubble_chats: HashSet::new(),
             scroll: UniformListScrollHandle::new(),
             anchored_rows: None,
             search_scroll: UniformListScrollHandle::new(),
@@ -363,10 +367,7 @@ impl ChatListView {
                 self.scroll.set_scroll_top(top + px(shift));
             }
         }
-        self.anchored_rows = Some((
-            context,
-            rows.iter().map(|row| row.id.clone()).collect(),
-        ));
+        self.anchored_rows = Some((context, rows.iter().map(|row| row.id.clone()).collect()));
     }
 
     pub fn pick(&mut self, row: ChatRow, cx: &mut Context<Self>) {

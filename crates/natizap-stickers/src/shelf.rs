@@ -3,14 +3,14 @@
 //! into the account's `Stickers` folder inside the chosen download
 //! folder (natizap's own media folder only while none can be named).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, Task};
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
-use natizap_protocol::{Content, ContentKind, Protocol, Sticker};
+use natizap_protocol::{Content, ContentKind, Media, Protocol, Sticker};
 
 use crate::store::StickerStore;
 
@@ -47,6 +47,10 @@ pub struct StickerShelf {
     /// Where sticker files are kept.
     dir: PathBuf,
     favorites: Vec<Favorite>,
+    /// Sounds heard in messages, by sticker hash: a favorite added later,
+    /// or read from the phone's list that carries no sound, takes its
+    /// sound from here instead of sending silent.
+    heard: HashMap<String, Box<Media>>,
     /// Stickers whose file is being fetched or waits to be, by hash.
     fetching: HashSet<String>,
     /// Stickers waiting for their file to be downloaded, next first.
@@ -104,6 +108,42 @@ impl StickerShelf {
         ]);
         let hearing = cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
+                // A history sync carries many messages: reading its
+                // stickers happens off the UI thread.
+                if matches!(&*event, Event::HistorySync(_)) {
+                    let reading = event.clone();
+                    let read = cx.background_spawn(async move {
+                        let Event::HistorySync(history) = &*reading else {
+                            return (Vec::new(), Vec::new(), 0);
+                        };
+                        let Some(history) = history.get() else {
+                            return (Vec::new(), Vec::new(), 0);
+                        };
+                        let heard = history_stickers(history);
+                        let count = history.recent_stickers.len();
+                        let live: Vec<Sticker> = Sticker::recent(history)
+                            .into_iter()
+                            .filter(|sticker| !sticker.media.link_expired())
+                            .collect();
+                        (heard, live, count)
+                    });
+                    let this = this.clone();
+                    cx.spawn(async move |cx| {
+                        let (heard, live, count) = read.await;
+                        let _ = this.update(cx, |shelf, cx| {
+                            shelf.linked = true;
+                            if !heard.is_empty() {
+                                shelf.adopt(heard, cx);
+                            }
+                            if !live.is_empty() {
+                                tracing::info!(count, live = live.len(), "recent stickers arrived");
+                                shelf.adopt(live, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                    continue;
+                }
                 if this.update(cx, |shelf, cx| shelf.hear(&event, cx)).is_err() {
                     break;
                 }
@@ -114,6 +154,7 @@ impl StickerShelf {
             store_path,
             dir,
             favorites: Vec::new(),
+            heard: HashMap::new(),
             fetching: HashSet::new(),
             queue: VecDeque::new(),
             busy: false,
@@ -180,7 +221,8 @@ impl StickerShelf {
                     .favorites
                     .iter()
                     .find(|kept| kept.sticker.hash == sticker.hash)
-                    .and_then(|kept| kept.sticker.media.sound.clone());
+                    .and_then(|kept| kept.sticker.media.sound.clone())
+                    .or_else(|| self.heard.get(&sticker.hash).cloned());
             }
             stickers.push(sticker);
         }
@@ -230,25 +272,9 @@ impl StickerShelf {
     /// favorites to fresh links.
     fn hear(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
-            Event::HistorySync(history) => {
+            // Read off the UI thread where the events arrive.
+            Event::HistorySync(_) => {
                 self.linked = true;
-                let Some(history) = history.get() else {
-                    return;
-                };
-                let recent = Sticker::recent(history);
-                if recent.is_empty() {
-                    return;
-                }
-                let live: Vec<Sticker> = recent
-                    .into_iter()
-                    .filter(|sticker| !sticker.media.link_expired())
-                    .collect();
-                tracing::info!(
-                    count = history.recent_stickers.len(),
-                    live = live.len(),
-                    "recent stickers arrived"
-                );
-                self.adopt(live, cx);
             }
             Event::OfflineSyncCompleted(_) if std::mem::take(&mut self.linked) => {
                 self.refresh(cx);
@@ -272,6 +298,9 @@ impl StickerShelf {
     fn adopt(&mut self, stickers: Vec<Sticker>, cx: &mut Context<Self>) {
         let mut found = false;
         for sticker in stickers {
+            if let Some(sound) = &sticker.media.sound {
+                self.heard.insert(sticker.hash.clone(), sound.clone());
+            }
             let Some(favorite) = self
                 .favorites
                 .iter_mut()
@@ -302,6 +331,13 @@ impl StickerShelf {
         }
     }
 
+    /// Learns the sounds `stickers` carried in messages kept on disk, for
+    /// favorites that send silent: WhatsApp's favorite list has no room
+    /// for a sound, so the messages are the only place one is learned.
+    pub fn learn_sounds(&mut self, stickers: Vec<Sticker>, cx: &mut Context<Self>) {
+        self.adopt(stickers, cx);
+    }
+
     /// Reads the favorites from WhatsApp, as the phone keeps them now.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let reading = self.protocol.read(cx).favorite_stickers(cx);
@@ -327,7 +363,8 @@ impl StickerShelf {
                     .favorites
                     .iter()
                     .find(|kept| kept.sticker.hash == sticker.hash)
-                    .and_then(|kept| kept.sticker.media.sound.clone());
+                    .and_then(|kept| kept.sticker.media.sound.clone())
+                    .or_else(|| self.heard.get(&sticker.hash).cloned());
             }
         }
         self.favorites = stickers
@@ -521,6 +558,24 @@ fn sound_path_in(dir: &Path, sticker: &Sticker) -> PathBuf {
         .and_then(|stem| stem.to_str())
         .unwrap_or_default();
     sticker_file.with_file_name(format!("{stem}-sound.{extension}"))
+}
+
+/// The stickers a history sync's conversations carry, with their sounds.
+fn history_stickers(
+    history: &natizap_protocol::whatsapp_rust::waproto::whatsapp::HistorySync,
+) -> Vec<Sticker> {
+    history
+        .conversations
+        .iter()
+        .flat_map(|conversation| &conversation.messages)
+        .filter_map(|kept| kept.message.as_ref())
+        .filter_map(|kept| kept.message.as_ref())
+        .filter_map(Content::of)
+        .filter(|content| content.kind == ContentKind::Sticker)
+        .filter_map(|content| content.media)
+        .filter(|media| media.sound.is_some())
+        .map(Sticker::of)
+        .collect()
 }
 
 /// The stickers in `event`'s messages whose link still works.

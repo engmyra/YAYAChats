@@ -25,6 +25,11 @@ use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
 /// card. The stack window is sized from this same height.
 pub(crate) const CARD_WIDTH: f32 = 380.0;
 pub(crate) const CARD_HEIGHT: f32 = 104.0;
+/// A bubble is compact, not a card stretched into an oval: a
+/// short pill, avatar, name and one preview line, as Zeus's
+/// round chat heads read at a glance.
+pub(crate) const BUBBLE_WIDTH: f32 = 288.0;
+pub(crate) const BUBBLE_HEIGHT: f32 = 64.0;
 /// The most preview characters a card carries. Two lines at the
 /// card's width show far fewer; the cap only bounds what layout
 /// ever sees, so a very long message, one unbroken word, or a
@@ -35,10 +40,38 @@ pub(crate) const CARD_GAP: f32 = 8.0;
 /// The most cards shown at once; older ones make way.
 pub(crate) const MOST_CARDS: usize = 3;
 
-/// How tall a stack of `count` cards stands, gaps included.
-pub(crate) fn stack_height(count: usize) -> f32 {
-    let count = count as f32;
-    count * CARD_HEIGHT + (count - 1.0).max(0.0) * CARD_GAP
+/// How tall a stack of `cards` stands, gaps included: a bubble
+/// stands shorter than a card.
+pub(crate) fn stack_height(cards: &[Card]) -> f32 {
+    if cards.is_empty() {
+        return 0.0;
+    }
+    cards
+        .iter()
+        .map(|card| {
+            if card.bubble {
+                BUBBLE_HEIGHT
+            } else {
+                CARD_HEIGHT
+            }
+        })
+        .sum::<f32>()
+        + (cards.len() - 1) as f32 * CARD_GAP
+}
+
+/// How wide a stack stands: its widest card, so a lone bubble's
+/// window is the bubble's own width, not a card's.
+pub(crate) fn stack_width(cards: &[Card]) -> f32 {
+    cards
+        .iter()
+        .map(|card| {
+            if card.bubble {
+                BUBBLE_WIDTH
+            } else {
+                CARD_WIDTH
+            }
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Where a stack rests: its left edge and its bottom edge, the
@@ -297,8 +330,10 @@ impl FloatView {
         };
         let mut body = div()
             .id(SharedString::from(format!("floating-card-{seq}")))
-            .w_full()
-            .h(px(CARD_HEIGHT))
+            .when(card.bubble, |body| {
+                body.w(px(BUBBLE_WIDTH)).h(px(BUBBLE_HEIGHT)).self_end()
+            })
+            .when(!card.bubble, |body| body.w_full().h(px(CARD_HEIGHT)))
             .flex_none()
             .overflow_hidden()
             .opacity(1.0)
@@ -314,15 +349,20 @@ impl FloatView {
             // A bubble is a pill, ringed in the accent so it
             // reads as the chat head it is, not a popup card.
             .when(card.bubble, |body| {
-                body.rounded_full().border_color(rgb(theme.accent))
+                body.rounded_full()
+                    .border_color(rgb(theme.accent))
+                    .px_2()
+                    .py_1()
+                    .gap_2()
             })
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| view.act(seq, CardAction::Open, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .child(avatar(&seed, &card.title, None, px(40.0))),
-            )
+            .child(div().flex_none().child(avatar(
+                &seed,
+                &card.title,
+                None,
+                px(if card.bubble { 44.0 } else { 40.0 }),
+            )))
             .child(
                 div()
                     .flex_1()
@@ -346,7 +386,8 @@ impl FloatView {
                     .child(
                         div()
                             .flex_none()
-                            .line_clamp(2)
+                            .when(card.bubble, |preview| preview.truncate())
+                            .when(!card.bubble, |preview| preview.line_clamp(2))
                             .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
                             .child(card.body.clone()),
@@ -542,7 +583,8 @@ pub(crate) fn raise(
 #[cfg(test)]
 mod tests {
     use super::{
-        CARD_GAP, CARD_HEIGHT, Card, PREVIEW_CHARS, preview, resting_place, stack_height, unescaped,
+        BUBBLE_HEIGHT, BUBBLE_WIDTH, CARD_GAP, CARD_HEIGHT, Card, PREVIEW_CHARS, preview,
+        resting_place, stack_height, stack_width, unescaped,
     };
     use gpui::{SharedString, SystemNotification, SystemNotificationAction};
 
@@ -658,28 +700,52 @@ mod tests {
         // One, two, then three cards: the bottom never moves, the
         // top rises by a card and a gap each time, and expiry
         // brings the top back down to the same resting line.
+        let plain = |bubble: bool| {
+            Card::of(
+                1,
+                &SystemNotification {
+                    tag: "5511@s.whatsapp.net".into(),
+                    title: "Ana".into(),
+                    body: "Hi".into(),
+                    actions: Vec::new(),
+                },
+                None,
+                bubble,
+            )
+        };
         for count in [1, 2, 3, 2, 1] {
-            let height = stack_height(count);
+            let height = stack_height(&vec![plain(false); count]);
             let (resting_left, resting_bottom) = resting_place(left, bottom, 380.0, height, area);
             assert_eq!((resting_left, resting_bottom), (left, bottom));
             assert_eq!(resting_bottom - height, bottom - height);
         }
-        assert_eq!(stack_height(1), CARD_HEIGHT);
-        assert_eq!(stack_height(3), 3.0 * CARD_HEIGHT + 2.0 * CARD_GAP);
+        assert_eq!(stack_height(&[plain(false)]), CARD_HEIGHT);
+        assert_eq!(
+            stack_height(&[plain(false), plain(false), plain(false)]),
+            3.0 * CARD_HEIGHT + 2.0 * CARD_GAP
+        );
+        assert_eq!(stack_height(&[plain(true)]), BUBBLE_HEIGHT);
+        assert_eq!(stack_width(&[plain(true)]), BUBBLE_WIDTH);
         // Dragged under the taskbar and off the right edge: pulled
         // back inside the visible bounds.
         assert_eq!(
-            resting_place(1800.0, 1080.0, 380.0, stack_height(2), area),
+            resting_place(
+                1800.0,
+                1080.0,
+                380.0,
+                stack_height(&[plain(false), plain(false)]),
+                area
+            ),
             (1920.0 - 380.0, 1032.0)
         );
         // Dragged off the left and top edges likewise.
         assert_eq!(
-            resting_place(-100.0, 50.0, 380.0, stack_height(1), area),
+            resting_place(-100.0, 50.0, 380.0, stack_height(&[plain(false)]), area),
             (0.0, CARD_HEIGHT)
         );
         // No display known: the resting place stands as asked.
         assert_eq!(
-            resting_place(left, bottom, 380.0, stack_height(1), None),
+            resting_place(left, bottom, 380.0, stack_height(&[plain(false)]), None),
             (left, bottom)
         );
     }

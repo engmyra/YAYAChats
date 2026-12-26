@@ -188,7 +188,8 @@ fn kept(panes: &Panes) -> KeptSpace {
             let chats = tabs
                 .items()
                 .iter()
-                .map(|TabChat(chat)| chat.id.as_str().to_owned())
+                .filter(|TabChat(_, document)| document.is_none())
+                .map(|TabChat(chat, _)| chat.id.as_str().to_owned())
                 .collect();
             let kept = Tabs::from_items(chats, tabs.active_index());
             (*id, kept.passing_at(tabs.passing_index()))
@@ -217,7 +218,7 @@ fn found_tabs(list: &ChatList, kept: &Tabs<String>) -> Tabs<TabChat> {
             if kept.passing_index() == Some(index) {
                 passing = Some(found.len());
             }
-            found.push(TabChat(open_chat(row)));
+            found.push(TabChat(open_chat(row), None));
         }
     }
     Tabs::from_items(found, active).passing_at(passing)

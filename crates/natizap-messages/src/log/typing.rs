@@ -2,7 +2,7 @@
 //! them, and how the user likes that shown.
 
 use gpui::{App, AppContext as _, Context, SharedString};
-use natizap_protocol::ChatId;
+use natizap_protocol::{ChatId, PersonName};
 use natizap_ui::Tr as _;
 
 use super::Pane;
@@ -70,14 +70,12 @@ impl MessageLog {
             .group(pane)
             .and_then(|group| group.phones.iter().find(|(other, _)| other == person))
             .map(|(_, phone)| phone);
-        let known = self
-            .names
-            .get(person)
-            .or_else(|| phone.and_then(|phone| self.names.get(phone)));
+        let known = PersonName::among(&self.names, std::iter::once(person).chain(phone));
         known
-            .and_then(|known| known.saved.as_deref().or(known.chosen.as_deref()))
-            .and_then(|name| name.split_whitespace().next())
-            .map(str::to_owned)
+            .saved
+            .or(known.business)
+            .or(known.chosen)
+            .and_then(|name| name.split_whitespace().next().map(str::to_owned))
             .or_else(|| phone.unwrap_or(person).phone_number())
             .unwrap_or_else(|| cx.tr("Someone").to_owned())
             .into()

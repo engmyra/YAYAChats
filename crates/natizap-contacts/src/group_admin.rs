@@ -89,6 +89,12 @@ pub(crate) struct Admin {
     pub(crate) picture_menu: Option<Point<Pixels>>,
     /// The invite link, once asked for.
     pub(crate) invite: Option<String>,
+    /// People privacy would not let be added directly, waiting
+    /// for the invite link to be sent to them instead.
+    pub(crate) invite_for: Vec<ChatId>,
+    /// People just added, offered recent messages in the profile
+    /// as the phone offers them right after adding.
+    pub(crate) share_offer: Vec<ChatId>,
     /// People asking to join, waiting for an admin.
     pub(crate) requests: Vec<ChatId>,
     /// Leaving is being confirmed.
@@ -149,6 +155,49 @@ impl ProfilePanel {
                 .is_some_and(|group| group.own_admin || group.share_history == Some(Who::Everyone))
     }
 
+    /// Why sharing recent messages is not this account's to do
+    /// here, when it is not: said beside the choice instead of
+    /// the choice vanishing, so adding a member and finding no
+    /// option still answers why.
+    pub(crate) fn share_history_block(&self, cx: &App) -> Option<&'static str> {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.disappearing.is_some())
+        {
+            Some("disappearing messages are on")
+        } else if !self.is_member(cx) {
+            Some("members only")
+        } else if !self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.own_admin || group.share_history == Some(Who::Everyone))
+        {
+            Some("admins only")
+        } else {
+            None
+        }
+    }
+
+    /// The profile's Share recent messages row, pressed: sharing
+    /// is per member, so it says where the choice lives and
+    /// shows every member to pick the new one from; where the
+    /// group's rule forbids it, it says that instead.
+    pub(crate) fn explain_share_history(&mut self, cx: &mut Context<Self>) {
+        self.all_members = true;
+        self.admin.note = Some(match self.share_history_block(cx) {
+            Some(reason) => fill(
+                cx.tr("Recent messages cannot be shared here: {reason}."),
+                &[("reason", cx.tr(reason))],
+            )
+            .into(),
+            None => cx
+                .tr("Press the menu beside the new member, then Share recent messages.")
+                .into(),
+        });
+        cx.notify();
+    }
+
     /// Asks the app to share the last `count` text messages with
     /// `member`, saying so while it runs.
     pub(crate) fn request_history_share(
@@ -159,6 +208,7 @@ impl ProfilePanel {
     ) {
         self.admin.member_menu = None;
         self.admin.share_counts = None;
+        self.admin.share_offer.retain(|offered| offered != &member);
         self.admin.busy = true;
         self.admin.note = Some(cx.tr("Sharing recent messages…").into());
         cx.emit(HistoryShareRequested { member, count });
@@ -173,8 +223,13 @@ impl ProfilePanel {
     ) {
         self.admin.busy = false;
         self.admin.note = Some(match result {
+            Ok(HistoryShareResult::Shared(0)) => cx
+                .tr("Recent messages were not shared: no recent text messages here can be shared.")
+                .into(),
             Ok(HistoryShareResult::Shared(count)) => fill(
-                cx.tr("Shared {count} recent messages with them."),
+                cx.tr(
+                    "WhatsApp accepted {count} recent messages for them. If they see nothing, ask them to open the group, then share again from their menu.",
+                ),
                 &[("count", &count.to_string())],
             )
             .into(),
@@ -370,6 +425,8 @@ impl ProfilePanel {
                 .group
                 .as_ref()
                 .is_some_and(|group| group.approval && !group.own_admin);
+        let added_people = people.to_vec();
+        let added = added_people.len();
         let changing = self
             .protocol
             .read(cx)
@@ -378,15 +435,55 @@ impl ProfilePanel {
             changing,
             "Could not change the group's members: {error}",
             move |panel, refused: Vec<ChatId>, cx| {
+                if change == MemberChange::Add && refused.len() < added {
+                    // Say where sharing recent messages lives, now
+                    // there is a new member to share with, instead
+                    // of leaving it to be found in their menu.
+                    panel.all_members = true;
+                    if panel.can_share_history(cx) {
+                        // Like the phone: right after adding, offer
+                        // to send them the recent messages, here in
+                        // the profile, not buried in their menu.
+                        panel.admin.share_offer = added_people
+                            .iter()
+                            .filter(|person| !refused.contains(person))
+                            .cloned()
+                            .collect();
+                    }
+                    panel.admin.note = Some(match panel.share_history_block(cx) {
+                        Some(reason) => fill(
+                            cx.tr(
+                                "Member added. Recent messages cannot be shared here: {reason}.",
+                            ),
+                            &[("reason", cx.tr(reason))],
+                        )
+                        .into(),
+                        None => cx
+                            .tr(
+                                "Member added. Press the menu beside them, then Share recent messages.",
+                            )
+                            .into(),
+                    });
+                }
                 if !refused.is_empty() {
-                    let note = if needs_approval {
-                        "{count} not added yet: an admin must approve them first"
+                    if change == MemberChange::Add && !needs_approval {
+                        // Privacy refused a direct add: they are
+                        // NOT in the group and received nothing.
+                        // Fall back to the invite link, copied, so
+                        // it can be sent to them to join by tapping
+                        // it; recent messages can be shared only
+                        // after they have joined.
+                        panel.invite_link_for_refused(refused.clone(), cx);
                     } else {
-                        "{count} could not be added or changed: their privacy settings may not allow it"
-                    };
-                    panel.admin.note = Some(
-                        fill(cx.tr(note), &[("count", &refused.len().to_string())]).into(),
-                    );
+                        let note = if needs_approval {
+                            "{count} not added yet: an admin must approve them first"
+                        } else {
+                            "{count} could not be added or changed: their privacy settings may not allow it"
+                        };
+                        panel.admin.note = Some(
+                            fill(cx.tr(note), &[("count", &refused.len().to_string())]).into(),
+                        );
+                    }
                 }
             },
             cx,
@@ -439,6 +536,131 @@ impl ProfilePanel {
             },
             cx,
         );
+    }
+
+    /// The invite link as the fallback for people privacy would
+    /// not let be added directly: fetched and copied, with the
+    /// note saying they are not in the group yet and must join
+    /// through the link before anything can be shared with them.
+    fn invite_link_for_refused(&mut self, people: Vec<ChatId>, cx: &mut Context<Self>) {
+        let count = people.len();
+        self.admin.invite_for = people;
+        let asking = self
+            .protocol
+            .read(cx)
+            .group_invite_link(&self.chat, false, cx);
+        self.run_change(
+            asking,
+            "Could not get the invite link: {error}",
+            move |panel, link: String, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                panel.admin.invite = Some(link);
+                panel.admin.note = Some(
+                    fill(
+                        cx.tr(
+                            "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Invite link copied: send it to them, and share recent messages only after they join.",
+                        ),
+                        &[("count", &count.to_string())],
+                    )
+                    .into(),
+                );
+            },
+            cx,
+        );
+    }
+
+    /// Sends the invite link by direct message to everyone
+    /// privacy would not let be added, as the button beside the
+    /// refusal asks: they receive the link and join by tapping
+    /// it. The note says who it reached and who it did not.
+    pub(crate) fn send_invite_link(&mut self, cx: &mut Context<Self>) {
+        let people = std::mem::take(&mut self.admin.invite_for);
+        if people.is_empty() || self.admin.busy {
+            self.admin.invite_for = people;
+            return;
+        }
+        self.admin.busy = true;
+        self.admin.note = Some(cx.tr("Sending the invite link\u{2026}").into());
+        cx.notify();
+        let (protocol, chat, title) =
+            (self.protocol.clone(), self.chat.clone(), self.title.clone());
+        cx.spawn(async move |this, cx| {
+            // The link first, unless the refusal already fetched it.
+            let held = this
+                .update(cx, |panel, _| panel.admin.invite.clone())
+                .ok()
+                .flatten();
+            let link = match held {
+                Some(link) => Ok(link),
+                None => {
+                    let asking = cx.update(|cx| {
+                        protocol.read(cx).group_invite_link(&chat, false, cx)
+                    });
+                    asking.await.map_err(|error| error.to_string())
+                }
+            };
+            let (mut sent, mut failed) = (Vec::new(), Vec::new());
+            match link {
+                Ok(link) => {
+                    let _ = this.update(cx, |panel, _| panel.admin.invite = Some(link.clone()));
+                    for person in people {
+                        let text = format!("Join {title}: {link}");
+                        let sending = cx.update(|cx| {
+                            protocol.read(cx).send_text(&person, text, None, &[], false, cx)
+                        });
+                        let result = sending.await.map(|_| ());
+                        match result {
+                            Ok(()) => sent.push(person),
+                            Err(_) => failed.push(person),
+                        }
+                    }
+                }
+                Err(_) => failed = people,
+            }
+            let _ = this.update(cx, |panel, cx| {
+                panel.admin.busy = false;
+                panel.admin.invite_for = failed.clone();
+                panel.admin.note = Some(if failed.is_empty() {
+                    fill(
+                        cx.tr(
+                            "Invite link sent to {count}. They join by tapping it; share recent messages only after they join.",
+                        ),
+                        &[("count", &sent.len().to_string())],
+                    )
+                    .into()
+                } else if sent.is_empty() {
+                    cx.tr(
+                        "The invite link could not be sent. Copy it from Invite via link and send it to them yourself.",
+                    )
+                    .into()
+                } else {
+                    fill(
+                        cx.tr(
+                            "Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.",
+                        ),
+                        &[
+                            ("sent", &sent.len().to_string()),
+                            ("failed", &failed.len().to_string()),
+                        ],
+                    )
+                    .into()
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Copies the invite link for the refused people, as the
+    /// button beside the refusal asks.
+    pub(crate) fn copy_invite_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(link) = self.admin.invite.clone() {
+            cx.write_to_clipboard(ClipboardItem::new_string(link));
+            self.admin.note = Some(cx.tr("Link copied").into());
+            cx.notify();
+        } else {
+            self.invite_link(false, cx);
+        }
     }
 
     pub(crate) fn answer_requests(

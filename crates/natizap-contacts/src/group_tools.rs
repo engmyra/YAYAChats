@@ -253,9 +253,6 @@ impl ProfilePanel {
         if people.is_empty() {
             return;
         }
-        let refused = cx
-            .tr("their privacy settings may not allow being added")
-            .to_owned();
         if let Some(bulk) = &mut self.tools.bulk {
             bulk.confirm = None;
             bulk.progress = Some((0, people.len()));
@@ -291,7 +288,10 @@ impl ProfilePanel {
                 };
                 let failure = match adding.await {
                     Ok(refused_people) if refused_people.is_empty() => None,
-                    Ok(_) => Some(refused.clone()),
+                    Ok(_) => Some(
+                        "not added: privacy may not allow it; send them the group invite link from the profile"
+                            .to_owned(),
+                    ),
                     Err(error) => Some(error.to_string()),
                 };
                 if failure.is_none() {

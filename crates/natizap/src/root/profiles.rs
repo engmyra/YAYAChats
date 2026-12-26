@@ -8,8 +8,8 @@ use natizap_chats::{CrmEntry, CrmTag};
 use natizap_contacts::{
     BubbleToggled, BusinessNamed, ChatSettings, ChatSummary, ChatWanted, ContactNotes,
     ContactNotesChanged, ContactNotesExportRequested, ContactSaveRequested, ContactTag,
-    DisappearingChosen, FavouriteToggled, GroupRenamed, HistoryShareRequested, MediaRequested, MuteToggled, PersonOpened,
-    ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
+    DisappearingChosen, FavouriteToggled, GroupRenamed, HistoryShareRequested, MediaRequested,
+    MuteToggled, PersonOpened, ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
 use natizap_protocol::{ActionError, ChatId};
@@ -150,6 +150,18 @@ impl Root {
         .detach();
         let names = Arc::clone(self.chats.read(cx).names());
         panel.update(cx, |panel, cx| panel.set_names(names, cx));
+        // The groups shared with this person, by every address they go
+        // by; locked groups stay hidden.
+        let (addresses, hidden) = {
+            let chats = self.chats.read(cx);
+            let mut wanted = std::collections::HashSet::from([chat.clone(), seen_as.clone()]);
+            wanted = chats.addresses_of(&wanted);
+            (wanted, chats.locked_addresses())
+        };
+        let groups = self.groups_in_common.clone();
+        panel.update(cx, |panel, cx| {
+            panel.list_groups_in_common(&groups, addresses, hidden, cx)
+        });
         self.fill_profile(&panel, chat, seen_as, title, cx);
         if notes {
             panel.update(cx, |panel, cx| panel.open_notes(window, cx));

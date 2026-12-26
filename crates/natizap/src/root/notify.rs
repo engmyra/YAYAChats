@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, Entity, SharedString, Window};
-use natizap_chats::{ChatList, ChatListView, ChatRow, PreviewHiddenToggled};
+use natizap_chats::{BubbleChatToggled, ChatList, ChatListView, ChatRow, PreviewHiddenToggled};
 use natizap_messages::MessageLog;
 use natizap_notifications::Notifier;
 use natizap_protocol::ChatId;
@@ -23,11 +23,22 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focused = window.is_window_active();
+        // In use means active AND presented: minimizing can leave
+        // the window "active" on Windows while it shows nothing,
+        // and a bubble chat then never bubbled. Visibility is
+        // what minimizing and the tray change, as the azan card's
+        // away test already knows.
+        let focused = window.is_window_active() && window.visibility().is_visible();
         notifier.update(cx, |notifier, _| notifier.set_focused(focused));
         let focus = notifier.clone();
         cx.observe_window_activation(window, move |_, window, cx| {
-            let focused = window.is_window_active();
+            let focused = window.is_window_active() && window.visibility().is_visible();
+            focus.update(cx, |notifier, _| notifier.set_focused(focused));
+        })
+        .detach();
+        let focus = notifier.clone();
+        cx.observe_window_visibility(window, move |_, visibility, window, cx| {
+            let focused = window.is_window_active() && visibility.is_visible();
             focus.update(cx, |notifier, _| notifier.set_focused(focused));
         })
         .detach();
@@ -132,6 +143,42 @@ impl Root {
                 });
             },
         )
+        .detach();
+    }
+
+    /// Keeps the chat list told which chats bubble their new
+    /// messages, and turns it on or off from a chat's menu: the
+    /// same kept choice the profile switch writes.
+    pub(super) fn follow_bubble_chats(
+        notifier: &Entity<Notifier>,
+        chats: &Entity<ChatList>,
+        chat_list: &Entity<ChatListView>,
+        cx: &mut Context<Self>,
+    ) {
+        let tell = {
+            let (notifier, chats, list) = (notifier.clone(), chats.clone(), chat_list.clone());
+            move |cx: &mut Context<Self>| {
+                let ids: HashSet<ChatId> = notifier
+                    .read(cx)
+                    .preferences()
+                    .bubble_chats
+                    .into_iter()
+                    .collect();
+                let bubbling = chats.read(cx).addresses_of(&ids);
+                list.update(cx, |list, cx| list.set_bubble_chats(bubbling, cx));
+            }
+        };
+        tell(cx);
+        let on_notifier = tell.clone();
+        cx.observe(notifier, move |_, _, cx| on_notifier(cx))
+            .detach();
+        cx.observe(chats, move |_, _, cx| tell(cx)).detach();
+        let choosing = notifier.clone();
+        cx.subscribe(chat_list, move |_, _, toggled: &BubbleChatToggled, cx| {
+            choosing.update(cx, |notifier, cx| {
+                notifier.set_bubble(&toggled.chat, &toggled.addresses, toggled.on, cx);
+            });
+        })
         .detach();
     }
 

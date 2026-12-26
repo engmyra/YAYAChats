@@ -321,6 +321,8 @@ pub struct ChatList {
     pub(crate) protocol: Entity<Protocol>,
     /// Chats already asked whether they are businesses.
     asked: HashSet<ChatId>,
+    /// Nameless groups whose name was already asked for this run.
+    pub(crate) group_names_asked: HashSet<ChatId>,
     /// Whether a question is in flight.
     asking: bool,
     /// Addresses already asked for their LID/phone pairing, with
@@ -455,6 +457,7 @@ impl ChatList {
                     }
                     list.resolve_lids(cx);
                     list.name_businesses(cx);
+                    list.name_new_groups(cx);
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -497,6 +500,7 @@ impl ChatList {
         Self {
             protocol: protocol.clone(),
             asked: HashSet::new(),
+            group_names_asked: HashSet::new(),
             asking: false,
             lid_asked: HashMap::new(),
             lid_asking: false,

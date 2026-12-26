@@ -130,7 +130,8 @@ impl StatusBook {
                     continue;
                 }
                 for id in read.ids {
-                    let seen = Input::Change(Change::SeenElsewhere { id });
+                    let at = chrono::Utc::now().timestamp();
+                    let seen = Input::Change(Change::SeenElsewhere { id, at });
                     if reads_tx.send(seen).await.is_err() {
                         return;
                     }

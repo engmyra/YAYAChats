@@ -13,7 +13,7 @@ use image::codecs::jpeg::JpegEncoder;
 use natizap_ui::Tr as _;
 use natizap_ui::{PictureSize, release_pictures, trim_memory_now};
 
-use super::ConversationView;
+use super::{ConversationView, DocumentMedia, DocumentTabRequested};
 use crate::items::MediaView;
 use crate::office::{DocumentKind, TextDocument, read_text_document};
 use crate::pdf::{
@@ -148,10 +148,65 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// Shows this document filling the pane, as its main tab
+    /// asks: the same reader, its tabs and controls, in place of
+    /// the chat. Already open here, it keeps its page.
+    pub fn show_document_in_tab(
+        &mut self,
+        name: String,
+        file: PathBuf,
+        media: Option<DocumentMedia>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reader_in_tab = true;
+        self.open_document(name, file, media.map(|media| media.0), cx);
+    }
+
+    /// Opens this document in the reader dialog, for a window
+    /// with no main tab to put it in.
+    pub fn open_document_dialog(
+        &mut self,
+        name: String,
+        file: PathBuf,
+        media: Option<DocumentMedia>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reader_in_tab = false;
+        self.open_document(name, file, media.map(|media| media.0), cx);
+    }
+
+    /// Leaves a document's main tab for a chat's: the reader
+    /// closes, its drawn pages deleted, and showing the tab again
+    /// reads the document afresh.
+    pub fn leave_document_tab(&mut self, cx: &mut Context<Self>) {
+        if self.reader_in_tab {
+            self.reader_in_tab = false;
+            self.close_reader(cx);
+        }
+    }
+
+    /// Asks the window for a main tab holding the document
+    /// showing, as the reader's Open in new tab does: the reader
+    /// stays open here, so the tab shows it at the same page.
+    pub(crate) fn request_document_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.reader_tab() else {
+            return;
+        };
+        let (name, file, media) = (tab.name.clone(), tab.path.clone(), tab.media.clone());
+        let source = self.log.read(cx).open_chat(self.pane).cloned();
+        cx.emit(DocumentTabRequested {
+            name,
+            file,
+            media: media.map(DocumentMedia),
+            source,
+        });
+    }
+
     /// Closes the reader and every tab in it, deleting their drawn
     /// pages from the temp folder: they are private content, kept only
     /// while the documents show.
     pub(crate) fn close_reader(&mut self, cx: &mut Context<Self>) {
+        self.reader_in_tab = false;
         if let Some(reader) = self.pdf.take() {
             for tab in reader.tabs {
                 delete_pages_dir(tab.dir, cx);
@@ -197,15 +252,16 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Picks documents from disk into new tabs, as the tab strip's
-    /// "Open in new tab" asks. A picked file the reader cannot read
+    /// Picks documents from disk into reader tabs, as the tab
+    /// strip's "Open file\u{2026}" asks. A main tab like a chat's
+    /// is the header's "Open in new tab" instead. A picked file the reader cannot read
     /// is named, not silently dropped.
     fn open_in_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picking = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some(cx.tr("Open in new tab").into()),
+            prompt: Some(cx.tr("Open file\u{2026}").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let paths = match picking.await {

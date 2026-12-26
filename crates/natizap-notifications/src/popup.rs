@@ -247,14 +247,11 @@ impl Directory {
     /// The author's name as the phone shows it: as saved in the user's
     /// contacts, else as they chose it, else their number.
     fn author_name(&self, arrival: &Arrival, tr: &dyn Fn(&'static str) -> &'static str) -> String {
-        let known = arrival.author.iter().find_map(|id| self.names.get(id));
+        let known = PersonName::among(&self.names, &arrival.author);
         known
-            .and_then(|name| {
-                name.saved
-                    .clone()
-                    .or_else(|| name.business.clone())
-                    .or_else(|| name.chosen.clone())
-            })
+            .saved
+            .or(known.business)
+            .or(known.chosen)
             .or_else(|| (!arrival.push_name.is_empty()).then(|| arrival.push_name.clone()))
             .or_else(|| arrival.author.iter().find_map(ChatId::phone_number))
             .unwrap_or_else(|| tr("Someone").to_owned())

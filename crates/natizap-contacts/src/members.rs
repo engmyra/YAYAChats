@@ -62,22 +62,21 @@ pub(crate) fn listed(
         .iter()
         .map(|member| {
             let own = is_own(&member.address) || member.phone.as_ref().is_some_and(&is_own);
-            let known = names
-                .get(&member.address)
-                .or_else(|| member.phone.as_ref().and_then(|phone| names.get(phone)));
+            let known =
+                PersonName::among(names, std::iter::once(&member.address).chain(&member.phone));
             let phone = member
                 .phone
                 .as_ref()
                 .or(Some(&member.address))
                 .and_then(ChatId::phone_number);
-            let saved = known.and_then(|known| known.saved.clone());
+            let saved = known.saved;
             let (name, phone) = if own {
                 ("You".to_owned(), None)
             } else if let Some(saved) = &saved {
                 (saved.clone(), None)
-            } else if let Some(business) = known.and_then(|known| known.business.as_ref()) {
+            } else if let Some(business) = known.business.as_ref() {
                 (business.clone(), phone)
-            } else if let Some(chosen) = known.and_then(|known| known.chosen.as_ref()) {
+            } else if let Some(chosen) = known.chosen.as_ref() {
                 (format!("~ {chosen}"), phone)
             } else {
                 (
@@ -145,7 +144,10 @@ impl ProfilePanel {
         };
         // The menu on a member: running the group for an admin, and
         // sharing recent messages where the group's rule allows.
-        let menu = self.own_admin() || self.can_share_history(cx);
+        // Every member gets the menu: sharing recent messages is
+        // in it, disabled with its reason where the rule forbids
+        // it, instead of the whole menu vanishing.
+        let menu = self.is_member(cx);
         let rows: Vec<Stateful<Div>> = listed
             .iter()
             .take(shown)
