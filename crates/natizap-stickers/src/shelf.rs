@@ -568,8 +568,8 @@ fn history_stickers(
         .conversations
         .iter()
         .flat_map(|conversation| &conversation.messages)
-        .filter_map(|kept| kept.message.as_ref())
-        .filter_map(|kept| kept.message.as_ref())
+        .filter_map(|kept| kept.message.as_option())
+        .filter_map(|info| info.message.as_option())
         .filter_map(Content::of)
         .filter(|content| content.kind == ContentKind::Sticker)
         .filter_map(|content| content.media)

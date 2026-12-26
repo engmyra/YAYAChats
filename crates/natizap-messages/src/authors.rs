@@ -110,18 +110,19 @@ impl<'a> Senders<'a> {
 
     /// What is known of `person`'s name, under either address, and the
     /// name they chose on a message here under either address.
-    fn naming(&self, person: &ChatId) -> (Option<&str>, Option<&str>, Option<&str>, ChatId) {
+    fn naming(&self, person: &ChatId) -> (Option<String>, Option<String>, Option<String>, ChatId) {
         let phone_address = self.phone_address(person);
+        // Merged field by field across both addresses, so the result
+        // is owned: no part of it may borrow from the local merge.
         let known = PersonName::among(&self.members.names, [person, &phone_address]);
-        let saved = known.saved.as_deref();
         let chosen = self
             .names
             .get(person)
             .copied()
             .or_else(|| self.names.get(&phone_address).copied())
-            .or(known.chosen.as_deref());
-        let business = known.business.as_deref();
-        (saved, chosen, business, phone_address)
+            .map(str::to_owned)
+            .or(known.chosen);
+        (known.saved, chosen, known.business, phone_address)
     }
 }
 
@@ -130,9 +131,9 @@ impl Senders<'_> {
     pub(crate) fn name_of(&self, person: &ChatId) -> SharedString {
         let (saved, chosen, business, phone_address) = self.naming(person);
         shown_name(
-            saved,
-            chosen,
-            business,
+            saved.as_deref(),
+            chosen.as_deref(),
+            business.as_deref(),
             phone_address.phone_number(),
             person,
         )
@@ -147,7 +148,13 @@ impl Senders<'_> {
     pub(crate) fn name_and_number(&self, person: &ChatId) -> String {
         let (saved, chosen, business, phone_address) = self.naming(person);
         let phone = phone_address.phone_number();
-        let (name, _) = shown_name(saved, chosen, business, phone.clone(), person);
+        let (name, _) = shown_name(
+            saved.as_deref(),
+            chosen.as_deref(),
+            business.as_deref(),
+            phone.clone(),
+            person,
+        );
         match phone {
             Some(phone) if name != phone => format!("{name}  {phone}"),
             _ => name,
