@@ -10,7 +10,7 @@ use natizap_playback::save_poster;
 use natizap_protocol::{ActionError, ChatId, ContentKind, Media, Received};
 
 use super::jobs::DownloadState;
-use super::{DocumentReady, Input, MessageLog, OpenChat, SoundReady};
+use super::{DocumentReady, Input, MessageLog, OpenChat, SoundFailed, SoundReady};
 use crate::first_page;
 use crate::media::{Fetch, PosterJob, PosterSource};
 use crate::message::{Delivery, Message, MessageChange};
@@ -133,12 +133,35 @@ impl MessageLog {
         let Some(sound_path) = self.sticker_sound_path(&fetch) else {
             return;
         };
+        // A zero-byte sound file is a poisoned leftover, not a
+        // sound: drop it and fetch again below.
+        if sound_path.metadata().is_ok_and(|meta| meta.len() == 0) {
+            let _ = std::fs::remove_file(&sound_path);
+        }
         if sound_path.exists() {
             cx.emit(SoundReady {
                 message_id: fetch.message_id,
                 file: sound_path,
             });
             return;
+        }
+        // The favorites shelf keeps its sound copy beside the
+        // sticker under the sticker's own stem; an own-sent
+        // favorite's file is that very file, so its sound is
+        // already here under that name (fix325).
+        if let Some(sticker_file) = self.saved_file(&fetch)
+            && let Some(stem) = sticker_file.file_stem().and_then(|stem| stem.to_str())
+        {
+            for extension in ["m4a", "ogg", "mp3"] {
+                let beside = sticker_file.with_file_name(format!("{stem}-sound.{extension}"));
+                if beside.metadata().is_ok_and(|meta| meta.len() > 0) {
+                    cx.emit(SoundReady {
+                        message_id: fetch.message_id,
+                        file: beside,
+                    });
+                    return;
+                }
+            }
         }
         if self.saved_file(&fetch).is_none() {
             // Neither is here: one download brings both.
@@ -190,6 +213,10 @@ impl MessageLog {
                     }),
                     Err(error) => {
                         tracing::warn!(%error, "could not download a sticker's sound");
+                        // No partial file left to poison the next
+                        // press, and the bubble stops loading.
+                        let _ = std::fs::remove_file(&sound_path);
+                        cx.emit(SoundFailed { message_id });
                     }
                 }
                 cx.notify();

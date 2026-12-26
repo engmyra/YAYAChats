@@ -103,7 +103,7 @@ pub struct LetThroughToggled {
 
 /// The user chose this chat's new messages to bubble up over the
 /// desktop while the app is in the background, or stopped choosing
-/// it: the same choice as the profile's Bubble new messages switch,
+/// it: the same choice as the profile's Open as bubble switch,
 /// from the chat's right-click menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BubbleChatToggled {
@@ -149,7 +149,7 @@ impl ChatListView {
     }
 
     /// Every address of the chats whose new messages bubble up, so
-    /// their menus tick Bubble new messages.
+    /// their menus tick Open as bubble.
     pub fn set_bubble_chats(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
         if self.bubble_chats != chats {
             self.bubble_chats = chats;
@@ -401,6 +401,34 @@ impl ChatListView {
                     });
                 }
             });
+        // Open as bubble, where Zeus keeps it: beside Pop out /
+        // Open in new window, above Block. Ticked while the chat
+        // stands as a circle over the desktop; pressing it again
+        // takes the circle down.
+        {
+            let bubbling = row
+                .addresses
+                .iter()
+                .chain([&row.id])
+                .any(|address| self.bubble_chats.contains(address));
+            let label = if bubbling {
+                format!("\u{2713} {}", cx.tr("Open as bubble"))
+            } else {
+                cx.tr("Open as bubble").to_owned()
+            };
+            let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
+            let view = view.clone();
+            menu = menu.action(Icon::Chats, label, move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.close_popup(cx);
+                    cx.emit(BubbleChatToggled {
+                        chat: chat.clone(),
+                        addresses: Arc::clone(&addresses),
+                        on: !bubbling,
+                    });
+                });
+            });
+        }
         // Add to contacts, for a person not saved yet: opens their
         // profile on the form. A saved person edits the name there.
         if !row.id.is_group() {
@@ -626,30 +654,7 @@ impl ChatListView {
                 });
             },
         );
-        // Bubble new messages, the profile switch in the menu too:
-        // ticked while this chat's new messages float up as a
-        // chat-head pill over the desktop in the background.
-        let bubbling = row
-            .addresses
-            .iter()
-            .chain([&row.id])
-            .any(|address| self.bubble_chats.contains(address));
-        let label = if bubbling {
-            format!("\u{2713} {}", cx.tr("Bubble new messages"))
-        } else {
-            cx.tr("Bubble new messages").to_owned()
-        };
-        let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
-        menu.action(Icon::Chats, label, move |_, cx| {
-            let _ = view.update(cx, |this, cx| {
-                this.close_popup(cx);
-                cx.emit(BubbleChatToggled {
-                    chat: chat.clone(),
-                    addresses: Arc::clone(&addresses),
-                    on: !bubbling,
-                });
-            });
-        })
+        menu
     }
 
     /// Blocking, clearing and deleting, which ask first; unblocking does

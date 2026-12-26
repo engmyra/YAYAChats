@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
     Context, CursorStyle, FontWeight, Image, ImageFormat, MouseButton, ObjectFit, SharedString,
@@ -14,7 +15,10 @@ use gpui::{
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, PictureSize, Tr as _, avatar, pictures};
+use natizap_ui::{
+    Button, ButtonSize, ButtonVariant, Icon, PictureSize, Submitted, TextInput, Tr as _, avatar,
+    pictures,
+};
 
 use crate::popup::{AWAY_TAG, HIDDEN_TAG, MARK_READ, REPLY};
 use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
@@ -31,6 +35,11 @@ pub(crate) const CARD_HEIGHT: f32 = 104.0;
 /// its top-left corner and an unread badge outside its top-right.
 /// It stands while the chat's bubble is enabled, message or not.
 pub(crate) const BUBBLE_HEAD: f32 = 56.0;
+/// The open bubble's mini chat card, Zeus's size, beside the
+/// column of circles.
+pub(crate) const MINI_WIDTH: f32 = 360.0;
+pub(crate) const MINI_HEIGHT: f32 = 520.0;
+pub(crate) const MINI_GAP: f32 = 10.0;
 pub(crate) const BUBBLE_WIDTH: f32 = 84.0;
 pub(crate) const BUBBLE_HEIGHT: f32 = 84.0;
 /// The most preview characters a card carries. Two lines at the
@@ -45,11 +54,11 @@ pub(crate) const MOST_CARDS: usize = 3;
 
 /// How tall a stack of `cards` stands, gaps included: a bubble
 /// stands shorter than a card.
-pub(crate) fn stack_height(cards: &[Card]) -> f32 {
-    if cards.is_empty() {
+pub(crate) fn stack_height(cards: &[Card], mini_open: bool) -> f32 {
+    if cards.is_empty() && !mini_open {
         return 0.0;
     }
-    cards
+    let column: f32 = cards
         .iter()
         .map(|card| {
             if card.bubble {
@@ -59,13 +68,18 @@ pub(crate) fn stack_height(cards: &[Card]) -> f32 {
             }
         })
         .sum::<f32>()
-        + (cards.len() - 1) as f32 * CARD_GAP
+        + cards.len().saturating_sub(1) as f32 * CARD_GAP;
+    if mini_open {
+        column.max(MINI_HEIGHT)
+    } else {
+        column
+    }
 }
 
 /// How wide a stack stands: its widest card, so a lone bubble's
 /// window is the bubble's own width, not a card's.
-pub(crate) fn stack_width(cards: &[Card]) -> f32 {
-    cards
+pub(crate) fn stack_width(cards: &[Card], mini_open: bool) -> f32 {
+    let column = cards
         .iter()
         .map(|card| {
             if card.bubble {
@@ -74,7 +88,12 @@ pub(crate) fn stack_width(cards: &[Card]) -> f32 {
                 CARD_WIDTH
             }
         })
-        .fold(0.0, f32::max)
+        .fold(0.0, f32::max);
+    if mini_open {
+        MINI_WIDTH + MINI_GAP + column
+    } else {
+        column
+    }
 }
 
 /// Where a stack rests: its left edge and its bottom edge, the
@@ -201,6 +220,30 @@ impl Card {
     }
 }
 
+/// One line of the mini card's transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BubbleLine {
+    /// Who wrote it, in a group; `None` for this account.
+    pub author: Option<String>,
+    /// Its words, or what kind it is.
+    pub text: String,
+    /// This account sent it: drawn on the right.
+    pub from_me: bool,
+    /// When, as the card shows it; empty where unknown.
+    pub time: String,
+    /// A downloaded photo or sticker to draw, where kept.
+    pub image: Option<PathBuf>,
+}
+
+/// The open bubble's mini chat: header, transcript, composer.
+#[derive(Debug, Clone)]
+pub(crate) struct BubbleCard {
+    pub(crate) chat: ChatId,
+    pub(crate) title: String,
+    pub(crate) picture: Option<PathBuf>,
+    pub(crate) lines: Vec<BubbleLine>,
+}
+
 /// The popup text was escaped for notification servers that read
 /// markup; a card drawn here shows the words themselves.
 fn unescaped(text: &str) -> String {
@@ -231,6 +274,8 @@ pub(crate) enum CardAction {
     Reply,
     MarkRead,
     Dismiss,
+    /// Fold the mini card back into its circle; the bubble stays.
+    CloseCard,
 }
 
 /// The stack of cards in a window of its own. The notifier hands
@@ -245,6 +290,10 @@ pub(crate) struct FloatView {
     /// paint an empty stack and never be told to paint again --
     /// the blank transparent card of fix250's first live test.
     cards: Vec<Card>,
+    /// The open bubble's mini chat card, beside the circles.
+    open: Option<BubbleCard>,
+    /// The mini card's composer.
+    input: gpui::Entity<TextInput>,
     movable: bool,
     /// A press on a card, which a drag turns into moving the stack
     /// where the user allows moving it.
@@ -259,6 +308,7 @@ impl FloatView {
     pub(crate) fn new(
         notifier: WeakEntity<Notifier>,
         cards: Vec<Card>,
+        open: Option<BubbleCard>,
         movable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -289,9 +339,14 @@ impl FloatView {
             });
         })
         .detach();
+        let input = cx.new(|cx| TextInput::new(cx.tr("Type a message"), cx));
+        cx.subscribe(&input, |view, _, _: &Submitted, cx| view.send(cx))
+            .detach();
         Self {
             notifier,
             cards,
+            open,
+            input,
             movable,
             armed: false,
             press_place: None,
@@ -299,10 +354,44 @@ impl FloatView {
     }
 
     /// Takes the notifier's newest cards and repaints.
-    pub(crate) fn set_cards(&mut self, cards: Vec<Card>, movable: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_cards(
+        &mut self,
+        cards: Vec<Card>,
+        open: Option<BubbleCard>,
+        movable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = open.is_some() && self.open.is_none();
         self.cards = cards;
+        self.open = open;
         self.movable = movable;
+        if opened {
+            // The composer takes the keyboard, as Zeus's card
+            // does; the circles alone never steal focus.
+            window.activate_window();
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
         cx.notify();
+    }
+
+    /// Sends the composer's words through the notifier, which
+    /// files them in the chat like any sent message.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        // A fresh field: clearing needs the window, which a
+        // submission does not carry.
+        self.input = cx.new(|cx| TextInput::new(cx.tr("Type a message"), cx));
+        cx.subscribe(&self.input, |view, _, _: &Submitted, cx| view.send(cx))
+            .detach();
+        cx.notify();
+        let notifier = self.notifier.clone();
+        cx.defer(move |cx| {
+            let _ = notifier.update(cx, |notifier, cx| notifier.bubble_send(text, cx));
+        });
     }
 
     fn act(&self, seq: u64, action: CardAction, cx: &mut gpui::App) {
@@ -327,19 +416,24 @@ impl Render for FloatView {
         // window on Windows. Each card is its own opaque surface,
         // as the azkar pill is, and the gaps and rounded corners
         // stay see-through to the desktop.
+        let mut column = div().flex().flex_col().justify_end().gap(px(CARD_GAP));
+        for card in &self.cards {
+            column = column.child(self.card(card, self.movable, theme, cx));
+        }
         let mut stack = div()
             .id("floating-notifications")
             .size_full()
             .flex()
-            .flex_col()
-            .gap(px(CARD_GAP))
+            .flex_row()
+            .items_end()
+            .gap(px(MINI_GAP))
             .opacity(1.0)
             .font(base_font())
             .text_color(rgb(theme.text));
-        for card in &self.cards {
-            stack = stack.child(self.card(card, self.movable, theme, cx));
+        if let Some(open) = &self.open {
+            stack = stack.child(self.mini_card(open, theme, cx));
         }
-        stack.into_any_element()
+        stack.child(column).into_any_element()
     }
 }
 
@@ -478,6 +572,163 @@ impl FloatView {
                 );
         }
         body
+    }
+
+    /// The open bubble's mini chat, Zeus's card: header with
+    /// picture, name and close, the transcript, and a composer.
+    /// Clicking its circle again, or the header close, folds it
+    /// back; the circle itself stays.
+    fn mini_card(
+        &self,
+        open: &BubbleCard,
+        theme: natizap_ui::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let header = div()
+            .flex_none()
+            .h(px(56.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .child(avatar(
+                open.chat.as_str(),
+                &open.title,
+                open.picture.clone(),
+                px(36.0),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(open.title.clone()),
+            )
+            .child(
+                Button::new("bubble-card-close")
+                    .icon(Icon::Close)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .round()
+                    .tooltip(cx.tr("Close"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.act(0, CardAction::CloseCard, cx);
+                    })),
+            );
+        let mut transcript = div()
+            .id("bubble-card-transcript")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .gap_1p5();
+        if open.lines.is_empty() {
+            transcript = transcript.child(
+                div()
+                    .self_center()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Loading messages…")),
+            );
+        }
+        for line in &open.lines {
+            let mut bubble = div()
+                .max_w(px(260.0))
+                .px_2p5()
+                .py_1p5()
+                .rounded_lg()
+                .bg(rgb(if line.from_me {
+                    theme.outgoing
+                } else {
+                    theme.incoming
+                }))
+                .text_color(rgb(theme.text))
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            if let Some(author) = &line.author {
+                bubble = bubble.child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.accent))
+                        .child(author.clone()),
+                );
+            }
+            if let Some(image) = &line.image {
+                bubble = bubble.child(
+                    img(image.clone())
+                        .w(px(180.0))
+                        .h(px(180.0))
+                        .rounded(px(8.0))
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+            if !line.text.is_empty() {
+                bubble = bubble.child(div().text_size(px(13.5)).child(line.text.clone()));
+            }
+            if !line.time.is_empty() {
+                bubble = bubble.child(
+                    div()
+                        .self_end()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme.muted))
+                        .child(line.time.clone()),
+                );
+            }
+            transcript = transcript.child(
+                div()
+                    .flex()
+                    .when(line.from_me, |row| row.justify_end())
+                    .child(bubble),
+            );
+        }
+        let composer = div()
+            .flex_none()
+            .p_2p5()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(38.0))
+                    .px_3p5()
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(rgb(theme.raised))
+                    .text_size(px(14.0))
+                    .child(self.input.clone()),
+            )
+            .child(
+                Button::new("bubble-card-send")
+                    .icon(Icon::Send)
+                    .round()
+                    .tooltip(cx.tr("Send"))
+                    .on_click(cx.listener(|view, _, _, cx| view.send(cx))),
+            );
+        div()
+            .w(px(MINI_WIDTH))
+            .h(px(MINI_HEIGHT))
+            .flex_none()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .rounded(px(24.0))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(header)
+            .child(transcript)
+            .child(composer)
     }
 
     fn card(
@@ -882,7 +1133,7 @@ mod tests {
             )
         };
         for count in [1, 2, 3, 2, 1] {
-            let height = stack_height(&vec![plain(false); count]);
+            let height = stack_height(&vec![plain(false); count], false);
             let (resting_left, resting_bottom) = resting_place(left, bottom, 380.0, height, area);
             assert_eq!((resting_left, resting_bottom), (left, bottom));
             assert_eq!(resting_bottom - height, bottom - height);
@@ -893,7 +1144,14 @@ mod tests {
             3.0 * CARD_HEIGHT + 2.0 * CARD_GAP
         );
         assert_eq!(stack_height(&[plain(true)]), BUBBLE_HEIGHT);
-        assert_eq!(stack_width(&[plain(true)]), BUBBLE_WIDTH);
+        assert_eq!(stack_width(&[plain(true)], false), BUBBLE_WIDTH);
+        // The open mini card stands beside the circles at Zeus's
+        // size, however few circles there are.
+        assert_eq!(stack_height(&[plain(true)], true), super::MINI_HEIGHT);
+        assert_eq!(
+            stack_width(&[plain(true)], true),
+            super::MINI_WIDTH + super::MINI_GAP + BUBBLE_WIDTH
+        );
         // Dragged under the taskbar and off the right edge: pulled
         // back inside the visible bounds.
         assert_eq!(

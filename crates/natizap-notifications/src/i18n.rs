@@ -15,6 +15,9 @@ pub const PT_BR: Catalog = &[
     ("Mark as read", "Marcar como lida"),
     ("Reply", "Responder"),
     ("Send", "Enviar"),
+    ("Type a message", "Digite uma mensagem"),
+    ("Loading messages…", "Carregando mensagens…"),
+    ("Close", "Fechar"),
     ("Someone", "Alguém"),
     (
         "New messages arrived while you were offline",

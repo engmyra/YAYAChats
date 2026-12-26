@@ -456,9 +456,32 @@ impl ProfilePanel {
     ) {
         self.admin.member_menu = None;
         self.admin.share_counts = None;
-        if people.is_empty() {
+        // One change at a time: a double press must not send the
+        // same add twice concurrently.
+        if people.is_empty() || self.admin.busy {
             return;
         }
+        // Dedupe, and for an add drop anyone already in the
+        // group: duplicate or already-member participants are
+        // needless signal in the one question WhatsApp watches.
+        let mut deduped: Vec<ChatId> = Vec::new();
+        for person in people {
+            let already = change == MemberChange::Add
+                && self.group.as_ref().is_some_and(|group| {
+                    group.members.iter().any(|member| {
+                        &member.address == person || member.phone.as_ref() == Some(person)
+                    })
+                });
+            if !already && !deduped.contains(person) {
+                deduped.push(person.clone());
+            }
+        }
+        if deduped.is_empty() {
+            self.admin.note = Some(cx.tr("They are already in the group.").into());
+            cx.notify();
+            return;
+        }
+        let people = &deduped[..];
         // In a group where new members need an admin's approval, a plain
         // member's additions wait for that approval instead of landing;
         // saying so beats blaming their privacy settings.
@@ -585,30 +608,23 @@ impl ProfilePanel {
     /// note saying they are not in the group yet and must join
     /// through the link before anything can be shared with them.
     fn invite_link_for_refused(&mut self, people: Vec<ChatId>, cx: &mut Context<Self>) {
+        // No automatic invite-link fetch on refusal: the buttons
+        // beside the note fetch it only when pressed. A burst of
+        // group questions right after a refused add is exactly
+        // the pattern that can tip a watched session into
+        // unlinking this device (fix325).
         let count = people.len();
         self.admin.invite_for = people;
-        let asking = self
-            .protocol
-            .read(cx)
-            .group_invite_link(&self.chat, false, cx);
-        self.run_change(
-            asking,
-            "Could not get the invite link: {error}",
-            move |panel, link: String, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                panel.admin.invite = Some(link);
-                panel.admin.note = Some(
-                    fill(
-                        cx.tr(
-                            "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Invite link copied: send it to them, and share recent messages only after they join.",
-                        ),
-                        &[("count", &count.to_string())],
-                    )
-                    .into(),
-                );
-            },
-            cx,
+        self.admin.note = Some(
+            fill(
+                cx.tr(
+                    "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Send them the invite link below, and share recent messages only after they join.",
+                ),
+                &[("count", &count.to_string())],
+            )
+            .into(),
         );
+        cx.notify();
     }
 
     /// Sends the invite link by direct message to everyone

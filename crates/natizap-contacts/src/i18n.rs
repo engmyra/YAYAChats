@@ -100,6 +100,7 @@ pub const PT_BR: Catalog = &[
     ("Status favourite", "Favorito de status"),
     ("Mute notifications", "Silenciar notificações"),
     ("Bubble new messages", "Bolha para mensagens novas"),
+    ("Open as bubble", "Abrir como bolha"),
     ("Disappearing messages", "Mensagens temporárias"),
     ("Off", "Desativadas"),
     ("COMING UP", "EM BREVE"),
@@ -205,6 +206,11 @@ pub const PT_BR: Catalog = &[
         "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Invite link copied: send it to them, and share recent messages only after they join.",
         "{count} não puderam ser adicionados: as configurações de privacidade deles não permitem. Eles não estão no grupo e não receberam nada. Link de convite copiado: envie para eles e compartilhe mensagens recentes somente depois que entrarem.",
     ),
+    (
+        "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Send them the invite link below, and share recent messages only after they join.",
+        "{count} não puderam ser adicionados: as configurações de privacidade deles não permitem. Eles não estão no grupo e não receberam nada. Envie o link de convite abaixo e compartilhe mensagens recentes somente depois que entrarem.",
+    ),
+    ("They are already in the group.", "Eles já estão no grupo."),
     (
         "Recent messages were not shared: no recent text messages here can be shared.",
         "Mensagens recentes não foram compartilhadas: nenhuma mensagem de texto recente aqui pode ser compartilhada.",

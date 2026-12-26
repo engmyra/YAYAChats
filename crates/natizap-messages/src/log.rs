@@ -562,6 +562,7 @@ impl EventEmitter<DownloadFolderChanged> for MessageLog {}
 impl EventEmitter<TypingIndicatorsChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
+impl EventEmitter<SoundFailed> for MessageLog {}
 impl EventEmitter<DocumentReady> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
 impl EventEmitter<FileSendRequested> for MessageLog {}
@@ -688,6 +689,13 @@ pub(crate) struct Forwarded {
 pub(crate) struct SoundReady {
     pub(crate) message_id: String,
     pub(crate) file: PathBuf,
+}
+
+/// A sticker's sound could not be downloaded: its bubble stops
+/// showing loading instead of spinning for good (fix325).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SoundFailed {
+    pub(crate) message_id: String,
 }
 
 /// A document that is on disk and opens in the app: a PDF, which the viewer
@@ -1198,7 +1206,10 @@ impl MessageLog {
             || self.recent.contains_key(&chat.id)
             || self.light.contains_key(&chat.id)
             || self.prefetching.contains(&chat.id)
-            || self.threads.values().any(|thread| thread.open.id == chat.id)
+            || self
+                .threads
+                .values()
+                .any(|thread| thread.open.id == chat.id)
             || self.prefs.date_filters.contains_key(chat.id.as_str())
         {
             return;

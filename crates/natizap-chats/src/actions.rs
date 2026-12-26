@@ -162,20 +162,36 @@ impl ChatList {
 
     /// Reads what every group is called now. A rename is not activity:
     /// rows keep their place, only their names follow.
-    fn refresh_group_names(&self, cx: &mut Context<Self>) {
+    fn refresh_group_names(&mut self, cx: &mut Context<Self>) {
+        // One at a time and minutes apart: this asks for every
+        // group at once, and bursts of group questions beside an
+        // add-member can tip a watched session into unlinking.
+        if self.group_names_asking
+            || self
+                .group_names_at
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(300))
+        {
+            return;
+        }
+        self.group_names_asking = true;
+        self.group_names_at = Some(std::time::Instant::now());
         let reading = self.protocol.read(cx).group_names(cx);
-        cx.spawn(async move |this, cx| match reading.await {
-            Ok(names) => {
-                let _ = this.update(cx, |list, _| {
-                    for (group, name) in names {
-                        if !name.trim().is_empty() {
-                            list.send(Input::Change(ChatChange::Renamed(group, name)));
+        cx.spawn(async move |this, cx| {
+            let result = reading.await;
+            let _ = this.update(cx, |list, _| list.group_names_asking = false);
+            match result {
+                Ok(names) => {
+                    let _ = this.update(cx, |list, _| {
+                        for (group, name) in names {
+                            if !name.trim().is_empty() {
+                                list.send(Input::Change(ChatChange::Renamed(group, name)));
+                            }
                         }
-                    }
-                });
+                    });
+                }
+                // Asked again on the next connection.
+                Err(error) => tracing::debug!(%error, "could not read the groups' names"),
             }
-            // Asked again on the next connection.
-            Err(error) => tracing::debug!(%error, "could not read the groups' names"),
         })
         .detach();
     }

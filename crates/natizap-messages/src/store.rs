@@ -2059,9 +2059,18 @@ fn react(
 fn record_upload(tx: &rusqlite::Transaction<'_>, id: &str, media: &Media) -> rusqlite::Result<()> {
     // By id alone: the real row may stand under the chat's
     // other address than the one acceptance names.
+    // The sound too, unconditionally: a sounding sticker sent
+    // again carries a fresh sound (or none, dropped), and the
+    // row must not keep the expired one it was stored with --
+    // that left the badge promising a sound that never loaded
+    // (fix325). NULL for everything without a sound.
+    let sound = media.sound.as_deref();
     tx.prepare_cached(
         "UPDATE messages SET media_direct_path = ?2, media_key = ?3,
-         media_sha256 = ?4, media_enc_sha256 = ?5, media_size = ?6
+         media_sha256 = ?4, media_enc_sha256 = ?5, media_size = ?6,
+         sound_mime = ?7, sound_size = ?8, sound_seconds = ?9,
+         sound_direct_path = ?10, sound_key = ?11,
+         sound_sha256 = ?12, sound_enc_sha256 = ?13
          WHERE id = ?1",
     )?
     .execute(params![
@@ -2071,6 +2080,13 @@ fn record_upload(tx: &rusqlite::Transaction<'_>, id: &str, media: &Media) -> rus
         media.file_sha256,
         media.file_enc_sha256,
         media.size.and_then(|size| i64::try_from(size).ok()),
+        sound.and_then(|sound| sound.mime.clone()),
+        sound.and_then(|sound| sound.size.and_then(|size| i64::try_from(size).ok())),
+        sound.and_then(|sound| sound.seconds.map(i64::from)),
+        sound.and_then(|sound| sound.direct_path.clone()),
+        sound.map(|sound| sound.media_key.clone()),
+        sound.map(|sound| sound.file_sha256.clone()),
+        sound.map(|sound| sound.file_enc_sha256.clone()),
     ])?;
     Ok(())
 }

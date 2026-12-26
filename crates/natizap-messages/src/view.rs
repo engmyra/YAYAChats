@@ -25,7 +25,7 @@ use crate::carousel::Carousel;
 use crate::emoji::EmojiPicker;
 use crate::items::{Bubble, Item, MediaView};
 use crate::keys::{FindInChat, SumUpChat};
-use crate::log::{DocumentReady, MessageLog, Pane, SendFailed, SoundReady};
+use crate::log::{DocumentReady, MessageLog, Pane, SendFailed, SoundFailed, SoundReady};
 use crate::media_browser::MediaBrowser;
 use crate::poll::Ballot;
 use crate::poll_composer::PollComposer;
@@ -483,6 +483,11 @@ impl ConversationView {
         cx.subscribe(&log, |this, _, ready: &SoundReady, cx| {
             this.voices.downloaded(&ready.message_id, &ready.file);
             this.keep_ticking(cx);
+        })
+        .detach();
+        cx.subscribe(&log, |this, _, failed: &SoundFailed, cx| {
+            this.voices.failed(&failed.message_id);
+            cx.notify();
         })
         .detach();
         // A document the reader reads, here or just downloaded, opens

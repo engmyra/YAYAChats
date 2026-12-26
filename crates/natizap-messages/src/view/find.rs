@@ -212,7 +212,12 @@ impl ConversationView {
         match keystroke.key.as_str() {
             // Escape takes the calendar away first; the search
             // bar itself only on the next press.
-            "escape" if self.find.as_ref().is_some_and(|find| find.calendar.is_some()) => {
+            "escape"
+                if self
+                    .find
+                    .as_ref()
+                    .is_some_and(|find| find.calendar.is_some()) =>
+            {
                 self.hide_calendar(cx)
             }
             "escape" => self.close_find(cx),
@@ -373,7 +378,12 @@ impl ConversationView {
         let Some(filter) = self.contact_filter.as_ref() else {
             return;
         };
-        let from = filter.filter_from.read(cx).text().trim().parse::<NaiveDate>();
+        let from = filter
+            .filter_from
+            .read(cx)
+            .text()
+            .trim()
+            .parse::<NaiveDate>();
         let to = filter.filter_to.read(cx).text().trim().parse::<NaiveDate>();
         match (from, to) {
             (Ok(from), Ok(to)) => self.apply_date_filter(Some(DateFilter::Custom { from, to }), cx),
@@ -551,7 +561,7 @@ impl ConversationView {
                         } else {
                             cx.tr("Days with messages in this chat").to_owned()
                         }),
-                )
+                ),
         )
     }
 
@@ -661,13 +671,10 @@ impl ConversationView {
                 // The small calendar sits at the bar's right end,
                 // under the calendar button beside the search
                 // controls, not across the whole pane.
-                .children(self.calendar_card(cx).map(|card| {
-                    div()
-                        .flex()
-                        .justify_end()
-                        .pr(px(44.0))
-                        .child(card)
-                })),
+                .children(
+                    self.calendar_card(cx)
+                        .map(|card| div().flex().justify_end().pr(px(44.0)).child(card)),
+                ),
         )
     }
 }

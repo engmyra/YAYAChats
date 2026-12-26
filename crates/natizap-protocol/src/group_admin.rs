@@ -362,10 +362,25 @@ impl Protocol {
             }
             .map_err(|error| rejected(&error))?;
             let refused = refused(&responses);
+            // Per-participant codes, no addresses: 403 privacy
+            // reads differently from 401/409/429 when a device
+            // unlink follows an add (fix325).
+            let mut codes: Vec<String> = responses
+                .iter()
+                .map(|response| {
+                    format!(
+                        "{}/{}",
+                        response.status.as_deref().unwrap_or("-"),
+                        response.error.as_deref().unwrap_or("-")
+                    )
+                })
+                .collect();
+            codes.sort();
             tracing::info!(
                 ?change,
                 asked = people.len(),
                 refused = refused.len(),
+                codes = codes.join(","),
                 "group member change answered"
             );
             Ok(refused)

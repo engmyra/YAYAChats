@@ -231,10 +231,7 @@ fn item_key(item: &Item) -> String {
 /// suffix by identity stand, `(start, old_end, new_end)` splices.
 fn changed_span(old: &[Item], new: &[Item]) -> (usize, usize, usize) {
     let mut start = 0;
-    while start < old.len()
-        && start < new.len()
-        && item_key(&old[start]) == item_key(&new[start])
-    {
+    while start < old.len() && start < new.len() && item_key(&old[start]) == item_key(&new[start]) {
         start += 1;
     }
     let (mut old_end, mut new_end) = (old.len(), new.len());

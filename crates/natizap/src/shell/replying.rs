@@ -69,7 +69,13 @@ impl Shell {
 
     /// Sends `text` to `chat` on `account`, and reads the chat, as
     /// answering from the phone's notification does.
-    fn send_reply(&self, account: AccountId, chat: &ChatId, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn send_reply(
+        &self,
+        account: AccountId,
+        chat: &ChatId,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(features) = self.features(account) else {
             return;
         };

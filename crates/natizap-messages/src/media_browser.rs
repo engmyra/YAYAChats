@@ -595,7 +595,7 @@ impl MediaBrowser {
                     return;
                 }
                 this.arrange(cx);
-                if first {
+                if first || this.global {
                     this.enter();
                 }
                 this.make_small_copies(cx);
@@ -698,11 +698,19 @@ impl MediaBrowser {
             self.tab = tab;
             if self.global {
                 self.page = 0;
+                // The old shelf's lines go at once: keeping them
+                // while the new shelf reads, and replaying the
+                // entrance over them, refreshed the tab just left
+                // a second time before the chosen one landed
+                // (fix325). The entrance plays when the new page
+                // arrives, in reload.
+                self.lines = Arc::from([]);
+                self.list.reset(0);
                 self.reload(true, cx);
             } else {
                 self.arrange(cx);
+                self.enter();
             }
-            self.enter();
             window.focus(&self.search.focus_handle(cx), cx);
         }
     }

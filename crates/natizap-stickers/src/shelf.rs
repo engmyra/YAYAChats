@@ -305,7 +305,10 @@ impl StickerShelf {
             // favorites go silent at every startup).
             if let Some(sound) = &sticker.media.sound {
                 let better = match self.heard.get(&sticker.hash) {
-                    None => true,
+                    // An expired sound never fills an empty slot:
+                    // kept, it poisons the favorite at every
+                    // startup and its sound never downloads.
+                    None => !sound.link_expired(),
                     Some(kept) => kept.link_expired() && !sound.link_expired(),
                 };
                 if better {
@@ -320,7 +323,7 @@ impl StickerShelf {
                 continue;
             };
             let sound_better = match (&favorite.sticker.media.sound, &sticker.media.sound) {
-                (None, Some(_)) => true,
+                (None, Some(sound)) => !sound.link_expired(),
                 (Some(kept), Some(sound)) => kept.link_expired() && !sound.link_expired(),
                 _ => false,
             };
@@ -455,7 +458,7 @@ impl StickerShelf {
                 jobs.push((ContentKind::Sticker, sticker.media.clone(), path.clone()));
             }
             if let Some(sound) = sticker.media.sound.as_deref()
-                && !sound_path.exists()
+                && !sound_path.metadata().is_ok_and(|meta| meta.len() > 0)
                 && !sound.link_expired()
             {
                 jobs.push((ContentKind::Audio, sound.clone(), sound_path));
@@ -548,7 +551,10 @@ impl StickerShelf {
             .sound
             .as_deref()
             .is_some_and(|sound| {
-                !sound.link_expired() && !sound_path_in(&self.dir, &favorite.sticker).exists()
+                !sound.link_expired()
+                    && !sound_path_in(&self.dir, &favorite.sticker)
+                        .metadata()
+                        .is_ok_and(|meta| meta.len() > 0)
             })
     }
 }

@@ -326,6 +326,11 @@ pub struct ChatList {
     /// Whether every group's name was already read this run:
     /// once is enough, reconnects must not burst the same ask.
     pub(crate) group_names_read: bool,
+    /// A group-names question is in flight, and when the last
+    /// one was asked: one at a time, minutes apart, never a
+    /// burst beside other group questions.
+    pub(crate) group_names_asking: bool,
+    pub(crate) group_names_at: Option<std::time::Instant>,
     /// Whether a question is in flight.
     asking: bool,
     /// Addresses already asked for their LID/phone pairing, with
@@ -505,6 +510,8 @@ impl ChatList {
             asked: HashSet::new(),
             group_names_asked: HashSet::new(),
             group_names_read: false,
+            group_names_asking: false,
+            group_names_at: None,
             asking: false,
             lid_asked: HashMap::new(),
             lid_asking: false,

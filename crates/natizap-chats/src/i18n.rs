@@ -164,6 +164,7 @@ pub const PT_BR: Catalog = &[
         "Parar de deixar passar no Não perturbe",
     ),
     ("Bubble new messages", "Bolha para mensagens novas"),
+    ("Open as bubble", "Abrir como bolha"),
     ("Hide notification preview", "Ocultar prévia da notificação"),
     ("Show notification preview", "Mostrar prévia da notificação"),
     ("Unlock chat", "Destrancar conversa"),

@@ -17,8 +17,12 @@ use crate::panel::{ChatWanted, ProfilePanel};
 const FIRST_GROUPS: usize = 5;
 const GROUP_PICTURE: f32 = 40.0;
 /// How long to wait before asking again: groups change in bursts, and
-/// each answer holds the members of all of them.
-const REST: Duration = Duration::from_secs(10);
+/// each answer holds the members of all of them. Minutes, not
+/// seconds: one refresh asks for every group's members, and a
+/// burst of those beside an add-member is exactly the load that
+/// can tip a session WhatsApp is already watching into unlinking
+/// this device (fix325).
+const REST: Duration = Duration::from_secs(300);
 
 /// A group shared with someone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +131,10 @@ impl GroupsInCommon {
                         .await
                 }
                 Err(error) => {
+                    // Back off on failure too: retrying at once on
+                    // every profile notify is a burst of its own.
                     tracing::debug!(%error, "could not read who is in the groups");
+                    cx.background_executor().timer(REST).await;
                     let _ =
                         this.update(cx, |groups, _| (groups.busy, groups.stale) = (false, true));
                     return;

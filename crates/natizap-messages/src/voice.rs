@@ -97,7 +97,7 @@ impl Voices {
             return true;
         }
         let playback = file
-            .filter(|file| file.exists())
+            .filter(|file| file.metadata().is_ok_and(|meta| meta.len() > 0))
             .map(|file| start(file, speed));
         let must_download = playback.is_none();
         self.current = Some(Current {
@@ -119,6 +119,18 @@ impl Voices {
             .filter(|current| current.message_id == message_id && current.playback.is_none())
         {
             current.playback = Some(start(file, current.speed));
+        }
+    }
+
+    /// The download `message_id` waited on failed: stop showing
+    /// it loading; the next press tries again.
+    pub(crate) fn failed(&mut self, message_id: &str) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.message_id == message_id && current.playback.is_none())
+        {
+            self.current = None;
         }
     }
 

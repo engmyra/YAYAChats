@@ -4,6 +4,7 @@
 //! icon, while its choice is on, only offers opening or exiting while
 //! natizap runs.
 
+mod bubble_card;
 mod mini_call;
 mod replying;
 mod ring_call;
@@ -24,7 +25,9 @@ use natizap_accounts::{
 use natizap_backup::{CloudSignedIn, FullBackupDone};
 use natizap_calls::{CallDesk, CallRang, RingMessageRequested};
 use natizap_chats::ChatList;
-use natizap_notifications::{NotificationMarkedRead, NotificationOpened, ReplyRequested};
+use natizap_notifications::{
+    BubbleCardRequested, BubbleCardSent, NotificationMarkedRead, NotificationOpened, ReplyRequested,
+};
 use natizap_protocol::ChatAction;
 use natizap_protocol::ChatId;
 use natizap_themes::ThemeChosen;
@@ -207,6 +210,21 @@ impl Shell {
                 &features.notifier,
                 move |shell, _, asked: &ReplyRequested, cx| {
                     shell.open_reply(id, asked, cx);
+                },
+            ),
+            // A bubble circle pressed: its mini chat card opens
+            // beside the circles and wants its transcript; words
+            // from its composer send like a quick reply.
+            cx.subscribe(
+                &features.notifier,
+                move |shell, _, asked: &BubbleCardRequested, cx| {
+                    shell.fill_bubble_card(id, asked, cx);
+                },
+            ),
+            cx.subscribe(
+                &features.notifier,
+                move |shell, _, sent: &BubbleCardSent, cx| {
+                    shell.send_bubble_card(id, sent, cx);
                 },
             ),
             // A call rings in natizap's window, showing the account called.

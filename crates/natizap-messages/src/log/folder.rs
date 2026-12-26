@@ -234,16 +234,18 @@ impl MessageLog {
                     .filter(|title| !title.is_empty())
                     .map(|title| title.to_string())
                     .or_else(|| {
-                        names
-                            .get(&chat)
-                            .and_then(|name| name.saved.clone().or_else(|| name.business.clone()).or_else(|| name.chosen.clone()))
+                        names.get(&chat).and_then(|name| {
+                            name.saved
+                                .clone()
+                                .or_else(|| name.business.clone())
+                                .or_else(|| name.chosen.clone())
+                        })
                     })
                     .unwrap_or_else(|| entry.chat_title.clone());
                 // Same layout as a normal download: a sender
                 // folder only inside a group, never one-to-one.
-                let sender_folder = (chat.is_group() && !entry.sender.is_empty()).then(|| {
-                    number_folder_name(&ChatId::new(&entry.sender), None)
-                });
+                let sender_folder = (chat.is_group() && !entry.sender.is_empty())
+                    .then(|| number_folder_name(&ChatId::new(&entry.sender), None));
                 let folder = kind_folder(
                     &root,
                     &account,
@@ -294,11 +296,11 @@ impl MessageLog {
                             )
                             .join(&name),
                         )
-                            .filter(|wrong| {
-                                wrong
-                                    .metadata()
-                                    .is_ok_and(|meta| meta.len() == size && size > 0)
-                            });
+                        .filter(|wrong| {
+                            wrong
+                                .metadata()
+                                .is_ok_and(|meta| meta.len() == size && size > 0)
+                        });
                         if let Some(wrong) = wrong {
                             let _ = std::fs::remove_file(wrong);
                         }
@@ -313,8 +315,7 @@ impl MessageLog {
                             &entry.chat_title,
                             entry.sent_at,
                             direction == "Sent",
-                            ContentKind::from_label(&entry.kind)
-                                .unwrap_or(ContentKind::Document),
+                            ContentKind::from_label(&entry.kind).unwrap_or(ContentKind::Document),
                             sender_folder.as_deref(),
                         )
                         .join(&name);
@@ -1283,7 +1284,12 @@ impl MessageLog {
         }
         self.names
             .get(chat)
-            .and_then(|name| name.saved.clone().or_else(|| name.business.clone()).or_else(|| name.chosen.clone()))
+            .and_then(|name| {
+                name.saved
+                    .clone()
+                    .or_else(|| name.business.clone())
+                    .or_else(|| name.chosen.clone())
+            })
             .or_else(|| chat.phone_number().map(|number| format!("+{number}")))
             // A person chat WhatsApp addresses by LID and never paired
             // has neither: the list calls it "Unknown contact", and so

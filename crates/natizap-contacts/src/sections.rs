@@ -128,7 +128,7 @@ impl ProfilePanel {
         // is in the background, instead of the ordinary popup.
         // Your own chat sends itself nothing to bubble.
         if !self.own {
-            sections = sections.child(row(Icon::Chats, cx.tr("Bubble new messages"), theme).child(
+            sections = sections.child(row(Icon::Chats, cx.tr("Open as bubble"), theme).child(
                 Switch::new("bubble-new-messages", self.bubble).on_toggle({
                     let panel = cx.weak_entity();
                     move |bubble, _, cx| {

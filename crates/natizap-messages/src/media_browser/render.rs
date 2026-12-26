@@ -296,6 +296,9 @@ impl MediaBrowser {
                 theme,
             );
         };
+        if self.loading && self.lines.is_empty() {
+            return notice(cx.tr("Reading…"), theme);
+        }
         if self.lines.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
             return notice(

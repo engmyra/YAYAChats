@@ -48,6 +48,7 @@ use crate::heard::{Arrival, Quiet, arrivals};
 use crate::popup::Directory;
 
 pub use alert_words::AlertWords;
+pub use floating::BubbleLine;
 pub use focus::{Allowed, Clock, Focus, FocusBadge, FocusSettings, Lasting, Schedule};
 pub use i18n::PT_BR;
 pub use keys::{ToggleDoNotDisturb, hotkeys};
@@ -77,6 +78,25 @@ pub struct NotificationOpened {
     pub chat: Option<ChatId>,
 }
 
+/// A bubble circle was pressed: its mini chat card opens beside
+/// the circles and wants its transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BubbleCardRequested {
+    /// The chat whose card opened.
+    pub chat: ChatId,
+    /// What it is called.
+    pub title: String,
+}
+
+/// Words were sent from a bubble's mini card composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BubbleCardSent {
+    /// The chat they are for.
+    pub chat: ChatId,
+    /// What was typed.
+    pub text: String,
+}
+
 /// Sounds a chime for messages that arrive where the user is not looking,
 /// and shows them in the system's notifications while natizap is in the
 /// background. Notifies observers when its preferences change, and emits
@@ -103,6 +123,9 @@ pub struct Notifier {
     /// The floating cards now showing, oldest first, and the window
     /// they stack in; both empty while none shows.
     cards: VecDeque<floating::Card>,
+    /// The bubble whose mini chat card stands open beside the
+    /// circles, Zeus style; none while every bubble is folded.
+    open_card: Option<floating::BubbleCard>,
     /// Account/group pictures for bubble heads, once the binary
     /// hands them over.
     pictures: Option<Entity<ProfilePictures>>,
@@ -134,6 +157,8 @@ impl std::fmt::Debug for Notifier {
 impl EventEmitter<NotificationOpened> for Notifier {}
 impl EventEmitter<NotificationMarkedRead> for Notifier {}
 impl EventEmitter<ReplyRequested> for Notifier {}
+impl EventEmitter<BubbleCardRequested> for Notifier {}
+impl EventEmitter<BubbleCardSent> for Notifier {}
 
 impl Notifier {
     /// Listens for messages arriving through `protocol`, with the
@@ -196,6 +221,7 @@ impl Notifier {
             number,
             recent: HashMap::new(),
             cards: VecDeque::new(),
+            open_card: None,
             pictures: None,
             card_seq: 0,
             float_window: None,
@@ -375,9 +401,56 @@ impl Notifier {
                 changed = true;
             }
         }
+        if let Some(open) = &self.open_card
+            && !wanted.contains(&open.chat)
+        {
+            self.open_card = None;
+            changed = true;
+        }
         if changed {
             self.show_float(cx);
         }
+    }
+
+    /// The transcript for the open mini card, read by the binary
+    /// from the message store; ignored where another card (or
+    /// none) stands open by the time it arrives.
+    pub fn set_bubble_card(
+        &mut self,
+        chat: &ChatId,
+        lines: Vec<BubbleLine>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &mut self.open_card
+            && &open.chat == chat
+        {
+            open.lines = lines;
+            self.show_float(cx);
+            cx.notify();
+        }
+    }
+
+    /// Words from the mini card's composer: shown in its
+    /// transcript at once, and handed to the binary to send and
+    /// file like any sent message.
+    pub(crate) fn bubble_send(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open_card else {
+            return;
+        };
+        let chat = open.chat.clone();
+        open.lines.push(BubbleLine {
+            author: None,
+            text: text.clone(),
+            from_me: true,
+            time: String::new(),
+            image: None,
+        });
+        if open.lines.len() > 50 {
+            open.lines.remove(0);
+        }
+        cx.emit(BubbleCardSent { chat, text });
+        self.show_float(cx);
+        cx.notify();
     }
 
     /// The chats whose notification preview is hidden, by the title
@@ -616,7 +689,28 @@ impl Notifier {
             {
                 head.title = popup.title.to_string();
                 head.body = popup.body.to_string();
-                head.unread = head.unread.saturating_add(1);
+                if self
+                    .open_card
+                    .as_ref()
+                    .is_some_and(|open| open.chat.as_str() == popup.tag.as_ref())
+                {
+                    // The mini card is open on this chat: the
+                    // message lands in its transcript, no badge.
+                    if let Some(open) = &mut self.open_card {
+                        open.lines.push(BubbleLine {
+                            author: None,
+                            text: popup.body.to_string(),
+                            from_me: false,
+                            time: String::new(),
+                            image: None,
+                        });
+                        if open.lines.len() > 50 {
+                            open.lines.remove(0);
+                        }
+                    }
+                } else {
+                    head.unread = head.unread.saturating_add(1);
+                }
             }
             self.show_float(cx);
             cx.notify();
@@ -672,6 +766,12 @@ impl Notifier {
         action: floating::CardAction,
         cx: &mut Context<Self>,
     ) {
+        if action == floating::CardAction::CloseCard {
+            self.open_card = None;
+            self.show_float(cx);
+            cx.notify();
+            return;
+        }
         let Some(card) = self.cards.iter().find(|card| card.seq == seq).cloned() else {
             return;
         };
@@ -679,15 +779,43 @@ impl Notifier {
         if card.bubble {
             match action {
                 floating::CardAction::Open => {
-                    floating::raise(self, &card, action, cx);
-                    if let Some(head) = self.cards.iter_mut().find(|kept| kept.seq == seq) {
-                        head.unread = 0;
+                    // Zeus: pressing the circle opens its mini
+                    // chat card beside the column; pressing it
+                    // again folds the card back into the circle.
+                    let chat = card.chat.clone().unwrap_or_else(|| ChatId::new(&card.tag));
+                    if self
+                        .open_card
+                        .as_ref()
+                        .is_some_and(|open| open.chat == chat)
+                    {
+                        self.open_card = None;
+                    } else {
+                        self.open_card = Some(floating::BubbleCard {
+                            chat: chat.clone(),
+                            title: card.title.clone(),
+                            picture: card.picture.clone(),
+                            lines: Vec::new(),
+                        });
+                        if let Some(head) = self.cards.iter_mut().find(|kept| kept.seq == seq) {
+                            head.unread = 0;
+                        }
+                        cx.emit(BubbleCardRequested {
+                            chat,
+                            title: card.title.clone(),
+                        });
                     }
                     self.show_float(cx);
                 }
                 // The close outside the circle turns this chat's
                 // bubble off; the switch unticks with it.
                 floating::CardAction::Dismiss => {
+                    if self
+                        .open_card
+                        .as_ref()
+                        .is_some_and(|open| Some(&open.chat) == card.chat.as_ref())
+                    {
+                        self.open_card = None;
+                    }
                     if let Some(chat) = &card.chat {
                         let chat = chat.clone();
                         self.set_bubble(&chat, std::slice::from_ref(&chat), false, cx);
@@ -715,7 +843,7 @@ impl Notifier {
             if !self.cards.is_empty() {
                 self.float_anchor = Some((
                     place.0,
-                    place.1 + floating::stack_height(&self.float_cards()),
+                    place.1 + floating::stack_height(&self.float_cards(), self.open_card.is_some()),
                 ));
             }
         }
@@ -744,17 +872,19 @@ impl Notifier {
     /// out of the taskbar, taking no focus, as the azkar pill and
     /// the ringing call are.
     fn show_float(&mut self, cx: &mut Context<Self>) {
-        if self.cards.is_empty() {
+        if self.cards.is_empty() && self.open_card.is_none() {
             self.close_float(cx);
             return;
         }
         let cards_now = self.float_cards();
+        let mini_open = self.open_card.is_some();
         let stack = size(
-            px(floating::stack_width(&cards_now)),
-            px(floating::stack_height(&cards_now)),
+            px(floating::stack_width(&cards_now, mini_open)),
+            px(floating::stack_height(&cards_now, mini_open)),
         );
         let origin = self.float_origin(stack, cx);
         let cards = self.float_cards();
+        let open = self.open_card.clone();
         let movable = self.preferences.float_movable;
         if let Some(window) = self.float_window {
             // Deferred: show_float runs inside the notifier's own
@@ -765,7 +895,7 @@ impl Notifier {
             tracing::info!(cards = cards.len(), "floating notifications updated");
             cx.defer(move |cx| {
                 let _ = window.update(cx, |view, window, cx| {
-                    view.set_cards(cards, movable, cx);
+                    view.set_cards(cards, open, movable, window, cx);
                     window.set_bounds(Bounds::new(origin, stack));
                     window.refresh();
                 });
@@ -797,7 +927,7 @@ impl Notifier {
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::new(origin, stack)));
         let notifier = cx.weak_entity();
         match cx.open_window(options, |window, cx| {
-            cx.new(|cx| floating::FloatView::new(notifier, cards, movable, window, cx))
+            cx.new(|cx| floating::FloatView::new(notifier, cards, open, movable, window, cx))
         }) {
             Ok(window) => {
                 tracing::info!(cards = self.cards.len(), "floating notifications opened");
