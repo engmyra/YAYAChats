@@ -14,6 +14,7 @@ use crate::items::{Body, Bubble, MediaView, Text};
 use crate::log::Download;
 use crate::media_view::{
     CAPSULE_INSET, PICTURE_CORNER, capsule, gone_badge, render_album_media, render_media,
+    render_media_animate,
 };
 use crate::rich_text::{TextFocus, rich_text};
 use crate::selection::selectable;
@@ -79,7 +80,10 @@ fn sound_badge(
     theme: Theme,
     cx: &App,
 ) -> Option<Stateful<Div>> {
-    let carried = media.fetch.media.sound.as_deref()?;
+    let carried = media.fetch.media.sound.as_deref();
+    if carried.is_none() && media.sound_file.is_none() {
+        return None;
+    }
     let playing = sound.is_some_and(|sound| sound.playing);
     let loading = sound.is_some_and(|sound| sound.loading);
     let icon = if loading {
@@ -130,7 +134,7 @@ fn sound_badge(
             )
             .children(
                 carried
-                    .seconds
+                    .and_then(|carried| carried.seconds)
                     .filter(|seconds| *seconds > 0)
                     .map(|seconds| format!("{}:{:02}", seconds / 60, seconds % 60)),
             ),

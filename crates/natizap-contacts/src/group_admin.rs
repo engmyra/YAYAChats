@@ -291,7 +291,6 @@ impl ProfilePanel {
             )
             .into(),
         });
-        self.reload_group(cx);
         cx.notify();
     }
 
@@ -345,14 +344,18 @@ impl ProfilePanel {
             let _ = this.update(cx, |panel, cx| {
                 panel.admin.busy = false;
                 match result {
-                    Ok(value) => done(panel, value, cx),
+                    Ok(value) => {
+                        done(panel, value, cx);
+                        panel.reload_group(cx);
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "could not change a group");
+                        natizap_ui::log_note(&format!("group change failed error={error}"));
                         panel.admin.note =
                             Some(fill(cx.tr(failed), &[("error", &error.to_string())]).into());
+                        // No reload burst after failure/refusal (fix328).
                     }
                 }
-                panel.reload_group(cx);
                 cx.notify();
             });
         })

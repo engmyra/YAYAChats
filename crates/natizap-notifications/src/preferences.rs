@@ -28,6 +28,8 @@ pub struct Preferences {
     pub float_movable: bool,
     /// Where the floating stack rests, once dragged there.
     pub float_place: Option<(f32, f32)>,
+    /// Bubble column canonical place: left and bottom of closed column.
+    pub bubble_place: Option<(f32, f32)>,
     /// What a notification about a chat with one person may show.
     pub contacts_preview: Preview,
     /// What a notification about a group may show.
@@ -60,6 +62,7 @@ impl Default for Preferences {
             popup_style: PopupStyle::default(),
             float_movable: true,
             float_place: None,
+            bubble_place: None,
             contacts_preview: Preview::default(),
             groups_preview: Preview::default(),
             preview_hidden: Vec::new(),
@@ -214,6 +217,14 @@ impl Preferences {
                         }
                     }
                 }
+                ("bubble_place", _) => {
+                    let mut parts = value.split(',');
+                    if let (Some(x), Some(y)) = (parts.next(), parts.next()) {
+                        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                            preferences.bubble_place = Some((x, y));
+                        }
+                    }
+                }
                 // The one preview choice older versions kept: it sets
                 // all four, and the finer lines below, written after
                 // it, win where they are present.
@@ -276,7 +287,7 @@ impl Preferences {
         let mut text = format!(
             "messages={}\nmessages_tone={}\ngroups={}\ngroups_tone={}\nother_chats={}\n\
              popups={}\npreviews={}\ncontacts_text={}\ncontacts_image={}\n\
-             groups_text={}\ngroups_image={}\narchived_mentions={}\ncustom_sound={}\n             popup_style={}\nfloat_movable={}\nfloat_place={}\n",
+             groups_text={}\ngroups_image={}\narchived_mentions={}\ncustom_sound={}\n             popup_style={}\nfloat_movable={}\nfloat_place={}\nbubble_place={}\n",
             on(self.messages.sound),
             self.messages.tone.key(),
             on(self.groups.sound),
@@ -295,6 +306,8 @@ impl Preferences {
             self.popup_style.key(),
             on(self.float_movable),
             self.float_place
+                .map_or_else(String::new, |(x, y)| format!("{x},{y}")),
+            self.bubble_place
                 .map_or_else(String::new, |(x, y)| format!("{x},{y}")),
         );
         for chat in &self.preview_hidden {

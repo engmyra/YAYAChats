@@ -216,7 +216,9 @@ impl ConversationView {
     fn open_thumbnail_now(&mut self, media: &MediaView, cx: &mut Context<Self>) {
         // A sticker with a sound plays it on click, as on the phone,
         // rather than opening large; one without opens as before.
-        if media.fetch.kind == ContentKind::Sticker && media.fetch.media.sound.is_some() {
+        if media.fetch.kind == ContentKind::Sticker
+            && (media.fetch.media.sound.is_some() || media.sound_file.is_some())
+        {
             self.toggle_sticker_sound(media, cx);
         } else if matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Sticker) {
             self.view_picture(media, cx);

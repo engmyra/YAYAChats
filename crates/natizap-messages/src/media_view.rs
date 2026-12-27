@@ -35,7 +35,40 @@ pub(crate) fn render_media(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    render_media_badge(media, view, downloading, gone, true, corners, theme, cx)
+    render_media_badge(
+        media,
+        view,
+        downloading,
+        gone,
+        true,
+        corners,
+        theme,
+        cx,
+        false,
+    )
+}
+
+pub(crate) fn render_media_animate(
+    media: &MediaView,
+    view: &WeakEntity<ConversationView>,
+    downloading: Option<Download>,
+    gone: bool,
+    corners: Corners<Pixels>,
+    theme: Theme,
+    cx: &App,
+    animate: bool,
+) -> AnyElement {
+    render_media_badge(
+        media,
+        view,
+        downloading,
+        gone,
+        true,
+        corners,
+        theme,
+        cx,
+        animate,
+    )
 }
 
 /// One tile of an album: as [`render_media`], but a gone tile carries
@@ -52,7 +85,17 @@ pub(crate) fn render_album_media(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    render_media_badge(media, view, downloading, gone, false, corners, theme, cx)
+    render_media_badge(
+        media,
+        view,
+        downloading,
+        gone,
+        false,
+        corners,
+        theme,
+        cx,
+        false,
+    )
 }
 
 #[expect(
@@ -68,8 +111,9 @@ fn render_media_badge(
     corners: Corners<Pixels>,
     theme: Theme,
     cx: &App,
+    animate: bool,
 ) -> AnyElement {
-    let shown = attachment(media, view, corners, theme, cx, !gone);
+    let shown = attachment(media, view, corners, theme, cx, !gone, animate);
     // A gone file offers no press at all: its media is gone from
     // WhatsApp's servers, so the badge says so instead of a download
     // that would fail the same way again.
@@ -120,9 +164,10 @@ fn attachment(
     theme: Theme,
     cx: &App,
     press: bool,
+    animate: bool,
 ) -> AnyElement {
     match media.fetch.kind {
-        ContentKind::Photo => picture(media, corners, theme)
+        ContentKind::Photo => picture(media, corners, theme, animate)
             .id("media")
             .when(press, pressable)
             .when(press, |photo| photo.on_hover(hover_preload(media, view)))
@@ -135,7 +180,7 @@ fn attachment(
                 })
             })
             .into_any_element(),
-        ContentKind::Sticker => sticker(media, view, theme, press),
+        ContentKind::Sticker => sticker(media, view, theme, press, animate),
         // A round video note keeps its press: its own player draws it and
         // reads the file itself.
         ContentKind::Video if media.fetch.media.round => video_note(media, view, theme, cx),
@@ -154,7 +199,7 @@ fn video(
     theme: Theme,
     press: bool,
 ) -> AnyElement {
-    picture(media, corners, theme)
+    picture(media, corners, theme, false)
         .relative()
         .child(
             div()
@@ -201,7 +246,7 @@ fn gif(
         .filter(|file| file.exists())
         .zip(view.upgrade().map(|view| view.read(cx).gif_retired()));
     let waiting = playing.is_none();
-    picture(media, corners, theme)
+    picture(media, corners, theme, false)
         .relative()
         .children(playing.map(|(file, retired)| {
             div().absolute().inset_0().child(
@@ -350,7 +395,7 @@ fn disc(side: f32, theme: Theme) -> Div {
 
 /// The downloaded image, else a video's still, else the inline preview,
 /// else an empty frame. A video's file is not an image, so it never shows.
-fn picture(media: &MediaView, corners: Corners<Pixels>, theme: Theme) -> Div {
+fn picture(media: &MediaView, corners: Corners<Pixels>, theme: Theme, animate: bool) -> Div {
     let (width, height) = media.size;
     let is_image = matches!(media.fetch.kind, ContentKind::Photo | ContentKind::Sticker);
     let source: Option<ImageSource> = match (&media.file, &media.preview) {
@@ -404,10 +449,15 @@ fn picture(media: &MediaView, corners: Corners<Pixels>, theme: Theme) -> Div {
             // is on from one draw to the next and plays.
             pictures(size).size_full().child(
                 img(source)
-                    .id(SharedString::from(format!(
-                        "picture-{}",
-                        media.fetch.message_id
-                    )))
+                    .when(
+                        animate || media.fetch.kind != ContentKind::Sticker,
+                        |image| {
+                            image.id(SharedString::from(format!(
+                                "picture-{}",
+                                media.fetch.message_id
+                            )))
+                        },
+                    )
                     .size_full()
                     .aspect_ratio(width / height)
                     .map(|image| round(image, corners))
@@ -489,9 +539,10 @@ fn sticker(
     view: &WeakEntity<ConversationView>,
     theme: Theme,
     press: bool,
+    animate: bool,
 ) -> AnyElement {
     let (media, view) = (media.clone(), view.clone());
-    picture(&media, Corners::all(px(PICTURE_CORNER)), theme)
+    picture(&media, Corners::all(px(PICTURE_CORNER)), theme, animate)
         .id("media")
         .when(press, pressable)
         .when(press, |shown| shown.on_hover(hover_preload(&media, &view)))

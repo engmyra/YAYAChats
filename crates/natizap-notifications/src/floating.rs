@@ -295,6 +295,8 @@ pub(crate) struct FloatView {
     /// The mini card's composer.
     input: gpui::Entity<TextInput>,
     movable: bool,
+    pub(crate) bubbles: bool,
+    transcript_scroll: gpui::ScrollHandle,
     /// A press on a card, which a drag turns into moving the stack
     /// where the user allows moving it.
     armed: bool,
@@ -310,6 +312,7 @@ impl FloatView {
         cards: Vec<Card>,
         open: Option<BubbleCard>,
         movable: bool,
+        bubbles: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -335,7 +338,7 @@ impl FloatView {
             // test. A beat later is soon enough to remember a drag.
             let told = told.clone();
             cx.defer(move |cx| {
-                let _ = told.update(cx, |notifier, _| notifier.float_moved(place));
+                let _ = told.update(cx, |notifier, _| notifier.float_moved(place, bubbles));
             });
         })
         .detach();
@@ -348,6 +351,8 @@ impl FloatView {
             open,
             input,
             movable,
+            bubbles,
+            transcript_scroll: gpui::ScrollHandle::new(),
             armed: false,
             press_place: None,
         }
@@ -363,9 +368,19 @@ impl FloatView {
         cx: &mut Context<Self>,
     ) {
         let opened = open.is_some() && self.open.is_none();
+        let first_fill = self.open.as_ref().is_some_and(|o| o.lines.is_empty())
+            && open.as_ref().is_some_and(|o| !o.lines.is_empty());
+        let at_bottom = {
+            let offset = self.transcript_scroll.offset();
+            let max = self.transcript_scroll.max_offset();
+            f32::from(offset.y) <= -f32::from(max.y) + 24.0
+        };
         self.cards = cards;
         self.open = open;
         self.movable = movable;
+        if opened || first_fill || at_bottom {
+            self.transcript_scroll.scroll_to_bottom();
+        }
         if opened {
             // The composer takes the keyboard, as Zeus's card
             // does; the circles alone never steal focus.
@@ -546,10 +561,11 @@ impl FloatView {
                             .is_some_and(|pressed| pressed != place)
                         {
                             let notifier = view.notifier.clone();
+                            let bubbles = view.bubbles;
                             cx.defer(move |cx| {
                                 let _ = notifier.update(cx, |notifier, cx| {
-                                    notifier.float_moved(place);
-                                    notifier.float_place_kept(cx);
+                                    notifier.float_moved(place, bubbles);
+                                    notifier.float_place_kept(bubbles, cx);
                                 });
                             });
                         }
@@ -622,11 +638,11 @@ impl FloatView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.transcript_scroll)
             .px_3()
             .py_2()
             .flex()
             .flex_col()
-            .justify_end()
             .gap_1p5();
         if open.lines.is_empty() {
             transcript = transcript.child(
@@ -662,12 +678,19 @@ impl FloatView {
                 );
             }
             if let Some(image) = &line.image {
+                // Through picture cache (downscaled, frame-capped),
+                // unnamed so sticker still: no flashing/eviction.
                 bubble = bubble.child(
-                    img(image.clone())
+                    pictures(PictureSize::Sticker)
                         .w(px(180.0))
                         .h(px(180.0))
-                        .rounded(px(8.0))
-                        .object_fit(ObjectFit::Cover),
+                        .child(
+                            img(image.clone())
+                                .w(px(180.0))
+                                .h(px(180.0))
+                                .rounded(px(8.0))
+                                .object_fit(ObjectFit::Contain),
+                        ),
                 );
             }
             if !line.text.is_empty() {
@@ -893,10 +916,11 @@ impl FloatView {
                             .is_some_and(|pressed| pressed != place)
                         {
                             let notifier = view.notifier.clone();
+                            let bubbles = view.bubbles;
                             cx.defer(move |cx| {
                                 let _ = notifier.update(cx, |notifier, cx| {
-                                    notifier.float_moved(place);
-                                    notifier.float_place_kept(cx);
+                                    notifier.float_moved(place, bubbles);
+                                    notifier.float_place_kept(bubbles, cx);
                                 });
                             });
                         }
@@ -1166,12 +1190,24 @@ mod tests {
         );
         // Dragged off the left and top edges likewise.
         assert_eq!(
-            resting_place(-100.0, 50.0, 380.0, stack_height(&[plain(false)], false), area),
+            resting_place(
+                -100.0,
+                50.0,
+                380.0,
+                stack_height(&[plain(false)], false),
+                area
+            ),
             (0.0, CARD_HEIGHT)
         );
         // No display known: the resting place stands as asked.
         assert_eq!(
-            resting_place(left, bottom, 380.0, stack_height(&[plain(false)], false), None),
+            resting_place(
+                left,
+                bottom,
+                380.0,
+                stack_height(&[plain(false)], false),
+                None
+            ),
             (left, bottom)
         );
     }

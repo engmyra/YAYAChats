@@ -294,6 +294,7 @@ impl ProfilePanel {
                     ),
                     Err(error) => Some(error.to_string()),
                 };
+                let stop_run = failure.is_some();
                 if failure.is_none() {
                     added += 1;
                 }
@@ -306,6 +307,13 @@ impl ProfilePanel {
                     }
                     cx.notify();
                 });
+                if stop_run {
+                    natizap_ui::log_note("bulk add stopped at first refusal/error");
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
             }
             let _ = this.update(cx, |panel, cx| {
                 if let Some(bulk) = &mut panel.tools.bulk {

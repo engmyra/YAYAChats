@@ -107,8 +107,15 @@ impl Update {
             Event::Connected(_) => Self::Connected,
             Event::Disconnected(_) => Self::Disconnected,
             Event::LoggedOut(out) => Self::LoggedOut(format!(
-                "reason={:?} on_connect={}",
-                out.reason, out.on_connect
+                "reason={:?} on_connect={} raw_tag={} logout_message={}",
+                out.reason,
+                out.on_connect,
+                out.raw.as_ref().map_or("none", |raw| raw.tag.as_str()),
+                if out.logout_message.is_some() {
+                    "present"
+                } else {
+                    "none"
+                }
             )),
             Event::StreamReplaced(_) => Self::Failed(SessionError::Replaced),
             Event::ClientOutdated(_) => Self::Failed(SessionError::Outdated),
@@ -220,6 +227,7 @@ impl Session {
             }
             Update::LoggedOut(detail) => {
                 tracing::warn!(%detail, "device was unlinked by WhatsApp");
+                natizap_ui::log_note(&format!("device was unlinked by WhatsApp {detail}"));
                 SessionState::LoggedOut
             }
             Update::Failed(error) => {
