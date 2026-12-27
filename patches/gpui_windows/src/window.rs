@@ -716,12 +716,12 @@ impl PlatformWindow for WindowsWindow {
             let mut point = POINT::default();
             let _ = GetCursorPos(&mut point);
             SendMessageW(
-                Some(self.0.hwnd),
+                self.0.hwnd,
                 WM_NCLBUTTONDOWN,
-                WPARAM(HTCAPTION as usize),
-                LPARAM(
-                    (point.x & 0xffff) | ((point.y & 0xffff) << 16),
-                ),
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(
+                    (((point.y & 0xffff) << 16) | (point.x & 0xffff)) as isize,
+                )),
             );
         }
     }

@@ -1133,7 +1133,9 @@ impl Notifier {
             let chat = open.chat.clone();
             for arrival in arrivals
                 .iter()
-                .filter(|arrival| arrival.chat.contains(&chat))
+                .filter(|arrival| {
+                    arrival.chat.iter().any(|id| id.as_str() == chat.as_str())
+                })
             {
                 if open
                     .lines

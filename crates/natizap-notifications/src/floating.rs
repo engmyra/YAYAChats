@@ -809,16 +809,21 @@ impl FloatView {
                     .sticker_sound
                     .as_ref()
                     .is_some_and(|(held, _)| held == &key);
-                let mut picture = img(image.clone())
+                let picture = img(image.clone())
                     .w(px(180.0))
                     .h(px(180.0))
                     .rounded(px(8.0))
                     .object_fit(ObjectFit::Contain);
-                if playing {
-                    picture = picture.id(SharedString::from(format!(
-                        "bubble-sticker-{key}"
-                    )));
-                }
+                // Named only while playing: the named arm is
+                // Stateful<Img>, the still arm Img; both meet
+                // as AnyElement.
+                let picture = if playing {
+                    picture
+                        .id(SharedString::from(format!("bubble-sticker-{key}")))
+                        .into_any_element()
+                } else {
+                    picture.into_any_element()
+                };
                 let mut holder = div().relative().child(
                     pictures(PictureSize::Sticker)
                         .w(px(180.0))
