@@ -612,21 +612,16 @@ impl Protocol {
         })
     }
 
-    /// Lets `people` into group `chat` when `approve`, or turns them away.
-    pub fn answer_group_requests(
+    /// Turns `people` asking to join group `chat` away. There is
+    /// no approve here: approving is adding too (fix343), and
+    /// WhatsApp removes this device when members are added, so
+    /// approving is done from the phone.
+    pub fn reject_group_requests(
         &self,
         chat: &ChatId,
         people: &[ChatId],
-        approve: bool,
         cx: &App,
     ) -> Task<Result<(), ActionError>> {
-        // Approving is adding too (fix343): refuse locally,
-        // approve from the phone. Rejecting stays allowed.
-        if approve {
-            return Task::ready(Err(ActionError::Rejected(
-                "approving is turned off here because WhatsApp removes this device when members are added; approve from the phone".to_owned(),
-            )));
-        }
         let people = match jids(people) {
             Ok(people) => people,
             Err(error) => return Task::ready(Err(error)),

@@ -493,35 +493,24 @@ impl MessageLog {
             .filter(move |thread| thread.open.id == *chat || thread.open.addresses.contains(chat))
     }
 
-    /// Shows a group just made here by its subject and the people
-    /// put in it, until its metadata lands: a new group has no
-    /// history to name it, and its header otherwise reads as an
-    /// unknown contact with no participants under it.
-    pub fn seed_new_group(
-        &mut self,
-        chat: &ChatId,
-        subject: &str,
-        members: &[ChatId],
-        cx: &mut Context<Self>,
-    ) {
-        let own = self.protocol.read(cx).me().map(|me| me.phone);
-        let mut seeded: Vec<Member> = members
-            .iter()
-            .map(|address| Member {
-                address: address.clone(),
-                phone: address.phone_number().map(|_| address.clone()),
-                role: Role::Member,
-            })
-            .collect();
-        if let Some(own) = own
-            && !seeded.iter().any(|member| member.address == own)
-        {
-            seeded.push(Member {
-                address: own.clone(),
-                phone: Some(own),
+    /// Shows a group just made here by its subject, with this
+    /// account alone in it, until its metadata lands: direct
+    /// adding is off (fix343), so the people picked for it are
+    /// not members yet and must not be shown as such. A new
+    /// group has no history to name it, and its header otherwise
+    /// reads as an unknown contact with no participants under it.
+    pub fn seed_new_group(&mut self, chat: &ChatId, subject: &str, cx: &mut Context<Self>) {
+        let seeded: Vec<Member> = self
+            .protocol
+            .read(cx)
+            .me()
+            .map(|me| Member {
+                address: me.phone.clone(),
+                phone: Some(me.phone),
                 role: Role::Owner,
-            });
-        }
+            })
+            .into_iter()
+            .collect();
         for thread in self.threads_of(chat) {
             if !subject.trim().is_empty() {
                 thread.open.title = subject.to_owned().into();

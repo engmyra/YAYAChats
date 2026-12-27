@@ -68,7 +68,7 @@ impl Root {
                 .update(cx, |pictures, cx| pictures.refresh(&created.group, cx));
             root.chat_with(&created.group, created.name.clone(), cx);
             root.messages.update(cx, |log, cx| {
-                log.seed_new_group(&created.group, &created.name, &created.members, cx);
+                log.seed_new_group(&created.group, &created.name, cx);
             });
         })
         .detach();

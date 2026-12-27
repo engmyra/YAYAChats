@@ -504,7 +504,7 @@ impl ProfilePanel {
             .iter()
             .enumerate()
             .map(|(index, person)| {
-                let (approve, reject) = (person.clone(), person.clone());
+                let reject = person.clone();
                 div()
                     .w_full()
                     .px_2()
@@ -526,7 +526,7 @@ impl ProfilePanel {
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::Small)
                             .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.answer_requests(std::slice::from_ref(&reject), false, cx);
+                                panel.reject_requests(std::slice::from_ref(&reject), cx);
                             })),
                     )
                     .child(
@@ -534,7 +534,7 @@ impl ProfilePanel {
                             .label(cx.tr("Approve"))
                             .size(ButtonSize::Small)
                             .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.answer_requests(std::slice::from_ref(&approve), true, cx);
+                                panel.approve_request(cx);
                             })),
                     )
             })

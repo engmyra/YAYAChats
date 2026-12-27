@@ -1008,12 +1008,17 @@ impl ProfilePanel {
         }
     }
 
-    pub(crate) fn answer_requests(
-        &mut self,
-        people: &[ChatId],
-        approve: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Approving is adding (fix343): refused here, nothing sent,
+    /// and the request stays listed for the phone to answer.
+    pub(crate) fn approve_request(&mut self, cx: &mut Context<Self>) {
+        self.admin.note = Some(
+            cx.tr("Approving is turned off here because WhatsApp removes this device when members are added; approve from the phone")
+                .into(),
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn reject_requests(&mut self, people: &[ChatId], cx: &mut Context<Self>) {
         if self.admin.busy {
             return;
         }
@@ -1023,7 +1028,7 @@ impl ProfilePanel {
         let answering = self
             .protocol
             .read(cx)
-            .answer_group_requests(&self.chat, people, approve, cx);
+            .reject_group_requests(&self.chat, people, cx);
         self.run_change_reload(
             answering,
             "Could not answer the request: {error}",
