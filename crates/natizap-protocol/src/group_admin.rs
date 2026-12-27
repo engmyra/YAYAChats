@@ -10,7 +10,7 @@ use whatsapp_rust::PreviousDescription;
 use whatsapp_rust::prelude::{Client, MessageField, wa};
 use whatsapp_rust::wacore::iq::groups::{
     AddressingMode, GROUP_DESCRIPTION_MAX_LENGTH, GROUP_SUBJECT_MAX_LENGTH, GroupCreateOptions,
-    GroupDescription, GroupParticipantOptions, GroupSubject, MemberAddMode, MemberLinkMode,
+    GroupDescription, GroupSubject, MemberAddMode, MemberLinkMode,
     MemberShareHistoryMode, MembershipApprovalMode, ParticipantChangeResponse,
 };
 use whatsapp_rust::{GroupHistoryShareOutcome, GroupHistorySkipReason};
@@ -308,10 +308,11 @@ impl Protocol {
         self.connection.run(cx, move |client| async move {
             let subject = GroupSubject::new(name).map_err(|error| rejected(&error))?;
             let mut options = GroupCreateOptions::new(subject.into_string());
-            options.participants = people
-                .into_iter()
-                .map(GroupParticipantOptions::new)
-                .collect();
+            // No participants at create either (fix343): adding
+            // people is what removes this device; the group is
+            // made empty and people join by invite link/phone.
+            let _ = people;
+            options.participants = Vec::new();
             let created = client
                 .groups()
                 .create_group(options)
@@ -393,6 +394,22 @@ impl Protocol {
             Ok(people) => people,
             Err(error) => return Task::ready(Err(error)),
         };
+        // Direct adds are disabled (fix343): on this session every
+        // add stanza, PN or converted LID, is answered by WhatsApp
+        // removing the device (401 device_removed) before any
+        // participant answer, so no namespace shape is safe to
+        // send. Refuse locally; callers offer the invite link or
+        // adding from the phone. Remove/promote/demote unchanged.
+        if change == MemberChange::Add {
+            let refused: Vec<ChatId> = people
+                .iter()
+                .map(|person| ChatId::new(&person.to_string()))
+                .collect();
+            return Task::ready(Ok((
+                refused,
+                "codes=- namespace=disabled mode=disabled resolved=0".to_owned(),
+            )));
+        }
         self.on_group(chat, cx, move |client, group| async move {
             let groups = client.groups();
             // A LID-addressed group keeps its participants by LID, and an
@@ -610,6 +627,13 @@ impl Protocol {
         approve: bool,
         cx: &App,
     ) -> Task<Result<(), ActionError>> {
+        // Approving is adding too (fix343): refuse locally,
+        // approve from the phone. Rejecting stays allowed.
+        if approve {
+            return Task::ready(Err(ActionError::Rejected(
+                "approving is turned off here because WhatsApp removes this device when members are added; approve from the phone".to_owned(),
+            )));
+        }
         let people = match jids(people) {
             Ok(people) => people,
             Err(error) => return Task::ready(Err(error)),

@@ -438,8 +438,45 @@ impl StickerShelf {
     /// Learns the sounds `stickers` carried in messages kept on disk, for
     /// favorites that send silent: WhatsApp's favorite list has no room
     /// for a sound, so the messages are the only place one is learned.
-    pub fn learn_sounds(&mut self, stickers: Vec<Sticker>, cx: &mut Context<Self>) {
-        self.adopt(stickers, cx);
+    pub fn learn_sounds(&mut self, stored: Vec<(Sticker, PathBuf)>, cx: &mut Context<Self>) {
+        // A favorite whose link expired can never download, but
+        // its file already stands in a chat folder from the
+        // message that carried it: copy it onto the shelf so
+        // the tile shows instead of a placeholder forever
+        // (fix343). Its sound beside that file comes too.
+        let mut copied = false;
+        for (sticker, file) in &stored {
+            if present(file) && !present(&self.file_path(&sticker.hash)) {
+                let to = self.file_path(&sticker.hash);
+                if std::fs::create_dir_all(&self.dir).is_ok()
+                    && std::fs::copy(file, &to).is_ok_and(|bytes| bytes > 0)
+                    && let Some(favorite) = self
+                        .favorites
+                        .iter_mut()
+                        .find(|favorite| favorite.sticker.hash == sticker.hash)
+                {
+                    favorite.file = Some(to);
+                    copied = true;
+                }
+            }
+            if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
+                for extension in ["m4a", "ogg", "mp3", "opus", "aac"] {
+                    let beside = file.with_file_name(format!("{stem}-sound.{extension}"));
+                    if present(&beside) {
+                        let sound_to = sound_path_in(&self.dir, sticker);
+                        if !present(&sound_to) {
+                            let _ = std::fs::copy(&beside, &sound_to);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if copied {
+            self.note_counts("stored files copied");
+            cx.notify();
+        }
+        self.adopt(stored.into_iter().map(|(sticker, _)| sticker).collect(), cx);
     }
 
     /// Reads the favorites from WhatsApp, as the phone keeps them now.

@@ -2059,18 +2059,22 @@ fn react(
 fn record_upload(tx: &rusqlite::Transaction<'_>, id: &str, media: &Media) -> rusqlite::Result<()> {
     // By id alone: the real row may stand under the chat's
     // other address than the one acceptance names.
-    // The sound too, unconditionally: a sounding sticker sent
-    // again carries a fresh sound (or none, dropped), and the
-    // row must not keep the expired one it was stored with --
-    // that left the badge promising a sound that never loaded
-    // (fix325). NULL for everything without a sound.
+    // The sound coalesced, never nulled (fix343): when the
+    // stanza went silent (expired sound could not re-upload),
+    // acceptance used to erase the locally known sound, so the
+    // sent bubble lost its badge and motion after reopen while
+    // the received copy kept both. A fresh sound still wins.
     let sound = media.sound.as_deref();
     tx.prepare_cached(
         "UPDATE messages SET media_direct_path = ?2, media_key = ?3,
          media_sha256 = ?4, media_enc_sha256 = ?5, media_size = ?6,
-         sound_mime = ?7, sound_size = ?8, sound_seconds = ?9,
-         sound_direct_path = ?10, sound_key = ?11,
-         sound_sha256 = ?12, sound_enc_sha256 = ?13
+         sound_mime = coalesce(?7, sound_mime),
+         sound_size = coalesce(?8, sound_size),
+         sound_seconds = coalesce(?9, sound_seconds),
+         sound_direct_path = coalesce(?10, sound_direct_path),
+         sound_key = coalesce(?11, sound_key),
+         sound_sha256 = coalesce(?12, sound_sha256),
+         sound_enc_sha256 = coalesce(?13, sound_enc_sha256)
          WHERE id = ?1",
     )?
     .execute(params![

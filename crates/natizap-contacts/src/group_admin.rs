@@ -733,6 +733,19 @@ impl ProfilePanel {
                 // refusal: there is no invite to fall back to, and
                 // resting adds would only hide the real reason. Say what
                 // to do instead (fix336).
+                if change == MemberChange::Add && detail.contains("mode=disabled") {
+                    // Direct add disabled (fix343): nothing was
+                    // sent, so no cooldown and no privacy blame;
+                    // the invite link below is the way in.
+                    panel.invite_link_for_refused(refused.clone(), cx);
+                    panel.admin.note = Some(
+                        cx.tr(
+                            "Direct adding is turned off here because WhatsApp removes this device when it is used. Send them the invite link below, or add them from the phone.",
+                        )
+                        .into(),
+                    );
+                    return;
+                }
                 if change == MemberChange::Add
                     && detail.contains("unresolved=")
                     && !detail.contains("unresolved=0")

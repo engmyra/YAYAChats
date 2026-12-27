@@ -131,6 +131,11 @@ impl MessageLog {
     /// one missing alone is fetched alone.
     pub(crate) fn open_sticker_sound(&mut self, fetch: Fetch, cx: &mut Context<Self>) {
         let Some(sound_path) = self.sticker_sound_path(&fetch) else {
+            // Unstick the badge: a silent return left it loading
+            // (and the sticker still) forever (fix343).
+            cx.emit(SoundFailed {
+                message_id: fetch.message_id,
+            });
             return;
         };
         // A zero-byte sound file is a poisoned leftover, not a
