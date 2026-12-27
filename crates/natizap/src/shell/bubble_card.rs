@@ -6,13 +6,13 @@
 //! window; nothing here opens the main window.
 
 use gpui::{Context, Entity};
+use natizap_accounts::AccountId;
 use natizap_chats::ChatList;
 use natizap_messages::MessageRecord;
 use natizap_notifications::{BubbleCardRequested, BubbleCardSent, BubbleLine};
 use natizap_protocol::{ChatId, ContentKind};
 
 use super::Shell;
-use crate::accounts::AccountId;
 
 /// How many messages the mini card's transcript holds.
 const LINES: usize = 30;
