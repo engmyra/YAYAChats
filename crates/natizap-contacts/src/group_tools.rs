@@ -268,6 +268,14 @@ impl ProfilePanel {
                 }
             })
             .collect();
+        if !skipped.is_empty() {
+            // As in the single add: skipped here means nothing
+            // was sent, so this line is the guard's only trace.
+            natizap_ui::log_note(&format!(
+                "bulk add refused locally count={}: privacy already refused",
+                skipped.len()
+            ));
+        }
         if people.is_empty() {
             self.tools.note = Some(
                 cx.tr(

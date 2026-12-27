@@ -133,12 +133,17 @@ pub(crate) mod invite_only {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use natizap_protocol::ChatId;
 
     const REST_SECS: i64 = 30 * 24 * 60 * 60;
 
     static KEPT: Mutex<Option<HashMap<(String, String), i64>>> = Mutex::new(None);
+
+    /// Whether the missing-file warning below has been noted:
+    /// once per run is evidence enough, every add is noise.
+    static FILE_WARNED: AtomicBool = AtomicBool::new(false);
 
     fn now() -> i64 {
         std::time::SystemTime::now()
@@ -147,9 +152,19 @@ pub(crate) mod invite_only {
     }
 
     fn file() -> Option<PathBuf> {
-        natizap_ui::log_path()?
-            .parent()
-            .map(|dir| dir.join("invite-only.txt"))
+        let path = natizap_ui::log_path()
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("invite-only.txt"));
+        if path.is_none() && !FILE_WARNED.swap(true, Ordering::Relaxed) {
+            // Without the file the guard is memory-only for this
+            // run and a restart forgets it: say so once, or the
+            // protection silently is not the one fix340 promised.
+            natizap_ui::log_note(
+                "invite-only guard: no data folder beside the log, guard is not persisted",
+            );
+        }
+        path
     }
 
     fn load() -> HashMap<(String, String), i64> {
@@ -630,6 +645,10 @@ impl ProfilePanel {
                 .iter()
                 .any(|person| invite_only::contains(&self.chat, person))
         {
+            // The refusal never reaches WhatsApp, so no answered
+            // line follows: this is the log's only trace that
+            // the guard, not a dead button, stopped the add.
+            natizap_ui::log_note("add refused locally: privacy already refused");
             self.admin.note = Some(
                 cx.tr(
                     "Their privacy does not allow a direct add. Send them the invite link below.",
