@@ -14,6 +14,13 @@ use crate::{PopupStyle, Preferences, Tone};
 /// A message someone else sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Arrival {
+    /// WhatsApp's id, for the open bubble card's dedupe.
+    pub(crate) id: String,
+    /// This account sent it (phone, other device, main window):
+    /// never notifies, but an open bubble card shows it live.
+    pub(crate) from_me: bool,
+    /// When, in Unix seconds.
+    pub(crate) sent_at: i64,
     /// Every address its chat is known under.
     pub(crate) chat: Vec<ChatId>,
     pub(crate) group: bool,
@@ -53,7 +60,7 @@ pub(crate) fn arrivals(event: &Event) -> Vec<Arrival> {
 
 fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
     let source = &inbound.info.source;
-    if source.is_from_me || source.chat.is_status_broadcast() || source.chat.is_newsletter() {
+    if source.chat.is_status_broadcast() || source.chat.is_newsletter() {
         return None;
     }
     let content = Content::of(&inbound.message)?;
@@ -70,6 +77,9 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
             .collect()
     };
     Some(Arrival {
+        id: inbound.info.id.to_string(),
+        from_me: source.is_from_me,
+        sent_at: i64::try_from(inbound.info.timestamp.as_secs()).unwrap_or(0),
         chat,
         group: source.is_group,
         author,
@@ -138,7 +148,8 @@ impl Quiet {
         };
         let alerted = arrival.alert.is_some();
         let breakthrough = self.breaks_through(arrival, preferences.archived_mentions);
-        let silenced = !(alert.sound || alerted)
+        let silenced = arrival.from_me
+            || !(alert.sound || alerted)
             || self.is_silent(arrival, preferences.archived_mentions)
             || self.focused
                 && (self.is_open(arrival) || !(preferences.other_chats || breakthrough));
@@ -153,7 +164,8 @@ impl Quiet {
     /// box, not only the chime. The chat on screen never boxes, and
     /// silent chats never do.
     pub(crate) fn shows(&self, arrival: &Arrival, preferences: &Preferences) -> bool {
-        preferences.popup_style != PopupStyle::Off
+        !arrival.from_me
+            && preferences.popup_style != PopupStyle::Off
             && !self.is_silent(arrival, preferences.archived_mentions)
             && (!self.focused
                 || (!self.is_open(arrival)
@@ -220,7 +232,8 @@ impl Quiet {
     /// the app or the chat is locked the notifier keeps the
     /// named bubble down itself and the nameless popup stands.
     pub(crate) fn bubbles(&self, arrival: &Arrival, preferences: &Preferences) -> bool {
-        !self.focused
+        !arrival.from_me
+            && !self.focused
             && !arrival.offline
             && preferences.bubbles(&arrival.chat)
             && !self.is_silent(arrival, preferences.archived_mentions)
@@ -246,6 +259,9 @@ pub(crate) mod tests {
 
     pub(crate) fn arrival(ids: &[&str]) -> Arrival {
         Arrival {
+            id: "test".into(),
+            from_me: false,
+            sent_at: 0,
             chat: ids.iter().copied().map(ChatId::new).collect(),
             group: ids.iter().any(|id| id.ends_with("@g.us")),
             author: vec![ChatId::new(PERSON)],

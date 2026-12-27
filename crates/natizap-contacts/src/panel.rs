@@ -148,8 +148,12 @@ impl ProfilePanel {
             Err(error) => tracing::debug!(%error, "no full-size picture"),
         })
         .detach();
-        let profile = protocol.read(cx).profile(&chat, cx);
-        cx.spawn(async move |this, cx| {
+        // No usync profile query for a group JID: it can learn
+        // nothing there and is one more odd stanza in the
+        // minutes before an add (fix332).
+        if !chat.is_group() {
+            let profile = protocol.read(cx).profile(&chat, cx);
+            cx.spawn(async move |this, cx| {
             let profile = profile.await.unwrap_or_else(|error| {
                 tracing::debug!(%error, "profile unavailable");
                 Profile::default()
@@ -182,8 +186,9 @@ impl ProfilePanel {
                 panel.profile = Some(profile);
                 cx.notify();
             });
-        })
-        .detach();
+            })
+            .detach();
+        }
         let mut panel = Self {
             own: protocol.read(cx).is_own(&chat),
             chat,

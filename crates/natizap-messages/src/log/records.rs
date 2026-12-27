@@ -40,12 +40,15 @@ pub struct MessageRecord {
     pub text: Option<String>,
     /// Where its attachment was saved, once downloaded.
     pub file: Option<PathBuf>,
+    /// A sticker's sound file on disk, where kept beside it.
+    pub sound: Option<PathBuf>,
     /// Deleted for everyone.
     pub deleted: bool,
 }
 
 impl From<Message> for MessageRecord {
     fn from(message: Message) -> Self {
+        let sound = sticker_sound_file(&message);
         Self {
             chat: message.chat,
             id: message.id,
@@ -57,9 +60,43 @@ impl From<Message> for MessageRecord {
             kind: message.kind,
             text: message.text,
             file: message.media_file,
+            sound,
             deleted: message.deleted,
         }
     }
+}
+
+/// A sticker message's sound file where it stands on disk:
+/// `<id>-sound.*` beside the sticker (received, and sent since
+/// fix332 materializes it), else `<stem>-sound.*` beside the
+/// shelf file. `None` where the sticker carries no sound or
+/// the file is not here.
+fn sticker_sound_file(message: &Message) -> Option<PathBuf> {
+    if message.kind != ContentKind::Sticker
+        || message
+            .media
+            .as_ref()
+            .is_none_or(|media| media.sound.is_none())
+    {
+        return None;
+    }
+    let file = message.media_file.as_ref()?;
+    let dir = file.parent()?;
+    let id: String = message
+        .id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let stem = file.file_stem()?.to_string_lossy().into_owned();
+    for base in [format!("{id}-sound"), format!("{stem}-sound")] {
+        for extension in ["m4a", "ogg", "mp3", "opus", "aac"] {
+            let candidate = dir.join(format!("{base}.{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// `records` with each LID sender's phone-number address filled in

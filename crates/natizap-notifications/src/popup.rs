@@ -246,7 +246,7 @@ impl Directory {
 
     /// The author's name as the phone shows it: as saved in the user's
     /// contacts, else as they chose it, else their number.
-    fn author_name(&self, arrival: &Arrival, tr: &dyn Fn(&'static str) -> &'static str) -> String {
+    pub(crate) fn author_name(&self, arrival: &Arrival, tr: &dyn Fn(&'static str) -> &'static str) -> String {
         let known = PersonName::among(&self.names, &arrival.author);
         known
             .saved
@@ -263,7 +263,7 @@ impl Directory {
     /// name saved for either address, else the one they chose, else
     /// their number as its country writes it, keeping the digits only
     /// when nobody is known by them.
-    fn named(&self, text: &str) -> String {
+    pub(crate) fn named(&self, text: &str) -> String {
         let mut marked = Marked::parse(text);
         marked.name_mentions(|digits| {
             let addresses = [

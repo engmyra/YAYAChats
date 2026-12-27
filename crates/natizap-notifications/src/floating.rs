@@ -224,6 +224,8 @@ impl Card {
 /// One line of the mini card's transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BubbleLine {
+    /// WhatsApp's id where known, for live-append dedupe.
+    pub id: Option<String>,
     /// Who wrote it, in a group; `None` for this account.
     pub author: Option<String>,
     /// Its words, or what kind it is.
@@ -234,6 +236,9 @@ pub struct BubbleLine {
     pub time: String,
     /// A downloaded photo or sticker to draw, where kept.
     pub image: Option<PathBuf>,
+    /// A sticker's sound file on disk, where kept: the mini
+    /// card badges it and plays it on press, as the chat does.
+    pub sound: Option<PathBuf>,
 }
 
 /// The open bubble's mini chat: header, transcript, composer.
@@ -307,6 +312,8 @@ pub(crate) struct FloatView {
     press_place: Option<(f32, f32)>,
     press_at: Option<(f32, f32)>,
     dragged: bool,
+    /// The mini-card sticker sound now playing, by line id.
+    sticker_sound: Option<(String, natizap_playback::Playback)>,
 }
 
 impl FloatView {
@@ -360,6 +367,7 @@ impl FloatView {
             press_place: None,
             press_at: None,
             dragged: false,
+            sticker_sound: None,
         }
     }
 
@@ -412,6 +420,61 @@ impl FloatView {
         cx.defer(move |cx| {
             let _ = notifier.update(cx, |notifier, cx| notifier.bubble_send(text, cx));
         });
+    }
+
+    /// Plays or stops a mini-card sticker's sound; the sticker
+    /// animates only while it plays.
+    fn toggle_sticker_sound(
+        &mut self,
+        key: &str,
+        sound: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .sticker_sound
+            .as_ref()
+            .is_some_and(|(held, _)| held == key)
+        {
+            self.sticker_sound = None;
+            cx.notify();
+            return;
+        }
+        self.sticker_sound = Some((
+            key.to_owned(),
+            natizap_playback::Playback::start(sound),
+        ));
+        cx.notify();
+        // Repaint when it ends so the sticker rests still again.
+        let key = key.to_owned();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                let done = this.update(cx, |view, cx| {
+                    let ended = view.sticker_sound.as_ref().is_some_and(
+                        |(held, playback)| {
+                            held == &key
+                                && (playback.status().ended
+                                    || playback.status().error.is_some())
+                        },
+                    );
+                    if ended {
+                        view.sticker_sound = None;
+                        cx.notify();
+                    }
+                    ended
+                        || view
+                            .sticker_sound
+                            .as_ref()
+                            .is_none_or(|(held, _)| held != &key)
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn act(&self, seq: u64, action: CardAction, cx: &mut gpui::App) {
@@ -598,10 +661,10 @@ impl FloatView {
                     }),
                 )
                 .on_mouse_move(
-                    cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
+                    cx.listener(|view, event: &gpui::MouseMoveEvent, window, cx| {
                         if view.armed
                             && event.dragging()
-                            && let (Some((ox, oy)), Some((px0, py0))) =
+                            && let (Some(_), Some((px0, py0))) =
                                 (view.press_place, view.press_at)
                         {
                             let origin = window.bounds().origin;
@@ -610,11 +673,33 @@ impl FloatView {
                                 f32::from(origin.y) + f32::from(event.position.y),
                             );
                             if (at.0 - px0).abs() + (at.1 - py0).abs() > 4.0 {
+                                // Past the threshold it is a drag:
+                                // hand the move to the OS modal
+                                // loop, which composites the window
+                                // smoothly. The hand-rolled
+                                // set_bounds loop stuck and jumped:
+                                // moves only fire while the cursor
+                                // stays over the small circle, each
+                                // step repainted the whole stack,
+                                // and stale origins double-counted.
+                                // A plain click never reaches here,
+                                // so single-click open stands.
                                 view.dragged = true;
-                                window.set_bounds(Bounds::new(
-                                    point(px(ox + at.0 - px0), px(oy + at.1 - py0)),
-                                    window.bounds().size,
-                                ));
+                                view.armed = false;
+                                window.start_window_move();
+                                let origin = window.bounds().origin;
+                                let place =
+                                    (f32::from(origin.x), f32::from(origin.y));
+                                view.press_place = None;
+                                view.press_at = None;
+                                let notifier = view.notifier.clone();
+                                let bubbles = view.bubbles;
+                                cx.defer(move |cx| {
+                                    let _ = notifier.update(cx, |notifier, cx| {
+                                        notifier.float_moved(place, bubbles);
+                                        notifier.float_place_kept(bubbles, cx);
+                                    });
+                                });
                             }
                         }
                     }),
@@ -713,18 +798,61 @@ impl FloatView {
             if let Some(image) = &line.image {
                 // Through picture cache (downscaled, frame-capped),
                 // unnamed so sticker still: no flashing/eviction.
-                bubble = bubble.child(
+                // A sounding sticker names its image only while
+                // its sound plays here, so it animates with the
+                // sound and rests still otherwise, as in the chat.
+                let key = line
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| image.to_string_lossy().into_owned());
+                let playing = self
+                    .sticker_sound
+                    .as_ref()
+                    .is_some_and(|(held, _)| held == &key);
+                let mut picture = img(image.clone())
+                    .w(px(180.0))
+                    .h(px(180.0))
+                    .rounded(px(8.0))
+                    .object_fit(ObjectFit::Contain);
+                if playing {
+                    picture = picture.id(SharedString::from(format!(
+                        "bubble-sticker-{key}"
+                    )));
+                }
+                let mut holder = div().relative().child(
                     pictures(PictureSize::Sticker)
                         .w(px(180.0))
                         .h(px(180.0))
-                        .child(
-                            img(image.clone())
-                                .w(px(180.0))
-                                .h(px(180.0))
-                                .rounded(px(8.0))
-                                .object_fit(ObjectFit::Contain),
-                        ),
+                        .child(picture),
                 );
+                if let Some(sound) = &line.sound {
+                    let sound = sound.clone();
+                    holder = holder.child(
+                        div()
+                            .absolute()
+                            .top(px(4.0))
+                            .left(px(4.0))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "bubble-sticker-sound-{key}"
+                                )))
+                                .icon(Icon::Volume)
+                                .variant(if playing {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .size(ButtonSize::Small)
+                                .round()
+                                .tooltip(cx.tr("Play sticker sound"))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    cx.stop_propagation();
+                                    view.toggle_sticker_sound(&key, &sound, cx);
+                                })),
+                            ),
+                    );
+                }
+                bubble = bubble.child(holder);
             }
             if !line.text.is_empty() {
                 bubble = bubble.child(div().text_size(px(13.5)).child(line.text.clone()));

@@ -441,7 +441,26 @@ impl Notifier {
         if let Some(open) = &mut self.open_card
             && &open.chat == chat
         {
-            open.lines = lines;
+            // Merge, never replace blind: a message appended
+            // live while the history read was in flight (or the
+            // composer's own line) must not vanish under it.
+            let fetched: Vec<Option<String>> =
+                lines.iter().map(|line| line.id.clone()).collect();
+            let mut merged = lines;
+            for kept in open.lines.drain(..) {
+                let known = kept
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| fetched.contains(&Some(id.clone())));
+                if !known {
+                    merged.push(kept);
+                }
+            }
+            merged.sort_by_key(|line| line.id.is_none());
+            if merged.len() > 50 {
+                merged.drain(..merged.len() - 50);
+            }
+            open.lines = merged;
             self.show_float(cx);
             cx.notify();
         }
@@ -456,11 +475,13 @@ impl Notifier {
         };
         let chat = open.chat.clone();
         open.lines.push(BubbleLine {
+            id: None,
             author: None,
             text: text.clone(),
             from_me: true,
             time: String::new(),
             image: None,
+            sound: None,
         });
         if open.lines.len() > 50 {
             open.lines.remove(0);
@@ -718,26 +739,6 @@ impl Notifier {
             {
                 head.title = popup.title.to_string();
                 head.body = popup.body.to_string();
-                if self
-                    .open_card
-                    .as_ref()
-                    .is_some_and(|open| open.chat.as_str() == popup.tag.as_ref())
-                {
-                    // The mini card is open on this chat: the
-                    // message lands in its transcript, no badge.
-                    if let Some(open) = &mut self.open_card {
-                        open.lines.push(BubbleLine {
-                            author: None,
-                            text: popup.body.to_string(),
-                            from_me: false,
-                            time: String::new(),
-                            image: None,
-                        });
-                        if open.lines.len() > 50 {
-                            open.lines.remove(0);
-                        }
-                    }
-                }
                 // Badge count comes from the chat list via
                 // set_unread, not counted here: arrivals while
                 // focused, batches and @lid aliases all track.
@@ -1119,6 +1120,51 @@ impl Notifier {
         // app or that chat is locked: the named bubble stays
         // down and the nameless popup below stands, so a lock
         // leaks neither name nor preview through a bubble.
+        // The open mini card is a live transcript, not a
+        // notification: every arrival for its chat lands in it
+        // at once -- main window focused or not, muted or not,
+        // own messages from the phone included, aliases matched
+        // -- instead of waiting for a close/reopen snapshot.
+        // The notification gates below still decide chime/popup.
+        if let Some(open) = &mut self.open_card
+            && !self.directory.private
+            && !self.directory.is_locked(&open.chat)
+        {
+            let chat = open.chat.clone();
+            for arrival in arrivals
+                .iter()
+                .filter(|arrival| arrival.chat.contains(&chat))
+            {
+                if open
+                    .lines
+                    .iter()
+                    .any(|line| line.id.as_deref() == Some(arrival.id.as_str()))
+                {
+                    continue;
+                }
+                open.lines.push(BubbleLine {
+                    id: Some(arrival.id.clone()),
+                    author: (arrival.group && !arrival.from_me)
+                        .then(|| self.directory.author_name(arrival, &|text| cx.tr(text))),
+                    text: self.directory.named(&arrival.summary),
+                    from_me: arrival.from_me,
+                    time: chrono::DateTime::from_timestamp(arrival.sent_at, 0)
+                        .map(|at| {
+                            at.with_timezone(&chrono::Local)
+                                .format("%H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default(),
+                    image: None,
+                    sound: None,
+                });
+            }
+            if open.lines.len() > 50 {
+                open.lines.drain(..open.lines.len() - 50);
+            }
+            self.show_float(cx);
+            cx.notify();
+        }
         let (bubbles, rest): (Vec<&Arrival>, Vec<&Arrival>) =
             arrivals.iter().partition(|arrival| {
                 self.quiet.bubbles(arrival, &self.preferences)

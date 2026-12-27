@@ -92,6 +92,10 @@ pub(crate) struct Admin {
     pub(crate) editing: Option<(GroupField, Entity<TextInput>)>,
     /// A change waiting for WhatsApp.
     pub(crate) busy: bool,
+    /// After a refused add, adds and invite sends rest until
+    /// this moment: refusal -> invite fetch -> DM chaining is
+    /// the pattern that tips a watched session into unlinking.
+    pub(crate) add_cooldown_until: Option<std::time::Instant>,
     /// Why the last change failed, or who could not be added.
     pub(crate) note: Option<SharedString>,
     pub(crate) member_menu: Option<MemberMenu>,
@@ -473,6 +477,13 @@ impl ProfilePanel {
         self.change_members(MemberChange::Add, people, cx);
     }
 
+    /// Minutes of add cooldown left, where one stands.
+    pub(crate) fn add_cooldown_minutes(&self) -> Option<u64> {
+        let until = self.admin.add_cooldown_until?;
+        let left = until.checked_duration_since(std::time::Instant::now())?;
+        Some((left.as_secs() / 60).max(1))
+    }
+
     pub(crate) fn change_members(
         &mut self,
         change: MemberChange,
@@ -484,6 +495,19 @@ impl ProfilePanel {
         // One change at a time: a double press must not send the
         // same add twice concurrently.
         if people.is_empty() || self.admin.busy {
+            return;
+        }
+        if change == MemberChange::Add
+            && let Some(minutes) = self.add_cooldown_minutes()
+        {
+            self.admin.note = Some(
+                fill(
+                    cx.tr("Adding is resting after a refused add. Wait {minutes} minutes, or add from the phone."),
+                    &[("minutes", &minutes.to_string())],
+                )
+                .into(),
+            );
+            cx.notify();
             return;
         }
         // Dedupe, and for an add drop anyone already in the
@@ -535,11 +559,20 @@ impl ProfilePanel {
         self.run_change_reload(
             changing,
             "Could not change the group's members: {error}",
-            move |panel, refused: Vec<ChatId>, cx| {
+            move |panel, (refused, detail): (Vec<ChatId>, String), cx| {
                 natizap_ui::log_note(&format!(
-                    "group member change answered asked={added} refused={}",
+                    "group member change answered asked={added} refused={} {detail}",
                     refused.len()
                 ));
+                if change == MemberChange::Add && !refused.is_empty() {
+                    panel.admin.add_cooldown_until = Some(
+                        std::time::Instant::now()
+                            + std::time::Duration::from_secs(600),
+                    );
+                    natizap_ui::log_note(
+                        "add cooldown started after refused add (600s)",
+                    );
+                }
                 if change == MemberChange::Add && refused.len() < added {
                     // Say where sharing recent messages lives, now
                     // there is a new member to share with, instead
@@ -674,6 +707,17 @@ impl ProfilePanel {
     /// refusal asks: they receive the link and join by tapping
     /// it. The note says who it reached and who it did not.
     pub(crate) fn send_invite_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(minutes) = self.add_cooldown_minutes() {
+            self.admin.note = Some(
+                fill(
+                    cx.tr("Invite sending is resting after a refused add. Wait {minutes} minutes, or send the link from the phone."),
+                    &[("minutes", &minutes.to_string())],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         let people = std::mem::take(&mut self.admin.invite_for);
         if people.is_empty() || self.admin.busy {
             self.admin.invite_for = people;
@@ -772,6 +816,9 @@ impl ProfilePanel {
         approve: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.admin.busy {
+            return;
+        }
         self.admin
             .requests
             .retain(|request| !people.contains(request));

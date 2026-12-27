@@ -347,7 +347,7 @@ impl Protocol {
         change: MemberChange,
         people: &[ChatId],
         cx: &App,
-    ) -> Task<Result<Vec<ChatId>, ActionError>> {
+    ) -> Task<Result<(Vec<ChatId>, String), ActionError>> {
         let people = match jids(people) {
             Ok(people) => people,
             Err(error) => return Task::ready(Err(error)),
@@ -376,14 +376,33 @@ impl Protocol {
                 })
                 .collect();
             codes.sort();
+            // Codes ride back to the caller for yayachats.log:
+            // tracing alone is lost on a Windows GUI, and
+            // 403/409/429 read differently when an unlink
+            // follows an add. No addresses, no token values.
+            let detail = format!(
+                "codes={} add_request={} namespace={}",
+                codes.join(","),
+                responses
+                    .iter()
+                    .any(|response| response.add_request.is_some()),
+                if people
+                    .iter()
+                    .any(|person| person.to_string().ends_with("@lid"))
+                {
+                    "lid"
+                } else {
+                    "pn"
+                }
+            );
             tracing::info!(
                 ?change,
                 asked = people.len(),
                 refused = refused.len(),
-                codes = codes.join(","),
+                detail,
                 "group member change answered"
             );
-            Ok(refused)
+            Ok((refused, detail))
         })
     }
 

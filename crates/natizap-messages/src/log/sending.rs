@@ -620,6 +620,7 @@ impl MessageLog {
                 self.protocol.read(cx).connected()
             ),
         );
+        let shelf_file = file.clone();
         let sending = self
             .protocol
             .read(cx)
@@ -637,6 +638,32 @@ impl MessageLog {
                         &format!("local_id={local_id} id={}", sent.id),
                     );
                     sent_copy.keep();
+                    // Materialize the sound where the bubble
+                    // looks for it: `<id>-sound.*` beside the
+                    // sticker file. Nobody wrote that file for
+                    // a sent sticker, so its badge could never
+                    // play (received stickers download theirs).
+                    if let Some(shelf) = &shelf_file
+                        && let (Some(dir), Some(stem)) =
+                            (shelf.parent(), shelf.file_stem())
+                    {
+                        let stem = stem.to_string_lossy().into_owned();
+                        let id: String = sent
+                            .id
+                            .chars()
+                            .filter(char::is_ascii_alphanumeric)
+                            .collect();
+                        for extension in ["m4a", "ogg", "mp3", "opus", "aac"] {
+                            let from = dir.join(format!("{stem}-sound.{extension}"));
+                            if from.is_file() {
+                                let to = dir.join(format!("{id}-sound.{extension}"));
+                                if !to.is_file() {
+                                    let _ = std::fs::copy(&from, &to);
+                                }
+                                break;
+                            }
+                        }
+                    }
                     MessageChange::Accepted {
                         chat,
                         local_id,

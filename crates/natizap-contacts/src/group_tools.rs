@@ -250,9 +250,21 @@ impl ProfilePanel {
     /// Adds `people` one by one, saying how far it has got and who
     /// could not be added and why.
     pub(crate) fn add_in_bulk(&mut self, people: Vec<ChatId>, cx: &mut Context<Self>) {
-        if people.is_empty() {
+        if people.is_empty() || self.admin.busy {
             return;
         }
+        if let Some(minutes) = self.add_cooldown_minutes() {
+            self.tools.note = Some(
+                fill(
+                    cx.tr("Adding is resting after a refused add. Wait {minutes} minutes, or add from the phone."),
+                    &[("minutes", &minutes.to_string())],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.admin.busy = true;
         if let Some(bulk) = &mut self.tools.bulk {
             bulk.confirm = None;
             bulk.progress = Some((0, people.len()));
@@ -268,6 +280,7 @@ impl ProfilePanel {
                 let number = person
                     .phone_number()
                     .unwrap_or_else(|| person.as_str().to_owned());
+                natizap_ui::log_note("bulk add asked count=1");
                 let adding = this.update(cx, |panel, cx| {
                     let bulk = panel.tools.bulk.as_mut()?;
                     if bulk.stop {
@@ -287,12 +300,27 @@ impl ProfilePanel {
                     break;
                 };
                 let failure = match adding.await {
-                    Ok(refused_people) if refused_people.is_empty() => None,
-                    Ok(_) => Some(
+                    Ok((refused_people, detail)) if refused_people.is_empty() => {
+                        natizap_ui::log_note(&format!(
+                            "bulk add answered refused=0 {detail}"
+                        ));
+                        None
+                    }
+                    Ok((_, detail)) => {
+                        natizap_ui::log_note(&format!(
+                            "bulk add answered refused=1 {detail}"
+                        ));
+                        Some(
                         "not added: privacy may not allow it; send them the group invite link from the profile"
                             .to_owned(),
-                    ),
-                    Err(error) => Some(error.to_string()),
+                        )
+                    }
+                    Err(error) => {
+                        natizap_ui::log_note(&format!(
+                            "bulk add failed error={error}"
+                        ));
+                        Some(error.to_string())
+                    }
                 };
                 let stop_run = failure.is_some();
                 if failure.is_none() {
@@ -309,6 +337,15 @@ impl ProfilePanel {
                 });
                 if stop_run {
                     natizap_ui::log_note("bulk add stopped at first refusal/error");
+                    let _ = this.update(cx, |panel, _| {
+                        panel.admin.add_cooldown_until = Some(
+                            std::time::Instant::now()
+                                + std::time::Duration::from_secs(600),
+                        );
+                    });
+                    natizap_ui::log_note(
+                        "add cooldown started after bulk refusal (600s)",
+                    );
                     break;
                 }
                 cx.background_executor()
@@ -316,6 +353,7 @@ impl ProfilePanel {
                     .await;
             }
             let _ = this.update(cx, |panel, cx| {
+                panel.admin.busy = false;
                 if let Some(bulk) = &mut panel.tools.bulk {
                     bulk.progress = None;
                 }
@@ -326,7 +364,10 @@ impl ProfilePanel {
                     )
                     .into(),
                 );
-                panel.reload_group(cx);
+                // No reload after a bulk run, refused or not:
+                // routing + full metadata + join requests right
+                // after adds is the burst fix328 removed from
+                // the single-add path (fix332).
                 cx.notify();
             });
         })

@@ -115,6 +115,7 @@ fn line(
         None => kind_words(record.kind).to_owned(),
     };
     BubbleLine {
+        id: Some(record.id.clone()),
         author,
         text,
         from_me: record.from_me,
@@ -122,6 +123,7 @@ fn line(
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default(),
         image,
+        sound: record.sound.clone(),
     }
 }
 

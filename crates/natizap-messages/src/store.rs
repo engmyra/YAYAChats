@@ -2068,9 +2068,9 @@ fn record_upload(tx: &rusqlite::Transaction<'_>, id: &str, media: &Media) -> rus
     tx.prepare_cached(
         "UPDATE messages SET media_direct_path = ?2, media_key = ?3,
          media_sha256 = ?4, media_enc_sha256 = ?5, media_size = ?6,
-         sound_mime = ?7, sound_size = ?8, sound_seconds = ?9,
-         sound_direct_path = ?10, sound_key = ?11,
-         sound_sha256 = ?12, sound_enc_sha256 = ?13
+         sound_mime = coalesce(?7, sound_mime), sound_size = coalesce(?8, sound_size), sound_seconds = coalesce(?9, sound_seconds),
+         sound_direct_path = coalesce(?10, sound_direct_path), sound_key = coalesce(?11, sound_key),
+         sound_sha256 = coalesce(?12, sound_sha256), sound_enc_sha256 = coalesce(?13, sound_enc_sha256)
          WHERE id = ?1",
     )?
     .execute(params![

@@ -93,6 +93,22 @@ enum Update {
     Failed(SessionError),
 }
 
+/// One attribute of a raw stanza, for the unlink log line:
+/// only the named keys are ever read, so an appeal token or
+/// address in the same stanza never reaches the log.
+fn raw_attr(
+    raw: Option<&natizap_protocol::whatsapp_rust::wacore_binary::Node>,
+    key: &str,
+) -> String {
+    raw.and_then(|raw| {
+        raw.attrs
+            .iter()
+            .find(|(name, _)| name.as_ref() == key)
+            .map(|(_, value)| format!("{value:?}"))
+    })
+    .unwrap_or_else(|| "none".to_owned())
+}
+
 impl Update {
     fn from_event(event: &Event) -> Option<Self> {
         let update = match event {
@@ -107,10 +123,19 @@ impl Update {
             Event::Connected(_) => Self::Connected,
             Event::Disconnected(_) => Self::Disconnected,
             Event::LoggedOut(out) => Self::LoggedOut(format!(
-                "reason={:?} on_connect={} raw_tag={} logout_message={}",
+                "reason={:?} on_connect={} raw_tag={} code={} conflict={} violation_reason={} logout_message={}",
                 out.reason,
                 out.on_connect,
                 out.raw.as_ref().map_or("none", |raw| &*raw.tag),
+                raw_attr(out.raw.as_ref(), "code"),
+                out.raw
+                    .as_ref()
+                    .and_then(|raw| raw.get_optional_child("conflict"))
+                    .map_or_else(
+                        || "none".to_owned(),
+                        |conflict| raw_attr(Some(conflict), "type")
+                    ),
+                raw_attr(out.raw.as_ref(), "violation_reason"),
                 if out.logout_message.is_some() {
                     "present"
                 } else {
