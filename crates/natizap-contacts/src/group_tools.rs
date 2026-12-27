@@ -253,6 +253,31 @@ impl ProfilePanel {
         if people.is_empty() || self.admin.busy {
             return;
         }
+        // Privacy already refused a direct add for these people:
+        // the bulk path must not send them again either, or it
+        // walks around the single-add guard (fix339).
+        let mut skipped: Vec<ChatId> = Vec::new();
+        let people: Vec<ChatId> = people
+            .into_iter()
+            .filter(|person| {
+                if self.admin.invite_only.contains(person) {
+                    skipped.push(person.clone());
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        if people.is_empty() {
+            self.tools.note = Some(
+                cx.tr(
+                    "Their privacy does not allow a direct add. Send them the invite link below.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         if let Some(minutes) = self.add_cooldown_minutes() {
             self.tools.note = Some(
                 fill(
@@ -271,6 +296,16 @@ impl ProfilePanel {
             bulk.stop = false;
         }
         self.tools.failures.clear();
+        for person in skipped {
+            let number = person
+                .phone_number()
+                .unwrap_or_else(|| person.as_str().to_owned());
+            self.tools.failures.push((
+                number,
+                "not added: privacy already refused a direct add; send them the group invite link from the profile"
+                    .to_owned(),
+            ));
+        }
         self.tools.note = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -299,27 +334,36 @@ impl ProfilePanel {
                 let Ok(Some(adding)) = adding else {
                     break;
                 };
-                let failure = match adding.await {
+                // A privacy refusal also stands the person in
+                // `invite_only`, so no later add, single or bulk,
+                // sends them again (fix339). An unresolved LID is
+                // not a privacy refusal and does not.
+                let (failure, privacy_refused) = match adding.await {
                     Ok((refused_people, detail)) if refused_people.is_empty() => {
                         natizap_ui::log_note(&format!(
                             "bulk add answered refused=0 {detail}"
                         ));
-                        None
+                        (None, false)
                     }
                     Ok((_, detail)) => {
                         natizap_ui::log_note(&format!(
                             "bulk add answered refused=1 {detail}"
                         ));
-                        Some(
-                        "not added: privacy may not allow it; send them the group invite link from the profile"
-                            .to_owned(),
+                        let privacy = !detail.contains("unresolved=")
+                            || detail.contains("unresolved=0");
+                        (
+                            Some(
+                                "not added: privacy may not allow it; send them the group invite link from the profile"
+                                    .to_owned(),
+                            ),
+                            privacy,
                         )
                     }
                     Err(error) => {
                         natizap_ui::log_note(&format!(
                             "bulk add failed error={error}"
                         ));
-                        Some(error.to_string())
+                        (Some(error.to_string()), false)
                     }
                 };
                 let stop_run = failure.is_some();
@@ -327,6 +371,12 @@ impl ProfilePanel {
                     added += 1;
                 }
                 let _ = this.update(cx, |panel, cx| {
+                    if privacy_refused && !panel.admin.invite_only.contains(&person) {
+                        panel.admin.invite_only.push(person.clone());
+                    }
+                    if failure.is_none() {
+                        panel.admin.invite_only.retain(|kept| kept != &person);
+                    }
                     if let Some(reason) = failure {
                         panel.tools.failures.push((number, reason));
                     }

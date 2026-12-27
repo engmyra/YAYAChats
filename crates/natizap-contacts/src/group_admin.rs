@@ -109,6 +109,11 @@ pub(crate) struct Admin {
     /// People privacy would not let be added directly, waiting
     /// for the invite link to be sent to them instead.
     pub(crate) invite_for: Vec<ChatId>,
+    /// People whose privacy already refused a direct add, whether
+    /// or not the link has been sent since: sending the link empties
+    /// `invite_for`, and the add must stay refused for them anyway
+    /// (fix339).
+    pub(crate) invite_only: Vec<ChatId>,
     /// People just added, offered recent messages in the profile
     /// as the phone offers them right after adding.
     pub(crate) share_offer: Vec<ChatId>,
@@ -497,13 +502,40 @@ impl ProfilePanel {
         if people.is_empty() || self.admin.busy {
             return;
         }
-        // Privacy refused a direct add for this person already: the
+        // Dedupe, and for an add drop anyone already in the
+        // group: duplicate or already-member participants are
+        // needless signal in the one question WhatsApp watches.
+        // Someone who joined through the invite link is in the
+        // group now, so their invite-only guard is spent (fix339).
+        let mut deduped: Vec<ChatId> = Vec::new();
+        for person in people {
+            let already = change == MemberChange::Add
+                && self.group.as_ref().is_some_and(|group| {
+                    group.members.iter().any(|member| {
+                        &member.address == person || member.phone.as_ref() == Some(person)
+                    })
+                });
+            if already {
+                self.admin.invite_only.retain(|kept| kept != person);
+                self.admin.invite_for.retain(|kept| kept != person);
+            } else if !deduped.contains(person) {
+                deduped.push(person.clone());
+            }
+        }
+        if deduped.is_empty() {
+            self.admin.note = Some(cx.tr("They are already in the group.").into());
+            cx.notify();
+            return;
+        }
+        // Privacy refused a direct add for someone here already: the
         // invite is the only way in, and a second add is one more
-        // refusal on a session that is watched for them (fix336).
+        // refusal on a session that is watched for them. Checked
+        // against `invite_only`, not `invite_for`, because sending the
+        // link empties the latter (fix339).
         if change == MemberChange::Add
-            && people
+            && deduped
                 .iter()
-                .any(|person| self.admin.invite_for.contains(person))
+                .any(|person| self.admin.invite_only.contains(person))
         {
             self.admin.note = Some(
                 cx.tr(
@@ -514,6 +546,9 @@ impl ProfilePanel {
             cx.notify();
             return;
         }
+        // The cooldown rests adds in general, checked after the
+        // already-in-group and invite-only answers above so those
+        // plainer truths are what the note says (fix339).
         if change == MemberChange::Add
             && let Some(minutes) = self.add_cooldown_minutes()
         {
@@ -524,26 +559,6 @@ impl ProfilePanel {
                 )
                 .into(),
             );
-            cx.notify();
-            return;
-        }
-        // Dedupe, and for an add drop anyone already in the
-        // group: duplicate or already-member participants are
-        // needless signal in the one question WhatsApp watches.
-        let mut deduped: Vec<ChatId> = Vec::new();
-        for person in people {
-            let already = change == MemberChange::Add
-                && self.group.as_ref().is_some_and(|group| {
-                    group.members.iter().any(|member| {
-                        &member.address == person || member.phone.as_ref() == Some(person)
-                    })
-                });
-            if !already && !deduped.contains(person) {
-                deduped.push(person.clone());
-            }
-        }
-        if deduped.is_empty() {
-            self.admin.note = Some(cx.tr("They are already in the group.").into());
             cx.notify();
             return;
         }
@@ -628,6 +643,13 @@ impl ProfilePanel {
                     );
                 }
                 if change == MemberChange::Add && refused.len() < added {
+                    // Anyone who did get in no longer needs the
+                    // invite route, so the next add for them is
+                    // asked as usual (fix339).
+                    panel
+                        .admin
+                        .invite_only
+                        .retain(|kept| !added_people.contains(kept) || refused.contains(kept));
                     // Say where sharing recent messages lives, now
                     // there is a new member to share with, instead
                     // of leaving it to be found in their menu.
@@ -743,6 +765,11 @@ impl ProfilePanel {
         // the pattern that can tip a watched session into
         // unlinking this device (fix325).
         let count = people.len();
+        for person in &people {
+            if !self.admin.invite_only.contains(person) {
+                self.admin.invite_only.push(person.clone());
+            }
+        }
         self.admin.invite_for = people;
         self.admin.note = Some(
             fill(
