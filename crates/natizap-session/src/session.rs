@@ -110,7 +110,7 @@ impl Update {
                 "reason={:?} on_connect={} raw_tag={} logout_message={}",
                 out.reason,
                 out.on_connect,
-                out.raw.as_ref().map_or("none", |raw| raw.tag.as_str()),
+                out.raw.as_ref().map_or("none", |raw| &*raw.tag),
                 if out.logout_message.is_some() {
                     "present"
                 } else {

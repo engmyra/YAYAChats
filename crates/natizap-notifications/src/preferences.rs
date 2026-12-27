@@ -362,6 +362,7 @@ mod tests {
             popup_style: super::PopupStyle::System,
             float_movable: false,
             float_place: Some((120.5, 640.0)),
+            bubble_place: Some((900.5, 640.0)),
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
     }

@@ -447,22 +447,26 @@ fn picture(media: &MediaView, corners: Corners<Pixels>, theme: Theme, animate: b
             // sized in relative units takes the picture's own shape.
             // Named, so an animated sticker or GIF remembers which frame it
             // is on from one draw to the next and plays.
-            pictures(size).size_full().child(
-                img(source)
-                    .when(
-                        animate || media.fetch.kind != ContentKind::Sticker,
-                        |image| {
-                            image.id(SharedString::from(format!(
-                                "picture-{}",
-                                media.fetch.message_id
-                            )))
-                        },
-                    )
-                    .size_full()
-                    .aspect_ratio(width / height)
-                    .map(|image| round(image, corners))
-                    .object_fit(fit),
-            )
+            let image = img(source)
+                .size_full()
+                .aspect_ratio(width / height)
+                .map(|image| round(image, corners))
+                .object_fit(fit);
+            // Named only while it may play: an unnamed image holds its
+            // first frame, which is how a sticker stays still until its
+            // sound runs. The name makes it a Stateful, so the two arms
+            // meet as AnyElement.
+            let image: AnyElement = if animate || media.fetch.kind != ContentKind::Sticker {
+                image
+                    .id(SharedString::from(format!(
+                        "picture-{}",
+                        media.fetch.message_id
+                    )))
+                    .into_any_element()
+            } else {
+                image.into_any_element()
+            };
+            pictures(size).size_full().child(image)
         }))
 }
 
