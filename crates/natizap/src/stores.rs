@@ -177,7 +177,7 @@ impl Stores {
         let messages = self.messages.read(cx);
         let statuses = messages.stored_statuses(now - DAY, cx);
         let calls = messages.stored_missed_calls(cx);
-        let sounding = messages.stored_sounding_stickers(cx);
+        let stored = messages.stored_sticker_files(cx);
         let (status, log, stickers) = (
             self.status.clone(),
             self.calls.clone(),
@@ -188,8 +188,10 @@ impl Stores {
             status.update(cx, |status, _| status.import(posts));
             let calls = calls.await;
             log.update(cx, |log, _| log.import(calls));
-            let sounding = sounding.await;
-            stickers.update(cx, |shelf, cx| shelf.learn_sounds(sounding, cx));
+            let stored = stored.await;
+            stickers.update(cx, |shelf, cx| {
+                shelf.learn_stored_stickers(stored, cx)
+            });
         })
         .detach();
     }

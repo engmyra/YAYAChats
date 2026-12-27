@@ -19,9 +19,10 @@ impl MessageStore {
             .collect()
     }
 
-    /// Every sticker message kept that carried a sound, oldest first, so
-    /// a favorite kept silent can learn the sound its messages carried.
-    pub(crate) fn sounding_stickers(&self) -> rusqlite::Result<Vec<Message>> {
+    /// Every sticker message kept whose file stands on disk, newest
+    /// first, so a favorite can take its file and any sound its
+    /// messages carried.
+    pub(crate) fn sticker_files(&self) -> rusqlite::Result<Vec<Message>> {
         self.connection
             .prepare(
                 "SELECT * FROM messages WHERE kind = 'Sticker' AND deleted = 0

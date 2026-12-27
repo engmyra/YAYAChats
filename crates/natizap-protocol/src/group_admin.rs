@@ -293,25 +293,18 @@ impl Protocol {
         }
     }
 
-    /// Makes a group named `name` with `members` in it, and this account
-    /// as its admin; gives back its address.
+    /// Makes an empty group named `name`, this account as its admin;
+    /// gives back its address. No participants at create (fix343):
+    /// adding people is what removes this device, so people join by
+    /// invite link or from the phone.
     pub fn create_group(
         &self,
         name: String,
-        members: &[ChatId],
         cx: &App,
     ) -> Task<Result<ChatId, ActionError>> {
-        let people = match jids(members) {
-            Ok(people) => people,
-            Err(error) => return Task::ready(Err(error)),
-        };
         self.connection.run(cx, move |client| async move {
             let subject = GroupSubject::new(name).map_err(|error| rejected(&error))?;
             let mut options = GroupCreateOptions::new(subject.into_string());
-            // No participants at create either (fix343): adding
-            // people is what removes this device; the group is
-            // made empty and people join by invite link/phone.
-            let _ = people;
             options.participants = Vec::new();
             let created = client
                 .groups()
@@ -639,14 +632,12 @@ impl Protocol {
             Err(error) => return Task::ready(Err(error)),
         };
         self.on_group(chat, cx, move |client, group| async move {
-            let groups = client.groups();
-            if approve {
-                groups.approve_membership_requests(group, &people).await
-            } else {
-                groups.reject_membership_requests(group, &people).await
-            }
-            .map(|_| ())
-            .map_err(|error| rejected(&error))
+            client
+                .groups()
+                .reject_membership_requests(group, &people)
+                .await
+                .map(|_| ())
+                .map_err(|error| rejected(&error))
         })
     }
 

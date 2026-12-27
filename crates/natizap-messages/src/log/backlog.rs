@@ -244,12 +244,16 @@ impl MessageLog {
         })
     }
 
-    /// The stickers the store kept that carried a sound, oldest first:
-    /// their favorites learn the sound from them. Read off the UI thread.
-    pub fn stored_sounding_stickers(&self, cx: &App) -> Task<Vec<(Sticker, std::path::PathBuf)>> {
+    /// Every sticker the store kept whose file stands on disk, newest
+    /// first, with that file: favorites take the file and learn any
+    /// sound from them. Read off the UI thread.
+    pub fn stored_sticker_files(
+        &self,
+        cx: &App,
+    ) -> Task<Vec<(Sticker, std::path::PathBuf)>> {
         let path = self.store_path.clone();
         cx.background_spawn(async move {
-            read(&path, MessageStore::sounding_stickers)
+            read(&path, MessageStore::sticker_files)
                 .into_iter()
                 .filter_map(|message| Some((Sticker::of(message.media?), message.media_file?)))
                 .collect()

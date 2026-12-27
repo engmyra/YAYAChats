@@ -435,10 +435,15 @@ impl StickerShelf {
         }
     }
 
-    /// Learns the sounds `stickers` carried in messages kept on disk, for
-    /// favorites that send silent: WhatsApp's favorite list has no room
-    /// for a sound, so the messages are the only place one is learned.
-    pub fn learn_sounds(&mut self, stored: Vec<(Sticker, PathBuf)>, cx: &mut Context<Self>) {
+    /// Takes what stored sticker messages kept on disk: each favorite's
+    /// file, and the sounds they carried, for favorites that send
+    /// silent — WhatsApp's favorite list has no room for a sound, so
+    /// the messages are the only place one is learned.
+    pub fn learn_stored_stickers(
+        &mut self,
+        stored: Vec<(Sticker, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
         // A favorite whose link expired can never download, but
         // its file already stands in a chat folder from the
         // message that carried it: copy it onto the shelf so

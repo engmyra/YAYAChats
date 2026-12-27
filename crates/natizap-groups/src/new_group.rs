@@ -90,7 +90,7 @@ impl NewGroupForm {
         let creating = self
             .protocol
             .read(cx)
-            .create_group(name.clone(), &self.members, cx);
+            .create_group(name.clone(), cx);
         let picture = self.picture.as_ref().map(|(_, jpeg)| jpeg.clone());
         let members = self.members.clone();
         cx.spawn(async move |this, cx| {
