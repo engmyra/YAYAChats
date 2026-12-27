@@ -506,6 +506,7 @@ fn bubble_of_media(media: &MediaView) -> Option<Bubble> {
                 .flatten(),
             text,
             from_status: false,
+            quoted_chat: None,
         },
         reactions: Vec::new(),
         my_reaction: None,

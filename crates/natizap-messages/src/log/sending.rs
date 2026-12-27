@@ -12,7 +12,7 @@ use natizap_protocol::{
 };
 
 use super::Pane;
-use super::{FileSendRequested, ForwardRequested, Forwarded, Input, MessageLog, MessageSent};
+use super::{FileSendRequested, ForwardRequested, Forwarded, Input, MessageLog, MessageAccepted, MessageSent};
 use crate::items::with_sent;
 use crate::message::{Delivery, Message, MessageChange};
 use crate::send_preview::SendAs;
@@ -111,6 +111,7 @@ impl MessageLog {
             kind: ContentKind::Text,
             text: text.clone(),
             sent_at,
+            local_id: local_id.clone(),
         });
 
         let sending =
@@ -159,6 +160,7 @@ impl MessageLog {
             kind: ContentKind::Text,
             text: label.clone(),
             sent_at,
+            local_id: local_id.clone(),
         });
         let sending = self
             .protocol
@@ -188,6 +190,7 @@ impl MessageLog {
             kind: message.kind,
             text: message.text.clone().unwrap_or_default(),
             sent_at,
+            local_id: local_id.clone(),
         });
         let kind = message.kind;
         send_note(
@@ -215,8 +218,16 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) -> Task<Result<String, ActionError>> {
         let inputs = self.inputs.clone();
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             let sent = sending.await;
+            if let Ok(sent) = &sent {
+                let accepted = MessageAccepted {
+                    chat: chat.clone(),
+                    local_id: local_id.clone(),
+                    id: sent.id.clone(),
+                };
+                let _ = this.update(cx, |_, cx| cx.emit(accepted));
+            }
             match &sent {
                 Ok(sent) => send_note(
                     "accepted",
@@ -388,6 +399,7 @@ impl MessageLog {
                     kind: forwarded.forward.kind,
                     text: forwarded.forward.text.clone().unwrap_or_default(),
                     sent_at,
+                    local_id: local_id.clone(),
                 });
                 // A forwarded file is sent media too: its copy
                 // belongs in this chat's Sent folder once WhatsApp
@@ -552,6 +564,14 @@ impl MessageLog {
                             &format!("local_id={local_id} forward=true error={error}"),
                         ),
                     }
+                    if let Ok(sent) = &accepted {
+                        let event = MessageAccepted {
+                            chat: chat.clone(),
+                            local_id: local_id.clone(),
+                            id: sent.id.clone(),
+                        };
+                        let _ = log.update(cx, |_, cx| cx.emit(event));
+                    }
                     let change = match accepted {
                         Ok(sent) => MessageChange::Accepted {
                             chat: chat.clone(),
@@ -598,6 +618,7 @@ impl MessageLog {
             kind: ContentKind::Sticker,
             text: String::new(),
             sent_at,
+            local_id: local_id.clone(),
         });
         // A sent sticker is kept like any sent file: a copy in
         // the chat's Sent/Stickers once WhatsApp accepts it, not
@@ -626,7 +647,7 @@ impl MessageLog {
             .read(cx)
             .send_sticker(&chat, sticker, file, cx);
         let inputs = self.inputs.clone();
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             let change = match sending.await {
                 // Gone up again when its link had expired: it now lives
                 // somewhere else.
@@ -701,6 +722,12 @@ impl MessageLog {
                             sent.media.sound.is_some()
                         ));
                     }
+                    let accepted = MessageAccepted {
+                        chat: chat.clone(),
+                        local_id: local_id.clone(),
+                        id: sent.id.clone(),
+                    };
+                    let _ = this.update(cx, |_, cx| cx.emit(accepted));
                     MessageChange::Accepted {
                         chat,
                         local_id,

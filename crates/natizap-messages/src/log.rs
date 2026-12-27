@@ -164,6 +164,21 @@ pub struct MessageSent {
     pub text: String,
     /// When, in Unix seconds.
     pub sent_at: i64,
+    /// Its local id until WhatsApp accepts it: the chat-list
+    /// preview carries it so acceptance can move that exact
+    /// preview from the clock to Sent (fix347).
+    pub local_id: String,
+}
+
+/// WhatsApp accepted a message this computer sent: the
+/// chat-list preview named by `local_id` moves from the
+/// clock to Sent even when no receipt or echo ever comes
+/// (a group with only this account in it, fix347).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageAccepted {
+    pub chat: ChatId,
+    pub local_id: String,
+    pub id: String,
 }
 
 /// The download root or the account folder inside it changed, so
@@ -558,6 +573,7 @@ pub struct MessageLog {
 }
 
 impl EventEmitter<MessageSent> for MessageLog {}
+impl EventEmitter<MessageAccepted> for MessageLog {}
 impl EventEmitter<DownloadFolderChanged> for MessageLog {}
 impl EventEmitter<TypingIndicatorsChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}

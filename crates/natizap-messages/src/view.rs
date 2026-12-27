@@ -139,6 +139,9 @@ pub struct ConversationView {
     /// Files dropped on a chat in the list, waiting for that chat to
     /// become the shown one before they stage in its preview.
     pending_drop: Option<(SharedString, Vec<PathBuf>)>,
+    /// A group message to reply to privately once its
+    /// author's own chat is the shown one (fix347).
+    pending_private_reply: Option<(ChatId, Bubble)>,
     /// Plans agreed in chats, offered for the calendar in theirs.
     plans: Vec<PlanOffer>,
     pictures: Entity<ProfilePictures>,
@@ -532,6 +535,7 @@ impl ConversationView {
             tiling: Tiling::Alone,
             files_dragged: FilesDragged::default(),
             pending_drop: None,
+            pending_private_reply: None,
             agents: HashMap::new(),
             header_notes: None,
             plans: Vec::new(),
@@ -691,6 +695,21 @@ impl ConversationView {
         }
         // Files dropped on this chat's row in the list stage now that
         // it is the shown chat, after the draft swap above.
+        if let Some((person, bubble)) = self.pending_private_reply.take() {
+            let addresses = log
+                .read(cx)
+                .open_chat(self.pane)
+                .map(|chat| chat.addresses.clone())
+                .unwrap_or_default();
+            if addresses.contains(&person) {
+                self.set_replying(&bubble, cx);
+            } else if !same_chat {
+                // Another chat opened instead: the private
+                // reply is dropped, never quoted elsewhere.
+            } else {
+                self.pending_private_reply = Some((person, bubble));
+            }
+        }
         if let Some((chat, paths)) = self.pending_drop.take() {
             if self.shown_chat.as_ref() == Some(&chat) {
                 self.stage(paths, None, window, cx);
@@ -762,6 +781,21 @@ impl ConversationView {
         cx.defer_in(window, |this, window, cx| {
             window.focus(&this.composer.focus_handle(cx), cx);
         });
+        cx.notify();
+    }
+
+    /// Replies privately to `bubble`'s author: opens their
+    /// own chat with the group message quoted (fix347).
+    pub(crate) fn reply_privately(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
+        let Some(sender) = &bubble.sender else { return };
+        if !bubble.chat.is_group() || bubble.from_me {
+            return;
+        }
+        let mut bubble = bubble.clone();
+        bubble.reply.quoted_chat = Some(bubble.chat.clone());
+        let person = sender.profile.clone();
+        self.pending_private_reply = Some((person.clone(), bubble));
+        cx.emit(ChatRequested { phone: person });
         cx.notify();
     }
 

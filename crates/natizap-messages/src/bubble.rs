@@ -782,7 +782,14 @@ fn shape(
                 .link
                 .as_ref()
                 .filter(|_| bubble.media.is_none())
-                .map(|link| link::link_card(&bubble.id, link, theme)),
+                .map(|link| {
+                    if link.youtube.is_some() {
+                        link::youtube_card(&bubble.id, link, &shown.maps, theme)
+                            .into_any_element()
+                    } else {
+                        link::link_card(&bubble.id, link, theme).into_any_element()
+                    }
+                }),
         )
         // Time sits beside short text and drops below text that fills the
         // bubble, as in WhatsApp. For right-to-left text the row runs

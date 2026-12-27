@@ -19,6 +19,9 @@ pub(crate) struct LinkCard {
     pub(crate) description: Option<SharedString>,
     /// The page's picture, small.
     pub(crate) picture: Option<Arc<Image>>,
+    /// The YouTube video id, when the link is a YouTube video: its
+    /// card fetches and keeps its own preview.
+    pub(crate) youtube: Option<String>,
 }
 
 impl LinkCard {
@@ -40,6 +43,7 @@ impl LinkCard {
                 .clone()
                 .filter(|bytes| !bytes.is_empty())
                 .map(|bytes| preview(ContentKind::Photo, bytes)),
+            youtube: crate::youtube::video_in(&url).map(|(id, _)| id),
             url,
         })
     }
@@ -71,5 +75,27 @@ mod tests {
             Some("host.com")
         );
         assert_eq!(site("https://"), None);
+    }
+}
+
+impl LinkCard {
+    /// The card for a message: the sender's preview when it has one,
+    /// else a YouTube card for a YouTube link in its text, which the
+    /// phone would have previewed and a plain text send does not.
+    pub(super) fn of_message(
+        preview_of: Option<&LinkPreview>,
+        text: Option<&str>,
+    ) -> Option<Self> {
+        if let Some((video, url)) = text.and_then(crate::youtube::video_in) {
+            return Some(Self {
+                url,
+                site: Some("youtube.com".into()),
+                title: None,
+                description: None,
+                picture: None,
+                youtube: Some(video),
+            });
+        }
+        preview_of.and_then(Self::of)
     }
 }

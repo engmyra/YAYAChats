@@ -439,7 +439,7 @@ fn bubble(
             .then(|| attachment_view(message))
             .flatten(),
         album: Vec::new(),
-        link: message.link.as_ref().and_then(LinkCard::of),
+        link: LinkCard::of_message(message.link.as_ref(), message.text.as_deref()),
         quote,
         reactions: Vec::new(),
         my_reaction: None,
@@ -461,6 +461,7 @@ fn bubble(
                 })
                 .flatten(),
             text: summary(message),
+            quoted_chat: None,
         },
         time: sent.format("%H:%M").to_string().into(),
         sent_at: message.sent_at,

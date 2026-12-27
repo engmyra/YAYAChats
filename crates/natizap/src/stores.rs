@@ -10,7 +10,7 @@ use natizap_calls::{CallLog, CallsFiled};
 use natizap_chats::ChatList;
 use natizap_mcp::{AgentAsked, McpServer};
 use natizap_messages::{
-    ArchivedHold, DownloadFolderChanged, MessageLog, MessageSent, StoredStatus,
+    ArchivedHold, DownloadFolderChanged, MessageAccepted, MessageLog, MessageSent, StoredStatus,
     TypingIndicatorsChanged,
 };
 use natizap_protocol::Protocol;
@@ -160,6 +160,16 @@ impl Stores {
                 sent.kind,
                 sent.text.clone(),
                 sent.sent_at,
+                sent.local_id.clone(),
+            );
+        })
+        .detach();
+        let chats = self.chats.clone();
+        cx.subscribe(&self.messages, move |_, accepted: &MessageAccepted, cx| {
+            chats.read(cx).record_accepted(
+                accepted.chat.clone(),
+                accepted.local_id.clone(),
+                accepted.id.clone(),
             );
         })
         .detach();

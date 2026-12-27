@@ -25,6 +25,9 @@ pub struct StickerPicked(pub Favorite);
 #[derive(Debug)]
 pub struct StickerPicker {
     shelf: Entity<StickerShelf>,
+    /// When the shelf was last woken from a render, so waking
+    /// (which notifies, which renders) cannot loop.
+    woken: Option<std::time::Instant>,
 }
 
 impl EventEmitter<StickerPicked> for StickerPicker {}
@@ -33,12 +36,27 @@ impl StickerPicker {
     /// Shows `shelf`'s favorites, following their changes.
     pub fn new(shelf: Entity<StickerShelf>, cx: &mut Context<Self>) -> Self {
         cx.observe(&shelf, |_, _, cx| cx.notify()).detach();
-        Self { shelf }
+        Self { shelf, woken: None }
     }
 }
 
 impl Render for StickerPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Being looked at rescans the shelf for blank tiles, at
+        // most once a half minute however often this renders.
+        // Rested hashes keep their cap: only a file that
+        // actually changed earns fresh tries (fix347b).
+        if self
+            .woken
+            .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(30))
+        {
+            self.woken = Some(std::time::Instant::now());
+            let shelf = self.shelf.clone();
+            cx.spawn(async move |_, cx| {
+                shelf.update(cx, |shelf, cx| shelf.wake(cx));
+            })
+            .detach();
+        }
         let theme = *cx.theme();
         let favorites: Vec<Favorite> = self.shelf.read(cx).favorites().cloned().collect();
         // Unframed: it fills the tray it is shown in.
@@ -90,20 +108,24 @@ impl Render for StickerPicker {
 /// A sticker to pick: the sticker itself, lit on hover.
 fn cell(index: usize, favorite: Favorite, cx: &mut Context<StickerPicker>) -> Stateful<Div> {
     let theme = *cx.theme();
-    let shown = favorite.file.clone().map(|file| {
-        pictures(PictureSize::Sticker)
-            .size_full()
-            .child(
-                img(file)
-                    .id(SharedString::from(format!(
-                        "favorite-{}",
-                        favorite.sticker.hash
-                    )))
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            )
-            .into_any_element()
-    });
+    let shown = favorite
+        .file
+        .clone()
+        .filter(|file| file.metadata().is_ok_and(|meta| meta.len() > 0))
+        .map(|file| {
+            pictures(PictureSize::Sticker)
+                .size_full()
+                .child(
+                    img(file)
+                        .id(SharedString::from(format!(
+                            "favorite-{}",
+                            favorite.sticker.hash
+                        )))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element()
+        });
     let sendable = favorite.sendable();
     // The badge promises a sound: only where it can still
     // play -- a fresh link, or the sound file beside the

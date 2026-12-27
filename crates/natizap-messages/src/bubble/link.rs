@@ -80,3 +80,151 @@ fn words(link: &LinkCard, theme: Theme) -> Div {
                 .child(site)
         }))
 }
+
+/// A YouTube link's card: its thumbnail with a play mark and the
+/// duration, its title and channel under it, opening the video on a
+/// click. The preview is fetched once and kept on disk (see
+/// `crate::youtube`); while it loads, and if it cannot be had, the
+/// card keeps the same shape with a plain thumbnail place.
+#[derive(IntoElement)]
+pub(super) struct YouTubeCard {
+    id: SharedString,
+    url: String,
+    video: String,
+    folder: std::sync::Arc<std::path::Path>,
+    theme: Theme,
+}
+
+pub(super) fn youtube_card(
+    id: &str,
+    link: &LinkCard,
+    maps: &std::sync::Arc<std::path::Path>,
+    theme: Theme,
+) -> YouTubeCard {
+    YouTubeCard {
+        id: SharedString::from(format!("youtube-{id}")),
+        url: link.url.clone(),
+        video: link.youtube.clone().unwrap_or_default(),
+        folder: crate::youtube::folder_beside(maps),
+        theme,
+    }
+}
+
+impl gpui::RenderOnce for YouTubeCard {
+    fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            url,
+            video,
+            folder,
+            theme,
+        } = self;
+        let request = crate::youtube::YouTubeRequest { folder, video };
+        let preview = window
+            .use_asset::<crate::youtube::YouTubeAsset>(&request, cx)
+            .flatten();
+        let title: SharedString = preview
+            .as_ref()
+            .map_or_else(|| "YouTube".into(), |found| found.title.clone().into());
+        let channel: SharedString = preview.as_ref().map_or_else(
+            || "youtube.com".into(),
+            |found| {
+                if found.channel.is_empty() {
+                    "YouTube".into()
+                } else {
+                    format!("{} · YouTube", found.channel).into()
+                }
+            },
+        );
+        let duration = preview
+            .as_ref()
+            .and_then(|found| found.duration.clone())
+            .map(SharedString::from);
+        let thumbnail = preview
+            .as_ref()
+            .and_then(|found| found.thumbnail.clone());
+        let rtl = is_right_to_left(&title);
+        div()
+            .id(id)
+            .w(px(300.0))
+            .flex()
+            .flex_col()
+            .mb(px(4.0))
+            .rounded(px(12.0))
+            .bg(rgb(theme.deep))
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(|card| card.opacity(0.92))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx: &mut App| cx.open_url(&url))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(169.0))
+                    .bg(rgb(theme.raised))
+                    .children(thumbnail.map(|path| {
+                        img(path.to_path_buf())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(52.0))
+                                    .h(px(36.0))
+                                    .rounded(px(10.0))
+                                    .bg(gpui::rgba(0x000000b3))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(gpui::white())
+                                    .text_size(px(16.0))
+                                    .child("▶"),
+                            ),
+                    )
+                    .children(duration.map(|duration| {
+                        div()
+                            .absolute()
+                            .bottom(px(6.0))
+                            .right(px(6.0))
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(gpui::rgba(0x000000cc))
+                            .text_color(gpui::white())
+                            .text_size(px(11.5))
+                            .child(duration)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .p(px(8.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.5))
+                            .line_clamp(2)
+                            .when(rtl, Styled::text_right)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.muted))
+                            .when(rtl, Styled::text_right)
+                            .child(channel),
+                    ),
+            )
+    }
+}

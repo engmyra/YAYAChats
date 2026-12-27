@@ -7,7 +7,7 @@ use gpui::{App, AppContext as _, Context, Task};
 use natizap_protocol::{ContentKind, Media};
 
 use super::sending::outgoing_message;
-use super::{Input, MessageLog, MessageSent, Pane};
+use super::{Input, MessageLog, MessageAccepted, MessageSent, Pane};
 use crate::gifs::GifShelf;
 use crate::message::MessageChange;
 use crate::store::MessageStore;
@@ -60,6 +60,7 @@ impl MessageLog {
             kind: ContentKind::Video,
             text: String::new(),
             sent_at,
+            local_id: local_id.clone(),
         });
         let sent_copy = self.sent_copy(
             &chat,
@@ -72,10 +73,16 @@ impl MessageLog {
         );
         let sending = self.protocol.read(cx).send_gif(&chat, media, file, cx);
         let inputs = self.inputs.clone();
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             let change = match sending.await {
                 Ok(sent) => {
                     sent_copy.keep();
+                    let accepted = MessageAccepted {
+                        chat: chat.clone(),
+                        local_id: local_id.clone(),
+                        id: sent.id.clone(),
+                    };
+                    let _ = this.update(cx, |_, cx| cx.emit(accepted));
                     MessageChange::Accepted {
                         chat,
                         local_id,

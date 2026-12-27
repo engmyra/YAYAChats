@@ -683,6 +683,19 @@ fn start(
     })
 }
 
+/// This build's version as device props, from the workspace
+/// version (1.0.5 -> primary 1, secondary 0, tertiary 5).
+fn app_version() -> wa::device_props::AppVersion {
+    let mut parts = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    let mut version = wa::device_props::AppVersion::default();
+    version.primary = Some(parts.next().unwrap_or(0));
+    version.secondary = Some(parts.next().unwrap_or(0));
+    version.tertiary = Some(parts.next().unwrap_or(0));
+    version
+}
+
 async fn run(
     store_path: PathBuf,
     fanout: Fanout,
@@ -699,18 +712,27 @@ async fn run(
             source,
         })?;
 
-    // Original natizap pairing: only the OS name is overridden, so
-    // the library defaults stand (platform UNKNOWN, no full-sync
-    // demand, default client profile). The Android-class pairing
-    // this fork added for view-once made WhatsApp answer the
-    // channels MEX queries in Argo binary, which nothing here can
-    // decode, so Channels stayed empty; the original pairing is
-    // answered in JSON. Device props travel at pairing: this
-    // takes effect on the next link (unlink + relink), and
-    // view-once may go back to "see on phone" stubs.
+    // Device props like zapfast (fix350): OS name, app version,
+    // platform DESKTOP. Until now only the OS was overridden and
+    // platform stood UNKNOWN with no version, which zapfast --
+    // whose adds work -- never sends; if the add unlinks were
+    // the server weighing device class, this is the difference.
+    // DESKTOP is web-class, not the Android-class pairing this
+    // fork once added for view-once, which made WhatsApp answer
+    // the channels MEX queries in Argo binary nothing here can
+    // decode. Whether DESKTOP also flips Channels to Argo is
+    // unproven: after the relink this needs, check Channels
+    // first; if they empty, drop with_platform_type and relink
+    // again. Props travel at pairing only: unlink + relink,
+    // media folder preselected as usual, nothing deleted.
     let bot = Bot::builder()
         .with_backend(store)
-        .with_device_props(DevicePropsOverride::new().with_os(DEVICE_NAME))
+        .with_device_props(
+            DevicePropsOverride::new()
+                .with_os(DEVICE_NAME)
+                .with_version(app_version())
+                .with_platform_type(wa::device_props::PlatformType::DESKTOP),
+        )
         .with_event_handler(fanout)
         .build()
         .await

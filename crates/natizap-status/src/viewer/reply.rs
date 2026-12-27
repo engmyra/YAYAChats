@@ -28,6 +28,7 @@ impl StatusViewer {
                 sender: Some(post.poster.clone()),
                 text: post.summary(),
                 from_status: true,
+                quoted_chat: None,
             },
             body,
         });

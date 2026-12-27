@@ -238,19 +238,52 @@ pub(crate) async fn send_again(
     send(client, to, outgoing, None).await
 }
 
-/// A sticker's sound ready to send: itself while its link works, a fresh
-/// upload of the copy kept beside the sticker `file` once it expired, and
-/// nothing when neither is there.
+/// A sticker's sound ready to send: itself while its link works and
+/// its copy stands beside the sticker `file`; otherwise a fresh
+/// upload -- of that copy once the link expired, or of the sound
+/// fetched by its still-working link and written beside the sticker
+/// first, so the sent bubble's badge has a file to play instead of
+/// metadata alone (`placed=false`, fix347b) -- and nothing when
+/// neither is there.
 async fn fresh_sound(
-    client: &Client,
+    client: &Arc<Client>,
     sound: Media,
     file: Option<&std::path::Path>,
 ) -> Option<Box<Media>> {
-    if !sound.link_expired() {
+    if !sound.link_expired() && file.is_none_or(|file| sound_beside(file).is_some()) {
         return Some(Box::new(sound));
     }
-    let beside = sound_beside(file?)?;
-    let bytes = tokio::fs::read(&beside).await.ok()?;
+    let file = file?;
+    let (beside, bytes) = match sound_beside(file) {
+        Some(beside) => {
+            let bytes = tokio::fs::read(&beside).await.ok()?;
+            (beside, bytes)
+        }
+        None if !sound.link_expired() => {
+            // Fresh link, no local copy: fetch it once and keep
+            // it beside the sticker under its mime's extension,
+            // then upload those bytes. A failed fetch still
+            // sends by the working link rather than silent.
+            let Ok(bytes) =
+                crate::media::download(client.clone(), ContentKind::Audio, sound.clone()).await
+            else {
+                return Some(Box::new(sound));
+            };
+            let extension = match sound.mime.as_deref() {
+                Some(mime) if mime.starts_with("audio/ogg") => "ogg",
+                Some(mime) if mime.starts_with("audio/mpeg") => "mp3",
+                _ => "m4a",
+            };
+            let stem = file.file_stem()?.to_str()?;
+            let beside = file.with_file_name(format!("{stem}-sound.{extension}"));
+            if let Some(dir) = beside.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            let _ = tokio::fs::write(&beside, &bytes).await;
+            (beside, bytes)
+        }
+        None => return None,
+    };
     // The name the copy was kept under says what it is when the sound
     // itself does not; an ogg named without its codec plays silent.
     let mime = match sound.mime.as_deref() {

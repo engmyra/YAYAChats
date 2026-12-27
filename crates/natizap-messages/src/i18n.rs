@@ -137,6 +137,7 @@ pub const PT_BR: Catalog = &[
     ("React", "Reagir"),
     ("Remove reaction", "Remover reação"),
     ("Reply", "Responder"),
+    ("Reply privately", "Responder em particular"),
     ("Replies", "Respostas"),
     ("1 reply", "1 resposta"),
     ("{count} replies", "{count} respostas"),

@@ -8,7 +8,7 @@ use natizap_protocol::{ChatId, ContentKind, Media, MediaOrigin, Outgoing, Reply}
 
 use super::Pane;
 use super::sending::{outgoing_message, send_note};
-use super::{Input, MessageLog, MessageSent, SendFailed};
+use super::{Input, MessageLog, MessageAccepted, MessageSent, SendFailed};
 use crate::media::Fetch;
 use crate::message::{MessageChange, ViewOnce};
 use crate::send_preview::SendAs;
@@ -343,6 +343,7 @@ impl MessageLog {
             kind: outgoing.kind,
             text: outgoing.caption.clone().unwrap_or_default(),
             sent_at,
+            local_id: local_id.clone(),
         });
 
         // The file already sits in the chat's Sent folder (or,
@@ -386,7 +387,7 @@ impl MessageLog {
             .read(cx)
             .send_media(&chat, outgoing, reply, cx);
         let inputs = self.inputs.clone();
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             let change = match sending.await {
                 Ok(sent) => {
                     send_note(
@@ -396,6 +397,12 @@ impl MessageLog {
                         &format!("local_id={local_id} id={}", sent.id),
                     );
                     sent_copy.keep();
+                    let accepted = MessageAccepted {
+                        chat: chat.clone(),
+                        local_id: local_id.clone(),
+                        id: sent.id.clone(),
+                    };
+                    let _ = this.update(cx, |_, cx| cx.emit(accepted));
                     MessageChange::Accepted {
                         chat,
                         local_id,

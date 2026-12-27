@@ -122,7 +122,12 @@ pub(crate) struct Admin {
 
 /// People whose privacy already refused a direct add to a group,
 /// kept outside the profile panel and on disk beside the log
-/// (`invite-only.txt`, one `group person refused-at` line each):
+/// (`invite-only.txt`, one `group person refused-at zapfast` line
+/// each; lines without the marker were recorded under the old
+/// add shapes and are dropped on load, so each person gets
+/// exactly one trial of the zapfast shape fix349 sends, and a
+/// refusal of that shape is recorded with the marker and guards
+/// again):
 /// closing and reopening the profile, or restarting the app, must
 /// not forget and send the same refused add to WhatsApp again —
 /// repeated refusals are what got this device removed (fix340).
@@ -172,8 +177,9 @@ pub(crate) mod invite_only {
         if let Some(text) = file().and_then(|path| std::fs::read_to_string(path).ok()) {
             for line in text.lines() {
                 let mut parts = line.split_whitespace();
-                if let (Some(group), Some(person), Some(at)) =
-                    (parts.next(), parts.next(), parts.next())
+                if let (Some(group), Some(person), Some(at), Some(shape)) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                    && shape == "zapfast"
                     && let Ok(at) = at.parse::<i64>()
                     && now() - at < REST_SECS
                 {
@@ -188,7 +194,7 @@ pub(crate) mod invite_only {
         if let Some(path) = file() {
             let mut lines: Vec<String> = kept
                 .iter()
-                .map(|((group, person), at)| format!("{group} {person} {at}"))
+                .map(|((group, person), at)| format!("{group} {person} {at} zapfast"))
                 .collect();
             lines.sort();
             let tmp = path.with_extension("txt.tmp");
@@ -677,7 +683,12 @@ impl ProfilePanel {
         // One person per add until a controlled test passes:
         // multi-person adds in one IQ are needless signal while
         // adds are provoking server unlinks.
-        let deduped: Vec<ChatId> = if change == MemberChange::Add && deduped.len() > 1 {
+        let capped = if change == MemberChange::Add && deduped.len() > 1 {
+            deduped.len() - 1
+        } else {
+            0
+        };
+        let deduped: Vec<ChatId> = if capped > 0 {
             deduped.into_iter().take(1).collect()
         } else {
             deduped
@@ -693,6 +704,22 @@ impl ProfilePanel {
                 .is_some_and(|group| group.approval && !group.own_admin);
         let added_people = people.to_vec();
         let added = added_people.len();
+        // Pre-send line (fix350, Instinct's 349): if WhatsApp
+        // cuts the session before answering, the log still
+        // proves a stanza was on its way and in which shape.
+        // An add always goes as canonical PN (fix349).
+        natizap_ui::log_note(&format!(
+            "group member change sending change={change:?} asked={added} namespace={} capped={capped}",
+            if change == MemberChange::Add
+                || !added_people
+                    .iter()
+                    .any(|person| person.as_str().ends_with("@lid"))
+            {
+                "pn"
+            } else {
+                "lid"
+            }
+        ));
         let changing = self
             .protocol
             .read(cx)
@@ -728,31 +755,19 @@ impl ProfilePanel {
                     "group member change answered asked={added} refused={} {detail}",
                     refused.len()
                 ));
-                // An add WhatsApp never received, because it has not
-                // disclosed a LID for that person, is not a privacy
-                // refusal: there is no invite to fall back to, and
-                // resting adds would only hide the real reason. Say what
-                // to do instead (fix336).
-                if change == MemberChange::Add && detail.contains("mode=disabled") {
-                    // Direct add disabled (fix343): nothing was
-                    // sent, so no cooldown and no privacy blame;
-                    // the invite link below is the way in.
-                    panel.invite_link_for_refused(refused.clone(), cx);
-                    panel.admin.note = Some(
-                        cx.tr(
-                            "Direct adding is turned off here because WhatsApp removes this device when it is used. Send them the invite link below, or add them from the phone.",
-                        )
-                        .into(),
-                    );
-                    return;
-                }
+                // An add WhatsApp never received, because the
+                // person's phone number is not disclosed for
+                // their LID, is not a privacy refusal: there is
+                // no invite to fall back to, and resting adds
+                // would only hide the real reason. Say what to
+                // do instead (fix349).
                 if change == MemberChange::Add
                     && detail.contains("unresolved=")
                     && !detail.contains("unresolved=0")
                 {
                     panel.admin.note = Some(
                         cx.tr(
-                            "Not added: WhatsApp has not disclosed this contact's LID yet. Add them once from the phone, then this works here.",
+                            "Not added: WhatsApp has not disclosed this contact's phone number yet. Add them once from the phone, then this works here.",
                         )
                         .into(),
                     );
@@ -803,6 +818,20 @@ impl ProfilePanel {
                                 "Member added. Press the menu beside them, then Share recent messages.",
                             )
                             .into(),
+                    });
+                }
+                if capped > 0 && refused.is_empty() {
+                    // Held back by the one-person cap, not refused
+                    // by WhatsApp and not undisclosed (fix350).
+                    let held = fill(
+                        cx.tr(
+                            "One person per add for now: {count} more were not sent. Add them one at a time.",
+                        ),
+                        &[("count", &capped.to_string())],
+                    );
+                    panel.admin.note = Some(match panel.admin.note.take() {
+                        Some(note) => format!("{note} {held}").into(),
+                        None => held.into(),
                     });
                 }
                 if !refused.is_empty() {
@@ -971,7 +1000,7 @@ impl ProfilePanel {
         self.admin.note = Some(if failed.is_empty() {
             fill(
                 cx.tr(
-                    "Invite link sent to {count}. They join by tapping it; share recent messages only after they join.",
+                    "Invite link sent to {count}. They join by tapping it; share recent messages only after they join. If WhatsApp says they cannot join because they were removed, the link cannot bring them back: an admin must add them from the phone.",
                 ),
                 &[("count", &sent.len().to_string())],
             )

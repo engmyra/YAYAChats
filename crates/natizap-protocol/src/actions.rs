@@ -162,6 +162,11 @@ pub struct Reply {
     /// It is a status update: the reply goes to its poster's chat, quoting
     /// it from their status.
     pub from_status: bool,
+    /// The group the quoted message lives in, when replying
+    /// privately to its author: the quote names that group
+    /// as its chat while the reply goes to the author alone
+    /// (fix347).
+    pub quoted_chat: Option<ChatId>,
 }
 
 pub(crate) async fn send_text(
@@ -562,7 +567,7 @@ fn reply_context_as(
     context.remote_jid = if reply.from_status {
         Some(Jid::status_broadcast().to_string())
     } else {
-        remote
+        remote.or_else(|| reply.quoted_chat.as_ref().map(|chat| chat.as_str().to_owned()))
     };
     Ok(context)
 }
@@ -834,7 +839,7 @@ pub(crate) async fn send_quoted(
             )?),
         ));
     }
-    if to.is_group() && !reply.from_status {
+    if to.is_group() && !reply.from_status && reply.quoted_chat.is_none() {
         attempts.push((
             "group named as quote chat",
             Some(reply_context_as(

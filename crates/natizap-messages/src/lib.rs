@@ -58,6 +58,7 @@ mod text_search;
 mod thumbs;
 mod view;
 mod voice;
+mod youtube;
 mod voice_view;
 
 pub use downloads_view::DownloadSettings;
@@ -66,7 +67,7 @@ pub use i18n::PT_BR;
 pub use keys::{FindInChat, hotkeys};
 pub use log::{
     ChatDownloadRule, DownloadFolderChanged, FileSendRequested, ForwardRequested, MessageLog,
-    MessageRecord, MessageSent, OpenChat, Pane, ReminderDue, SendFailed, StoredStatus,
+    MessageAccepted, MessageRecord, MessageSent, OpenChat, Pane, ReminderDue, SendFailed, StoredStatus,
     TaskRequested, TypingIndicatorsChanged, TypingLook,
 };
 /// Store fallback/notice banners for the store at `path`, for the

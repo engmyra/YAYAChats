@@ -212,6 +212,15 @@ impl ConversationView {
                     });
                 });
             }
+            if taken && bubble.chat.is_group() && !bubble.from_me && bubble.sender.is_some() {
+                let (replying, replied) = (view.clone(), bubble.clone());
+                menu = menu.action(Icon::Reply, cx.tr("Reply privately"), move |_, cx| {
+                    let _ = replying.update(cx, |view, cx| {
+                        view.close_message_popup(cx);
+                        view.reply_privately(&replied, cx);
+                    });
+                });
+            }
             if replies > 0 {
                 let (threading, id) = (view.clone(), bubble.id.clone());
                 menu = menu.action(

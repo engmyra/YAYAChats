@@ -835,7 +835,7 @@ impl ChatList {
     /// Reflects a message this computer sent in `chat`, before WhatsApp
     /// echoes it back: what it was, and its text or caption (empty for
     /// none).
-    pub fn record_sent(&self, chat: ChatId, kind: ContentKind, text: String, sent_at: i64) {
+    pub fn record_sent(&self, chat: ChatId, kind: ContentKind, text: String, sent_at: i64, local_id: String) {
         // My outgoing message starts (or restarts) a no-reply timer.
         if self.crm.borrow_mut().heard(&chat, true, sent_at) {
             self.crm.borrow().save(&self.crm_path);
@@ -846,10 +846,18 @@ impl ChatList {
             sent_at,
             from_me: true,
             author: None,
-            id: None,
+            id: Some(local_id),
             delivery: Some(PreviewDelivery::Sending),
         };
         self.send(Input::Change(ChatChange::Message(chat, preview)));
+    }
+
+    /// WhatsApp accepted the sent message `local_id` in
+    /// `chat` as `id`: its preview moves from the clock to
+    /// Sent at once, without waiting for a receipt or echo
+    /// that may never come (fix347).
+    pub fn record_accepted(&self, chat: ChatId, local_id: String, id: String) {
+        self.send(Input::Change(ChatChange::Accepted(chat, local_id, id)));
     }
 
     /// Reflects calls that ended in their chats, oldest first so

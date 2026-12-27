@@ -270,7 +270,9 @@ suggestions (local only, most used first, capped; the bundled wordlist
 needs no download), `media/` for downloaded
 attachments, `media/thumbs/` for the small copies media grids draw,
 `media/maps/` for the OpenStreetMap tiles and the maps of shared places
-drawn from them,
+drawn from them, `media/youtube/` for a YouTube link's kept preview
+(thumbnail, title, channel, duration; fetched once per video, the card
+opens the link),
 `media/stickers/` for favorite stickers' files, `icons/` for the app icon
 drawn in the theme in use and `updates/` for downloaded update packages).
 The first account keeps its files there; each account added after it

@@ -357,8 +357,7 @@ impl ProfilePanel {
                         natizap_ui::log_note(&format!(
                             "bulk add answered refused=1 {detail}"
                         ));
-                        let privacy = detail.contains("mode=disabled")
-                            || !detail.contains("unresolved=")
+                        let privacy = !detail.contains("unresolved=")
                             || detail.contains("unresolved=0");
                         (
                             Some(

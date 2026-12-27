@@ -83,6 +83,11 @@ pub struct StickerShelf {
     pause: Duration,
     /// Whether the phone sent a linking sync since the last read.
     linked: bool,
+    /// Whether a live list (WhatsApp's, or the user's own change)
+    /// already replaced the disk one: the disk load landing after
+    /// it must not revert the shelf to the older list, whose
+    /// files were never queued for download (blank tiles).
+    refreshed: bool,
     _tasks: [Task<()>; 3],
 }
 
@@ -112,7 +117,16 @@ impl StickerShelf {
                 Ok(kept) => {
                     let _ = this.update(cx, |shelf, cx| shelf.replace(kept, false, cx));
                 }
-                Err(error) => tracing::warn!(%error, "could not read the favorite stickers"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the favorite stickers");
+                    // The kept list still shows: queue its missing
+                    // files, or a failed app-state read left every
+                    // tile blank until the next reconnect.
+                    let _ = this.update(cx, |shelf, cx| {
+                        shelf.attempts.clear();
+                        shelf.fetch_missing(cx);
+                    });
+                }
             }
         });
         let connects = protocol.read(cx).subscribe(&[EventKind::Connected]);
@@ -190,6 +204,7 @@ impl StickerShelf {
             attempts: HashMap::new(),
             pause: FIRST_PAUSE,
             linked: false,
+            refreshed: false,
             _tasks: [loading, refreshing, hearing],
         }
     }
@@ -233,15 +248,62 @@ impl StickerShelf {
         std::iter::once(&self.dir)
             .chain(&self.fallback_dirs)
             .map(|dir| file_path_in(dir, hash))
-            .find(|file| present(file))
+            .find(|file| present_image(file))
+    }
+
+    /// The picker is being looked at: files that landed since
+    /// the list was read (a stored copy, another folder) show,
+    /// a file that went or was cut short stops counting as
+    /// present. A hash whose file changed earns fresh tries;
+    /// a rested hash with no change keeps its cap, or a
+    /// permanently refused sticker was re-asked every wake.
+    pub fn wake(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<Option<PathBuf>> = self
+            .favorites
+            .iter()
+            .map(|favorite| self.existing_file(&favorite.sticker.hash))
+            .collect();
+        let mut changed = false;
+        for (favorite, file) in self.favorites.iter_mut().zip(files) {
+            if favorite.file != file {
+                favorite.file = file;
+                changed = true;
+                // Only a hash whose file actually changed earns
+                // a fresh try. Clearing every attempt on each
+                // wake re-asked a permanently refused sticker
+                // every 30s while the picker stood open, the
+                // repeated-media-request rate limit fix337
+                // capped (fix347b).
+                self.attempts.remove(&favorite.sticker.hash);
+            }
+        }
+        self.fetch_missing(cx);
+        if changed {
+            self.note_counts("picker opened");
+            cx.notify();
+        }
     }
 
     /// Whether `sticker`'s sound file stands beside it in the
     /// current dir or any fallback.
     fn existing_sound(&self, sticker: &Sticker) -> bool {
+        // Every extension a sound is kept under, not only the
+        // one its mime names now: a sound copied beside a
+        // stored sticker keeps that file's extension, and
+        // looking only for the mime's missed it -- the sound
+        // was then purged as unusable and sent silent.
         std::iter::once(&self.dir)
             .chain(&self.fallback_dirs)
-            .any(|dir| present(&sound_path_in(dir, sticker)))
+            .any(|dir| {
+                let sticker_file = file_path_in(dir, &sticker.hash);
+                let stem = sticker_file
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default();
+                ["m4a", "ogg", "mp3", "opus", "aac"]
+                    .iter()
+                    .any(|ext| present(&dir.join(format!("{stem}-sound.{ext}"))))
+            })
     }
 
     /// One log line naming how many favorites have their file,
@@ -388,17 +450,27 @@ impl StickerShelf {
             // fresh sticker link learned live (that made sounding
             // favorites go silent at every startup).
             if let Some(sound) = &sticker.media.sound {
+                // An expired sound fills a slot only where its
+                // file already stands here (copied beside the
+                // stored sticker): then it re-uploads from that
+                // copy. Without the file it poisons the
+                // favorite at every startup and never downloads
+                // -- but rejecting it even with the file left
+                // the copied sound orphaned and the favorite
+                // sending silent, badge and all missing.
+                let usable = !sound.link_expired() || self.existing_sound(sticker);
                 let better = match self.heard.get(&sticker.hash) {
-                    // An expired sound never fills an empty slot:
-                    // kept, it poisons the favorite at every
-                    // startup and its sound never downloads.
-                    None => !sound.link_expired(),
-                    Some(kept) => kept.link_expired() && !sound.link_expired(),
+                    None => usable,
+                    Some(kept) => kept.link_expired() && usable,
                 };
                 if better {
                     self.heard.insert(sticker.hash.clone(), sound.clone());
                 }
             }
+            // Before the mutable borrow below: asking inside the
+            // match borrows all of self while favorite holds
+            // self.favorites (E0502).
+            let sound_file = self.existing_sound(sticker);
             let Some(favorite) = self
                 .favorites
                 .iter_mut()
@@ -407,8 +479,10 @@ impl StickerShelf {
                 continue;
             };
             let sound_better = match (&favorite.sticker.media.sound, &sticker.media.sound) {
-                (None, Some(sound)) => !sound.link_expired(),
-                (Some(kept), Some(sound)) => kept.link_expired() && !sound.link_expired(),
+                (None, Some(sound)) => !sound.link_expired() || sound_file,
+                (Some(kept), Some(sound)) => {
+                    kept.link_expired() && (!sound.link_expired() || sound_file)
+                }
                 _ => false,
             };
             if favorite.file.is_none() && !sticker.media.link_expired() {
@@ -451,7 +525,7 @@ impl StickerShelf {
         // (fix343). Its sound beside that file comes too.
         let mut copied = false;
         for (sticker, file) in &stored {
-            if present(file) && !present(&self.file_path(&sticker.hash)) {
+            if present_image(file) && !present_image(&self.file_path(&sticker.hash)) {
                 let to = self.file_path(&sticker.hash);
                 if std::fs::create_dir_all(&self.dir).is_ok()
                     && std::fs::copy(file, &to).is_ok_and(|bytes| bytes > 0)
@@ -468,8 +542,20 @@ impl StickerShelf {
                 for extension in ["m4a", "ogg", "mp3", "opus", "aac"] {
                     let beside = file.with_file_name(format!("{stem}-sound.{extension}"));
                     if present(&beside) {
-                        let sound_to = sound_path_in(&self.dir, sticker);
-                        if !present(&sound_to) {
+                        // Under the extension the bytes actually
+                        // carry, in a folder made first: naming
+                        // ogg bytes .m4a (the mime-derived name)
+                        // sent them up mislabelled and silent,
+                        // and copying into a folder that does
+                        // not stand yet failed without a word.
+                        let shelf_file = self.file_path(&sticker.hash);
+                        let shelf_stem = shelf_file
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .unwrap_or_default()
+                            .to_owned();
+                        let sound_to = self.dir.join(format!("{shelf_stem}-sound.{extension}"));
+                        if !present(&sound_to) && std::fs::create_dir_all(&self.dir).is_ok() {
                             let _ = std::fs::copy(&beside, &sound_to);
                         }
                         break;
@@ -503,6 +589,13 @@ impl StickerShelf {
     /// A sound learned from a message survives a list that carries none,
     /// as WhatsApp's own favorite list never does.
     fn replace(&mut self, mut stickers: Vec<Sticker>, save: bool, cx: &mut Context<Self>) {
+        if save {
+            self.refreshed = true;
+        } else if self.refreshed {
+            // The disk load landed after the live list: the
+            // live one stands.
+            return;
+        }
         for sticker in &mut stickers {
             if sticker.media.sound.is_none() {
                 sticker.media.sound = self
@@ -603,7 +696,7 @@ impl StickerShelf {
         cx.spawn(async move |this, cx| {
             // What to fetch: the sticker, its sound, or both.
             let mut jobs: Vec<(ContentKind, natizap_protocol::Media, PathBuf)> = Vec::new();
-            if !present(&path) && !sticker.media.link_expired() {
+            if !present_image(&path) && !sticker.media.link_expired() {
                 jobs.push((ContentKind::Sticker, sticker.media.clone(), path.clone()));
             }
             if let Some(sound) = sticker.media.sound.as_deref()
@@ -631,7 +724,7 @@ impl StickerShelf {
                         Ok(()) => {
                             shelf.attempts.remove(&sticker.hash);
                             shelf.pause = FIRST_PAUSE;
-                            if present(&path) {
+                            if present_image(&path) {
                                 shelf.found(&sticker.hash, path, cx);
                             }
                             None
@@ -646,11 +739,17 @@ impl StickerShelf {
                             );
                             // The sticker itself may have landed before
                             // its sound failed.
-                            if present(&path) {
+                            if present_image(&path) {
                                 shelf.found(&sticker.hash, path, cx);
                             }
-                            let rest = shelf.pause;
-                            shelf.pause = (rest * 2).min(LONGEST_PAUSE);
+                            // The queue rests, but not for the
+                            // full doubling pause: one refused
+                            // file stalled every favorite behind
+                            // it for up to five minutes of blank
+                            // tiles. The per-hash cap still stops
+                            // a refused file being re-asked.
+                            let rest = shelf.pause.min(Duration::from_secs(15));
+                            shelf.pause = (shelf.pause * 2).min(LONGEST_PAUSE);
                             Some(rest)
                         }
                     }
@@ -785,6 +884,26 @@ fn present(path: &Path) -> bool {
     path.metadata().is_ok_and(|meta| meta.len() > 0)
 }
 
+/// Whether `path` stands as a picture a tile can draw: a
+/// cut-short or wrong file counted as present and was never
+/// downloaded again, leaving a blank tile forever. Stickers
+/// are WebP; PNG/JPEG/GIF are accepted for copies kept from
+/// elsewhere.
+fn present_image(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 12];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    (&head[0..4] == b"RIFF" && &head[8..12] == b"WEBP")
+        || head.starts_with(b"\x89PNG")
+        || head.starts_with(&[0xFF, 0xD8])
+        || head.starts_with(b"GIF8")
+}
+
 fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
@@ -802,7 +921,7 @@ mod tests {
 
     use natizap_protocol::{Media, Sticker};
 
-    use super::{fetch_allowed, file_path_in, sound_path_in};
+    use super::{fetch_allowed, file_path_in, present_image, sound_path_in};
 
     #[test]
     fn a_sound_sits_beside_its_sticker() {
@@ -836,6 +955,19 @@ mod tests {
         assert!(fetch_allowed(1));
         assert!(!fetch_allowed(2));
         assert!(!fetch_allowed(9));
+    }
+
+    #[test]
+    fn a_cut_short_sticker_file_is_no_file() {
+        let dir = std::env::temp_dir().join(format!("natizap-shelf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let cut = dir.join("cut.webp");
+        std::fs::write(&cut, b"RIFF").expect("a cut-short file");
+        assert!(!present_image(&cut));
+        let whole = dir.join("whole.webp");
+        std::fs::write(&whole, b"RIFF\x04\x00\x00\x00WEBP").expect("a webp header");
+        assert!(present_image(&whole));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

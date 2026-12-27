@@ -340,6 +340,9 @@ pub(crate) enum ChatChange {
     History(ChatId, HistoryChat),
     /// A new message arrived or was sent.
     Message(ChatId, Preview),
+    /// WhatsApp accepted a sent message: chat, its local id
+    /// (the preview's id while sending), its real id.
+    Accepted(ChatId, String, String),
     /// A call ended in this chat, as its preview: a missed one
     /// counts unread, as on the phone, until the chat is opened.
     /// The call history re-files every kept call at startup, so
@@ -825,6 +828,17 @@ impl ChatBook {
                         chat.unread = chat.unread.saturating_add(1);
                     }
                     chat.show(preview);
+                });
+            }
+            ChatChange::Accepted(id, local_id, real_id) => {
+                self.update(&id, |chat| {
+                    if let Some(preview) = chat.preview.as_mut()
+                        && preview.id.as_deref() == Some(local_id.as_str())
+                        && preview.delivery == Some(PreviewDelivery::Sending)
+                    {
+                        preview.id = Some(real_id);
+                        preview.delivery = Some(PreviewDelivery::Sent);
+                    }
                 });
             }
             ChatChange::Call(id, preview) => {
