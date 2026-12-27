@@ -91,12 +91,17 @@ impl Root {
             let titles: HashMap<ChatId, SharedString> = rows()
                 .flat_map(|row| addresses(row).map(|id| (id, row.title.clone())))
                 .collect();
+            let unread: HashMap<ChatId, u32> = rows()
+                .chain(chats.locked().iter())
+                .flat_map(|row| addresses(row).map(|id| (id, row.unread)))
+                .collect();
             let names = Arc::clone(chats.names());
             directory.update(cx, |notifier, cx| {
                 notifier.set_muted(muted);
                 notifier.set_snoozed(snoozed);
                 notifier.set_archived(archived);
                 notifier.set_titles(titles, cx);
+                notifier.set_unread(unread, cx);
                 notifier.set_names(names);
             });
         })

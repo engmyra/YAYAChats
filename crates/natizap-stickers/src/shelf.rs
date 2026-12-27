@@ -222,7 +222,8 @@ impl StickerShelf {
                     .iter()
                     .find(|kept| kept.sticker.hash == sticker.hash)
                     .and_then(|kept| kept.sticker.media.sound.clone())
-                    .or_else(|| self.heard.get(&sticker.hash).cloned());
+                    .or_else(|| self.heard.get(&sticker.hash).cloned())
+                    .filter(|sound| self.sound_usable(&sticker, sound));
             }
             stickers.push(sticker);
         }
@@ -383,6 +384,15 @@ impl StickerShelf {
                     .and_then(|kept| kept.sticker.media.sound.clone())
                     .or_else(|| self.heard.get(&sticker.hash).cloned());
             }
+            // Purge a persisted expired sound with no local file:
+            // learned oldest-first in fix322, it survived every
+            // startup, never downloaded and sent silent while
+            // the badge still promised its seconds.
+            if let Some(sound) = &sticker.media.sound
+                && !self.sound_usable(sticker, sound)
+            {
+                sticker.media.sound = None;
+            }
         }
         self.favorites = stickers
             .into_iter()
@@ -536,6 +546,15 @@ impl StickerShelf {
     }
 
     /// Where the file of the sticker `hash` is kept.
+    /// A kept sound can still play or be re-uploaded: its link
+    /// is fresh, or its file already stands beside the favorite.
+    fn sound_usable(&self, sticker: &Sticker, sound: &natizap_protocol::Media) -> bool {
+        !sound.link_expired()
+            || sound_path_in(&self.dir, sticker)
+                .metadata()
+                .is_ok_and(|meta| meta.len() > 0)
+    }
+
     fn file_path(&self, hash: &str) -> PathBuf {
         file_path_in(&self.dir, hash)
     }

@@ -248,6 +248,9 @@ impl ProfilePanel {
         count: usize,
         cx: &mut Context<Self>,
     ) {
+        if self.admin.busy {
+            return;
+        }
         self.admin.member_menu = None;
         self.admin.share_counts = None;
         self.admin.share_offer.retain(|offered| offered != &member);
@@ -337,6 +340,23 @@ impl ProfilePanel {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.run_change_reload(change, failed, done, true, cx);
+    }
+
+    /// `reload` false for add/invite/approve: a privacy refusal
+    /// is Ok(refused), and reloading then fired routing + full
+    /// metadata + join-request IQs seconds after a 403 -- the
+    /// burst around a watched add that can tip the server into
+    /// unlinking this device. The group update notice refreshes
+    /// the list; an explicit profile open reloads.
+    fn run_change_reload<T: 'static>(
+        &mut self,
+        change: Task<Result<T, ActionError>>,
+        failed: &'static str,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        reload: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.admin.busy = true;
         self.admin.note = None;
         cx.spawn(async move |this, cx| {
@@ -346,7 +366,9 @@ impl ProfilePanel {
                 match result {
                     Ok(value) => {
                         done(panel, value, cx);
-                        panel.reload_group(cx);
+                        if reload {
+                            panel.reload_group(cx);
+                        }
                     }
                     Err(error) => {
                         tracing::warn!(%error, "could not change a group");
@@ -484,6 +506,14 @@ impl ProfilePanel {
             cx.notify();
             return;
         }
+        // One person per add until a controlled test passes:
+        // multi-person adds in one IQ are needless signal while
+        // adds are provoking server unlinks.
+        let deduped: Vec<ChatId> = if change == MemberChange::Add && deduped.len() > 1 {
+            deduped.into_iter().take(1).collect()
+        } else {
+            deduped
+        };
         let people = &deduped[..];
         // In a group where new members need an admin's approval, a plain
         // member's additions wait for that approval instead of landing;
@@ -499,10 +529,17 @@ impl ProfilePanel {
             .protocol
             .read(cx)
             .change_group_members(&self.chat, change, people, cx);
-        self.run_change(
+        natizap_ui::log_note(&format!(
+            "group member change asked change={change:?} count={added}"
+        ));
+        self.run_change_reload(
             changing,
             "Could not change the group's members: {error}",
             move |panel, refused: Vec<ChatId>, cx| {
+                natizap_ui::log_note(&format!(
+                    "group member change answered asked={added} refused={}",
+                    refused.len()
+                ));
                 if change == MemberChange::Add && refused.len() < added {
                     // Say where sharing recent messages lives, now
                     // there is a new member to share with, instead
@@ -554,6 +591,7 @@ impl ProfilePanel {
                     }
                 }
             },
+            false,
             cx,
         );
     }
@@ -594,7 +632,7 @@ impl ProfilePanel {
             .protocol
             .read(cx)
             .group_invite_link(&self.chat, reset, cx);
-        self.run_change(
+        self.run_change_reload(
             asking,
             "Could not get the invite link: {error}",
             |panel, link: String, cx| {
@@ -602,6 +640,7 @@ impl ProfilePanel {
                 panel.admin.invite = Some(link);
                 panel.admin.note = Some(cx.tr("Link copied").into());
             },
+            false,
             cx,
         );
     }
@@ -740,10 +779,11 @@ impl ProfilePanel {
             .protocol
             .read(cx)
             .answer_group_requests(&self.chat, people, approve, cx);
-        self.run_change(
+        self.run_change_reload(
             answering,
             "Could not answer the request: {error}",
             |_, (), _| {},
+            false,
             cx,
         );
     }

@@ -51,7 +51,7 @@ pub(super) fn sticker_bubble(
         .child(
             div()
                 .relative()
-                .child(render_media(
+                .child(render_media_animate(
                     media,
                     view,
                     downloading,
@@ -59,6 +59,9 @@ pub(super) fn sticker_bubble(
                     Corners::all(px(PICTURE_CORNER)),
                     theme,
                     cx,
+                    // Still until its sound runs, then animation
+                    // and sound together (fix328, now wired).
+                    sound.is_some_and(|sound| sound.playing || sound.loading),
                 ))
                 .children(sound_badge(media, view, sound, theme, cx))
                 .child(

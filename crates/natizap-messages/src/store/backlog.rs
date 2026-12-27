@@ -25,7 +25,7 @@ impl MessageStore {
         self.connection
             .prepare(
                 "SELECT * FROM messages WHERE kind = 'Sticker' AND deleted = 0
-                 AND sound_direct_path IS NOT NULL ORDER BY sent_at",
+                 AND sound_direct_path IS NOT NULL ORDER BY sent_at DESC",
             )?
             .query_map([], message_from_row)?
             .collect()

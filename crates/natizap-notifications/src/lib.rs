@@ -123,6 +123,9 @@ pub struct Notifier {
     /// The floating cards now showing, oldest first, and the window
     /// they stack in; both empty while none shows.
     cards: VecDeque<floating::Card>,
+    /// Each chat's unread count by every address, from the chat
+    /// list: the bubble badge's truth, focused or not.
+    unread: HashMap<ChatId, u32>,
     /// The bubble whose mini chat card stands open beside the
     /// circles, Zeus style; none while every bubble is folded.
     open_card: Option<floating::BubbleCard>,
@@ -222,6 +225,7 @@ impl Notifier {
             number,
             recent: HashMap::new(),
             cards: VecDeque::new(),
+            unread: HashMap::new(),
             open_card: None,
             pictures: None,
             card_seq: 0,
@@ -379,11 +383,24 @@ impl Notifier {
             let picture = self.pictures.clone().and_then(|pictures| {
                 pictures.update(cx, |pictures, cx| pictures.picture(chat, cx))
             });
+            let unread = if self
+                .open_card
+                .as_ref()
+                .is_some_and(|open| &open.chat == chat)
+            {
+                0
+            } else {
+                self.unread.get(chat).copied().unwrap_or(0)
+            };
             if let Some(head) = self
                 .cards
                 .iter_mut()
                 .find(|card| card.bubble && card.chat.as_ref() == Some(chat))
             {
+                if head.unread != unread {
+                    head.unread = unread;
+                    changed = true;
+                }
                 if head.title != title {
                     head.title = title;
                     changed = true;
@@ -395,8 +412,9 @@ impl Notifier {
             } else {
                 self.card_seq += 1;
                 let seq = self.card_seq;
-                self.cards
-                    .push_back(floating::Card::head(seq, chat.clone(), title, picture));
+                let mut head = floating::Card::head(seq, chat.clone(), title, picture);
+                head.unread = unread;
+                self.cards.push_back(head);
                 changed = true;
             }
         }
@@ -550,6 +568,18 @@ impl Notifier {
     /// Each chat's title, by every address it is known under.
     pub fn set_titles(&mut self, titles: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
         self.directory.titles = titles;
+        self.sync_bubble_heads(cx);
+    }
+
+    /// Each chat's unread count by every address it is known
+    /// under, so a bubble badge shows the chat list's count --
+    /// already-unread on enabling, arrivals while focused, and
+    /// reading in the main window clearing it alike.
+    pub fn set_unread(&mut self, unread: HashMap<ChatId, u32>, cx: &mut Context<Self>) {
+        if self.unread == unread {
+            return;
+        }
+        self.unread = unread;
         self.sync_bubble_heads(cx);
     }
 
@@ -707,9 +737,10 @@ impl Notifier {
                             open.lines.remove(0);
                         }
                     }
-                } else {
-                    head.unread = head.unread.saturating_add(1);
                 }
+                // Badge count comes from the chat list via
+                // set_unread, not counted here: arrivals while
+                // focused, batches and @lid aliases all track.
             }
             self.show_float(cx);
             cx.notify();

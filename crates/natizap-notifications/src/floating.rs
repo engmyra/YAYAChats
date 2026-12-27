@@ -10,8 +10,9 @@ use std::sync::Arc;
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
-    Context, CursorStyle, FontWeight, Image, ImageFormat, MouseButton, ObjectFit, SharedString,
-    SystemNotification, WeakEntity, Window, WindowControlArea, div, img, px, rgb, svg,
+    Bounds, Context, CursorStyle, FontWeight, Image, ImageFormat, MouseButton, ObjectFit,
+    SharedString, SystemNotification, WeakEntity, Window, WindowControlArea, div, img, point, px,
+    rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
@@ -304,6 +305,8 @@ pub(crate) struct FloatView {
     /// can tell a drag from a plain click and only a drag is
     /// remembered as the stack's place.
     press_place: Option<(f32, f32)>,
+    press_at: Option<(f32, f32)>,
+    dragged: bool,
 }
 
 impl FloatView {
@@ -355,6 +358,8 @@ impl FloatView {
             transcript_scroll: gpui::ScrollHandle::new(),
             armed: false,
             press_place: None,
+            press_at: None,
+            dragged: false,
         }
     }
 
@@ -477,7 +482,13 @@ impl FloatView {
             .justify_center()
             .cursor_pointer()
             .tooltip(natizap_ui::Tooltip::text(card.title.clone()))
-            .on_click(cx.listener(move |view, _, _, cx| view.act(seq, CardAction::Open, cx)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.dragged {
+                    view.dragged = false;
+                } else {
+                    view.act(seq, CardAction::Open, cx);
+                }
+            }))
             .child(
                 div()
                     .rounded_full()
@@ -538,15 +549,23 @@ impl FloatView {
                     ),
             );
         if movable {
+            // No native Drag caption on the circle: on Windows it
+            // eats the first press into the move loop, so opening
+            // took a double click. Drag by hand past a threshold;
+            // a plain single click opens, as Zeus.
             body = body
                 .cursor(CursorStyle::OpenHand)
-                .window_control_area(WindowControlArea::Drag)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, _, window, _| {
+                    cx.listener(|view, event, window, _| {
                         view.armed = true;
+                        view.dragged = false;
                         let origin = window.bounds().origin;
                         view.press_place = Some((f32::from(origin.x), f32::from(origin.y)));
+                        view.press_at = Some((
+                            f32::from(origin.x) + f32::from(event.position.x),
+                            f32::from(origin.y) + f32::from(event.position.y),
+                        ));
                     }),
                 )
                 .on_mouse_up(
@@ -580,9 +599,23 @@ impl FloatView {
                 )
                 .on_mouse_move(
                     cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
-                        if view.armed && event.dragging() {
-                            view.armed = false;
-                            window.start_window_move();
+                        if view.armed
+                            && event.dragging()
+                            && let (Some((ox, oy)), Some((px0, py0))) =
+                                (view.press_place, view.press_at)
+                        {
+                            let origin = window.bounds().origin;
+                            let at = (
+                                f32::from(origin.x) + f32::from(event.position.x),
+                                f32::from(origin.y) + f32::from(event.position.y),
+                            );
+                            if (at.0 - px0).abs() + (at.1 - py0).abs() > 4.0 {
+                                view.dragged = true;
+                                window.set_bounds(Bounds::new(
+                                    point(px(ox + at.0 - px0), px(oy + at.1 - py0)),
+                                    window.bounds().size,
+                                ));
+                            }
                         }
                     }),
                 );
@@ -775,7 +808,7 @@ impl FloatView {
             .when(card.bubble, |body| {
                 body.w(px(BUBBLE_WIDTH)).h(px(BUBBLE_HEIGHT)).self_end()
             })
-            .when(!card.bubble, |body| body.w_full().h(px(CARD_HEIGHT)))
+            .when(!card.bubble, |body| body.w(px(CARD_WIDTH)).h(px(CARD_HEIGHT)))
             .flex_none()
             .overflow_hidden()
             .opacity(1.0)

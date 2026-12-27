@@ -329,6 +329,9 @@ impl MessageLog {
             Then::PlaySound => {
                 if let Some(file) = sound.filter(|file| file.exists()) {
                     cx.emit(SoundReady { message_id, file });
+                } else {
+                    // Never leave the badge loading forever.
+                    cx.emit(SoundFailed { message_id });
                 }
             }
             Then::Open => Self::reveal(kind, message_id, file, cx),
@@ -492,6 +495,11 @@ impl MessageLog {
         // WhatsApp's servers, so a refresh, a reconnect or a press
         // starts nothing for it. Only a new message brings it back.
         if self.is_gone(&fetch.message_id) {
+            if then == Then::PlaySound {
+                cx.emit(SoundFailed {
+                    message_id: fetch.message_id.clone(),
+                });
+            }
             return;
         }
         // One the user asked for is tried again even if it failed before,
