@@ -557,7 +557,7 @@ impl FloatView {
                 .cursor(CursorStyle::OpenHand)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, event, window, _| {
+                    cx.listener(|view, event: &gpui::MouseDownEvent, window, _| {
                         view.armed = true;
                         view.dragged = false;
                         let origin = window.bounds().origin;
