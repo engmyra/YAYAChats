@@ -31,6 +31,13 @@ impl Shell {
         };
         let chat = asked.chat.clone();
         let addresses = addresses(&features.chats, &chat, cx);
+        // Live appends match every address, not only the one
+        // the bubble was kept under (fix335).
+        features
+            .notifier
+            .update(cx, |notifier, _| {
+                notifier.set_bubble_addresses(&chat, addresses.clone());
+            });
         let reading = features
             .messages
             .read(cx)

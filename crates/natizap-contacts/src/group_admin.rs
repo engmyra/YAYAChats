@@ -553,9 +553,29 @@ impl ProfilePanel {
             .protocol
             .read(cx)
             .change_group_members(&self.chat, change, people, cx);
-        natizap_ui::log_note(&format!(
-            "group member change asked change={change:?} count={added}"
-        ));
+        {
+            // Which namespace the roster stands in vs the one
+            // being added: a PN-only participant into a
+            // LID-addressed group is the mismatch WA Web never
+            // sends, and the log must prove it either way.
+            let (mut lid, mut pn) = (0usize, 0usize);
+            if let Some(group) = &self.group {
+                for member in &group.members {
+                    if member.address.as_str().ends_with("@lid") {
+                        lid += 1;
+                    } else {
+                        pn += 1;
+                    }
+                }
+            }
+            let asked_lid = added_people
+                .iter()
+                .filter(|person| person.as_str().ends_with("@lid"))
+                .count();
+            natizap_ui::log_note(&format!(
+                "group member change asked change={change:?} count={added} roster_lid={lid} roster_pn={pn} asked_lid={asked_lid}"
+            ));
+        }
         self.run_change_reload(
             changing,
             "Could not change the group's members: {error}",

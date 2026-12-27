@@ -1559,6 +1559,13 @@ impl SentCopy {
     /// work: run off the UI thread. A failed copy only logs; the
     /// message itself is already sent.
     pub(super) fn keep(&self) {
+        let _ = self.keep_target();
+    }
+
+    /// As `keep`, saying where the copy landed: a sent
+    /// sticker's sound must be materialized beside that copy
+    /// too, not only beside the shelf file (fix335).
+    pub(super) fn keep_target(&self) -> Option<PathBuf> {
         match self {
             Self::Copy {
                 kept,
@@ -1575,6 +1582,7 @@ impl SentCopy {
                         "sent file kept in the Sent folder: {}",
                         target.display()
                     ));
+                    Some(target)
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -1587,6 +1595,7 @@ impl SentCopy {
                         "sent file not copied to the Sent folder {}: {error}",
                         folder.display()
                     ));
+                    None
                 }
             },
             Self::Skip(reason) => {
@@ -1594,6 +1603,7 @@ impl SentCopy {
                 natizap_ui::log_note(&format!(
                     "sent file not copied to the Sent folder: {reason}"
                 ));
+                None
             }
         }
     }

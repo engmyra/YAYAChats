@@ -432,6 +432,20 @@ impl Notifier {
     /// The transcript for the open mini card, read by the binary
     /// from the message store; ignored where another card (or
     /// none) stands open by the time it arrives.
+    /// Every address the open mini card's chat may arrive
+    /// under, from its chat-list row: the live append matches
+    /// any, as the history fill reads all. Without this an
+    /// arrival under the LID/phone twin was silently dropped
+    /// until close/reopen (fix335).
+    pub fn set_bubble_addresses(&mut self, chat: &ChatId, addresses: Vec<ChatId>) {
+        if let Some(open) = &mut self.open_card
+            && &open.chat == chat
+            && !addresses.is_empty()
+        {
+            open.addresses = addresses;
+        }
+    }
+
     pub fn set_bubble_card(
         &mut self,
         chat: &ChatId,
@@ -822,6 +836,7 @@ impl Notifier {
                         self.open_card = None;
                     } else {
                         self.open_card = Some(floating::BubbleCard {
+                            addresses: vec![chat.clone()],
                             chat: chat.clone(),
                             title: card.title.clone(),
                             picture: card.picture.clone(),
@@ -926,7 +941,11 @@ impl Notifier {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |view, window, cx| {
                     view.set_cards(cards, open, movable, window, cx);
-                    window.set_bounds(Bounds::new(origin, stack));
+                    // Mid-drag the hand owns the origin: a stack
+                    // refresh must not snap it back (fix335).
+                    if !view.armed {
+                        window.set_bounds(Bounds::new(origin, stack));
+                    }
                     window.refresh();
                 });
             });
@@ -1130,13 +1149,14 @@ impl Notifier {
             && !self.directory.private
             && !self.directory.is_locked(std::slice::from_ref(&open.chat))
         {
-            let chat = open.chat.clone();
-            for arrival in arrivals
-                .iter()
-                .filter(|arrival| {
-                    arrival.chat.iter().any(|id| id.as_str() == chat.as_str())
-                })
-            {
+            let addresses = open.addresses.clone();
+            let mut appended = 0usize;
+            for arrival in arrivals.iter().filter(|arrival| {
+                arrival
+                    .chat
+                    .iter()
+                    .any(|id| addresses.iter().any(|known| known.as_str() == id.as_str()))
+            }) {
                 if open
                     .lines
                     .iter()
@@ -1144,6 +1164,7 @@ impl Notifier {
                 {
                     continue;
                 }
+                appended += 1;
                 open.lines.push(BubbleLine {
                     id: Some(arrival.id.clone()),
                     author: (arrival.group && !arrival.from_me)
@@ -1163,6 +1184,11 @@ impl Notifier {
             }
             if open.lines.len() > 50 {
                 open.lines.drain(..open.lines.len() - 50);
+            }
+            if appended > 0 {
+                natizap_ui::log_note(&format!(
+                    "bubble card live append: {appended} line(s)"
+                ));
             }
             self.show_float(cx);
             cx.notify();

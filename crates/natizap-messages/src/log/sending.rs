@@ -637,7 +637,7 @@ impl MessageLog {
                         ContentKind::Sticker,
                         &format!("local_id={local_id} id={}", sent.id),
                     );
-                    sent_copy.keep();
+                    let sent_target = sent_copy.keep_target();
                     // Materialize the sound where the bubble
                     // looks for it: `<id>-sound.*` beside the
                     // sticker file. Nobody wrote that file for
@@ -653,16 +653,37 @@ impl MessageLog {
                             .chars()
                             .filter(char::is_ascii_alphanumeric)
                             .collect();
+                        let mut placed = false;
                         for extension in ["m4a", "ogg", "mp3", "opus", "aac"] {
                             let from = dir.join(format!("{stem}-sound.{extension}"));
-                            if from.is_file() {
-                                let to = dir.join(format!("{id}-sound.{extension}"));
-                                if !to.is_file() {
-                                    let _ = std::fs::copy(&from, &to);
+                            if from.is_file()
+                                && from.metadata().is_ok_and(|meta| meta.len() > 0)
+                            {
+                                // Beside the shelf file and beside
+                                // the Sent copy: media_file may
+                                // point at either when the badge
+                                // is pressed (fix335).
+                                let mut dirs = vec![dir.to_owned()];
+                                if let Some(parent) =
+                                    sent_target.as_ref().and_then(|t| t.parent())
+                                {
+                                    dirs.push(parent.to_owned());
                                 }
+                                for place in dirs {
+                                    let to =
+                                        place.join(format!("{id}-sound.{extension}"));
+                                    if !to.is_file() {
+                                        let _ = std::fs::copy(&from, &to);
+                                    }
+                                }
+                                placed = true;
                                 break;
                             }
                         }
+                        natizap_ui::log_note(&format!(
+                            "sent sticker sound materialize: id={id} placed={placed} sound_metadata={}",
+                            sent.media.sound.is_some()
+                        ));
                     }
                     MessageChange::Accepted {
                         chat,

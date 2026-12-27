@@ -706,24 +706,12 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn start_window_move(&self) {
-        // The OS modal move loop, as a caption drag runs it:
-        // DWM composites the window, so dragging is smooth and
-        // no per-step repaint or bounds math is needed. Callers
-        // gate it behind a movement threshold, so a plain click
-        // still reaches the element under the press.
-        unsafe {
-            let _ = ReleaseCapture();
-            let mut point = POINT::default();
-            let _ = GetCursorPos(&mut point);
-            SendMessageW(
-                self.0.hwnd,
-                WM_NCLBUTTONDOWN,
-                Some(WPARAM(HTCAPTION as usize)),
-                Some(LPARAM(
-                    (((point.y & 0xffff) << 16) | (point.x & 0xffff)) as isize,
-                )),
-            );
-        }
+        // Deliberately nothing on Windows, as upstream: the
+        // caption hit-test drags caption windows, and entering
+        // the OS modal move loop by hand from inside GPUI input
+        // dispatch ran queued runnables re-entrantly mid-drag
+        // (hang/auto-close, fix332-334). Floating stacks drag
+        // manually with set_bounds (fix335).
     }
 
     fn scale_factor(&self) -> f32 {

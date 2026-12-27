@@ -11,7 +11,7 @@ use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
     Bounds, Context, CursorStyle, FontWeight, Image, ImageFormat, MouseButton, ObjectFit,
-    SharedString, SystemNotification, WeakEntity, Window, WindowControlArea, div, img, point, px,
+    SharedString, SystemNotification, WeakEntity, Window, div, img, point, px,
     rgb, svg,
 };
 use natizap_protocol::ChatId;
@@ -29,7 +29,7 @@ use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
 /// of at most two lines, and the buttons always fit inside it, so
 /// a long message can never push the name or buttons out of the
 /// card. The stack window is sized from this same height.
-pub(crate) const CARD_WIDTH: f32 = 380.0;
+pub(crate) const CARD_WIDTH: f32 = 344.0;
 pub(crate) const CARD_HEIGHT: f32 = 104.0;
 /// A bubble is a Zeus-style chat head: a round 56px account or
 /// group picture in a transparent pad, the close disc outside
@@ -245,6 +245,12 @@ pub struct BubbleLine {
 #[derive(Debug, Clone)]
 pub(crate) struct BubbleCard {
     pub(crate) chat: ChatId,
+    /// Every address this chat's messages may arrive under
+    /// (phone and LID): the live append matches any of them,
+    /// as the history fill reads all of them. Matching only
+    /// `chat` silently dropped arrivals under the other
+    /// address until close/reopen (fix335).
+    pub(crate) addresses: Vec<ChatId>,
     pub(crate) title: String,
     pub(crate) picture: Option<PathBuf>,
     pub(crate) lines: Vec<BubbleLine>,
@@ -305,13 +311,16 @@ pub(crate) struct FloatView {
     transcript_scroll: gpui::ScrollHandle,
     /// A press on a card, which a drag turns into moving the stack
     /// where the user allows moving it.
-    armed: bool,
+    pub(crate) armed: bool,
     /// Where the stack stood when the press began, so letting go
     /// can tell a drag from a plain click and only a drag is
     /// remembered as the stack's place.
     press_place: Option<(f32, f32)>,
     press_at: Option<(f32, f32)>,
     dragged: bool,
+    /// Last origin a manual drag applied, so a move step under
+    /// a pixel does not repaint the stack again.
+    drag_place: Option<(f32, f32)>,
     /// The mini-card sticker sound now playing, by line id.
     sticker_sound: Option<(String, natizap_playback::Playback)>,
 }
@@ -367,6 +376,7 @@ impl FloatView {
             press_place: None,
             press_at: None,
             dragged: false,
+            drag_place: None,
             sticker_sound: None,
         }
     }
@@ -388,10 +398,19 @@ impl FloatView {
             let max = self.transcript_scroll.max_offset();
             f32::from(offset.y) <= -f32::from(max.y) + 24.0
         };
+        // A line appended live must be seen: scrolled up at all,
+        // it landed below the fold and read as never arrived.
+        let grew = match (&self.open, &open) {
+            (Some(old), Some(new)) => {
+                new.lines.len() > old.lines.len()
+                    || new.lines.last().map(|l| &l.id) != old.lines.last().map(|l| &l.id)
+            }
+            _ => false,
+        };
         self.cards = cards;
         self.open = open;
         self.movable = movable;
-        if opened || first_fill || at_bottom {
+        if opened || first_fill || at_bottom || grew {
             self.transcript_scroll.scroll_to_bottom();
         }
         if opened {
@@ -516,7 +535,89 @@ impl Render for FloatView {
         if let Some(open) = &self.open {
             stack = stack.child(self.mini_card(open, theme, cx));
         }
-        stack.child(column).into_any_element()
+        let mut stack = stack.child(column);
+        if self.bubbles && self.movable {
+            // Manual drag on the root, never the OS modal move
+            // loop: fix332 entered that blocking loop from inside
+            // GPUI input dispatch, and queued runnables then ran
+            // re-entrantly mid-drag -- the hang/auto-close. The
+            // press is captured by Windows, so moves keep
+            // arriving here outside the small circle; the target
+            // is press origin plus cursor travel, invariant, so
+            // no stale-origin drift, and steps under a pixel are
+            // coalesced instead of repainting per mousemove.
+            stack = stack
+                .on_mouse_move(cx.listener(
+                    |view, event: &gpui::MouseMoveEvent, window, _| {
+                        if !view.armed || !event.dragging() {
+                            return;
+                        }
+                        let (Some((ox, oy)), Some((px0, py0))) =
+                            (view.press_place, view.press_at)
+                        else {
+                            return;
+                        };
+                        let origin = window.bounds().origin;
+                        let at = (
+                            f32::from(origin.x) + f32::from(event.position.x),
+                            f32::from(origin.y) + f32::from(event.position.y),
+                        );
+                        if (at.0 - px0).abs() + (at.1 - py0).abs() <= 4.0 {
+                            return;
+                        }
+                        view.dragged = true;
+                        let target = (ox + at.0 - px0, oy + at.1 - py0);
+                        if view.drag_place.is_some_and(|last| {
+                            (last.0 - target.0).abs() < 1.0
+                                && (last.1 - target.1).abs() < 1.0
+                        }) {
+                            return;
+                        }
+                        view.drag_place = Some(target);
+                        window.set_bounds(Bounds::new(
+                            point(px(target.0), px(target.1)),
+                            window.bounds().size,
+                        ));
+                    },
+                ))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|view, _, window, cx| {
+                        if !view.armed {
+                            return;
+                        }
+                        view.armed = false;
+                        view.drag_place = None;
+                        let origin = window.bounds().origin;
+                        let place = (f32::from(origin.x), f32::from(origin.y));
+                        if view
+                            .press_place
+                            .take()
+                            .is_some_and(|pressed| pressed != place)
+                        {
+                            let notifier = view.notifier.clone();
+                            let bubbles = view.bubbles;
+                            cx.defer(move |cx| {
+                                let _ = notifier.update(cx, |notifier, cx| {
+                                    notifier.float_moved(place, bubbles);
+                                    notifier.float_place_kept(bubbles, cx);
+                                });
+                            });
+                        }
+                        view.press_at = None;
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, _| {
+                        view.armed = false;
+                        view.press_place = None;
+                        view.press_at = None;
+                        view.drag_place = None;
+                    }),
+                );
+        }
+        stack.into_any_element()
     }
 }
 
@@ -658,50 +759,6 @@ impl FloatView {
                     cx.listener(|view, _, _, _| {
                         view.armed = false;
                         view.press_place = None;
-                    }),
-                )
-                .on_mouse_move(
-                    cx.listener(|view, event: &gpui::MouseMoveEvent, window, cx| {
-                        if view.armed
-                            && event.dragging()
-                            && let (Some(_), Some((px0, py0))) =
-                                (view.press_place, view.press_at)
-                        {
-                            let origin = window.bounds().origin;
-                            let at = (
-                                f32::from(origin.x) + f32::from(event.position.x),
-                                f32::from(origin.y) + f32::from(event.position.y),
-                            );
-                            if (at.0 - px0).abs() + (at.1 - py0).abs() > 4.0 {
-                                // Past the threshold it is a drag:
-                                // hand the move to the OS modal
-                                // loop, which composites the window
-                                // smoothly. The hand-rolled
-                                // set_bounds loop stuck and jumped:
-                                // moves only fire while the cursor
-                                // stays over the small circle, each
-                                // step repainted the whole stack,
-                                // and stale origins double-counted.
-                                // A plain click never reaches here,
-                                // so single-click open stands.
-                                view.dragged = true;
-                                view.armed = false;
-                                window.start_window_move();
-                                let origin = window.bounds().origin;
-                                let place =
-                                    (f32::from(origin.x), f32::from(origin.y));
-                                view.press_place = None;
-                                view.press_at = None;
-                                let notifier = view.notifier.clone();
-                                let bubbles = view.bubbles;
-                                cx.defer(move |cx| {
-                                    let _ = notifier.update(cx, |notifier, cx| {
-                                        notifier.float_moved(place, bubbles);
-                                        notifier.float_place_kept(bubbles, cx);
-                                    });
-                                });
-                            }
-                        }
                     }),
                 );
         }
@@ -1005,6 +1062,8 @@ impl FloatView {
                             div()
                                 .flex_none()
                                 .flex()
+                                .w_full()
+                                .justify_between()
                                 .gap_1p5()
                                 .pt_1()
                                 .child(self.button(
@@ -1021,13 +1080,9 @@ impl FloatView {
                                     ButtonVariant::Secondary,
                                     cx,
                                 ))
-                                .child(self.button(
-                                    seq,
-                                    CardAction::Open,
-                                    cx.tr("Open"),
-                                    ButtonVariant::Ghost,
-                                    cx,
-                                )),
+                                // No Open button: pressing the
+                                // card already opens it, and the
+                                // button pooled dead space right.
                         )
                     }),
             )
@@ -1056,13 +1111,17 @@ impl FloatView {
             // presses, and a plain click still opens the chat.
             body = body
                 .cursor(CursorStyle::OpenHand)
-                .window_control_area(WindowControlArea::Drag)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, _, window, _| {
+                    cx.listener(|view, event: &gpui::MouseDownEvent, window, _| {
                         view.armed = true;
+                        view.dragged = false;
                         let origin = window.bounds().origin;
                         view.press_place = Some((f32::from(origin.x), f32::from(origin.y)));
+                        view.press_at = Some((
+                            f32::from(origin.x) + f32::from(event.position.x),
+                            f32::from(origin.y) + f32::from(event.position.y),
+                        ));
                     }),
                 )
                 .on_mouse_up(
@@ -1099,14 +1158,33 @@ impl FloatView {
                         view.press_place = None;
                     }),
                 )
-                .on_mouse_move(
-                    cx.listener(|view, event: &gpui::MouseMoveEvent, window, _| {
-                        if view.armed && event.dragging() {
-                            view.armed = false;
-                            window.start_window_move();
+                .on_mouse_move(cx.listener(
+                    |view, event: &gpui::MouseMoveEvent, window, _| {
+                        // Manual, as the bubble root drags: never
+                        // the OS modal loop (fix335).
+                        if !view.armed || !event.dragging() {
+                            return;
                         }
-                    }),
-                );
+                        let (Some((ox, oy)), Some((px0, py0))) =
+                            (view.press_place, view.press_at)
+                        else {
+                            return;
+                        };
+                        let origin = window.bounds().origin;
+                        let at = (
+                            f32::from(origin.x) + f32::from(event.position.x),
+                            f32::from(origin.y) + f32::from(event.position.y),
+                        );
+                        if (at.0 - px0).abs() + (at.1 - py0).abs() <= 4.0 {
+                            return;
+                        }
+                        view.dragged = true;
+                        window.set_bounds(Bounds::new(
+                            point(px(ox + at.0 - px0), px(oy + at.1 - py0)),
+                            window.bounds().size,
+                        ));
+                    },
+                ));
         }
         body
     }
@@ -1305,7 +1383,7 @@ mod tests {
         // the visible bounds, and the stack resting in the lane
         // above the azkar pill: bottom 1032 - 24 - 76 = 932.
         let area = Some((0.0, 0.0, 1920.0, 1032.0));
-        let (left, bottom) = (1920.0 - 380.0 - 24.0, 932.0);
+        let (left, bottom) = (1920.0 - 344.0 - 24.0, 932.0);
         // One, two, then three cards: the bottom never moves, the
         // top rises by a card and a gap each time, and expiry
         // brings the top back down to the same resting line.
@@ -1324,7 +1402,7 @@ mod tests {
         };
         for count in [1, 2, 3, 2, 1] {
             let height = stack_height(&vec![plain(false); count], false);
-            let (resting_left, resting_bottom) = resting_place(left, bottom, 380.0, height, area);
+            let (resting_left, resting_bottom) = resting_place(left, bottom, 344.0, height, area);
             assert_eq!((resting_left, resting_bottom), (left, bottom));
             assert_eq!(resting_bottom - height, bottom - height);
         }
@@ -1348,18 +1426,18 @@ mod tests {
             resting_place(
                 1800.0,
                 1080.0,
-                380.0,
+                344.0,
                 stack_height(&[plain(false), plain(false)], false),
                 area
             ),
-            (1920.0 - 380.0, 1032.0)
+            (1920.0 - 344.0, 1032.0)
         );
         // Dragged off the left and top edges likewise.
         assert_eq!(
             resting_place(
                 -100.0,
                 50.0,
-                380.0,
+                344.0,
                 stack_height(&[plain(false)], false),
                 area
             ),
@@ -1370,7 +1448,7 @@ mod tests {
             resting_place(
                 left,
                 bottom,
-                380.0,
+                344.0,
                 stack_height(&[plain(false)], false),
                 None
             ),

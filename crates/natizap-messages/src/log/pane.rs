@@ -555,7 +555,10 @@ impl MessageLog {
             // until the chat is reopened.
             let group = match loading.await {
                 Ok(group) if !group.members.is_empty() => Some(group),
-                Ok(_) | Err(_) if attempt < 3 => {
+                // Empty-before-first-answer only: retrying a
+                // server refusal (rate overlimit) is exactly the
+                // burst that provokes enforcement (fix335).
+                Ok(_) if attempt < 3 => {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(2 << attempt))
                         .await;
