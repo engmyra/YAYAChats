@@ -105,7 +105,29 @@ fn cell(index: usize, favorite: Favorite, cx: &mut Context<StickerPicker>) -> St
             .into_any_element()
     });
     let sendable = favorite.sendable();
-    let with_sound = favorite.sticker.media.sound.is_some();
+    // The badge promises a sound: only where it can still
+    // play -- a fresh link, or the sound file beside the
+    // sticker file. Metadata alone promised sounds that
+    // sent silent (fix336).
+    let with_sound = favorite
+        .sticker
+        .media
+        .sound
+        .as_deref()
+        .is_some_and(|sound| {
+            !sound.link_expired()
+                || favorite.file.as_ref().is_some_and(|file| {
+                    let stem = file
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or_default();
+                    ["m4a", "ogg", "mp3", "opus", "aac"].iter().any(|ext| {
+                        file.with_file_name(format!("{stem}-sound.{ext}"))
+                            .metadata()
+                            .is_ok_and(|meta| meta.len() > 0)
+                    })
+                })
+        });
     div()
         .id(("favorite-sticker", index))
         .relative()

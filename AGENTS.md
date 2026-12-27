@@ -433,7 +433,10 @@ preview, where pasted, dropped or picked files of any type wait
 virtual `.msg`/`.eml` file the same way on Windows) in a capped
 panel inside the chat's borders under the header (the main composer
 and its icon row are not drawn while the preview shows — the
-preview's caption field is where the user writes, and the composer,
+preview's caption field is where the user writes, with its own
+emoji button and picker beside it (emoji into the caption only;
+stickers and GIFs send at once, so they stay out of the preview),
+and the composer,
 its draft, reply and edit state kept, returns when the preview
 closes; the preview header's minimize button, and Escape, collapse
 it to the Photo draft bar over the composer instead: staged files
@@ -467,7 +470,10 @@ never on sight, through the same player as voice notes. WhatsApp's
 favorite-sticker list carries no sound, so a sound learned from a
 message is kept with the favorite on this computer (`stickers.db` and
 the sound file beside the sticker file in `media/stickers/`), the
-picker badges it, and sending the favorite sends the sound with it,
+picker badges it only where the sound can still play (a fresh
+link or its file beside the sticker, in the current stickers
+folder or one it moved away from — a folder change never orphans
+a favorite's file), and sending the favorite sends the sound with it,
 putting an expired sound link up again from that file or leaving the
 sound off rather than losing the sticker. Every text field
 (`natizap-ui`'s `TextInput`) selects with the mouse (double click a

@@ -669,14 +669,39 @@ impl MessageLog {
                                 {
                                     dirs.push(parent.to_owned());
                                 }
+                                // The bubble looks by the sound's
+                                // mime extension; write that name
+                                // too when it differs, and only
+                                // call it placed where a verified
+                                // copy stands (fix336).
+                                let mime_ext = match sent
+                                    .media
+                                    .sound
+                                    .as_deref()
+                                    .and_then(|sound| sound.mime.as_deref())
+                                {
+                                    Some(mime) if mime.starts_with("audio/ogg") => "ogg",
+                                    Some(mime) if mime.starts_with("audio/mpeg") => "mp3",
+                                    _ => "m4a",
+                                };
                                 for place in dirs {
-                                    let to =
-                                        place.join(format!("{id}-sound.{extension}"));
-                                    if !to.is_file() {
-                                        let _ = std::fs::copy(&from, &to);
+                                    for ext in [extension, mime_ext] {
+                                        let to =
+                                            place.join(format!("{id}-sound.{ext}"));
+                                        let stands = to
+                                            .metadata()
+                                            .is_ok_and(|meta| meta.len() > 0);
+                                        if !stands
+                                            && std::fs::copy(&from, &to).is_ok()
+                                            && to.metadata()
+                                                .is_ok_and(|meta| meta.len() > 0)
+                                        {
+                                            placed = true;
+                                        } else if stands {
+                                            placed = true;
+                                        }
                                     }
                                 }
-                                placed = true;
                                 break;
                             }
                         }

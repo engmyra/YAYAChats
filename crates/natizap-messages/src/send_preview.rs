@@ -16,6 +16,8 @@ use natizap_ui::{EditCancelled, EditDone, FilesPasted, ImageEditor, Submitted, T
 
 use natizap_outbox::{MAX_FILE_BYTES, kind_of};
 
+use crate::emoji::{EmojiPicked, EmojiPicker};
+
 mod render;
 
 /// The most files sent at once, as on the phone.
@@ -99,6 +101,11 @@ pub(crate) struct SendPreview {
     files: Vec<Staged>,
     selected: usize,
     caption: Entity<TextInput>,
+    /// The emoji picker for the caption, as the composer's
+    /// tray has: the preview replaces the composer, so its
+    /// caption bar carries its own emoji button (fix336).
+    emoji_picker: Entity<EmojiPicker>,
+    emoji_open: bool,
     as_document: bool,
     /// The user chose to let the one photo or video be opened only once.
     view_once: bool,
@@ -136,10 +143,24 @@ impl SendPreview {
             Self::add_pasted(pasted, cx);
         })
         .detach();
+        let emoji_picker = cx.new(|_| EmojiPicker::new());
+        cx.subscribe_in(
+            &emoji_picker,
+            window,
+            |this, _, EmojiPicked(emoji), window, cx| {
+                this.caption.update(cx, |input, cx| {
+                    input.insert(emoji, window, cx);
+                    window.focus(&input.focus_handle(cx), cx);
+                });
+            },
+        )
+        .detach();
         let mut preview = Self {
             files: Vec::new(),
             selected: 0,
             caption: input,
+            emoji_picker,
+            emoji_open: false,
             as_document,
             view_once: false,
             editing: None,
@@ -396,6 +417,7 @@ impl SendPreview {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.emoji_open = false;
         if index == self.selected || index >= self.files.len() {
             return;
         }
@@ -428,6 +450,7 @@ impl SendPreview {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
+        self.emoji_open = false;
         // Checked here, while the files are still staged: an empty
         // file, one past WhatsApp's 2 GB ceiling or one that has gone
         // since it was staged is named and kept in the preview to
@@ -498,6 +521,7 @@ impl SendPreview {
     /// Collapses the preview to the Photo draft bar: the caption
     /// being typed is kept first, so nothing staged is lost.
     fn minimize(&mut self, cx: &mut Context<Self>) {
+        self.emoji_open = false;
         self.keep_caption(cx);
         cx.emit(PreviewMinimized);
     }
@@ -524,6 +548,7 @@ impl SendPreview {
 
     /// Throws the staged files away, draft and all.
     fn discard(&mut self, cx: &mut Context<Self>) {
+        self.emoji_open = false;
         cx.emit(PreviewDiscarded);
     }
 

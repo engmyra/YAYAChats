@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, ExternalPaths, FontWeight, ImageSource, ObjectFit, SharedString, Stateful,
-    Window, div, img, px, rgb, svg,
+    Window, deferred, div, img, px, relative, rgb, svg,
 };
 use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
@@ -18,6 +18,7 @@ use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, fill};
 use natizap_ui::{PictureSize, pictures};
 
 use super::{MOST_FILES, PreviewClosed, SendPreview, Staged, fitted};
+use crate::emoji;
 use crate::items::file_size;
 use crate::text_pill::text_pill;
 
@@ -116,6 +117,7 @@ impl SendPreview {
         let theme = *cx.theme();
         let count = self.files.len();
         div()
+            .relative()
             .flex_none()
             .flex()
             .items_end()
@@ -140,6 +142,39 @@ impl SendPreview {
                         .tooltip(cx.tr("Add"))
                         .on_click(cx.listener(|_, _, _, cx| Self::add_more(cx))),
                 )
+            })
+            .child(
+                Button::new("caption-emoji")
+                    .icon(Icon::Emoji)
+                    .size(ButtonSize::Large)
+                    .variant(ButtonVariant::Ghost)
+                    .round()
+                    .selected(self.emoji_open)
+                    .tooltip(cx.tr("Emoji"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.emoji_open = !this.emoji_open;
+                        cx.notify();
+                    })),
+            )
+            .when(self.emoji_open, |bar| {
+                bar.child(deferred(
+                    div()
+                        .absolute()
+                        .bottom(relative(1.0))
+                        .left_4()
+                        .mb_2()
+                        .occlude()
+                        .child(
+                            div()
+                                .w(px(emoji::WIDTH))
+                                .h(px(emoji::HEIGHT))
+                                .rounded_xl()
+                                .overflow_hidden()
+                                .bg(rgb(theme.panel))
+                                .map(|surface| theme.glass(surface))
+                                .child(self.emoji_picker.clone()),
+                        ),
+                ))
             })
             .child(
                 text_pill("caption-scrollbar", &self.caption, window, cx)

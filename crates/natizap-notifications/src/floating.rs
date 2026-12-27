@@ -10,9 +10,9 @@ use std::sync::Arc;
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, CursorStyle, FontWeight, Image, ImageFormat, MouseButton, ObjectFit,
-    SharedString, SystemNotification, WeakEntity, Window, div, img, point, px,
-    rgb, svg,
+    Bounds, Context, CursorStyle, DispatchPhase, FontWeight, Image, ImageFormat, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, SystemNotification, WeakEntity,
+    Window, canvas, div, img, point, px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
@@ -524,6 +524,7 @@ impl Render for FloatView {
         }
         let mut stack = div()
             .id("floating-notifications")
+            .relative()
             .size_full()
             .flex()
             .flex_row()
@@ -549,79 +550,146 @@ impl Render for FloatView {
             stack = stack
                 .on_mouse_move(cx.listener(
                     |view, event: &gpui::MouseMoveEvent, window, _| {
-                        if !view.armed || !event.dragging() {
-                            return;
+                        if event.dragging() {
+                            view.drag_move(event.position, window);
                         }
-                        let (Some((ox, oy)), Some((px0, py0))) =
-                            (view.press_place, view.press_at)
-                        else {
-                            return;
-                        };
-                        let origin = window.bounds().origin;
-                        let at = (
-                            f32::from(origin.x) + f32::from(event.position.x),
-                            f32::from(origin.y) + f32::from(event.position.y),
-                        );
-                        if (at.0 - px0).abs() + (at.1 - py0).abs() <= 4.0 {
-                            return;
-                        }
-                        view.dragged = true;
-                        let target = (ox + at.0 - px0, oy + at.1 - py0);
-                        if view.drag_place.is_some_and(|last| {
-                            (last.0 - target.0).abs() < 1.0
-                                && (last.1 - target.1).abs() < 1.0
-                        }) {
-                            return;
-                        }
-                        view.drag_place = Some(target);
-                        window.set_bounds(Bounds::new(
-                            point(px(target.0), px(target.1)),
-                            window.bounds().size,
-                        ));
                     },
                 ))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        if !view.armed {
-                            return;
-                        }
-                        view.armed = false;
-                        view.drag_place = None;
-                        let origin = window.bounds().origin;
-                        let place = (f32::from(origin.x), f32::from(origin.y));
-                        if view
-                            .press_place
-                            .take()
-                            .is_some_and(|pressed| pressed != place)
-                        {
-                            let notifier = view.notifier.clone();
-                            let bubbles = view.bubbles;
-                            cx.defer(move |cx| {
-                                let _ = notifier.update(cx, |notifier, cx| {
-                                    notifier.float_moved(place, bubbles);
-                                    notifier.float_place_kept(bubbles, cx);
-                                });
-                            });
-                        }
-                        view.press_at = None;
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, _| {
-                        view.armed = false;
-                        view.press_place = None;
-                        view.press_at = None;
-                        view.drag_place = None;
-                    }),
+                    cx.listener(|view, _, window, cx| view.drag_finish(window, cx)),
                 );
+            if self.armed {
+                // Window-level listening while held: the root's
+                // on_mouse_move is hover-gated in GPUI, and the
+                // window chases the cursor asynchronously, so a
+                // fast move left the 84px circle behind and every
+                // further move was dropped -- the drag stalled
+                // mid-move until the cursor came back (fix336).
+                // on_mouse_event has no hitbox gate, and Windows
+                // capture delivers moves outside the window.
+                let weak = cx.weak_entity();
+                stack = stack.child(div().absolute().inset_0().child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, (), window, _| {
+                            let moving = weak.clone();
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble {
+                                        return;
+                                    }
+                                    let position = event.position;
+                                    let dragging = event.dragging();
+                                    let _ = moving.update(cx, |view, cx| {
+                                        if dragging {
+                                            view.drag_move(position, window);
+                                        } else {
+                                            view.drag_finish(window, cx);
+                                        }
+                                    });
+                                    // Listeners live one frame:
+                                    // repaint so the canvas registers
+                                    // them again while held.
+                                    window.refresh();
+                                },
+                            );
+                            let letting = weak.clone();
+                            window.on_mouse_event(
+                                move |_: &MouseUpEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Bubble {
+                                        let _ = letting.update(cx, |view, cx| {
+                                            view.drag_finish(window, cx);
+                                        });
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                ));
+            }
         }
         stack.into_any_element()
     }
 }
 
+/// Where a drag puts the stack: press origin plus cursor
+/// travel, once past the click threshold.
+fn drag_target(
+    press_place: (f32, f32),
+    press_at: (f32, f32),
+    at: (f32, f32),
+) -> Option<(f32, f32)> {
+    if (at.0 - press_at.0).abs() + (at.1 - press_at.1).abs() <= 4.0 {
+        return None;
+    }
+    Some((
+        press_place.0 + at.0 - press_at.0,
+        press_place.1 + at.1 - press_at.1,
+    ))
+}
+
 impl FloatView {
+    /// One held-pointer move: the target is press origin plus
+    /// cursor travel, invariant, so no stale-origin drift, and
+    /// steps under a pixel are coalesced.
+    fn drag_move(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window) {
+        if !self.armed {
+            return;
+        }
+        let (Some((ox, oy)), Some((px0, py0))) = (self.press_place, self.press_at) else {
+            return;
+        };
+        let origin = window.bounds().origin;
+        let at = (
+            f32::from(origin.x) + f32::from(position.x),
+            f32::from(origin.y) + f32::from(position.y),
+        );
+        let Some(target) = drag_target((ox, oy), (px0, py0), at) else {
+            return;
+        };
+        self.dragged = true;
+        if self.drag_place.is_some_and(|last| {
+            (last.0 - target.0).abs() < 1.0 && (last.1 - target.1).abs() < 1.0
+        }) {
+            return;
+        }
+        self.drag_place = Some(target);
+        window.set_bounds(Bounds::new(
+            point(px(target.0), px(target.1)),
+            window.bounds().size,
+        ));
+    }
+
+    /// Letting go, wherever it happens: keep the final place.
+    fn drag_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        self.drag_place = None;
+        self.press_at = None;
+        let origin = window.bounds().origin;
+        let place = (f32::from(origin.x), f32::from(origin.y));
+        if self
+            .press_place
+            .take()
+            .is_some_and(|pressed| pressed != place)
+        {
+            let notifier = self.notifier.clone();
+            let bubbles = self.bubbles;
+            cx.defer(move |cx| {
+                let _ = notifier.update(cx, |notifier, cx| {
+                    notifier.float_moved(place, bubbles);
+                    notifier.float_place_kept(bubbles, cx);
+                });
+            });
+        }
+        cx.notify();
+    }
+
     /// A standing chat head, Zeus style: the round account or
     /// group picture, close disc outside its top-left corner,
     /// unread badge outside its top-right. A press opens the
@@ -721,8 +789,11 @@ impl FloatView {
                 .cursor(CursorStyle::OpenHand)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, event: &gpui::MouseDownEvent, window, _| {
+                    cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                         view.armed = true;
+                        // Paint the held-pointer listener in
+                        // before the first move (fix336).
+                        cx.notify();
                         view.dragged = false;
                         let origin = window.bounds().origin;
                         view.press_place = Some((f32::from(origin.x), f32::from(origin.y)));
@@ -754,13 +825,7 @@ impl FloatView {
                         }
                     }),
                 )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, _| {
-                        view.armed = false;
-                        view.press_place = None;
-                    }),
-                );
+                ;
         }
         body
     }
@@ -1270,10 +1335,22 @@ pub(crate) fn raise(
 #[cfg(test)]
 mod tests {
     use super::{
-        BUBBLE_HEIGHT, BUBBLE_WIDTH, CARD_GAP, CARD_HEIGHT, Card, PREVIEW_CHARS, preview,
-        resting_place, stack_height, stack_width, unescaped,
+        BUBBLE_HEIGHT, BUBBLE_WIDTH, CARD_GAP, CARD_HEIGHT, Card, PREVIEW_CHARS, drag_target,
+        preview, resting_place, stack_height, stack_width, unescaped,
     };
     use gpui::{SharedString, SystemNotification, SystemNotificationAction};
+
+    #[test]
+    fn a_drag_waits_for_the_threshold_then_follows_the_cursor() {
+        assert_eq!(
+            drag_target((100.0, 200.0), (110.0, 210.0), (112.0, 212.0)),
+            None
+        );
+        assert_eq!(
+            drag_target((100.0, 200.0), (110.0, 210.0), (60.0, 260.0)),
+            Some((50.0, 250.0))
+        );
+    }
 
     #[test]
     fn a_card_shows_the_words_themselves_and_names_its_chat() {

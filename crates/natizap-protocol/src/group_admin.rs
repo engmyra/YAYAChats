@@ -9,9 +9,9 @@ use whatsapp_rust::Jid;
 use whatsapp_rust::PreviousDescription;
 use whatsapp_rust::prelude::{Client, MessageField, wa};
 use whatsapp_rust::wacore::iq::groups::{
-    GROUP_DESCRIPTION_MAX_LENGTH, GROUP_SUBJECT_MAX_LENGTH, GroupCreateOptions, GroupDescription,
-    GroupParticipantOptions, GroupSubject, MemberAddMode, MemberLinkMode, MemberShareHistoryMode,
-    MembershipApprovalMode, ParticipantChangeResponse,
+    AddressingMode, GROUP_DESCRIPTION_MAX_LENGTH, GROUP_SUBJECT_MAX_LENGTH, GroupCreateOptions,
+    GroupDescription, GroupParticipantOptions, GroupSubject, MemberAddMode, MemberLinkMode,
+    MemberShareHistoryMode, MembershipApprovalMode, ParticipantChangeResponse,
 };
 use whatsapp_rust::{GroupHistoryShareOutcome, GroupHistorySkipReason};
 
@@ -234,6 +234,47 @@ fn jids(people: &[ChatId]) -> Result<Vec<Jid>, ActionError> {
     people.iter().map(jid).collect()
 }
 
+/// `person` under the address a LID group keeps: their LID when the
+/// pairing is known, read from the mappings the library keeps and then
+/// from one batched contacts query. `None` when WhatsApp has not
+/// disclosed it, so the caller can refuse the add instead of putting a
+/// phone number into a group that goes by LID, which WhatsApp Web
+/// never sends.
+async fn under_lid(client: &Client, person: Jid) -> Option<Jid> {
+    if person.is_lid() {
+        return Some(person);
+    }
+    let bare = person.to_non_ad();
+    if let Ok(Some(mapping)) = client.get_lid_pn_entry(&bare).await {
+        return Some(Jid::lid(&*mapping.lid));
+    }
+    let info = client
+        .contacts()
+        .get_user_info(std::slice::from_ref(&bare))
+        .await
+        .ok()?;
+    info.values().find_map(|entry| entry.lid.clone())
+}
+
+/// `person` under the address a phone-number group keeps, the
+/// mirror of [`under_lid`]: a LID participant there is the same
+/// namespace mismatch the other way round.
+async fn under_pn(client: &Client, person: Jid) -> Option<Jid> {
+    if !person.is_lid() {
+        return Some(person);
+    }
+    let bare = person.to_non_ad();
+    if let Ok(Some(mapping)) = client.get_lid_pn_entry(&bare).await {
+        return Some(Jid::pn(&*mapping.phone_number));
+    }
+    let info = client
+        .contacts()
+        .get_user_info(std::slice::from_ref(&bare))
+        .await
+        .ok()?;
+    info.values().find_map(|entry| entry.pn_jid.clone())
+}
+
 impl Protocol {
     /// Runs `action` on group `chat` once its address reads.
     fn on_group<R, F>(
@@ -354,6 +395,73 @@ impl Protocol {
         };
         self.on_group(chat, cx, move |client, group| async move {
             let groups = client.groups();
+            // A LID-addressed group keeps its participants by LID, and an
+            // add naming a phone number there is a shape WhatsApp Web
+            // never sends: the add is refused 403 with no participant
+            // accepted, and the session is watched for it. Resolve each
+            // person to the group's own namespace first, and refuse the
+            // ones WhatsApp has not disclosed a LID for instead of
+            // sending a stanza it is known to refuse (fix336).
+            let mut unresolved: Vec<ChatId> = Vec::new();
+            let mut namespace = String::from("mode=unknown");
+            let people = if change == MemberChange::Add {
+                match groups
+                    .routing_info(&group)
+                    .await
+                    .map(|routing| routing.addressing_mode)
+                    .ok()
+                {
+                    Some(AddressingMode::Lid) => {
+                        let mut resolved: Vec<Jid> = Vec::with_capacity(people.len());
+                        for person in &people {
+                            match under_lid(&client, person.clone()).await {
+                                Some(lid) => resolved.push(lid),
+                                None => unresolved.push(ChatId::new(&person.to_string())),
+                            }
+                        }
+                        namespace = format!(
+                            "mode=lid resolved={} unresolved={}",
+                            resolved.len(),
+                            unresolved.len()
+                        );
+                        resolved
+                    }
+                    Some(AddressingMode::Pn) => {
+                        let mut resolved: Vec<Jid> = Vec::with_capacity(people.len());
+                        for person in &people {
+                            match under_pn(&client, person.clone()).await {
+                                Some(pn) => resolved.push(pn),
+                                None => unresolved.push(ChatId::new(&person.to_string())),
+                            }
+                        }
+                        namespace = format!(
+                            "mode=pn resolved={} unresolved={}",
+                            resolved.len(),
+                            unresolved.len()
+                        );
+                        resolved
+                    }
+                    // The group's namespace could not be read:
+                    // sending anyway is the unsafe shape this
+                    // fix exists to stop, so refuse locally and
+                    // send nothing (fix336).
+                    None => {
+                        unresolved = people
+                            .iter()
+                            .map(|person| ChatId::new(&person.to_string()))
+                            .collect();
+                        namespace =
+                            format!("mode=unknown resolved=0 unresolved={}", unresolved.len());
+                        Vec::new()
+                    }
+                }
+            } else {
+                people
+            };
+            if people.is_empty() {
+                tracing::info!(namespace = %namespace, "group member change not sent");
+                return Ok((unresolved, format!("codes=- namespace={namespace}")));
+            }
             let responses = match change {
                 MemberChange::Add => groups.add_participants(group, &people).await,
                 MemberChange::Remove => groups.remove_participants(group, &people).await,
@@ -361,7 +469,8 @@ impl Protocol {
                 MemberChange::Demote => groups.demote_participants(group, &people).await,
             }
             .map_err(|error| rejected(&error))?;
-            let refused = refused(&responses);
+            let mut refused = refused(&responses);
+            refused.extend(unresolved);
             // Per-participant codes, no addresses: 403 privacy
             // reads differently from 401/409/429 when a device
             // unlink follows an add (fix325).
@@ -381,7 +490,7 @@ impl Protocol {
             // 403/409/429 read differently when an unlink
             // follows an add. No addresses, no token values.
             let detail = format!(
-                "codes={} add_request={} namespace={}",
+                "codes={} add_request={} namespace={} {}",
                 codes.join(","),
                 responses
                     .iter()
@@ -393,7 +502,8 @@ impl Protocol {
                     "lid"
                 } else {
                     "pn"
-                }
+                },
+                namespace
             );
             tracing::info!(
                 ?change,

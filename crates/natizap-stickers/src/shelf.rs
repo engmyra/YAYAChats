@@ -46,6 +46,13 @@ pub struct StickerShelf {
     store_path: PathBuf,
     /// Where sticker files are kept.
     dir: PathBuf,
+    /// Places sticker files were kept before: the media folder
+    /// from before a download folder was named, and every dir
+    /// `set_dir` moved away from. A file found there still
+    /// shows and sends; without this, a folder change orphaned
+    /// every favorite whose link had expired, and the picker
+    /// showed blank tiles forever (fix336).
+    fallback_dirs: Vec<PathBuf>,
     favorites: Vec<Favorite>,
     /// Sounds heard in messages, by sticker hash: a favorite added later,
     /// or read from the phone's list that carries no sound, takes its
@@ -149,10 +156,17 @@ impl StickerShelf {
                 }
             }
         });
+        let fallback_dirs = store_path
+            .parent()
+            .map(|data| data.join("media").join("stickers"))
+            .filter(|fallback| fallback != &dir)
+            .into_iter()
+            .collect();
         Self {
             protocol: protocol.clone(),
             store_path,
             dir,
+            fallback_dirs,
             favorites: Vec::new(),
             heard: HashMap::new(),
             fetching: HashSet::new(),
@@ -172,13 +186,56 @@ impl StickerShelf {
         if self.dir == dir {
             return;
         }
-        self.dir = dir;
-        for favorite in &mut self.favorites {
-            favorite.file =
-                Some(file_path_in(&self.dir, &favorite.sticker.hash)).filter(|file| file.exists());
+        // The old dir stays a fallback: files already there
+        // keep showing instead of orphaning (fix336).
+        let old = std::mem::replace(&mut self.dir, dir);
+        if !self.fallback_dirs.contains(&old) {
+            self.fallback_dirs.push(old);
         }
+        for favorite in &mut self.favorites {
+            favorite.file = self.existing_file(&favorite.sticker.hash);
+        }
+        self.note_counts("dir changed");
         self.fetch_missing(cx);
         cx.notify();
+    }
+
+    /// The sticker file for `hash` where it already stands:
+    /// the current dir first, then every fallback. A zero-byte
+    /// file is no file.
+    fn existing_file(&self, hash: &str) -> Option<PathBuf> {
+        std::iter::once(&self.dir)
+            .chain(&self.fallback_dirs)
+            .map(|dir| file_path_in(dir, hash))
+            .find(|file| present(file))
+    }
+
+    /// Whether `sticker`'s sound file stands beside it in the
+    /// current dir or any fallback.
+    fn existing_sound(&self, sticker: &Sticker) -> bool {
+        std::iter::once(&self.dir)
+            .chain(&self.fallback_dirs)
+            .any(|dir| present(&sound_path_in(dir, sticker)))
+    }
+
+    /// One log line naming how many favorites have their file,
+    /// so a blank picker can be told from a download problem.
+    fn note_counts(&self, when: &str) {
+        let total = self.favorites.len();
+        let with_file = self
+            .favorites
+            .iter()
+            .filter(|favorite| favorite.file.is_some())
+            .count();
+        let expired_missing = self
+            .favorites
+            .iter()
+            .filter(|favorite| favorite.file.is_none() && favorite.sticker.media.link_expired())
+            .count();
+        natizap_ui::log_note(&format!(
+            "favorite shelf {when}: total={total} file={with_file} missing={} expired_missing={expired_missing}",
+            total - with_file
+        ));
     }
 
     /// The favorites, newest first, as the phone shows them.
@@ -397,10 +454,11 @@ impl StickerShelf {
         self.favorites = stickers
             .into_iter()
             .map(|sticker| {
-                let file = Some(self.file_path(&sticker.hash)).filter(|file| file.exists());
+                let file = self.existing_file(&sticker.hash);
                 Favorite { sticker, file }
             })
             .collect();
+        self.note_counts("list read");
         if save {
             self.save_kept(cx);
             self.fetch_missing(cx);
@@ -464,7 +522,7 @@ impl StickerShelf {
         cx.spawn(async move |this, cx| {
             // What to fetch: the sticker, its sound, or both.
             let mut jobs: Vec<(ContentKind, natizap_protocol::Media, PathBuf)> = Vec::new();
-            if !path.exists() && !sticker.media.link_expired() {
+            if !present(&path) && !sticker.media.link_expired() {
                 jobs.push((ContentKind::Sticker, sticker.media.clone(), path.clone()));
             }
             if let Some(sound) = sticker.media.sound.as_deref()
@@ -491,7 +549,7 @@ impl StickerShelf {
                     match saved {
                         Ok(()) => {
                             shelf.pause = FIRST_PAUSE;
-                            if path.exists() {
+                            if present(&path) {
                                 shelf.found(&sticker.hash, path, cx);
                             }
                             None
@@ -504,7 +562,7 @@ impl StickerShelf {
                             );
                             // The sticker itself may have landed before
                             // its sound failed.
-                            if path.exists() {
+                            if present(&path) {
                                 shelf.found(&sticker.hash, path, cx);
                             }
                             let rest = shelf.pause;
@@ -520,6 +578,11 @@ impl StickerShelf {
             }
             let _ = this.update(cx, |shelf, cx| {
                 shelf.busy = false;
+                // A failed download rests, then is asked again:
+                // without this it waited for the next list read
+                // and the tile stayed blank (fix336). Missing
+                // ones already queued are deduped by hash.
+                shelf.fetch_missing(cx);
                 shelf.pump(cx);
             });
         })
@@ -549,10 +612,7 @@ impl StickerShelf {
     /// A kept sound can still play or be re-uploaded: its link
     /// is fresh, or its file already stands beside the favorite.
     fn sound_usable(&self, sticker: &Sticker, sound: &natizap_protocol::Media) -> bool {
-        !sound.link_expired()
-            || sound_path_in(&self.dir, sticker)
-                .metadata()
-                .is_ok_and(|meta| meta.len() > 0)
+        !sound.link_expired() || self.existing_sound(sticker)
     }
 
     fn file_path(&self, hash: &str) -> PathBuf {
@@ -569,12 +629,7 @@ impl StickerShelf {
             .media
             .sound
             .as_deref()
-            .is_some_and(|sound| {
-                !sound.link_expired()
-                    && !sound_path_in(&self.dir, &favorite.sticker)
-                        .metadata()
-                        .is_ok_and(|meta| meta.len() > 0)
-            })
+            .is_some_and(|sound| !sound.link_expired() && !self.existing_sound(&favorite.sticker))
     }
 }
 
@@ -639,11 +694,20 @@ fn file_path_in(dir: &Path, hash: &str) -> PathBuf {
     dir.join(format!("{name}.webp"))
 }
 
+/// Whether `path` stands with anything in it.
+fn present(path: &Path) -> bool {
+    path.metadata().is_ok_and(|meta| meta.len() > 0)
+}
+
 fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
-    std::fs::write(path, bytes).map_err(|error| error.to_string())
+    // Beside, then rename: a half-written file counted as
+    // present and was never downloaded again.
+    let part = path.with_extension("part");
+    std::fs::write(&part, bytes).map_err(|error| error.to_string())?;
+    std::fs::rename(&part, path).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -497,6 +497,23 @@ impl ProfilePanel {
         if people.is_empty() || self.admin.busy {
             return;
         }
+        // Privacy refused a direct add for this person already: the
+        // invite is the only way in, and a second add is one more
+        // refusal on a session that is watched for them (fix336).
+        if change == MemberChange::Add
+            && people
+                .iter()
+                .any(|person| self.admin.invite_for.contains(person))
+        {
+            self.admin.note = Some(
+                cx.tr(
+                    "Their privacy does not allow a direct add. Send them the invite link below.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         if change == MemberChange::Add
             && let Some(minutes) = self.add_cooldown_minutes()
         {
@@ -584,6 +601,23 @@ impl ProfilePanel {
                     "group member change answered asked={added} refused={} {detail}",
                     refused.len()
                 ));
+                // An add WhatsApp never received, because it has not
+                // disclosed a LID for that person, is not a privacy
+                // refusal: there is no invite to fall back to, and
+                // resting adds would only hide the real reason. Say what
+                // to do instead (fix336).
+                if change == MemberChange::Add
+                    && detail.contains("unresolved=")
+                    && !detail.contains("unresolved=0")
+                {
+                    panel.admin.note = Some(
+                        cx.tr(
+                            "Not added: WhatsApp has not disclosed this contact's LID yet. Add them once from the phone, then this works here.",
+                        )
+                        .into(),
+                    );
+                    return;
+                }
                 if change == MemberChange::Add && !refused.is_empty() {
                     panel.admin.add_cooldown_until = Some(
                         std::time::Instant::now()
@@ -727,17 +761,10 @@ impl ProfilePanel {
     /// refusal asks: they receive the link and join by tapping
     /// it. The note says who it reached and who it did not.
     pub(crate) fn send_invite_link(&mut self, cx: &mut Context<Self>) {
-        if let Some(minutes) = self.add_cooldown_minutes() {
-            self.admin.note = Some(
-                fill(
-                    cx.tr("Invite sending is resting after a refused add. Wait {minutes} minutes, or send the link from the phone."),
-                    &[("minutes", &minutes.to_string())],
-                )
-                .into(),
-            );
-            cx.notify();
-            return;
-        }
+        // The invite is the way in when privacy refuses a direct add, not
+        // a repeat of the refused action: resting it after the refusal
+        // only pushed the link back to the phone for ten minutes. The
+        // cooldown still holds for adds themselves (fix336).
         let people = std::mem::take(&mut self.admin.invite_for);
         if people.is_empty() || self.admin.busy {
             self.admin.invite_for = people;
