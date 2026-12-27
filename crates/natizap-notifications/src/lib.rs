@@ -1128,7 +1128,7 @@ impl Notifier {
         // The notification gates below still decide chime/popup.
         if let Some(open) = &mut self.open_card
             && !self.directory.private
-            && !self.directory.is_locked(&open.chat)
+            && !self.directory.is_locked(std::slice::from_ref(&open.chat))
         {
             let chat = open.chat.clone();
             for arrival in arrivals
