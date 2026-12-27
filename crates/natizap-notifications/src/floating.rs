@@ -1195,8 +1195,12 @@ impl FloatView {
                 .cursor(CursorStyle::OpenHand)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, event: &gpui::MouseDownEvent, window, _| {
+                    cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                         view.armed = true;
+                        // Paint the held-pointer listener in
+                        // before the first move, as the bubble
+                        // circle does (fix338).
+                        cx.notify();
                         view.dragged = false;
                         let origin = window.bounds().origin;
                         view.press_place = Some((f32::from(origin.x), f32::from(origin.y)));

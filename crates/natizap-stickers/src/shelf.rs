@@ -212,6 +212,9 @@ impl StickerShelf {
             favorite.file = self.existing_file(&favorite.sticker.hash);
         }
         self.note_counts("dir changed");
+        // A hash that rested at the retry cap in the old
+        // folder gets its tries in the new one (fix338).
+        self.attempts.clear();
         self.fetch_missing(cx);
         cx.notify();
     }

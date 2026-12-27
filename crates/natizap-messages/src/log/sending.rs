@@ -678,21 +678,19 @@ impl MessageLog {
                                 // it placed where a verified copy
                                 // stands.
                                 for place in dirs {
+                                    let to = place
+                                        .join(format!("{id}-sound.{extension}"));
+                                    let stands = to
+                                        .metadata()
+                                        .is_ok_and(|meta| meta.len() > 0);
+                                    if !stands
+                                        && std::fs::copy(&from, &to).is_ok()
+                                        && to.metadata()
+                                            .is_ok_and(|meta| meta.len() > 0)
                                     {
-                                        let to = place
-                                            .join(format!("{id}-sound.{extension}"));
-                                        let stands = to
-                                            .metadata()
-                                            .is_ok_and(|meta| meta.len() > 0);
-                                        if !stands
-                                            && std::fs::copy(&from, &to).is_ok()
-                                            && to.metadata()
-                                                .is_ok_and(|meta| meta.len() > 0)
-                                        {
-                                            placed = true;
-                                        } else if stands {
-                                            placed = true;
-                                        }
+                                        placed = true;
+                                    } else if stands {
+                                        placed = true;
                                     }
                                 }
                                 break;
