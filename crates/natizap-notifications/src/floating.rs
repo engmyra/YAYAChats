@@ -569,8 +569,18 @@ impl Render for FloatView {
                 // on_mouse_event has no hitbox gate, and Windows
                 // capture delivers moves outside the window.
                 let weak = cx.weak_entity();
-                stack = stack.child(div().absolute().inset_0().child(
-                    canvas(
+                // A 1x1 canvas, never a full-stack overlay: the
+                // listeners are window-level and need no area,
+                // and a covering element must never stand over
+                // the cards' own presses (fix337). The wrapper
+                // and canvas insert no hitbox of their own.
+                stack = stack.child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .size(px(1.0))
+                        .child(canvas(
                         |_, _, _| {},
                         move |_, (), window, _| {
                             let moving = weak.clone();
@@ -581,17 +591,23 @@ impl Render for FloatView {
                                     }
                                     let position = event.position;
                                     let dragging = event.dragging();
-                                    let _ = moving.update(cx, |view, cx| {
-                                        if dragging {
-                                            view.drag_move(position, window);
-                                        } else {
-                                            view.drag_finish(window, cx);
-                                        }
-                                    });
+                                    let held = moving
+                                        .update(cx, |view, cx| {
+                                            if dragging {
+                                                view.drag_move(position, window);
+                                            } else {
+                                                view.drag_finish(window, cx);
+                                            }
+                                            view.armed
+                                        })
+                                        .unwrap_or(false);
                                     // Listeners live one frame:
                                     // repaint so the canvas registers
-                                    // them again while held.
-                                    window.refresh();
+                                    // them again, only while held --
+                                    // never a refresh loop at rest.
+                                    if held {
+                                        window.refresh();
+                                    }
                                 },
                             );
                             let letting = weak.clone();
@@ -606,9 +622,10 @@ impl Render for FloatView {
                             );
                         },
                     )
-                    .absolute()
-                    .size_full(),
-                ));
+                        .absolute()
+                        .size(px(1.0)),
+                    ),
+                );
             }
         }
         stack.into_any_element()

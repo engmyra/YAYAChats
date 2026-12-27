@@ -145,6 +145,25 @@ impl MessageLog {
             });
             return;
         }
+        // The kept copy carries the extension its bytes
+        // actually are, which need not match the mime name
+        // above (fix337): scan the real extensions beside it
+        // before asking WhatsApp again.
+        if let (Some(dir), Some(stem)) = (
+            sound_path.parent(),
+            sound_path.file_stem().and_then(|stem| stem.to_str()),
+        ) {
+            for extension in ["m4a", "ogg", "mp3", "opus", "aac"] {
+                let beside = dir.join(format!("{stem}.{extension}"));
+                if beside.metadata().is_ok_and(|meta| meta.len() > 0) {
+                    cx.emit(SoundReady {
+                        message_id: fetch.message_id,
+                        file: beside,
+                    });
+                    return;
+                }
+            }
+        }
         // The favorites shelf keeps its sound copy beside the
         // sticker under the sticker's own stem; an own-sent
         // favorite's file is that very file, so its sound is

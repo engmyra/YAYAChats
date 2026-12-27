@@ -20,6 +20,17 @@ use crate::store::StickerStore;
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 /// The longest pause after failures in a row.
 const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+/// Download tries per favorite hash before resting until the
+/// next list read or a manual favorite change: a file WhatsApp
+/// refuses must not be re-asked forever, or the repeated media
+/// requests rate-limit the whole account (fix337).
+const MAX_FETCH_ATTEMPTS: u8 = 2;
+
+/// Whether a hash with `attempts` failed downloads may be
+/// asked for again yet.
+fn fetch_allowed(attempts: u8) -> bool {
+    attempts < MAX_FETCH_ATTEMPTS
+}
 
 /// A favorite sticker, and its file once downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +75,10 @@ pub struct StickerShelf {
     queue: VecDeque<Sticker>,
     /// Whether a download is under way, or the queue rests after one failed.
     busy: bool,
+    /// Failed download tries by hash since the last list read
+    /// or manual favorite change; capped, see
+    /// `MAX_FETCH_ATTEMPTS`.
+    attempts: HashMap<String, u8>,
     /// How long to rest after the next failure.
     pause: Duration,
     /// Whether the phone sent a linking sync since the last read.
@@ -172,6 +187,7 @@ impl StickerShelf {
             fetching: HashSet::new(),
             queue: VecDeque::new(),
             busy: false,
+            attempts: HashMap::new(),
             pause: FIRST_PAUSE,
             linked: false,
             _tasks: [loading, refreshing, hearing],
@@ -393,9 +409,12 @@ impl StickerShelf {
                 };
                 favorite.sticker.media = sticker.media;
                 favorite.sticker.media.sound = sound;
+                // A fresh link is a new chance for a rested hash.
+                self.attempts.remove(&sticker.hash);
                 found = true;
             } else if sound_better {
                 favorite.sticker.media.sound = sticker.media.sound;
+                self.attempts.remove(&sticker.hash);
                 found = true;
             }
         }
@@ -460,6 +479,10 @@ impl StickerShelf {
             .collect();
         self.note_counts("list read");
         if save {
+            // A fresh list read (or the user's own favorite
+            // change, which also lands here) is the retry
+            // signal for hashes that rested at the cap.
+            self.attempts.clear();
             self.save_kept(cx);
             self.fetch_missing(cx);
         }
@@ -492,8 +515,14 @@ impl StickerShelf {
             .rev()
             .filter(|favorite| !favorite.sticker.lottie)
             .filter(|favorite| {
-                (favorite.file.is_none() && !favorite.sticker.media.link_expired())
-                    || self.sound_missing(favorite)
+                ((favorite.file.is_none() && !favorite.sticker.media.link_expired())
+                    || self.sound_missing(favorite))
+                    && fetch_allowed(
+                        self.attempts
+                            .get(&favorite.sticker.hash)
+                            .copied()
+                            .unwrap_or(0),
+                    )
             })
             .map(|favorite| favorite.sticker.clone())
             .collect::<Vec<Sticker>>();
@@ -548,6 +577,7 @@ impl StickerShelf {
                     shelf.fetching.remove(&sticker.hash);
                     match saved {
                         Ok(()) => {
+                            shelf.attempts.remove(&sticker.hash);
                             shelf.pause = FIRST_PAUSE;
                             if present(&path) {
                                 shelf.found(&sticker.hash, path, cx);
@@ -555,6 +585,8 @@ impl StickerShelf {
                             None
                         }
                         Err(error) => {
+                            let tries = shelf.attempts.entry(sticker.hash.clone()).or_insert(0);
+                            *tries = tries.saturating_add(1);
                             tracing::warn!(
                                 %error,
                                 sticker = sticker.hash,
@@ -578,10 +610,12 @@ impl StickerShelf {
             }
             let _ = this.update(cx, |shelf, cx| {
                 shelf.busy = false;
-                // A failed download rests, then is asked again:
-                // without this it waited for the next list read
-                // and the tile stayed blank (fix336). Missing
-                // ones already queued are deduped by hash.
+                // A failed download rests, then is asked again
+                // up to the per-hash cap; past it the hash rests
+                // until the next list read or manual change, so
+                // a refused file is never re-asked forever
+                // (fix336/fix337). Missing ones already queued
+                // are deduped by hash.
                 shelf.fetch_missing(cx);
                 shelf.pump(cx);
             });
@@ -716,7 +750,7 @@ mod tests {
 
     use natizap_protocol::{Media, Sticker};
 
-    use super::{file_path_in, sound_path_in};
+    use super::{fetch_allowed, file_path_in, sound_path_in};
 
     #[test]
     fn a_sound_sits_beside_its_sticker() {
@@ -742,6 +776,14 @@ mod tests {
                 .as_str()
             )
         );
+    }
+
+    #[test]
+    fn a_refused_hash_rests_at_the_cap() {
+        assert!(fetch_allowed(0));
+        assert!(fetch_allowed(1));
+        assert!(!fetch_allowed(2));
+        assert!(!fetch_allowed(9));
     }
 
     #[test]

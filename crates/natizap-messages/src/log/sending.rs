@@ -669,25 +669,18 @@ impl MessageLog {
                                 {
                                     dirs.push(parent.to_owned());
                                 }
-                                // The bubble looks by the sound's
-                                // mime extension; write that name
-                                // too when it differs, and only
-                                // call it placed where a verified
-                                // copy stands (fix336).
-                                let mime_ext = match sent
-                                    .media
-                                    .sound
-                                    .as_deref()
-                                    .and_then(|sound| sound.mime.as_deref())
-                                {
-                                    Some(mime) if mime.starts_with("audio/ogg") => "ogg",
-                                    Some(mime) if mime.starts_with("audio/mpeg") => "mp3",
-                                    _ => "m4a",
-                                };
+                                // Only the extension the found
+                                // file actually carries: copying
+                                // ogg bytes under a mime-derived
+                                // .m4a name mislabels them, and
+                                // every lookup scans the real
+                                // extensions (fix337). Only call
+                                // it placed where a verified copy
+                                // stands.
                                 for place in dirs {
-                                    for ext in [extension, mime_ext] {
-                                        let to =
-                                            place.join(format!("{id}-sound.{ext}"));
+                                    {
+                                        let to = place
+                                            .join(format!("{id}-sound.{extension}"));
                                         let stands = to
                                             .metadata()
                                             .is_ok_and(|meta| meta.len() > 0);
