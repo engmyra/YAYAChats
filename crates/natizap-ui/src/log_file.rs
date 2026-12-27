@@ -26,6 +26,12 @@ pub fn set_log_path(path: PathBuf) {
     }
 }
 
+/// The log file named at startup, in the data folder: beside it
+/// live the small local-only files other crates keep there.
+pub fn log_path() -> Option<PathBuf> {
+    LOG_PATH.lock().ok().and_then(|held| held.clone())
+}
+
 /// The writer thread's queue, started on the first note.
 static NOTES: OnceLock<Option<Sender<(PathBuf, String)>>> = OnceLock::new();
 

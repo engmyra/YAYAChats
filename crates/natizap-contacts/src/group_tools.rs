@@ -260,7 +260,7 @@ impl ProfilePanel {
         let people: Vec<ChatId> = people
             .into_iter()
             .filter(|person| {
-                if self.admin.invite_only.contains(person) {
+                if crate::group_admin::invite_only::contains(&self.chat, person) {
                     skipped.push(person.clone());
                     false
                 } else {
@@ -335,7 +335,7 @@ impl ProfilePanel {
                     break;
                 };
                 // A privacy refusal also stands the person in
-                // `invite_only`, so no later add, single or bulk,
+                // the kept invite-only guard, so no later add, single or bulk,
                 // sends them again (fix339). An unresolved LID is
                 // not a privacy refusal and does not.
                 let (failure, privacy_refused) = match adding.await {
@@ -371,11 +371,11 @@ impl ProfilePanel {
                     added += 1;
                 }
                 let _ = this.update(cx, |panel, cx| {
-                    if privacy_refused && !panel.admin.invite_only.contains(&person) {
-                        panel.admin.invite_only.push(person.clone());
+                    if privacy_refused {
+                        crate::group_admin::invite_only::add(&panel.chat, &person);
                     }
                     if failure.is_none() {
-                        panel.admin.invite_only.retain(|kept| kept != &person);
+                        crate::group_admin::invite_only::remove(&panel.chat, &person);
                     }
                     if let Some(reason) = failure {
                         panel.tools.failures.push((number, reason));

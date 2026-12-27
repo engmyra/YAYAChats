@@ -109,11 +109,6 @@ pub(crate) struct Admin {
     /// People privacy would not let be added directly, waiting
     /// for the invite link to be sent to them instead.
     pub(crate) invite_for: Vec<ChatId>,
-    /// People whose privacy already refused a direct add, whether
-    /// or not the link has been sent since: sending the link empties
-    /// `invite_for`, and the add must stay refused for them anyway
-    /// (fix339).
-    pub(crate) invite_only: Vec<ChatId>,
     /// People just added, offered recent messages in the profile
     /// as the phone offers them right after adding.
     pub(crate) share_offer: Vec<ChatId>,
@@ -123,6 +118,104 @@ pub(crate) struct Admin {
     pub(crate) confirm_leave: bool,
     /// The group's permissions are open in its profile.
     pub(crate) permissions: bool,
+}
+
+/// People whose privacy already refused a direct add to a group,
+/// kept outside the profile panel and on disk beside the log
+/// (`invite-only.txt`, one `group person refused-at` line each):
+/// closing and reopening the profile, or restarting the app, must
+/// not forget and send the same refused add to WhatsApp again —
+/// repeated refusals are what got this device removed (fix340).
+/// An entry rests 30 days, long enough to stop refusal chains,
+/// short enough that a person who later opens their privacy can
+/// be added directly again. Joining the group clears it at once.
+pub(crate) mod invite_only {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use natizap_protocol::ChatId;
+
+    const REST_SECS: i64 = 30 * 24 * 60 * 60;
+
+    static KEPT: Mutex<Option<HashMap<(String, String), i64>>> = Mutex::new(None);
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
+    }
+
+    fn file() -> Option<PathBuf> {
+        natizap_ui::log_path()?
+            .parent()
+            .map(|dir| dir.join("invite-only.txt"))
+    }
+
+    fn load() -> HashMap<(String, String), i64> {
+        let mut kept = HashMap::new();
+        if let Some(text) = file().and_then(|path| std::fs::read_to_string(path).ok()) {
+            for line in text.lines() {
+                let mut parts = line.split_whitespace();
+                if let (Some(group), Some(person), Some(at)) =
+                    (parts.next(), parts.next(), parts.next())
+                    && let Ok(at) = at.parse::<i64>()
+                    && now() - at < REST_SECS
+                {
+                    kept.insert((group.to_owned(), person.to_owned()), at);
+                }
+            }
+        }
+        kept
+    }
+
+    fn save(kept: &HashMap<(String, String), i64>) {
+        if let Some(path) = file() {
+            let mut lines: Vec<String> = kept
+                .iter()
+                .map(|((group, person), at)| format!("{group} {person} {at}"))
+                .collect();
+            lines.sort();
+            let tmp = path.with_extension("txt.tmp");
+            if std::fs::write(&tmp, lines.join("\n")).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    fn with<R>(act: impl FnOnce(&mut HashMap<(String, String), i64>) -> R) -> R {
+        let mut held = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kept = held.get_or_insert_with(load);
+        act(kept)
+    }
+
+    pub(crate) fn contains(group: &ChatId, person: &ChatId) -> bool {
+        with(|kept| {
+            kept.get(&(group.as_str().to_owned(), person.as_str().to_owned()))
+                .is_some_and(|at| now() - at < REST_SECS)
+        })
+    }
+
+    pub(crate) fn add(group: &ChatId, person: &ChatId) {
+        with(|kept| {
+            kept.insert(
+                (group.as_str().to_owned(), person.as_str().to_owned()),
+                now(),
+            );
+            save(kept);
+        });
+    }
+
+    pub(crate) fn remove(group: &ChatId, person: &ChatId) {
+        with(|kept| {
+            if kept
+                .remove(&(group.as_str().to_owned(), person.as_str().to_owned()))
+                .is_some()
+            {
+                save(kept);
+            }
+        });
+    }
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
@@ -516,7 +609,7 @@ impl ProfilePanel {
                     })
                 });
             if already {
-                self.admin.invite_only.retain(|kept| kept != person);
+                invite_only::remove(&self.chat, person);
                 self.admin.invite_for.retain(|kept| kept != person);
             } else if !deduped.contains(person) {
                 deduped.push(person.clone());
@@ -530,12 +623,12 @@ impl ProfilePanel {
         // Privacy refused a direct add for someone here already: the
         // invite is the only way in, and a second add is one more
         // refusal on a session that is watched for them. Checked
-        // against `invite_only`, not `invite_for`, because sending the
+        // against the kept invite-only guard, not `invite_for`, because sending the
         // link empties the latter (fix339).
         if change == MemberChange::Add
             && deduped
                 .iter()
-                .any(|person| self.admin.invite_only.contains(person))
+                .any(|person| invite_only::contains(&self.chat, person))
         {
             self.admin.note = Some(
                 cx.tr(
@@ -646,10 +739,11 @@ impl ProfilePanel {
                     // Anyone who did get in no longer needs the
                     // invite route, so the next add for them is
                     // asked as usual (fix339).
-                    panel
-                        .admin
-                        .invite_only
-                        .retain(|kept| !added_people.contains(kept) || refused.contains(kept));
+                    for person in &added_people {
+                        if !refused.contains(person) {
+                            invite_only::remove(&panel.chat, person);
+                        }
+                    }
                     // Say where sharing recent messages lives, now
                     // there is a new member to share with, instead
                     // of leaving it to be found in their menu.
@@ -766,9 +860,7 @@ impl ProfilePanel {
         // unlinking this device (fix325).
         let count = people.len();
         for person in &people {
-            if !self.admin.invite_only.contains(person) {
-                self.admin.invite_only.push(person.clone());
-            }
+            invite_only::add(&self.chat, person);
         }
         self.admin.invite_for = people;
         self.admin.note = Some(
