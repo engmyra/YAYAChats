@@ -208,8 +208,15 @@ impl StickerShelf {
         if !self.fallback_dirs.contains(&old) {
             self.fallback_dirs.push(old);
         }
-        for favorite in &mut self.favorites {
-            favorite.file = self.existing_file(&favorite.sticker.hash);
+        // Collect first: existing_file borrows self while the
+        // favorites are borrowed mutably (fix342).
+        let files: Vec<Option<PathBuf>> = self
+            .favorites
+            .iter()
+            .map(|favorite| self.existing_file(&favorite.sticker.hash))
+            .collect();
+        for (favorite, file) in self.favorites.iter_mut().zip(files) {
+            favorite.file = file;
         }
         self.note_counts("dir changed");
         // A hash that rested at the retry cap in the old
