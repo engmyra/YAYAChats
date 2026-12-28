@@ -111,7 +111,7 @@ impl Root {
             }
         })
         .detach();
-        Self::place_calls(&view, cx);
+        Self::place_calls(&view, window, cx);
         Self::take_plans(&view, cx);
         Self::share_drafts(&view, &wiring.chat_list, cx);
         Self::share_contacts(&view, pane, wiring, window, cx);
@@ -181,7 +181,11 @@ impl Root {
     }
 
     /// Calls the chat whose header asks.
-    fn place_calls(conversation: &Entity<ConversationView>, cx: &mut Context<Self>) {
+    fn place_calls(
+        conversation: &Entity<ConversationView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.subscribe(
             conversation,
             |root, _, CallRequested { peer, video }, cx| {
@@ -201,9 +205,13 @@ impl Root {
         )
         .detach();
         // Add to calendar on the same card: the app's own calendar,
-        // once per invitation however often it is pressed.
-        cx.subscribe(
+        // once per invitation however often it is pressed, and the
+        // calendar shown either way (fix391) — added in silence
+        // behind the chat, the button read as doing nothing, and
+        // pressed again it could add the call a second time.
+        cx.subscribe_in(
             conversation,
+            window,
             |root,
              _,
              ScheduledCallCalendarRequested {
@@ -211,34 +219,50 @@ impl Root {
                  message_id,
                  call,
              },
+             window,
              cx| {
-                use chrono::{Local, TimeZone as _};
+                use chrono::{Local, TimeZone as _, Timelike as _};
                 let Some(start) = Local.timestamp_opt(call.start, 0).single() else {
                     return;
                 };
+                // The store keeps a time to the minute, so the
+                // guard compares to the minute too: with seconds
+                // kept here it never matched what was stored, and
+                // every press added the call again. The title
+                // compared is the one stored, fallback included.
                 let when = When {
                     date: start.date_naive(),
-                    time: Some(start.time()),
+                    time: start
+                        .time()
+                        .with_second(0)
+                        .and_then(|time| time.with_nanosecond(0)),
+                };
+                let title = if call.title.is_empty() {
+                    "Scheduled call".to_owned()
+                } else {
+                    call.title.clone()
                 };
                 let calendar = root.calendar.read(cx);
                 let already = calendar.events().iter().any(|event| {
-                    event.title == call.title
-                        && event.when == when
-                        && event.chat.as_ref() == Some(chat)
+                    event.title == title && event.when == when && event.chat.as_ref() == Some(chat)
                 });
-                if !already {
+                if already {
+                    natizap_ui::log_note(&format!(
+                        "scheduled call already on the calendar: {title}"
+                    ));
+                } else {
                     calendar.add(NewEvent {
-                        title: if call.title.is_empty() {
-                            "Scheduled call".to_owned()
-                        } else {
-                            call.title.clone()
-                        },
+                        title: title.clone(),
                         when,
                         chat: Some(chat.clone()),
                         people: vec![chat.clone()],
                         proposal: Some(message_id.clone()),
                     });
+                    natizap_ui::log_note(&format!("scheduled call added to the calendar: {title}"));
                 }
+                // The visible answer, added or already there: the
+                // calendar itself, with the call on it.
+                root.show_calendar_place(window, cx);
             },
         )
         .detach();
