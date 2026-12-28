@@ -584,6 +584,29 @@ impl ChatListView {
                 )
             };
         }
+        // The chat list's Favorites, as on the phone: added or
+        // removed here, it follows there. Not the status
+        // saver's favourite star in a profile, and not a label
+        // in the submenu below.
+        if self.list.read(cx).can_favorite(row, cx) {
+            let favorite = row.favorite;
+            let (view, row) = (view.clone(), row.clone());
+            menu = menu.action(
+                Icon::Star,
+                cx.tr(if favorite {
+                    "Remove from Favorites"
+                } else {
+                    "Add to Favorites"
+                }),
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        this.list
+                            .update(cx, |list, cx| list.set_favorite(&row, !favorite, cx));
+                    });
+                },
+            );
+        }
         // Blurring this chat alone, whatever the privacy setting says.
         menu = menu.action(
             Icon::Blur,

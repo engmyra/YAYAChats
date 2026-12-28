@@ -499,6 +499,14 @@ pub(crate) struct ChatBook {
     /// Pin changes received/applied/skipped this run, for the
     /// diagnostic log line: counts only, never which chat.
     pin_counts: (u32, u32, u32),
+    /// The favorites as the phone last sent them, whole and in
+    /// its order, addresses as sent: sending a change back
+    /// replaces the phone's whole list, so a list rebuilt from
+    /// the known chats alone would drop a favorite whose chat
+    /// is not known here and shuffle the rest. Seeded at
+    /// restore from the persisted favorite chats until the
+    /// phone's list next arrives.
+    favorites: Vec<ChatId>,
     dirty: Dirty,
 }
 
@@ -509,6 +517,14 @@ impl ChatBook {
         aliases: impl IntoIterator<Item = (ChatId, ChatId)>,
         people: impl IntoIterator<Item = (ChatId, Person)>,
     ) -> Self {
+        let chats: Vec<Chat> = chats.into_iter().collect();
+        // Until the phone's whole list next arrives, the
+        // persisted favorite chats are the best list there is.
+        let favorites = chats
+            .iter()
+            .filter(|chat| chat.favorite)
+            .map(|chat| chat.id.clone())
+            .collect();
         Self {
             chats: chats
                 .into_iter()
@@ -534,6 +550,7 @@ impl ChatBook {
             archive_action_at: HashMap::new(),
             archive_skip_logged: HashSet::new(),
             pin_counts: (0, 0, 0),
+            favorites,
             dirty: Dirty::default(),
         }
     }
@@ -1658,10 +1675,24 @@ impl ChatBook {
         at
     }
 
-    /// Applies `f` to the chat, creating it on first sight. Changes for chats
-    /// that do not belong in the list are dropped.
+    /// The favorites whole, in the phone's order, addresses as
+    /// sent: what a change here must start from, so nothing
+    /// the phone keeps is dropped on the way back.
+    pub(crate) fn favorites(&self) -> &[ChatId] {
+        &self.favorites
+    }
+
     /// Makes `ids` the favorites, and only them.
     fn set_favorites(&mut self, ids: &[ChatId]) {
+        // Kept whole and as sent, a repeat only once: this is
+        // the list a later change here sends back.
+        let mut kept: Vec<ChatId> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !kept.contains(id) {
+                kept.push(id.clone());
+            }
+        }
+        self.favorites = kept;
         let wanted: HashSet<ChatId> = ids.iter().map(|id| self.resolve(id).clone()).collect();
         for chat in self.chats.values_mut() {
             let favorite = wanted.contains(&chat.id);
@@ -1672,6 +1703,8 @@ impl ChatBook {
         }
     }
 
+    /// Applies `f` to the chat, creating it on first sight. Changes for chats
+    /// that do not belong in the list are dropped.
     fn update(&mut self, id: &ChatId, f: impl FnOnce(&mut Chat)) {
         let id = self.resolve(id).clone();
         if !id.is_conversation() {
@@ -2202,6 +2235,19 @@ mod tests {
             id("a@s.whatsapp.net"),
             id("b@s.whatsapp.net"),
         ]));
+        // The whole list is kept as sent, in the phone's order,
+        // a favorite with no known chat included: a change
+        // here sends it back whole, and rebuilding it from the
+        // known chats would drop that one from the phone.
+        book.apply(ChatChange::Favorites(vec![
+            id("b@s.whatsapp.net"),
+            id("unknown@s.whatsapp.net"),
+            id("b@s.whatsapp.net"),
+        ]));
+        assert_eq!(
+            book.favorites(),
+            [id("b@s.whatsapp.net"), id("unknown@s.whatsapp.net")]
+        );
         book.apply(ChatChange::Favorites(vec![id("b@s.whatsapp.net")]));
         let favorites: Vec<&str> = book
             .listed(0)

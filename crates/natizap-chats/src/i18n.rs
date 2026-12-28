@@ -61,8 +61,8 @@ pub const PT_BR: Catalog = &[
     ("No chats here", "Nenhuma conversa aqui"),
     ("You're all caught up", "Você está em dia"),
     (
-        "No favorites: add them on your phone",
-        "Nenhuma favorita: adicione pelo celular",
+        "No favorites yet: right-click a chat to add one",
+        "Nenhuma favorita ainda: clique com o botão direito em uma conversa para adicionar",
     ),
     ("No groups", "Nenhum grupo"),
     // Typing.
@@ -195,6 +195,8 @@ pub const PT_BR: Catalog = &[
     ),
     ("Pin chat", "Fixar conversa"),
     ("Unpin chat", "Desafixar conversa"),
+    ("Add to Favorites", "Adicionar às Favoritas"),
+    ("Remove from Favorites", "Remover das Favoritas"),
     ("Mark as read", "Marcar como lida"),
     ("Mark as unread", "Marcar como não lida"),
     ("Block", "Bloquear"),

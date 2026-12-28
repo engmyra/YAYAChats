@@ -3,9 +3,11 @@
 //! blocking the person behind it.
 
 use gpui::{App, Task};
+use whatsapp_rust::wacore::appstate::schemas;
+use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{ClearChatOptions, Jid, MediaDeletion, StarredMessages, message_range};
 
-use crate::actions::jid;
+use crate::actions::{jid, now_ms};
 use crate::{ActionError, ChatId, Protocol};
 
 /// A change to a whole chat, as the chat list offers it.
@@ -81,6 +83,51 @@ impl Protocol {
                 ChatAction::Delete => actions.delete_chat(&jid, false, range).await,
             };
             result.map_err(|error| ActionError::Rejected(error.to_string()))
+        })
+    }
+
+    /// Makes `favorites` the account's favorite chats, in that
+    /// order, on all of its devices. WhatsApp keeps one mutation
+    /// for the whole list (`favorites` in `regular_high`, indexed
+    /// by that word alone), so every send carries the complete
+    /// list and replaces the one before; an empty list is how the
+    /// last favorite goes, not a removal mutation. There is no
+    /// typed helper for it in whatsapp-rust, so this goes through
+    /// `send_app_state_action`, as label edits and favorite
+    /// stickers do. This is the chat list's Favorites, not the
+    /// status saver's favourites and not a label.
+    pub fn set_favorites(&self, favorites: Vec<ChatId>, cx: &App) -> Task<Result<(), ActionError>> {
+        let mut ids = Vec::with_capacity(favorites.len());
+        for favorite in &favorites {
+            match jid(favorite) {
+                Ok(jid) => ids.push(jid.to_non_ad().to_string()),
+                Err(error) => return Task::ready(Err(error)),
+            }
+        }
+        self.connection.run(cx, move |client| async move {
+            let value = {
+                let mut proto = wa::SyncActionValue::default();
+                proto.favorites_action = {
+                    let mut proto = wa::sync_action_value::FavoritesAction::default();
+                    proto.favorites = ids
+                        .into_iter()
+                        .map(|id| {
+                            let mut proto =
+                                wa::sync_action_value::favorites_action::Favorite::default();
+                            proto.id = Some(id);
+                            proto
+                        })
+                        .collect();
+                    proto
+                }
+                .into();
+                proto.timestamp = Some(now_ms());
+                proto
+            };
+            client
+                .send_app_state_action(&schemas::FAVORITES, &[], &value)
+                .await
+                .map_err(|error| ActionError::Rejected(error.to_string()))
         })
     }
 

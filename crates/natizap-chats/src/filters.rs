@@ -14,7 +14,7 @@ pub(crate) enum Filter {
     #[default]
     All,
     Unread,
-    /// The favorites the phone keeps.
+    /// The favorites the phone and this app keep together.
     Favorites,
     Groups,
     /// Contacts to follow up, kept on this computer.
@@ -73,7 +73,7 @@ pub(crate) fn none_shown(filter: Filter, theme: Theme, cx: &App) -> Div {
         .child(cx.tr(match filter {
             Filter::All => "No chats here",
             Filter::Unread => "You're all caught up",
-            Filter::Favorites => "No favorites: add them on your phone",
+            Filter::Favorites => "No favorites yet: right-click a chat to add one",
             Filter::Groups => "No groups",
             Filter::FollowUps => "No follow-ups: add one from a contact's profile",
         }))

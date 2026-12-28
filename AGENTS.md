@@ -380,7 +380,10 @@ drafts, saving a fourth removes the oldest by when it was last saved
 addresses counting together), and the draft just saved or being
 edited is never the one removed — unsent text stays its own single
 draft per chat. A right click on a chat in the list
-archives, mutes, pins, marks it read or blocks through `ChatList`
+archives, mutes, pins, adds it to or removes it from Favorites
+(the phone's whole list, kept as sent and sent back whole, so a
+favorite whose chat is unknown here is never dropped), marks it
+read or blocks through `ChatList`
 itself; its submenus (download files automatically, labels and their
 edit picker, snooze) fly out beside the menu, which stays showing,
 flipping to its left when the window has no room on the right; a

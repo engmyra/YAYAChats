@@ -293,6 +293,9 @@ struct Snapshot {
     archived: Arc<[ChatRow]>,
     snoozed: Arc<[ChatRow]>,
     locked: Arc<[ChatRow]>,
+    /// The favorites whole, in the phone's order: a change
+    /// here starts from this list and sends it back whole.
+    favorites: Arc<[ChatId]>,
     names: Arc<HashMap<ChatId, PersonName>>,
     /// Banner text about the chat cache (fallback, blocked or
     /// cleared claim); `None` when healthy.
@@ -554,6 +557,13 @@ impl ChatList {
     #[must_use]
     pub fn rows(&self) -> &Arc<[ChatRow]> {
         &self.snapshot.rows
+    }
+
+    /// The favorites whole, in the phone's order, addresses as
+    /// sent: what adding or removing one here starts from.
+    #[must_use]
+    pub(crate) fn favorites(&self) -> Arc<[ChatId]> {
+        Arc::clone(&self.snapshot.favorites)
     }
 
     /// Banner text about this account's chat cache, when it fell
@@ -1825,6 +1835,7 @@ fn snapshot(
         archived: rows(book.archived()),
         snoozed: rows(snoozed),
         locked: rows(book.locked()),
+        favorites: Arc::from(book.favorites()),
         names: names.clone(),
         notice,
         repaired: Vec::new(),

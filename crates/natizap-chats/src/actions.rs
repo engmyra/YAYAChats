@@ -96,6 +96,67 @@ impl ChatList {
         pinned.len() < MAX_PINNED
     }
 
+    /// Whether `row` may be put among the Favorites: a chat
+    /// with people, a group included, but not a channel, the
+    /// status broadcast or this account itself. Not the status
+    /// saver's favourite star and not a label: those stay as
+    /// they are.
+    #[must_use]
+    pub fn can_favorite(&self, row: &ChatRow, cx: &App) -> bool {
+        let protocol = self.protocol.read(cx);
+        row.id.is_conversation() && !row.addresses.iter().any(|address| protocol.is_own(address))
+    }
+
+    /// Puts `row`'s chat among the Favorites (`true`) or takes
+    /// it out, here at once and on the account's other
+    /// devices. WhatsApp keeps one list for the whole account,
+    /// so the phone's list as last received goes back whole
+    /// with this one chat added at its end or taken out under
+    /// every address it goes by; nothing else in it moves. A
+    /// send WhatsApp refuses puts the old list back here and
+    /// says so in the log, rather than leaving this computer
+    /// showing a favorite the phone never got.
+    pub fn set_favorite(&mut self, row: &ChatRow, favorite: bool, cx: &mut Context<Self>) {
+        let before: Vec<ChatId> = self.favorites().iter().cloned().collect();
+        // The address the phone knows the chat under, as a pin
+        // goes: its phone number when one is known. A group
+        // and a bot go by their own address; a person known
+        // only by LID goes by that.
+        let named = if row.id.is_group() || row.id.is_bot() {
+            row.id.clone()
+        } else {
+            row.addresses
+                .iter()
+                .find(|address| address.phone_number().is_some())
+                .unwrap_or(&row.id)
+                .clone()
+        };
+        let after = favorites_with(&before, &row.addresses, &named, favorite);
+        if after == before {
+            return;
+        }
+        self.send(Input::Change(ChatChange::Favorites(after.clone())));
+        let sending = self.protocol.read(cx).set_favorites(after, cx);
+        cx.spawn(async move |this, _cx| match sending.await {
+            Ok(()) => {
+                natizap_ui::log_note(&format!(
+                    "favorites sync sent to WhatsApp: favorite={favorite}"
+                ));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    favorite,
+                    "favorite not synced to the other devices; putting the old list back"
+                );
+                let _ = this.update(_cx, |list, _cx| {
+                    list.send(Input::Change(ChatChange::Favorites(before)));
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Whether `row` is a person who can be blocked: not a group, a
     /// channel or this account itself.
     #[must_use]
@@ -240,5 +301,93 @@ impl ChatList {
             Err(error) => tracing::warn!(%error, "could not read who is blocked"),
         })
         .detach();
+    }
+}
+
+/// `before`, the phone's favorites whole, with the chat going
+/// by `addresses` taken out under every one of them and, when
+/// `favorite`, put back at the end as `named`. Every other
+/// entry keeps its place and its address as sent, a favorite
+/// whose chat is not known here included.
+fn favorites_with(
+    before: &[ChatId],
+    addresses: &[ChatId],
+    named: &ChatId,
+    favorite: bool,
+) -> Vec<ChatId> {
+    let mut after: Vec<ChatId> = before
+        .iter()
+        .filter(|kept| !addresses.contains(kept))
+        .cloned()
+        .collect();
+    if favorite {
+        after.push(named.clone());
+    }
+    after
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(list: &[&str]) -> Vec<ChatId> {
+        list.iter().map(|id| ChatId::new(id)).collect()
+    }
+
+    #[test]
+    fn adding_a_favorite_keeps_the_rest_of_the_phones_list() {
+        // A group, a person under their LID, and a favorite
+        // whose chat this computer does not know: none of them
+        // moves or goes when another chat is added.
+        let before = ids(&["120363@g.us", "111@lid", "unknown@s.whatsapp.net"]);
+        let after = favorites_with(
+            &before,
+            &ids(&["222@lid", "222@s.whatsapp.net"]),
+            &ChatId::new("222@s.whatsapp.net"),
+            true,
+        );
+        assert_eq!(
+            after,
+            ids(&[
+                "120363@g.us",
+                "111@lid",
+                "unknown@s.whatsapp.net",
+                "222@s.whatsapp.net",
+            ])
+        );
+    }
+
+    #[test]
+    fn removing_a_favorite_takes_it_out_under_every_address() {
+        // Kept under the LID on the phone, listed under the
+        // number here: removing sweeps both, and the last one
+        // out leaves the empty list WhatsApp expects.
+        let before = ids(&["111@lid", "120363@g.us"]);
+        let after = favorites_with(
+            &before,
+            &ids(&["111@s.whatsapp.net", "111@lid"]),
+            &ChatId::new("111@s.whatsapp.net"),
+            false,
+        );
+        assert_eq!(after, ids(&["120363@g.us"]));
+        let after = favorites_with(
+            &after,
+            &ids(&["120363@g.us"]),
+            &ChatId::new("120363@g.us"),
+            false,
+        );
+        assert!(after.is_empty());
+    }
+
+    #[test]
+    fn adding_a_favorite_already_kept_under_an_alias_keeps_it_once() {
+        let before = ids(&["111@lid"]);
+        let after = favorites_with(
+            &before,
+            &ids(&["111@s.whatsapp.net", "111@lid"]),
+            &ChatId::new("111@s.whatsapp.net"),
+            true,
+        );
+        assert_eq!(after, ids(&["111@s.whatsapp.net"]));
     }
 }
