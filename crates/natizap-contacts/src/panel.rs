@@ -28,6 +28,12 @@ const PICTURE: f32 = 200.0;
 const COVERED_PICTURE: f32 = 140.0;
 /// Height of a business's banner.
 const COVER: f32 = 150.0;
+/// A business profile is compact: its banner, picture and spacing
+/// take less room than a contact's, so its details show without
+/// scrolling past dead space.
+const BUSINESS_COVER: f32 = 96.0;
+const BUSINESS_PICTURE: f32 = 120.0;
+const BUSINESS_COVERED_PICTURE: f32 = 96.0;
 
 /// The user wants to write to the person whose profile this is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,6 +281,7 @@ impl EventEmitter<DisappearingChosen> for ProfilePanel {}
 impl Render for ProfilePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        let business = self.business().is_some() || self.cover.is_some();
         div()
             .id("profile-panel")
             .size_full()
@@ -296,7 +303,7 @@ impl Render for ProfilePanel {
                     .children(self.cover.clone().map(|cover| {
                         img(cover)
                             .w_full()
-                            .h(px(COVER))
+                            .h(px(if business { BUSINESS_COVER } else { COVER }))
                             .flex_none()
                             .object_fit(ObjectFit::Cover)
                     }))
@@ -306,24 +313,37 @@ impl Render for ProfilePanel {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap_2()
-                            .px_6()
-                            .pb_8()
-                            .when(self.cover.is_none(), Styled::pt_8)
+                            .gap(px(if business { 4.0 } else { 8.0 }))
+                            .px(px(if business { 16.0 } else { 24.0 }))
+                            .pb(px(if business { 16.0 } else { 32.0 }))
+                            .when(self.cover.is_none(), |body| {
+                                body.pt(px(if business { 16.0 } else { 32.0 }))
+                            })
                             .child(self.picture(cx))
                             .child(self.identity(theme, cx))
                             .children(self.copy_actions(theme, cx))
                             .children(self.message_button(cx))
                             .children(self.add_contact_section(cx))
                             .children(self.crm.at_top.then(|| self.crm_section(cx)).flatten())
-                            .child(div().w_full().py_4().child(separator(theme)))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .py(px(if business { 8.0 } else { 16.0 }))
+                                    .child(separator(theme)),
+                            )
                             // Without details, a separator under them would
                             // leave an empty band between two lines.
                             .children(self.details(theme, cx).map(|details| {
                                 div()
                                     .w_full()
                                     .child(details)
-                                    .child(div().w_full().pt_4().pb_2().child(separator(theme)))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .pt(px(if business { 8.0 } else { 16.0 }))
+                                            .pb(px(if business { 4.0 } else { 8.0 }))
+                                            .child(separator(theme)),
+                                    )
                             }))
                             .child(self.sections(cx))
                             .children((!self.crm.at_top).then(|| self.crm_section(cx)).flatten())
@@ -392,7 +412,7 @@ impl ProfilePanel {
             "Contact info"
         });
         div()
-            .h(px(60.0))
+            .h(px(if self.business().is_some() { 48.0 } else { 60.0 }))
             .flex_none()
             .flex()
             .items_center()
@@ -424,10 +444,12 @@ impl ProfilePanel {
     /// clicking it shows it full size.
     fn picture(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
-        let size = if self.cover.is_some() {
-            COVERED_PICTURE
-        } else {
-            PICTURE
+        let business = self.business().is_some() || self.cover.is_some();
+        let size = match (business, self.cover.is_some()) {
+            (true, true) => BUSINESS_COVERED_PICTURE,
+            (true, false) => BUSINESS_PICTURE,
+            (false, true) => COVERED_PICTURE,
+            (false, false) => PICTURE,
         };
         let picture = if let Some(picture) = &self.picture {
             div().size(px(size)).child(
@@ -551,12 +573,12 @@ impl ProfilePanel {
             .flex()
             .flex_col()
             .items_center()
-            .gap_1()
-            .pt_3()
+            .gap(px(if business.is_some() { 2.0 } else { 4.0 }))
+            .pt(px(if business.is_some() { 4.0 } else { 12.0 }))
             .child(
                 div()
                     .text_center()
-                    .text_size(px(22.0))
+                    .text_size(px(if business.is_some() { 19.0 } else { 22.0 }))
                     // The interface font at medium weight: the display font
                     // and heavier weights draw symbols such as ♥ in their
                     // own monochrome glyphs instead of the emoji font's.
@@ -591,7 +613,7 @@ impl ProfilePanel {
                 }
                 .map(|line| {
                     div()
-                        .text_size(px(15.0))
+                        .text_size(px(if business.is_some() { 13.5 } else { 15.0 }))
                         .text_color(rgb(theme.muted))
                         .child(line)
                 }),
@@ -615,7 +637,7 @@ impl ProfilePanel {
                     .and_then(|business| business.category.clone())
                     .map(|category| {
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
                             .child(category)
                     }),
@@ -630,10 +652,9 @@ impl ProfilePanel {
                     div().text_color(rgb(color)).child(cx.tr(label))
                 });
                 div()
-                    .pt_1()
                     .flex()
                     .gap_1p5()
-                    .text_size(px(13.5))
+                    .text_size(px(12.5))
                     .children(status)
                     .child(div().text_color(rgb(theme.muted)).child(today.hours))
             }))
@@ -681,7 +702,15 @@ impl ProfilePanel {
             .as_ref()
             .map_or_else(Vec::new, |business| business_fields(business, theme, cx));
         let shown: Vec<Div> = about.into_iter().chain(business).collect();
-        (!shown.is_empty()).then(|| div().w_full().flex().flex_col().gap_4().children(shown))
+        let compact = profile.business.is_some();
+        (!shown.is_empty()).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(if compact { 8.0 } else { 16.0 }))
+                .children(shown)
+        })
     }
 }
 

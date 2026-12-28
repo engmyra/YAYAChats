@@ -80,19 +80,19 @@ impl Render for OwnProfile {
                                         .w_full()
                                         .flex()
                                         .flex_col()
-                                        .gap_3()
-                                        .child(div().w_full().py_4().child(separator(theme)))
+                                        .gap_2()
+                                        .child(div().w_full().py_2().child(separator(theme)))
                                         .child(
                                             div()
                                                 .font_family(DISPLAY_FONT)
-                                                .text_size(px(16.0))
+                                                .text_size(px(14.5))
                                                 .font_weight(FontWeight::BOLD)
                                                 .child(cx.tr("Business info")),
                                         )
                                         .child(business_info(business, theme, cx))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(11.5))
                                                 .text_color(rgb(theme.muted))
                                                 .child(
                                                     cx.tr("Change these from WhatsApp Business \
