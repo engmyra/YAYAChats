@@ -264,7 +264,26 @@ pub(crate) async fn send_extra(
         // what the phone shows as the invitation card and in its
         // Calls Upcoming list.
         Extra::ScheduledCall(call) => {
-            let join_link = match call.join_link.clone() {
+            // The invitation is the event message itself, never a
+            // text carrying its title (fix389): a blank title or a
+            // start already past is refused here, where the bubble
+            // shows the failure, instead of going out as something
+            // the phone can only show as plain words.
+            if call.title.trim().is_empty() || call.start <= 0 {
+                return Err(ActionError::Rejected(
+                    "a scheduled call needs a title and a start time".into(),
+                ));
+            }
+            // A link of the other kind (a voice link on a video
+            // call, or the reverse) makes the phone drop the card's
+            // Join and its Upcoming row, so only a link naming this
+            // call's own kind is kept; anything else is replaced
+            // with a fresh link of the right kind.
+            let kept = call.join_link.clone().filter(|link| {
+                let segment = if call.video { "/video/" } else { "/voice/" };
+                link.contains("call.whatsapp.com") && link.contains(segment)
+            });
+            let join_link = match kept {
                 Some(link) => link,
                 None => {
                     use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
@@ -286,9 +305,20 @@ pub(crate) async fn send_extra(
                 .build();
             params.description = call.description.clone();
             params.start_time = Some(call.start);
-            params.end_time = call.end;
+            // An end at or before the start is no end at all; the
+            // phone shows such an invitation without its card.
+            params.end_time = call.end.filter(|end| *end > call.start);
             params.join_link = Some(join_link);
             params.is_scheduled_call = Some(true);
+            // Named, as the phone names it: guests may not bring
+            // extra guests to a scheduled call.
+            params.extra_guests_allowed = Some(false);
+            tracing::info!(
+                chat = %to,
+                video = call.video,
+                start = call.start,
+                "sending a scheduled-call invitation"
+            );
             let (sent, _, secret) = client
                 .events()
                 .create(to, params)

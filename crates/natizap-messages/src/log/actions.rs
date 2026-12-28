@@ -5,7 +5,7 @@ use chrono::Local;
 use gpui::{AppContext as _, Context};
 use std::path::PathBuf;
 
-use natizap_protocol::{ChatId, ContentKind, Media, PinFor};
+use natizap_protocol::{ChatId, ContentKind, Extra, Media, PinFor};
 
 use super::Pane;
 use super::sending::send_note;
@@ -81,6 +81,34 @@ impl MessageLog {
         let mention_all =
             self.mention_all_allowed(pane) == Some(true) && crate::view::mentions::typed_all(&text);
         self.send(pane, text, None, &[], mention_all, cx);
+    }
+
+    /// Sends a failed scheduled-call invitation again as itself
+    /// (fix389), in place of the failed one. Its title is kept as
+    /// the bubble's text for previews, and sending that text again
+    /// is what put a plain message with only the call's name on
+    /// the invited phone: no card, no Join, no Upcoming row.
+    pub(crate) fn send_extra_again(
+        &mut self,
+        pane: Pane,
+        message_id: String,
+        extra: Extra,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
+            return;
+        };
+        send_note(
+            "retry",
+            &chat,
+            ContentKind::Text,
+            &format!("failed_id={message_id} scheduled_call=1"),
+        );
+        self.send_input(Input::from(MessageChange::Removed {
+            chat: chat.clone(),
+            id: message_id,
+        }));
+        self.send_extra_to(chat, extra, cx);
     }
 
     /// Sends a failed file again from its kept copy in the Sent

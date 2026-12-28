@@ -4,7 +4,7 @@ use std::path::Path;
 
 use gpui::prelude::*;
 use gpui::{App, ClipboardItem, Context, Pixels, Point, SharedString, WeakEntity, div, px, rgb};
-use natizap_protocol::{ContentKind, PinFor};
+use natizap_protocol::{ContentKind, Extra, PinFor};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, fill};
@@ -153,9 +153,42 @@ impl ConversationView {
             _ => None,
         };
         let mut menu = start.on_dismiss(close);
+        // A failed scheduled-call invitation goes again as the
+        // invitation (fix389), never as its title in a plain text:
+        // that is the message the invited phone showed, with no
+        // card and no Join on it.
+        let failed_scheduled = match &bubble.body {
+            Body::Content {
+                extra: Some(extra @ Extra::ScheduledCall(_)),
+                ..
+            } if bubble.delivery == Delivery::Failed => Some(extra.clone()),
+            _ => None,
+        };
+        if let Some(extra) = failed_scheduled {
+            let (sending, id) = (view.clone(), bubble.id.to_string());
+            menu = menu.action(Icon::Send, cx.tr("Send again"), move |_, cx| {
+                let extra = extra.clone();
+                let _ = sending.update(cx, |view, cx| {
+                    view.close_message_popup(cx);
+                    let pane = view.pane;
+                    view.log.update(cx, |log, cx| {
+                        log.send_extra_again(pane, id.clone(), extra, cx);
+                    });
+                });
+            });
+        }
         // A text alone: sending a failed photo's caption again would lose
-        // the photo.
-        let failed_text = bubble.delivery == Delivery::Failed && bubble.media.is_none();
+        // the photo. A scheduled call's title is not a text to send
+        // again either; the branch above sends the invitation.
+        let failed_text = bubble.delivery == Delivery::Failed
+            && bubble.media.is_none()
+            && !matches!(
+                &bubble.body,
+                Body::Content {
+                    extra: Some(Extra::ScheduledCall(_)),
+                    ..
+                }
+            );
         if let (true, Some(text)) = (failed_text, &bubble.source_text) {
             let (sending, id, text) = (view.clone(), bubble.id.to_string(), text.clone());
             menu = menu.action(Icon::Send, cx.tr("Send again"), move |_, cx| {
