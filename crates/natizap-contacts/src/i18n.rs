@@ -302,7 +302,7 @@ pub const PT_BR: Catalog = &[
         "Não foi possível responder ao pedido: {error}",
     ),
     // Notes and follow-ups.
-    ("Notes & follow-up", "Notas e acompanhamento"),
+    ("Notes & tags", "Notas e tags"),
     ("Edit", "Editar"),
     ("Add", "Adicionar"),
     (

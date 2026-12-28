@@ -37,7 +37,7 @@ impl ProfilePanel {
                             .flex_1()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(cx.tr("Notes & follow-up")),
+                            .child(cx.tr("Notes & tags")),
                     )
                     .when(!editing, |head| {
                         head.child(
