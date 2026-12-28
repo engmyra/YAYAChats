@@ -52,6 +52,11 @@ pub use stepping::{ChatAt, ChatStep, NextChat, NextUnreadChat, PreviousChat};
 const ROW_HEIGHT: f32 = 68.0;
 const AVATAR_SIZE: f32 = 44.0;
 
+/// A chat row's height at the view zoom in force.
+fn row_height() -> f32 {
+    natizap_ui::zoomed_f32(ROW_HEIGHT)
+}
+
 /// One row the list draws: a chat, and the message a search found in it
 /// when the row is one the search merged into its Chats section.
 #[derive(Debug, Clone)]
@@ -373,12 +378,12 @@ impl ChatListView {
             && let Some((old_context, old_ids)) = &self.anchored_rows
             && *old_context == context
         {
-            let index = (f32::from(top) / ROW_HEIGHT) as usize;
+            let index = (f32::from(top) / row_height()) as usize;
             if let Some(id) = old_ids.get(index)
                 && let Some(moved) = rows.iter().position(|row| &row.id == id)
                 && moved != index
             {
-                let shift = (moved as f32 - index as f32) * ROW_HEIGHT;
+                let shift = (moved as f32 - index as f32) * row_height();
                 self.scroll.set_scroll_top(top + px(shift));
             }
         }
@@ -602,7 +607,12 @@ impl ChatListView {
                         let picture = this
                             .pictures
                             .update(cx, |pictures, cx| pictures.picture(&row.id, cx));
-                        let face = avatar(row.id.as_str(), &row.title, picture, px(AVATAR_SIZE));
+                        let face = avatar(
+                            row.id.as_str(),
+                            &row.title,
+                            picture,
+                            natizap_ui::zoomed(AVATAR_SIZE),
+                        );
                         let ring = row
                             .addresses
                             .iter()
@@ -694,7 +704,7 @@ impl ChatListView {
                                     || this.blur_mode.obscures_previews()
                                     || row.blurred);
                         let face = if hide_name {
-                            blur_disc(AVATAR_SIZE, theme).into_any_element()
+                            blur_disc(natizap_ui::zoomed_f32(AVATAR_SIZE), theme).into_any_element()
                         } else {
                             face
                         };
@@ -903,14 +913,14 @@ fn placeholder_rows(theme: Theme) -> Div {
         .px_2()
         .children((0..7_usize).map(|index| {
             div()
-                .h(px(ROW_HEIGHT))
+                .h(px(row_height()))
                 .px_3()
                 .flex()
                 .items_center()
                 .gap_3()
                 .child(skeleton(
                     ("chat-avatar", index),
-                    div().size(px(AVATAR_SIZE)).flex_none().rounded_full(),
+                    div().size(natizap_ui::zoomed(AVATAR_SIZE)).flex_none().rounded_full(),
                     theme,
                 ))
                 .child(

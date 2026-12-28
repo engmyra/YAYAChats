@@ -14,7 +14,7 @@ use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{Tr as _, fill, scrollbar};
 
-use super::{ChatListView, ListRow, ROW_HEIGHT};
+use super::{ChatListView, ListRow, row_height};
 use crate::list::ChatRow;
 
 /// The chats a search shows at most this many rows of, so the messages
@@ -141,7 +141,7 @@ impl ChatListView {
         let shown = total.min(cap);
         let visible = shown.min(MOST_MERGED_ROWS);
         let more = total - shown;
-        let rows_height = ROW_HEIGHT * f32::from(u8::try_from(visible).unwrap_or(u8::MAX));
+        let rows_height = row_height() * f32::from(u8::try_from(visible).unwrap_or(u8::MAX));
         let chats = (!merged.is_empty()).then(|| {
             div()
                 .flex_none()
@@ -155,7 +155,7 @@ impl ChatListView {
                             div()
                                 .flex()
                                 .flex_col()
-                                .h(px(rows_height + if more > 0 { ROW_HEIGHT } else { 0.0 }))
+                                .h(px(rows_height + if more > 0 { row_height() } else { 0.0 }))
                                 .child(Self::chats(
                                     merged.into_iter().take(shown).collect(),
                                     &self.search_scroll,
@@ -255,7 +255,7 @@ fn same_chat(row: &ChatRow, chat: &ChatId) -> bool {
 fn more_row(more: usize, theme: Theme, cx: &mut Context<ChatListView>) -> Stateful<Div> {
     div()
         .id("search-chats-more")
-        .h(px(ROW_HEIGHT))
+        .h(px(row_height()))
         .w_full()
         .px_3()
         .flex()

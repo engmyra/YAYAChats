@@ -60,6 +60,8 @@ const SPACE_SHOWN: &str = "space_shown";
 const CHAT_LIST_HIDDEN: &str = "chat_list_hidden";
 /// The line saying the last run's chats reopen on start.
 const OPEN_LAST_CHAT: &str = "open_last_chat";
+/// The line saying how far the view is zoomed, in percent.
+const VIEW_ZOOM: &str = "view_zoom";
 
 /// The narrowest the side column opens: the chat list's filter chips
 /// fit side by side, in English and in Portuguese.
@@ -98,6 +100,8 @@ pub struct Layout {
     /// Whether the chats open last run reopen on start; off, the app
     /// starts with no chat open.
     open_last_chat: bool,
+    /// How far the view is zoomed, in percent (Ctrl+plus/minus).
+    view_zoom: u32,
     /// The part whose edge is being dragged, if one is.
     resizing: Option<Part>,
     spaces: Option<KeptSpaces>,
@@ -123,6 +127,7 @@ impl Layout {
             profile: Part::Profile.first(),
             chat_list_hidden: false,
             open_last_chat: false,
+            view_zoom: 100,
             resizing: None,
             spaces: None,
         };
@@ -207,6 +212,21 @@ impl Layout {
         }
     }
 
+    /// How far the view is zoomed, in percent.
+    #[must_use]
+    pub fn view_zoom(&self) -> u32 {
+        self.view_zoom
+    }
+
+    /// Zooms the view to `percent`, kept between runs.
+    pub fn set_view_zoom(&mut self, percent: u32, cx: &App) {
+        let percent = percent.clamp(natizap_ui::LEAST_ZOOM, natizap_ui::MOST_ZOOM);
+        if self.view_zoom != percent {
+            self.view_zoom = percent;
+            self.keep(cx);
+        }
+    }
+
     /// The spaces the last run left, if it left any.
     #[must_use]
     pub fn spaces(&self) -> Option<&KeptSpaces> {
@@ -259,6 +279,9 @@ impl Layout {
         }
         self.chat_list_hidden = value(CHAT_LIST_HIDDEN) == Some("true");
         self.open_last_chat = value(OPEN_LAST_CHAT) == Some("true");
+        if let Some(percent) = value(VIEW_ZOOM).and_then(|v| v.parse::<u32>().ok()) {
+            self.view_zoom = percent.clamp(natizap_ui::LEAST_ZOOM, natizap_ui::MOST_ZOOM);
+        }
         self.spaces = read_spaces(&value).or_else(|| read_old_space(&value));
     }
 
@@ -277,6 +300,9 @@ impl Layout {
         }
         if self.open_last_chat {
             let _ = writeln!(text, "{OPEN_LAST_CHAT}=true");
+        }
+        if self.view_zoom != 100 {
+            let _ = writeln!(text, "{VIEW_ZOOM}={}", self.view_zoom);
         }
         if let Some(spaces) = &self.spaces {
             write_spaces(&mut text, spaces);

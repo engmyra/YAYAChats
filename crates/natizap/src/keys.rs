@@ -17,6 +17,12 @@ actions!(
         OpenSettings,
         /// Lists every keyboard shortcut.
         ShowShortcuts,
+        /// Makes the chats and the chat list bigger.
+        ZoomIn,
+        /// Makes the chats and the chat list smaller.
+        ZoomOut,
+        /// Puts the view back to its usual size.
+        ZoomReset,
         /// Opens the command palette, to run any action by name.
         ShowPalette,
         /// Backs out of what is open, or goes to the chat before.
@@ -100,6 +106,16 @@ pub(crate) fn hotkeys() -> Rc<[HotkeyGroup]> {
         .unlisted(),
         Hotkey::new(Shortcut::new("secondary-r"), "Restart", Restart).unlisted(),
     ];
+    app.push(Hotkey::new(Shortcut::new("secondary-="), "Zoom in", ZoomIn));
+    app.push(
+        Hotkey::new(Shortcut::new("secondary-shift-="), "Zoom in", ZoomIn).unlisted(),
+    );
+    app.push(Hotkey::new(Shortcut::new("secondary--"), "Zoom out", ZoomOut));
+    app.push(Hotkey::new(
+        Shortcut::new("secondary-0"),
+        "Zoom reset",
+        ZoomReset,
+    ));
     app.extend(natizap_lock::hotkeys());
     app.extend(natizap_notifications::hotkeys());
     // Alt and the place's number on the rail, top to bottom.

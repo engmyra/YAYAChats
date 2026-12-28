@@ -21,7 +21,7 @@ use natizap_ui::{
     BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, found_line, verified_seal,
 };
 
-use super::ROW_HEIGHT;
+use super::row_height;
 use super::snooze::wake_label;
 use crate::book::PreviewDelivery;
 use crate::crm::CrmTag;
@@ -91,7 +91,7 @@ pub(super) fn chat_row(
 
     div()
         .id(SharedString::from(row.id.as_str().to_owned()))
-        .h(px(ROW_HEIGHT))
+        .h(px(row_height()))
         .w_full()
         .px_3()
         .flex()
@@ -118,7 +118,7 @@ pub(super) fn chat_row(
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(px(15.0))
+                            .text_size(natizap_ui::zoomed(15.0))
                             .font_weight(if has_unread {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -147,7 +147,7 @@ pub(super) fn chat_row(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .text_size(px(13.5))
+                        .text_size(natizap_ui::zoomed(13.5))
                         .line_height(relative(1.3))
                         .text_color(rgb(theme.muted))
                         .when(!typed && !locked_shut && !hide_preview, |line| {
@@ -228,7 +228,7 @@ pub(super) fn chat_row(
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(12.0))
+                                .text_size(natizap_ui::zoomed(12.0))
                                 .text_color(rgb(if has_unread && !row.muted {
                                     theme.accent
                                 } else {
@@ -381,7 +381,7 @@ pub(super) fn folded_row(
     let has_unread = row.unread > 0 || row.marked_unread;
     div()
         .id(SharedString::from(row.id.as_str().to_owned()))
-        .h(px(ROW_HEIGHT))
+        .h(px(row_height()))
         .w_full()
         .flex()
         .items_center()

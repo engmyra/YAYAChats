@@ -15,6 +15,7 @@ use natizap_ui::{CommandChosen, CommandPalette, PaletteDismissed, dialog, shortc
 use super::{Place, Root};
 use crate::keys::{
     AccountAt, GoBack, GoForward, OpenSettings, ShowCalendar, ShowCalls, ShowChannels, ShowChats,
+    ZoomIn, ZoomOut, ZoomReset,
     ShowCommunities, ShowPalette, ShowShortcuts, ShowStatus, ShowTasks,
 };
 
@@ -29,6 +30,24 @@ impl Root {
         cx.listener(move |root, _: &A, window, cx| root.show_place(place, window, cx))
     }
 
+    /// Ctrl+plus/minus: the chats and the list grow or shrink a step,
+    /// kept between runs in `layout.conf`.
+    pub(super) fn zoom_by(&mut self, step: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.shared.layout.read(cx).view_zoom() as i32;
+        self.zoom_to((now + step).max(0) as u32, window, cx);
+    }
+
+    /// Puts the view at `percent`, at once and between runs.
+    pub(super) fn zoom_to(&mut self, percent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.shared
+            .layout
+            .update(cx, |layout, cx| layout.set_view_zoom(percent, cx));
+        let percent = self.shared.layout.read(cx).view_zoom();
+        natizap_ui::set_view_zoom(percent);
+        window.set_rem_size(gpui::px(16.0 * percent as f32 / 100.0));
+        cx.notify();
+    }
+
     pub(super) fn answer_keys(root: Div, cx: &mut Context<Self>) -> Div {
         Self::answer_pane_keys(root, cx)
             .on_action(cx.listener(|root, _: &OpenSettings, _, cx| root.open_settings(cx)))
@@ -41,6 +60,15 @@ impl Root {
             )
             .on_action(cx.listener(|root, _: &GoBack, _, cx| root.go_back(cx)))
             .on_action(cx.listener(|root, _: &GoForward, _, cx| root.go_forward(cx)))
+            .on_action(cx.listener(|root, _: &ZoomIn, window, cx| {
+                root.zoom_by(natizap_ui::ZOOM_STEP as i32, window, cx);
+            }))
+            .on_action(cx.listener(|root, _: &ZoomOut, window, cx| {
+                root.zoom_by(-(natizap_ui::ZOOM_STEP as i32), window, cx);
+            }))
+            .on_action(cx.listener(|root, _: &ZoomReset, window, cx| {
+                root.zoom_to(100, window, cx);
+            }))
             .on_action(cx.listener(Self::lock_now))
             .on_action(cx.listener(Self::toggle_blur))
             .on_action(cx.listener(Self::toggle_focus))

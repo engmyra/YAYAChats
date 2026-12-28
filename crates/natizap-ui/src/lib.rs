@@ -38,6 +38,7 @@ mod search_line;
 mod shortcut;
 mod text_boundary;
 pub mod theme;
+mod view_zoom;
 mod zoom;
 
 pub use app_icon::{app_icon, brand_icon};
@@ -101,6 +102,9 @@ pub use remote_switches::{
 };
 pub use search_line::found_line;
 pub use shortcut::Shortcut;
+pub use view_zoom::{
+    LEAST_ZOOM, MOST_ZOOM, ZOOM_STEP, set_view_zoom, view_zoom, zoomed, zoomed_f32,
+};
 pub use zoom::{Vec2, Zoom};
 
 /// The actions a [`TextInput`] answers to, for a view that must catch one

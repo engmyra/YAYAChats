@@ -1115,6 +1115,11 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The kept zoom, in force from the first frame: the rem size
+        // carries the spacing and the messages' own text with it.
+        let zoom = self.shared.layout.read(cx).view_zoom();
+        natizap_ui::set_view_zoom(zoom);
+        window.set_rem_size(gpui::px(16.0 * zoom as f32 / 100.0));
         let theme = *cx.theme();
         let locked = self.locked_content();
         if locked.is_none()
