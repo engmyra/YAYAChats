@@ -70,6 +70,14 @@ fn stage_viewport(carousel: &Carousel, window: &Window) -> gpui::Size<gpui::Pixe
     viewport
 }
 
+/// Drops the items whose file is not on this computer, keeping
+/// `current` itself: it was opened by an explicit press, so it
+/// shows (and can be retried) even undownloaded, while the
+/// viewer around it holds downloaded items only.
+fn keep_downloaded(items: &mut Vec<Shelved>, current: &str) {
+    items.retain(|item| item.downloaded || item.media.fetch.message_id == current);
+}
+
 impl ConversationView {
     /// Opens `media` in the carousel, among the open chat's photos and
     /// videos.
@@ -155,7 +163,7 @@ impl ConversationView {
 
     /// Takes the chat's photos and videos as read, and makes the small
     /// copies the strip lacks.
-    fn shelve(&mut self, library: Library, cx: &mut Context<Self>) {
+    fn shelve(&mut self, mut library: Library, cx: &mut Context<Self>) {
         let Some(carousel) = self.carousel.as_mut() else {
             return;
         };
@@ -163,6 +171,17 @@ impl ConversationView {
         // making every missing copy decoded the whole chat
         // behind the opening picture.
         let current_id = carousel.current().fetch.message_id.clone();
+        // The viewer shows downloaded items only (Boss,
+        // 2026-12-28): undownloaded ones stood in the strip and
+        // the count as dead camera tiles, and stepping landed
+        // on files that could not be downloaded. What was
+        // opened by an explicit press stays, downloaded or
+        // not, so its Retry press still stands; everything
+        // around it is on this computer. Filtered before the
+        // place and the wanted copies are worked out, so
+        // their indices are the shelf's own.
+        keep_downloaded(&mut library.media, &current_id);
+        keep_downloaded(&mut library.status, &current_id);
         let at = library
             .media
             .iter()
@@ -179,11 +198,15 @@ impl ConversationView {
 
     /// Takes a shelf already read (the all-chats page) and
     /// makes the small copies near what shows.
-    fn shelve_items(&mut self, items: Vec<Shelved>, cx: &mut Context<Self>) {
+    fn shelve_items(&mut self, mut items: Vec<Shelved>, cx: &mut Context<Self>) {
         let Some(carousel) = self.carousel.as_ref() else {
             return;
         };
         let current_id = carousel.current().fetch.message_id.clone();
+        // Downloaded only, as in `shelve` above: a status page
+        // shelved undownloaded items too, and they do not
+        // stand in the viewer around what was opened.
+        keep_downloaded(&mut items, &current_id);
         let at = items
             .iter()
             .position(|item| item.media.fetch.message_id == current_id);

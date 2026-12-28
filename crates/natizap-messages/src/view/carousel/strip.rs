@@ -1,14 +1,11 @@
 //! The strip of small pictures under the carousel's stage: every
 //! photo and video on the shelf, oldest on the left, what shows lit
-//! and kept in view — all of them, downloaded or not, so the strip
-//! count is the viewer's count (23 of 36 shows 36 tiles, fix272;
-//! before, only downloaded items were tiled and a Global Media
-//! opening showed some images only, the strip ending early with
-//! empty room beside it). A not-downloaded tile shows its preview
-//! with a download badge; pressing it is the explicit press that
-//! downloads it. Stepping with the arrows lands on
-//! not-downloaded items too (fix275): each downloads over its
-//! preview, and one that fails rests with its banner and Retry
+//! and kept in view. The shelf holds downloaded items only, plus
+//! what was opened by an explicit press when that itself is not
+//! downloaded yet (Boss, 2026-12-28: undownloaded items stood in
+//! the strip and the count as dead camera tiles, reversing
+//! fix272/fix275). That one tile shows its preview with a
+//! download badge, and the stage rests with its banner and Retry
 //! press instead of closing the viewer.
 
 use gpui::prelude::*;

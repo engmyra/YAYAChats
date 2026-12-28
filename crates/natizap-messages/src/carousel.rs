@@ -211,20 +211,17 @@ impl Carousel {
         })
     }
 
-    /// Whether there is an item `toward` from what shows,
-    /// downloaded or not: the arrows walk every image on the
-    /// shelf (fix275). A not-downloaded one landed on downloads
-    /// then, over its preview — skipping it left whole stretches
-    /// of a Global Media shelf unreachable by stepping, and its
-    /// tile press closed the viewer on an old failure.
+    /// Whether there is an item `toward` from what shows. The
+    /// shelf holds downloaded items only (plus what was opened
+    /// undownloaded), so the arrows never land on a dead tile.
     pub(crate) fn can_step(&self, toward: Toward) -> bool {
         self.at
             .and_then(|at| step(at, self.shelf.len(), toward))
             .is_some()
     }
 
-    /// Moves one item `toward`, downloaded or not, if there is
-    /// one. Returns whether it moved.
+    /// Moves one item `toward`, if there is one. Returns
+    /// whether it moved.
     pub(crate) fn step(&mut self, toward: Toward) -> bool {
         match self.at.and_then(|at| step(at, self.shelf.len(), toward)) {
             Some(index) => self.go(index),
