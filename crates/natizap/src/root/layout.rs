@@ -447,6 +447,65 @@ impl Root {
         )
     }
 
+    /// The relink banner floating over the chats after WhatsApp
+    /// unlinked this device (401 device_removed): the window, the
+    /// rail with the other accounts, the chat list and the open
+    /// conversation all stay where they were, and linking again
+    /// -- by QR code, or with a phone number -- starts from here.
+    /// Nothing is deleted; the pairing screen (behind the
+    /// media-folder choice, as before every linking) replaces the
+    /// chats only once linking is actually under way.
+    fn unlinked_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !matches!(self.session.read(cx).state(), SessionState::LoggedOut) {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top_3()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Alert::new(AlertTone::Error, cx.tr("This computer was unlinked"))
+                                .description(cx.tr(
+                                    "WhatsApp removed this device. Your chats and history stay on this computer — nothing was deleted. Link again to send and receive.",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("relink-qr")
+                                        .label(cx.tr("Link again"))
+                                        .on_click(cx.listener(|root, _, _, cx| {
+                                            root.pairing
+                                                .update(cx, |pairing, cx| pairing.link_by_qr(cx));
+                                        })),
+                                )
+                                .child(
+                                    Button::new("relink-phone")
+                                        .label(cx.tr("Link with phone number instead"))
+                                        .variant(ButtonVariant::Secondary)
+                                        .on_click(cx.listener(|root, _, _, cx| {
+                                            root.pairing.update(cx, |pairing, cx| {
+                                                pairing.link_by_phone(cx);
+                                            });
+                                        })),
+                                ),
+                        ),
+                ),
+        )
+    }
+
     /// The window's content, laid out for a window `width` wide, with the
     /// title `strip` where it belongs (its room left empty without one).
     pub(super) fn content(
@@ -513,6 +572,7 @@ impl Root {
                 .flex_col()
                 .child(strip_room(strip))
                 .child(self.chat_area(area, cx))
+                .children(self.unlinked_banner(cx))
                 .children(self.profile_sheet(width, *cx.theme(), cx))
                 .children(self.picker.clone())
                 .into_any_element();
@@ -549,6 +609,10 @@ impl Root {
             .children(self.azkar_pill(cx))
             .child(self.call_views.picker.clone())
             .children(media_ask)
+            // Unlinked by WhatsApp: the relink banner floats over
+            // the chats, which stay readable, instead of the
+            // pairing screen replacing the whole window.
+            .children(self.unlinked_banner(cx))
             // Chats stay readable offline, so the news floats over them
             // instead of replacing them.
             .when(reconnecting, |content| {

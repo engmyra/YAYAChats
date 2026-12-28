@@ -43,6 +43,25 @@ impl PairingView {
         }
     }
 
+    /// Link again by QR code, asked from the relink banner over
+    /// the chats: the phone form stands down and the session
+    /// restarts, discarding the dead keys, so a fresh QR code is
+    /// waiting behind the media-folder choice.
+    pub fn link_by_qr(&mut self, cx: &mut Context<Self>) {
+        self.by_phone = false;
+        self.session.update(cx, Session::restart);
+        cx.notify();
+    }
+
+    /// Link again with a phone number, asked from the relink
+    /// banner over the chats: the phone form stands when the
+    /// pairing screen returns, behind the media-folder choice.
+    pub fn link_by_phone(&mut self, cx: &mut Context<Self>) {
+        self.by_phone = true;
+        self.session.update(cx, Session::restart);
+        cx.notify();
+    }
+
     fn show_phone_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.by_phone = true;
         window.focus(&self.phone.focus_handle(cx), cx);

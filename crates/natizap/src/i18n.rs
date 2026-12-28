@@ -125,6 +125,10 @@ const PT_BR: Catalog = &[
     ("Syncing chats…", "Sincronizando conversas…"),
     ("Not linked", "Não conectado"),
     ("Unlinked", "Desconectado"),
+    (
+        "WhatsApp removed this device. Your chats and history stay on this computer — nothing was deleted. Link again to send and receive.",
+        "O WhatsApp removeu este aparelho. Suas conversas e seu histórico ficam neste computador — nada foi apagado. Conecte de novo para enviar e receber.",
+    ),
     ("Offline", "Offline"),
     ("Reconnecting…", "Reconectando…"),
     (

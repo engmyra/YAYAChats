@@ -636,6 +636,12 @@ impl Shell {
         let dir = account.account.dir.clone();
         let first = id == AccountId::FIRST;
         if last {
+            // From this moment the window must not offer relinking
+            // over the chats while the deletion runs; the dialog
+            // below is the only way on, as before.
+            if let Some(window) = self.window {
+                let _ = window.update(cx, |root, _, cx| root.mark_logging_out(cx));
+            }
             // No linked account remains: unlink, delete the
             // downloaded files if asked and every privacy file
             // that is not locked, then ask restart-or-close —

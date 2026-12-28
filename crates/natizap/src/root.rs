@@ -252,6 +252,12 @@ pub(crate) struct Root {
     /// deleted: restart or close is the only way on, so relinking
     /// or adding an account cannot mix new data with the old.
     logout_restart: bool,
+    /// The user explicitly logged this (last) account out and its
+    /// deletion is under way: no relink banner stands over the
+    /// chats, and the pairing screen stands as before, until the
+    /// restart-or-close dialog answers. A WhatsApp unlink
+    /// (device_removed) never sets this.
+    logging_out: bool,
 }
 
 impl Root {
@@ -589,6 +595,7 @@ impl Root {
             azan_float_expanded: None,
             main_window: window.window_handle(),
             logout_restart: false,
+            logging_out: false,
         }
     }
 
@@ -729,6 +736,14 @@ impl Root {
         )
     }
 
+    /// The explicit log out of the last account has begun: the
+    /// relink banner must not offer linking again while its data
+    /// is being deleted.
+    pub(crate) fn mark_logging_out(&mut self, cx: &mut Context<Self>) {
+        self.logging_out = true;
+        cx.notify();
+    }
+
     /// Asks restart-or-close after the last account logged out.
     /// There is no Later: staying would let a relink or a new
     /// account mix with private data the still-open stores kept
@@ -802,12 +817,24 @@ impl Root {
 
     /// Whether to show the chats. While connecting, cached chats mean this
     /// device was linked before, so they show right away instead of waiting
-    /// for the connection.
+    /// for the connection. The same holds after WhatsApp unlinks this
+    /// device (401 device_removed): the app stays open on the chats and
+    /// history already here, under a relink banner, and the other
+    /// accounts stay reachable on the rail -- only an account with no
+    /// cached chats at all, or the user's own explicit log out, falls
+    /// back to the pairing screen replacing the window.
     fn shows_chats(&self, cx: &Context<Self>) -> bool {
         let session = self.session.read(cx);
-        session.is_linked()
-            || matches!(session.state(), SessionState::Starting)
-                && !self.chats.read(cx).rows().is_empty()
+        if session.is_linked() {
+            return true;
+        }
+        let cached = {
+            let chats = self.chats.read(cx);
+            !chats.rows().is_empty() || !chats.archived().is_empty()
+        };
+        cached
+            && (matches!(session.state(), SessionState::Starting)
+                || matches!(session.state(), SessionState::LoggedOut) && !self.logging_out)
     }
 
     /// Answers the conversation's forward requests with the chat picker,
