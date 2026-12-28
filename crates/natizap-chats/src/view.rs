@@ -451,7 +451,9 @@ impl Render for ChatListView {
         } else if rows.is_empty() {
             none_shown(self.filter, theme, cx).into_any_element()
         } else {
-            let catching_up = self.filter == Filter::Unread && self.folder == Folder::Chats;
+            // Offered wherever there are unread chats to clear, not only
+            // under the Unread filter (fix353e).
+            let catching_up = self.folder == Folder::Chats && unread > 0;
             div()
                 .relative()
                 .flex_1()
