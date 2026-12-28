@@ -1,7 +1,9 @@
 //! A list of actions that floats over the window, e.g. on a right click.
 //! An entry can open a submenu beside the menu, as a flyout panel to its
 //! right (to its left when the window has no room on the right), while
-//! the menu itself stays showing. The flyout hides once the pointer has
+//! the menu itself stays showing. The flyout's first row sits level with
+//! its parent entry, shifted up inside the window when there is no room
+//! below that row for the whole flyout. The flyout hides once the pointer has
 //! left both its parent entry and the flyout panel, after a short grace
 //! so a diagonal move into the flyout still lands there.
 
@@ -67,6 +69,12 @@ const SEPARATOR_HEIGHT: f32 = 9.0;
 const LEAST_WIDTH: f32 = 224.0;
 /// The room between a menu and its flyout.
 const FLYOUT_GAP: f32 = 4.0;
+/// The margin [`Menu::at`] and [`Menu::above`] keep from the window's
+/// edges when snapping the menu inside it, on top of the client inset.
+const WINDOW_MARGIN: f32 = 8.0;
+/// A panel's height beyond its entries: its border and the padding
+/// above and below them.
+const PANEL_CHROME_Y: f32 = 10.0;
 /// How long a flyout stays after the pointer leaves its parent entry
 /// and the flyout panel, so crossing the gap or a row below the parent
 /// on the way into the flyout does not close it first.
@@ -79,6 +87,66 @@ struct Flyout {
     menu: Box<Menu>,
     flipped: bool,
     on_close: Handler,
+}
+
+/// Where a menu was placed in the window, kept so its flyout can be
+/// kept inside the window too: the anchored snap in [`Menu::at`] and
+/// [`Menu::above`] only measures the menu itself, the flyout hanging
+/// absolute beside it, so without this a flyout opening near the
+/// window's foot ran off the bottom and was cut.
+#[derive(Clone, Copy)]
+enum Placement {
+    /// The menu's top left corner at the point, as [`Menu::at`] puts it.
+    At(Point<Pixels>),
+    /// The menu's bottom left corner at the point, as [`Menu::above`]
+    /// puts it.
+    Above(Point<Pixels>),
+}
+
+/// Where a flyout sits beside its menu: how far below the menu's top
+/// its panel starts (negative when it must rise above the menu), and
+/// how tall it may draw before scrolling. `level` is the parent
+/// entry's place in the menu, where the flyout starts while the whole
+/// flyout fits below it; only when it would run past the window's
+/// bottom margin is it shifted up, and never above the top margin, so
+/// a menu at the window's top or middle keeps its flyout exactly
+/// where it was. A menu placed nowhere (inline, as the gallery draws
+/// one) keeps the level start and the old height cap.
+fn flyout_place(
+    viewport_height: f32,
+    client_inset: f32,
+    placement: Option<Placement>,
+    menu_height: f32,
+    level: f32,
+    flyout_height: f32,
+) -> (f32, f32) {
+    let Some(placement) = placement else {
+        return (level, (viewport_height - 16.0).max(120.0));
+    };
+    let margin = WINDOW_MARGIN + client_inset;
+    let max_height = (viewport_height - 2.0 * margin).max(120.0);
+    let shown = flyout_height.min(max_height);
+    // The menu's top once the anchored snap has kept it inside the
+    // window, worked the same way the snap works it: past the
+    // window's foot it rises to the bottom margin, and a menu taller
+    // than the window (or placed above a point near the top) then
+    // starts at the top margin instead.
+    let mut menu_top = match placement {
+        Placement::At(at) => f32::from(at.y),
+        Placement::Above(at) => f32::from(at.y) - menu_height,
+    };
+    if menu_top + menu_height > viewport_height {
+        menu_top = viewport_height - margin - menu_height;
+    }
+    if menu_top < 0.0 {
+        menu_top = margin;
+    }
+    let flyout_top = menu_top + level;
+    if flyout_top + shown <= viewport_height - margin {
+        return (level, max_height);
+    }
+    let shifted = (viewport_height - margin - shown).max(margin);
+    (shifted - menu_top, max_height)
 }
 
 /// Where the pointer is around a showing flyout, kept across frames
@@ -213,6 +281,9 @@ pub struct Menu {
     on_dismiss: Option<Handler>,
     /// The submenu showing beside this menu, if one is.
     flyout: Option<Flyout>,
+    /// Where the menu was placed in the window, once [`Menu::at`] or
+    /// [`Menu::above`] placed it; `None` while it is drawn inline.
+    placement: Option<Placement>,
 }
 
 impl std::fmt::Debug for Menu {
@@ -237,6 +308,7 @@ impl Menu {
             entries: Vec::new(),
             on_dismiss: None,
             flyout: None,
+            placement: None,
         }
     }
 
@@ -313,10 +385,12 @@ impl Menu {
     }
 
     /// Shows `submenu` as a flyout panel beside this menu, its first row
-    /// level with the open submenu entry: to the right, or to the left
-    /// when `flipped`. The caller flips it when the window has no room
-    /// on the right (see [`Menu::estimated_width`]) and anchors the pair
-    /// so this menu stays where it was clicked. Pressing outside both
+    /// level with the open submenu entry while the whole flyout fits
+    /// below that row, shifted up inside the window when it would not:
+    /// to the right, or to the left when `flipped`. The caller flips it
+    /// when the window has no room on the right (see
+    /// [`Menu::estimated_width`]) and anchors the pair so this menu
+    /// stays where it was clicked. Pressing outside both
     /// panels dismisses, as pressing outside the menu alone does.
     /// `on_close` hides the flyout, leaving the menu showing, once the
     /// pointer has left the parent entry and the flyout panel (a row
@@ -355,6 +429,13 @@ impl Menu {
         px((longest as f32 * 7.0 + 84.0).clamp(LEAST_WIDTH, 380.0))
     }
 
+    /// How tall the menu will draw: its entries at their row heights,
+    /// with the panel's border and padding around them. Near enough to
+    /// place a flyout beside it and keep both inside the window.
+    fn estimated_height(&self) -> f32 {
+        PANEL_CHROME_Y + self.entries.iter().map(Entry::height).sum::<f32>()
+    }
+
     /// A hairline between groups of actions.
     #[must_use]
     pub fn separator(mut self) -> Self {
@@ -375,11 +456,12 @@ impl Menu {
     /// (6) — a dropdown opened inside the settings dialog was
     /// drawn behind that dialog at priority 1.
     #[must_use]
-    pub fn at(self, position: Point<Pixels>) -> impl IntoElement {
+    pub fn at(mut self, position: Point<Pixels>) -> impl IntoElement {
+        self.placement = Some(Placement::At(position));
         deferred(
             anchored()
                 .position(position)
-                .snap_to_window_with_margin(px(8.0))
+                .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(rise_in("menu-in", div().child(self), 6.0)),
         )
         .with_priority(7)
@@ -390,12 +472,13 @@ impl Menu {
     /// The menu rising from `position`, its bottom left corner there: for
     /// a button at the window's foot, such as the composer's.
     #[must_use]
-    pub fn above(self, position: Point<Pixels>) -> impl IntoElement {
+    pub fn above(mut self, position: Point<Pixels>) -> impl IntoElement {
+        self.placement = Some(Placement::Above(position));
         deferred(
             anchored()
                 .anchor(gpui::Anchor::BottomLeft)
                 .position(position)
-                .snap_to_window_with_margin(px(8.0))
+                .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(rise_in("menu-in", div().child(self), 6.0)),
         )
         .with_priority(7)
@@ -405,6 +488,8 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
+        let menu_height = self.estimated_height();
+        let placement = self.placement;
         let on_dismiss = self.on_dismiss;
         let flyout = self.flyout;
         // The flyout's hover state lives as long as it keeps showing,
@@ -415,17 +500,30 @@ impl RenderOnce for Menu {
             on_close: Rc::clone(&flyout.on_close),
         });
         // The flyout's first row sits level with the entry that opened
-        // it; the anchored pair is kept inside the window as a whole, so
-        // a flyout that would run off the bottom is clamped up with it.
+        // it while the whole flyout fits below that row. The anchored
+        // snap measures the main menu alone (the flyout hangs absolute
+        // beside it), so a flyout opening near the window's foot is
+        // shifted up inside the window here instead, by however much
+        // it would have run off the bottom.
         let level = self
             .entries
             .iter()
             .take_while(|entry| !matches!(entry, Entry::Submenu { open: true, .. }))
             .map(Entry::height)
             .sum::<f32>();
+        let viewport_height = f32::from(window.viewport_size().height);
+        let client_inset = window.client_inset().map_or(0.0, f32::from);
         let main_panel = panel(self.entries, theme, tracker.as_ref(), false);
         let beside = flyout.map(|flyout| {
             let flipped = flyout.flipped;
+            let (offset, max_height) = flyout_place(
+                viewport_height,
+                client_inset,
+                placement,
+                menu_height,
+                level,
+                flyout.menu.estimated_height(),
+            );
             let flyout_panel = div()
                 .id("menu-flyout")
                 // Absolute beside the main panel: in flow, a tall
@@ -433,11 +531,14 @@ impl RenderOnce for Menu {
                 // snap-to-window clamp dragged the main menu up.
                 // Now the pair is the main menu alone, anchored
                 // where clicked, and the flyout scrolls itself.
+                // Shifted up, it may rise above the menu's top; the
+                // room above its panel stays as the hover bridge
+                // while any of it is left.
                 .absolute()
-                .top_0()
+                .top(px(offset.min(0.0)))
                 .when(flipped, |panel| panel.right_full().pr(px(FLYOUT_GAP)))
                 .when(!flipped, |panel| panel.left_full().pl(px(FLYOUT_GAP)))
-                .pt(px(level.max(0.0)))
+                .pt(px(offset.max(0.0)))
                 // The bridge around the panel (gap and room above)
                 // keeps it; leaving bridge and panel hides it once
                 // the grace runs out, unless the pointer is back on
@@ -457,7 +558,7 @@ impl RenderOnce for Menu {
                 .child(
                     div()
                         .id("menu-flyout-scroll")
-                        .max_h((window.viewport_size().height - px(16.0)).max(px(120.0)))
+                        .max_h(px(max_height))
                         .overflow_y_scroll()
                         .child(panel(flyout.menu.entries, theme, tracker.as_ref(), true)),
                 );
