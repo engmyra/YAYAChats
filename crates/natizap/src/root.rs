@@ -481,6 +481,7 @@ impl Root {
         .detach();
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
         Self::follow_bubble_chats(&notifier, &chats, &chat_list, cx);
+        Self::follow_chat_sound(&notifier, &chats, &chat_list, cx);
         Self::follow_calendar(&calendar, &chats, cx);
         Self::follow_tasks(&tasks, &chats, cx);
         Self::follow_communities(&communities, &chats, cx);

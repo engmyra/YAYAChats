@@ -88,6 +88,9 @@ pub struct ChatRow {
     pub favorite: bool,
     /// Notifications silenced.
     pub muted: bool,
+    /// How long the chat stays muted, when it is: forever, or
+    /// until a Unix time in seconds.
+    pub mute: Option<Mute>,
     /// A business WhatsApp vouches for, shown with a seal.
     pub verified: bool,
     /// WhatsApp was already asked whether it is a business.
@@ -192,6 +195,7 @@ impl ChatRow {
             pinned: chat.pinned_at.is_some(),
             favorite: chat.favorite,
             muted: chat.is_muted(now),
+            mute: chat.mute.filter(|_| chat.is_muted(now)),
             verified: book.verified(chat, aliases),
             looked_up: book.looked_up(chat, aliases),
             business: book.business(chat, aliases),
@@ -835,7 +839,14 @@ impl ChatList {
     /// Reflects a message this computer sent in `chat`, before WhatsApp
     /// echoes it back: what it was, and its text or caption (empty for
     /// none).
-    pub fn record_sent(&self, chat: ChatId, kind: ContentKind, text: String, sent_at: i64, local_id: String) {
+    pub fn record_sent(
+        &self,
+        chat: ChatId,
+        kind: ContentKind,
+        text: String,
+        sent_at: i64,
+        local_id: String,
+    ) {
         // My outgoing message starts (or restarts) a no-reply timer.
         if self.crm.borrow_mut().heard(&chat, true, sent_at) {
             self.crm.borrow().save(&self.crm_path);
@@ -893,9 +904,19 @@ impl ChatList {
     /// Mutes `chat` until unmuted, or unmutes it, here and on the account's
     /// other devices.
     pub fn set_muted(&self, chat: &ChatId, muted: bool, cx: &App) {
-        let mute = muted.then_some(Mute::Forever);
+        self.set_mute(chat, muted.then_some(Mute::Forever), cx);
+    }
+
+    /// Mutes `chat` for as long as `mute` says — an hour, until a
+    /// picked time, forever — or unmutes it with `None`, here and
+    /// on the account's other devices.
+    pub fn set_mute(&self, chat: &ChatId, mute: Option<Mute>, cx: &App) {
         self.send(Input::Change(ChatChange::Muted(chat.clone(), mute)));
-        let muting = self.protocol.read(cx).mute(chat, muted, cx);
+        let chosen = mute.map(|mute| match mute {
+            Mute::Forever => natizap_protocol::MuteFor::Forever,
+            Mute::Until(until) => natizap_protocol::MuteFor::Until(until),
+        });
+        let muting = self.protocol.read(cx).mute(chat, chosen, cx);
         cx.background_spawn(async move {
             if let Err(error) = muting.await {
                 tracing::warn!(%error, "mute not synced to the other devices");

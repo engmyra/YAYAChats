@@ -43,7 +43,7 @@ mod status_link;
 mod stickers;
 mod typing;
 
-pub use actions::{ActionError, Anchor, Disappearing, PinFor, Reply, Sent, Unread};
+pub use actions::{ActionError, Anchor, Disappearing, MuteFor, PinFor, Reply, Sent, Unread};
 pub use answer::Answer;
 pub use business::{Business, DayHours, Hours};
 pub use buttons::{Button, ButtonAction, Buttons};

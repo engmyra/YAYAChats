@@ -50,6 +50,14 @@ pub struct Preferences {
     /// built-in tones, for messages and groups alike. A file that
     /// cannot be read falls back to the chosen tone.
     pub custom_sound: Option<PathBuf>,
+    /// Chats whose notification sound is off, in the order they
+    /// were silenced: their notifications still show, they just
+    /// never chime. Local to this computer.
+    pub sound_off: Vec<ChatId>,
+    /// The tone a chat alone chimes with, whatever its kind's
+    /// tone is, in the order they were chosen. Local to this
+    /// computer.
+    pub chat_tones: Vec<(ChatId, Tone)>,
 }
 
 impl Default for Preferences {
@@ -69,6 +77,8 @@ impl Default for Preferences {
             bubble_chats: Vec::new(),
             archived_mentions: false,
             custom_sound: None,
+            sound_off: Vec::new(),
+            chat_tones: Vec::new(),
         }
     }
 }
@@ -169,6 +179,26 @@ impl Preferences {
     /// the chat was chosen for it in its profile, under any of
     /// the addresses it is known by.
     #[must_use]
+    /// Whether the chat at `addresses` has its notification sound
+    /// off: its notifications show, it never chimes.
+    #[must_use]
+    pub fn sound_off(&self, addresses: &[ChatId]) -> bool {
+        addresses
+            .iter()
+            .any(|address| self.sound_off.contains(address))
+    }
+
+    /// The tone chosen for the chat at `addresses` alone, when
+    /// one was: it chimes with that instead of its kind's tone
+    /// (and instead of a custom sound file).
+    #[must_use]
+    pub fn chat_tone(&self, addresses: &[ChatId]) -> Option<Tone> {
+        self.chat_tones
+            .iter()
+            .find(|(chat, _)| addresses.contains(chat))
+            .map(|(_, tone)| *tone)
+    }
+
     pub fn bubbles(&self, addresses: &[ChatId]) -> bool {
         addresses
             .iter()
@@ -254,6 +284,22 @@ impl Preferences {
                         preferences.bubble_chats.push(chat);
                     }
                 }
+                ("sound_off", _) if !value.is_empty() => {
+                    let chat = ChatId::new(value);
+                    if !preferences.sound_off.contains(&chat) {
+                        preferences.sound_off.push(chat);
+                    }
+                }
+                ("chat_tone", _) => {
+                    if let Some((chat, tone)) = value.rsplit_once(':')
+                        && !chat.is_empty()
+                        && let Some(tone) = Tone::from_key(tone)
+                    {
+                        let chat = ChatId::new(chat);
+                        preferences.chat_tones.retain(|(kept, _)| *kept != chat);
+                        preferences.chat_tones.push((chat, tone));
+                    }
+                }
                 ("archived_mentions", Some(on)) => preferences.archived_mentions = on,
                 ("messages_tone", _) => {
                     if let Some(tone) = Tone::from_key(value) {
@@ -320,6 +366,18 @@ impl Preferences {
             text.push_str(chat.as_str());
             text.push('\n');
         }
+        for chat in &self.sound_off {
+            text.push_str("sound_off=");
+            text.push_str(chat.as_str());
+            text.push('\n');
+        }
+        for (chat, tone) in &self.chat_tones {
+            text.push_str("chat_tone=");
+            text.push_str(chat.as_str());
+            text.push(':');
+            text.push_str(tone.key());
+            text.push('\n');
+        }
         text
     }
 }
@@ -363,6 +421,8 @@ mod tests {
             float_movable: false,
             float_place: Some((120.5, 640.0)),
             bubble_place: Some((900.5, 640.0)),
+            sound_off: vec![ChatId::new("120363000000000001@g.us")],
+            chat_tones: vec![(ChatId::new("5511900000001@s.whatsapp.net"), Tone::Soft)],
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
     }

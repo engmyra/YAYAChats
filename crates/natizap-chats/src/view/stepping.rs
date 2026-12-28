@@ -230,6 +230,7 @@ mod tests {
             pinned: false,
             favorite: false,
             muted: false,
+            mute: None,
             verified: false,
             business: false,
             disappearing: None,

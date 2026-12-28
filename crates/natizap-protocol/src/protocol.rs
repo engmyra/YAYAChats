@@ -396,15 +396,20 @@ impl Protocol {
         })
     }
 
-    /// Mutes `chat` until unmuted, or unmutes it, on all of this account's
-    /// devices.
-    pub fn mute(&self, chat: &ChatId, muted: bool, cx: &App) -> Task<Result<(), ActionError>> {
+    /// Mutes `chat` for as long as `mute` says, or unmutes it with
+    /// `None`, on all of this account's devices.
+    pub fn mute(
+        &self,
+        chat: &ChatId,
+        mute: Option<actions::MuteFor>,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
         let jid = match actions::jid(chat) {
             Ok(jid) => jid,
             Err(error) => return Task::ready(Err(error)),
         };
         self.connection
-            .run(cx, move |client| actions::mute(client, jid, muted))
+            .run(cx, move |client| actions::mute(client, jid, mute))
     }
 
     /// Makes new messages in `chat` disappear after `timer`, or stops it.

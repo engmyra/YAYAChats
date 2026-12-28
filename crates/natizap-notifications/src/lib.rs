@@ -335,6 +335,51 @@ impl Notifier {
         self.set_preferences(preferences, cx);
     }
 
+    /// Turns `chat`'s notification sound off, or back on: its
+    /// notifications still show, it just never chimes.
+    /// `addresses` is every address the chat is known under, so a
+    /// silencing kept under another of them is lifted too. Local
+    /// to this computer; the phone knows nothing of it.
+    pub fn set_sound_off(
+        &mut self,
+        chat: &ChatId,
+        addresses: &[ChatId],
+        off: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut preferences = self.preferences.clone();
+        preferences
+            .sound_off
+            .retain(|kept| kept != chat && !addresses.contains(kept));
+        if off {
+            preferences.sound_off.push(chat.clone());
+        }
+        self.set_preferences(preferences, cx);
+    }
+
+    /// Chooses the tone `chat` alone chimes with, or puts it back
+    /// to its kind's tone with `None`. Choosing a tone turns the
+    /// chat's sound back on. Local to this computer.
+    pub fn set_chat_tone(
+        &mut self,
+        chat: &ChatId,
+        addresses: &[ChatId],
+        tone: Option<Tone>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut preferences = self.preferences.clone();
+        preferences
+            .chat_tones
+            .retain(|(kept, _)| kept != chat && !addresses.contains(kept));
+        if let Some(tone) = tone {
+            preferences.chat_tones.push((chat.clone(), tone));
+            preferences
+                .sound_off
+                .retain(|kept| kept != chat && !addresses.contains(kept));
+        }
+        self.set_preferences(preferences, cx);
+    }
+
     /// Whether new messages in the chat at `addresses` bubble
     /// up over the desktop while natizap is in the background.
     #[must_use]
@@ -556,13 +601,13 @@ impl Notifier {
 
     /// Plays `tone`, so the user can hear it before choosing it.
     pub fn preview(&self, tone: Tone) {
-        self.play(tone);
+        self.play(tone, true);
     }
 
     /// Plays the custom sound file, so the user can hear the file
     /// they just chose.
     pub fn preview_custom(&self) {
-        self.play(Tone::default());
+        self.play(Tone::default(), true);
     }
 
     /// Whether natizap's window is the one the user is using.
@@ -658,7 +703,7 @@ impl Notifier {
             self.preferences.messages
         };
         if alert.sound {
-            self.play(alert.tone);
+            self.play(alert.tone, true);
         }
     }
 
@@ -684,7 +729,7 @@ impl Notifier {
         self.deliver(popup, None, cx);
         let alert = self.preferences.messages;
         if alert.sound {
-            self.play(alert.tone);
+            self.play(alert.tone, true);
         }
     }
 
@@ -708,7 +753,7 @@ impl Notifier {
         self.deliver(popup, None, cx);
         let alert = self.preferences.messages;
         if alert.sound && sound {
-            self.play(alert.tone);
+            self.play(alert.tone, true);
         }
     }
 
@@ -1187,8 +1232,8 @@ impl Notifier {
             }
             if appended > 0 {
                 natizap_ui::log_note(&format!(
-                    "bubble card live append: {appended} line(s)"
-                ));
+                "bubble card live append: {appended} line(s)"
+            ));
             }
             self.show_float(cx);
             cx.notify();
@@ -1295,12 +1340,16 @@ impl Notifier {
     }
 
     fn chime(&mut self, arrivals: &[Arrival]) {
-        let Some(tone) = arrivals
-            .iter()
-            .find_map(|arrival| self.quiet.tone_for(arrival, &self.preferences))
-        else {
+        let Some((arrival, tone)) = arrivals.iter().find_map(|arrival| {
+            self.quiet
+                .tone_for(arrival, &self.preferences)
+                .map(|tone| (arrival, tone))
+        }) else {
             return;
         };
+        // A tone chosen for this chat alone is the sound asked
+        // for, so a custom sound file does not replace it.
+        let custom = self.preferences.chat_tone(&arrival.chat).is_none();
         let now = Instant::now();
         if self
             .chimed
@@ -1309,13 +1358,13 @@ impl Notifier {
             return;
         }
         self.chimed = Some(now);
-        self.play(tone);
+        self.play(tone, custom);
     }
 
-    fn play(&self, tone: Tone) {
+    fn play(&self, tone: Tone, custom: bool) {
         // The user's own sound file chimes instead of the built-in
         // tone; a file that cannot be read falls back to the tone.
-        if let Some(file) = self.preferences.custom_sound.clone() {
+        if custom && let Some(file) = self.preferences.custom_sound.clone() {
             let fallback = self
                 .tones
                 .iter()

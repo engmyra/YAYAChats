@@ -29,6 +29,10 @@ pub(super) enum Submenu {
     EditLabels,
     /// When a snoozed chat wakes.
     Snooze,
+    /// The chat's sound and how long it stays muted.
+    Mute,
+    /// The tone this chat alone chimes with.
+    Tone,
 }
 
 /// The chat a menu or question is about, by id, so it shows the chat as it
@@ -129,6 +133,54 @@ pub struct PreviewHiddenToggled {
     pub hidden: bool,
 }
 
+/// A notification tone a chat alone can chime with, whatever its
+/// kind's tone is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatTone {
+    Bubble,
+    Marimba,
+    Soft,
+}
+
+impl ChatTone {
+    /// Every tone, in the order they are offered.
+    pub const ALL: [Self; 3] = [Self::Bubble, Self::Marimba, Self::Soft];
+
+    /// The tone's name, as the menu shows it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bubble => "Bubble",
+            Self::Marimba => "Marimba",
+            Self::Soft => "Soft",
+        }
+    }
+}
+
+/// The user chose the tone this chat alone chimes with from its
+/// menu, or put it back to its kind's tone with `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatToneChosen {
+    /// The chat.
+    pub chat: ChatId,
+    /// Every address it is known under.
+    pub addresses: Arc<[ChatId]>,
+    /// Its own tone, or `None` for its kind's.
+    pub tone: Option<ChatTone>,
+}
+
+/// The user turned this chat's notification sound off from its
+/// menu, or back on: its notifications still show either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSoundToggled {
+    /// The chat.
+    pub chat: ChatId,
+    /// Every address it is known under.
+    pub addresses: Arc<[ChatId]>,
+    /// Whether it chimes now.
+    pub sound: bool,
+}
+
 impl ChatListView {
     /// Every address of the chats let through Do Not Disturb, so their
     /// menus offer to stop.
@@ -153,6 +205,28 @@ impl ChatListView {
     pub fn set_bubble_chats(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
         if self.bubble_chats != chats {
             self.bubble_chats = chats;
+            cx.notify();
+        }
+    }
+
+    /// Every address of the chats whose notification sound is
+    /// off, so their menus tick Disable sound.
+    pub fn set_sound_off(&mut self, chats: HashSet<ChatId>, cx: &mut Context<Self>) {
+        if self.sound_off != chats {
+            self.sound_off = chats;
+            cx.notify();
+        }
+    }
+
+    /// The tone chosen for a chat alone, by every address it goes
+    /// by, so its menu ticks the one in force.
+    pub fn set_chat_tones(
+        &mut self,
+        tones: std::collections::HashMap<ChatId, ChatTone>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat_tones != tones {
+            self.chat_tones = tones;
             cx.notify();
         }
     }
@@ -197,8 +271,10 @@ impl ChatListView {
         } else if self.label_form.take().is_some() {
             self.label_for = None;
             true
+        } else if self.snooze_picker.take().is_some() {
+            true
         } else {
-            self.snooze_picker.take().is_some()
+            self.mute_picker.take().is_some()
         };
         if closed {
             cx.notify();
@@ -271,6 +347,8 @@ impl ChatListView {
                             Submenu::Labels => self.labels_menu(&row, cx),
                             Submenu::EditLabels => self.labels_edit_menu(cx),
                             Submenu::Snooze => self.snooze_menu(&row, cx),
+                            Submenu::Mute => self.mute_menu(&row, cx),
+                            Submenu::Tone => self.tone_menu(&row, cx),
                         };
                         // Flip left when menu and flyout together would
                         // run off the window's right edge, anchoring the
@@ -581,20 +659,11 @@ impl ChatListView {
         cx: &mut Context<Self>,
     ) -> Menu {
         let view = cx.weak_entity();
-        let (muting, muted, chat) = (view.clone(), row.muted, row.id.clone());
-        let menu = menu.action(
+        let menu = menu.submenu(
             Icon::Muted,
-            cx.tr(if muted {
-                "Unmute notifications"
-            } else {
-                "Mute notifications"
-            }),
-            move |_, cx| {
-                let _ = muting.update(cx, |this, cx| {
-                    this.close_popup(cx);
-                    this.list.read(cx).set_muted(&chat, !muted, cx);
-                });
-            },
+            cx.tr("Mute notifications"),
+            matches!(submenu, Some(Submenu::Mute | Submenu::Tone)),
+            open_submenu(&view, Submenu::Mute),
         );
         let menu = menu.submenu(
             Icon::Clock,

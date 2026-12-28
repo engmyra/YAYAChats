@@ -6,9 +6,7 @@ use gpui_tokio::Tokio;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, MessageField, wa};
 use whatsapp_rust::wacore::iq::groups::ParticipantType;
 use whatsapp_rust::wacore_binary::JidExt as _;
-use whatsapp_rust::{
-    Freshness, Jid, MessageId, MessageRef, PinDuration, SendOptions, SendRequest,
-};
+use whatsapp_rust::{Freshness, Jid, MessageId, MessageRef, PinDuration, SendOptions, SendRequest};
 
 use crate::ChatId;
 use crate::content::{Card, ContentKind, Extra};
@@ -408,14 +406,32 @@ impl Disappearing {
     }
 }
 
-/// Mutes `chat` until unmuted, or unmutes it, on all of this account's
-/// devices.
-pub(crate) async fn mute(client: Arc<Client>, chat: Jid, muted: bool) -> Result<(), ActionError> {
+/// How long a chat stays muted, as the user chose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuteFor {
+    /// Until unmuted by hand.
+    Forever,
+    /// Until this Unix time, in seconds.
+    Until(i64),
+}
+
+/// Mutes `chat` for as long as `mute` says, or unmutes it with
+/// `None`, on all of this account's devices.
+pub(crate) async fn mute(
+    client: Arc<Client>,
+    chat: Jid,
+    mute: Option<MuteFor>,
+) -> Result<(), ActionError> {
     let actions = client.chat_actions();
-    let result = if muted {
-        actions.mute_chat(&chat).await
-    } else {
-        actions.unmute_chat(&chat).await
+    let result = match mute {
+        Some(MuteFor::Forever) => actions.mute_chat(&chat).await,
+        // WhatsApp's app-state stamp is in milliseconds.
+        Some(MuteFor::Until(until)) => {
+            actions
+                .mute_chat_until(&chat, until.saturating_mul(1000))
+                .await
+        }
+        None => actions.unmute_chat(&chat).await,
     };
     result.map_err(|error| ActionError::Rejected(error.to_string()))
 }
@@ -573,7 +589,12 @@ fn reply_context_as(
     context.remote_jid = if reply.from_status {
         Some(Jid::status_broadcast().to_string())
     } else {
-        remote.or_else(|| reply.quoted_chat.as_ref().map(|chat| chat.as_str().to_owned()))
+        remote.or_else(|| {
+            reply
+                .quoted_chat
+                .as_ref()
+                .map(|chat| chat.as_str().to_owned())
+        })
     };
     Ok(context)
 }

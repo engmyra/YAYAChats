@@ -148,12 +148,18 @@ impl Quiet {
         };
         let alerted = arrival.alert.is_some();
         let breakthrough = self.breaks_through(arrival, preferences.archived_mentions);
+        // A chat whose sound is off never chimes, alert words
+        // included: its notification still shows. A tone chosen
+        // for the chat alone sounds even while its kind's sound
+        // is off: choosing it was asking to hear that chat.
+        let own_tone = preferences.chat_tone(&arrival.chat);
         let silenced = arrival.from_me
-            || !(alert.sound || alerted)
+            || preferences.sound_off(&arrival.chat)
+            || !(alert.sound || alerted || own_tone.is_some())
             || self.is_silent(arrival, preferences.archived_mentions)
             || self.focused
                 && (self.is_open(arrival) || !(preferences.other_chats || breakthrough));
-        (!silenced).then_some(alert.tone)
+        (!silenced).then_some(own_tone.unwrap_or(alert.tone))
     }
 
     /// Whether `arrival` shows in the system's notifications: while
@@ -325,6 +331,36 @@ pub(crate) mod tests {
     #[test]
     fn never_chimes_for_a_muted_chat() {
         assert!(!chimes(&quiet(false, &[], &[GROUP]), &[GROUP]));
+    }
+
+    #[test]
+    fn a_chat_with_its_sound_off_shows_but_never_chimes() {
+        let preferences = Preferences {
+            sound_off: vec![ChatId::new(PERSON)],
+            ..Preferences::default()
+        };
+        let quiet = quiet(false, &[], &[]);
+        assert_eq!(quiet.tone_for(&arrival(&[PERSON]), &preferences), None);
+        assert!(quiet.shows(&arrival(&[PERSON]), &preferences));
+        assert!(quiet.tone_for(&arrival(&[OTHER]), &preferences).is_some());
+    }
+
+    #[test]
+    fn a_chats_own_tone_chimes_even_while_its_kinds_sound_is_off() {
+        let preferences = Preferences {
+            messages: Alert {
+                sound: false,
+                tone: Tone::Bubble,
+            },
+            chat_tones: vec![(ChatId::new(PERSON), Tone::Soft)],
+            ..Preferences::default()
+        };
+        let quiet = quiet(false, &[], &[]);
+        assert_eq!(
+            quiet.tone_for(&arrival(&[PERSON]), &preferences),
+            Some(Tone::Soft)
+        );
+        assert_eq!(quiet.tone_for(&arrival(&[OTHER]), &preferences), None);
     }
 
     #[test]

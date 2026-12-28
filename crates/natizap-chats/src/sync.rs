@@ -222,6 +222,11 @@ fn covered(
 fn mute_from(end: i64) -> Mute {
     if end == MUTED_FOREVER {
         Mute::Forever
+    } else if end > 100_000_000_000 {
+        // The app-state stamp other devices send is in
+        // milliseconds; the book counts seconds. Read as seconds
+        // a timed mute would stand for tens of thousands of years.
+        Mute::Until(end / 1000)
     } else {
         Mute::Until(end)
     }

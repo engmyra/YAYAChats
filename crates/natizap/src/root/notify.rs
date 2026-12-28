@@ -6,9 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, Entity, SharedString, Window};
-use natizap_chats::{BubbleChatToggled, ChatList, ChatListView, ChatRow, PreviewHiddenToggled};
+use natizap_chats::{
+    BubbleChatToggled, ChatList, ChatListView, ChatRow, ChatSoundToggled, ChatTone, ChatToneChosen,
+    PreviewHiddenToggled,
+};
 use natizap_messages::MessageLog;
-use natizap_notifications::Notifier;
+use natizap_notifications::{Notifier, Tone};
 use natizap_protocol::ChatId;
 
 use super::Root;
@@ -182,6 +185,66 @@ impl Root {
         cx.subscribe(chat_list, move |_, _, toggled: &BubbleChatToggled, cx| {
             choosing.update(cx, |notifier, cx| {
                 notifier.set_bubble(&toggled.chat, &toggled.addresses, toggled.on, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Keeps the chat list told which chats have their sound off
+    /// and which tone each chat alone chimes with, and writes
+    /// both from a chat's menu. Local to this computer, like a
+    /// hidden preview; the phone knows nothing of it.
+    pub(super) fn follow_chat_sound(
+        notifier: &Entity<Notifier>,
+        chats: &Entity<ChatList>,
+        chat_list: &Entity<ChatListView>,
+        cx: &mut Context<Self>,
+    ) {
+        let tell = {
+            let (notifier, chats, list) = (notifier.clone(), chats.clone(), chat_list.clone());
+            move |cx: &mut Context<Self>| {
+                let preferences = notifier.read(cx).preferences();
+                let off: HashSet<ChatId> = preferences.sound_off.into_iter().collect();
+                let off = chats.read(cx).addresses_of(&off);
+                let mut tones: HashMap<ChatId, ChatTone> = HashMap::new();
+                for (chat, tone) in preferences.chat_tones {
+                    let tone = match tone {
+                        Tone::Bubble => ChatTone::Bubble,
+                        Tone::Marimba => ChatTone::Marimba,
+                        Tone::Soft => ChatTone::Soft,
+                    };
+                    let ids: HashSet<ChatId> = [chat].into_iter().collect();
+                    for address in chats.read(cx).addresses_of(&ids) {
+                        tones.insert(address, tone);
+                    }
+                }
+                list.update(cx, |list, cx| {
+                    list.set_sound_off(off, cx);
+                    list.set_chat_tones(tones, cx);
+                });
+            }
+        };
+        tell(cx);
+        let on_notifier = tell.clone();
+        cx.observe(notifier, move |_, _, cx| on_notifier(cx))
+            .detach();
+        cx.observe(chats, move |_, _, cx| tell(cx)).detach();
+        let choosing = notifier.clone();
+        cx.subscribe(chat_list, move |_, _, chosen: &ChatToneChosen, cx| {
+            let tone = chosen.tone.map(|tone| match tone {
+                ChatTone::Bubble => Tone::Bubble,
+                ChatTone::Marimba => Tone::Marimba,
+                ChatTone::Soft => Tone::Soft,
+            });
+            choosing.update(cx, |notifier, cx| {
+                notifier.set_chat_tone(&chosen.chat, &chosen.addresses, tone, cx);
+            });
+        })
+        .detach();
+        let silencing = notifier.clone();
+        cx.subscribe(chat_list, move |_, _, toggled: &ChatSoundToggled, cx| {
+            silencing.update(cx, |notifier, cx| {
+                notifier.set_sound_off(&toggled.chat, &toggled.addresses, !toggled.sound, cx);
             });
         })
         .detach();

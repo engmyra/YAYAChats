@@ -62,7 +62,7 @@ pub(crate) struct Preview {
 
 /// How long a chat stays muted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mute {
+pub enum Mute {
     /// Until unmuted by hand.
     Forever,
     /// Until this Unix time, in seconds.

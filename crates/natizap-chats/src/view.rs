@@ -27,6 +27,7 @@ mod followups;
 mod header;
 mod labels;
 mod menu;
+mod mute;
 mod row;
 mod searching;
 mod snooze;
@@ -40,8 +41,9 @@ pub use labels::AllMediaRequested;
 use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
 pub use menu::{
-    BubbleChatToggled, ChatForgotten, ContactAddRequested, EarlierRequested, LetThroughToggled,
-    LockPasswordRequested, PreviewHiddenToggled, RecoverRequested,
+    BubbleChatToggled, ChatForgotten, ChatSoundToggled, ChatTone, ChatToneChosen,
+    ContactAddRequested, EarlierRequested, LetThroughToggled, LockPasswordRequested,
+    PreviewHiddenToggled, RecoverRequested,
 };
 use row::{Line, chat_row, folded_row};
 pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
@@ -87,6 +89,12 @@ pub struct ChatListView {
     preview_hidden: HashSet<ChatId>,
     /// Every address of the chats whose new messages bubble up.
     bubble_chats: HashSet<ChatId>,
+    /// Every address of the chats whose notification sound is off:
+    /// their notifications still show, they just never chime.
+    sound_off: HashSet<ChatId>,
+    /// The tone chosen for a chat alone, by every address it goes
+    /// by; a chat not here chimes with its kind's tone.
+    chat_tones: HashMap<ChatId, ChatTone>,
     /// How far the list is scrolled, for its scrollbar.
     scroll: UniformListScrollHandle,
     /// Row ids as last drawn, with the folder/filter/query they
@@ -137,6 +145,8 @@ pub struct ChatListView {
     label_bad: bool,
     /// Picking when a snoozed chat wakes, and which chat.
     snooze_picker: Option<(ChatId, Entity<natizap_ui::DateTimePicker>)>,
+    /// Picking when a muted chat sounds again, and which chat.
+    mute_picker: Option<(ChatId, Entity<natizap_ui::DateTimePicker>)>,
     /// How much the privacy blur hides, as the app tells it.
     blur_mode: BlurMode,
     /// The panic blur, hiding everything until its shortcut again.
@@ -199,6 +209,8 @@ impl EventEmitter<QueryChanged> for ChatListView {}
 impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
 impl EventEmitter<PreviewHiddenToggled> for ChatListView {}
+impl EventEmitter<ChatToneChosen> for ChatListView {}
+impl EventEmitter<ChatSoundToggled> for ChatListView {}
 impl EventEmitter<BubbleChatToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
 impl EventEmitter<RecoverRequested> for ChatListView {}
@@ -242,6 +254,8 @@ impl ChatListView {
             let_through: HashSet::new(),
             preview_hidden: HashSet::new(),
             bubble_chats: HashSet::new(),
+            sound_off: HashSet::new(),
+            chat_tones: HashMap::new(),
             scroll: UniformListScrollHandle::new(),
             anchored_rows: None,
             search_scroll: UniformListScrollHandle::new(),
@@ -264,6 +278,7 @@ impl ChatListView {
             label_color: natizap_ui::theme::LABEL_COLORS[0].0,
             label_bad: false,
             snooze_picker: None,
+            mute_picker: None,
             blur_mode: BlurMode::Off,
             panic_blur: false,
             hovered: None,
@@ -532,6 +547,7 @@ impl Render for ChatListView {
             .child(body)
             .children(self.label_dialog(cx))
             .children(self.snooze_dialog(cx))
+            .children(self.mute_dialog(cx))
             .children(self.popup(window, cx))
             .into_any_element()
     }
