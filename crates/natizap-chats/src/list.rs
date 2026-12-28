@@ -304,6 +304,10 @@ struct Snapshot {
     /// stores keyed by address to follow in the same moment. Empty
     /// after the first snapshot.
     repaired: Vec<(ChatId, ChatId)>,
+    /// Chats whose timed mute ran out since the last snapshot,
+    /// already cleared in the book and the cache: the list
+    /// tells the phone, so it unmutes there too.
+    unmuted: Vec<ChatId>,
 }
 
 /// Requests to the sync worker, alongside protocol events.
@@ -369,6 +373,13 @@ pub struct ChatList {
     /// for the books outside this one that are keyed by address. Taken
     /// once by [`Self::take_repaired`]; empty after that.
     repaired: RefCell<Vec<(ChatId, ChatId)>>,
+    /// Chats whose timed mute ran out and whose unmute has
+    /// not reached the phone yet: retried on later snapshots,
+    /// a minute apart, until it lands or the chat is muted
+    /// again by hand.
+    pending_unmute: Vec<ChatId>,
+    /// When the pending unmutes were last sent.
+    unmute_tried_at: Option<Instant>,
     pub(crate) crm: RefCell<CrmBook>,
     /// Where they are kept, beside the cache.
     pub(crate) crm_path: PathBuf,
@@ -459,14 +470,28 @@ impl ChatList {
         let sync = cx.background_spawn(sync(cache_path, account, inputs, snapshots_tx));
         let apply = cx.spawn(async move |this, cx| {
             while let Ok(mut snapshot) = snapshots.recv().await {
-                // Only the newest list matters if several queued up.
-                while let Ok(newer) = snapshots.try_recv() {
+                // Only the newest list matters if several queued up,
+                // but a mute that ran out in an older one still
+                // owes the phone its unmute.
+                let mut unmuted = std::mem::take(&mut snapshot.unmuted);
+                while let Ok(mut newer) = snapshots.try_recv() {
+                    unmuted.append(&mut newer.unmuted);
                     snapshot = newer;
                 }
                 let applied = this.update(cx, |list, cx| {
                     let mut snapshot = snapshot;
                     let repaired = std::mem::take(&mut snapshot.repaired);
                     list.snapshot = list.mark_own(snapshot, cx);
+                    for chat in unmuted {
+                        if !list.pending_unmute.contains(&chat) {
+                            natizap_ui::log_note(&format!(
+                                "timed mute ran out, unmuting {} here and on the phone",
+                                chat.as_str()
+                            ));
+                            list.pending_unmute.push(chat);
+                        }
+                    }
+                    list.send_pending_unmutes(cx);
                     if !repaired.is_empty() {
                         list.move_crm(&repaired);
                         list.move_labels(&repaired);
@@ -482,8 +507,9 @@ impl ChatList {
                 }
             }
         });
-        // Snoozes end by the clock alone: look again every few seconds
-        // so a woken chat comes back on its own.
+        // Snoozes and timed mutes end by the clock alone: look
+        // again every few seconds so a woken chat comes back and
+        // an unmuted chat sounds again on its own.
         let tick_tx = inputs_tx.clone();
         let tick = cx.spawn(async move |_, cx| {
             loop {
@@ -532,6 +558,8 @@ impl ChatList {
             labels_path,
             label_sync_error: None,
             repaired: RefCell::new(Vec::new()),
+            pending_unmute: Vec::new(),
+            unmute_tried_at: None,
             crm,
             crm_path,
             typing: Typing::default(),
@@ -936,6 +964,52 @@ impl ChatList {
             }
         })
         .detach();
+    }
+
+    /// Tells the phone about chats whose timed mute ran out,
+    /// so they unmute there as they already have here. A chat
+    /// muted again by hand in the meantime is dropped, never
+    /// unmuted under the user; one whose send fails (offline,
+    /// not yet connected after a restart past the expiry) is
+    /// retried on a later snapshot, a minute apart.
+    fn send_pending_unmutes(&mut self, cx: &mut Context<Self>) {
+        if self.pending_unmute.is_empty() {
+            return;
+        }
+        let muted_again = |chat: &ChatId| {
+            self.snapshot
+                .rows
+                .iter()
+                .chain(self.snapshot.archived.iter())
+                .chain(self.snapshot.snoozed.iter())
+                .chain(self.snapshot.locked.iter())
+                .any(|row| &row.id == chat && row.muted)
+        };
+        self.pending_unmute.retain(|chat| !muted_again(chat));
+        if self.pending_unmute.is_empty()
+            || self
+                .unmute_tried_at
+                .is_some_and(|tried| tried.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.unmute_tried_at = Some(Instant::now());
+        for chat in self.pending_unmute.clone() {
+            let unmuting = self.protocol.read(cx).mute(&chat, None, cx);
+            cx.spawn(async move |this, cx| match unmuting.await {
+                Ok(()) => {
+                    let _ = this.update(cx, |list, _| {
+                        list.pending_unmute.retain(|pending| pending != &chat);
+                    });
+                }
+                Err(error) => {
+                    natizap_ui::log_note(&format!(
+                        "timed mute ran out but the phone unmute did not go out ({error}); retrying"
+                    ));
+                }
+            })
+            .detach();
+        }
     }
 
     /// Makes new messages in `chat` disappear after `timer`, or stops it,
@@ -1440,6 +1514,21 @@ async fn sync(
             }
         }
     }
+    // A timed mute that ran out while the app was shut is
+    // cleared before the first list is built, so a restart
+    // after the expiry never shows the chat muted again; the
+    // snapshot carries it so the phone is told too.
+    let mut unmuted = if owner.blocked {
+        Vec::new()
+    } else {
+        book.expire_mutes(unix_now())
+    };
+    if !unmuted.is_empty() && !owner.fell_back {
+        let dirty = book.take_dirty();
+        if let Err(error) = store.save(&book, &dirty) {
+            tracing::error!(%error, "could not keep the chats unmuted at start");
+        }
+    }
     let mut names = Arc::new(book.names());
     if snapshots
         .send(snapshot_for(
@@ -1447,6 +1536,7 @@ async fn sync(
             &names,
             &owner,
             std::mem::take(&mut moved),
+            std::mem::take(&mut unmuted),
         ))
         .await
         .is_err()
@@ -1454,6 +1544,7 @@ async fn sync(
         return;
     }
     while let Ok(input) = inputs.recv().await {
+        let mut ticked = matches!(input, Input::Tick);
         handle(
             &mut book,
             &mut store,
@@ -1463,6 +1554,7 @@ async fn sync(
             input,
         );
         while let Ok(input) = inputs.try_recv() {
+            ticked |= matches!(input, Input::Tick);
             handle(
                 &mut book,
                 &mut store,
@@ -1472,6 +1564,17 @@ async fn sync(
                 input,
             );
         }
+        // The clock alone ends a timed mute: clear it in the
+        // book (the dirty save below keeps the cache with it)
+        // and carry the chat on the snapshot, so the row, the
+        // menu and the notifier unmute together and the phone
+        // is told. Filtering the row alone left all three
+        // standing until some other change rebuilt the list.
+        let unmuted = if ticked && !owner.blocked {
+            book.expire_mutes(unix_now())
+        } else {
+            Vec::new()
+        };
         if owner.blocked {
             let _ = book.take_dirty();
             names = Arc::default();
@@ -1498,7 +1601,7 @@ async fn sync(
             owner.reset = false;
         }
         if snapshots
-            .send(snapshot_for(&book, &names, &owner, Vec::new()))
+            .send(snapshot_for(&book, &names, &owner, Vec::new(), unmuted))
             .await
             .is_err()
         {
@@ -1515,6 +1618,7 @@ fn snapshot_for(
     names: &Arc<HashMap<ChatId, PersonName>>,
     owner: &OwnerState,
     repaired: Vec<(ChatId, ChatId)>,
+    unmuted: Vec<ChatId>,
 ) -> Snapshot {
     let mut snapshot = if owner.blocked {
         Snapshot {
@@ -1525,6 +1629,7 @@ fn snapshot_for(
         snapshot(book, names, owner.notice.clone())
     };
     snapshot.repaired = repaired;
+    snapshot.unmuted = unmuted;
     snapshot
 }
 
@@ -1839,6 +1944,7 @@ fn snapshot(
         names: names.clone(),
         notice,
         repaired: Vec::new(),
+        unmuted: Vec::new(),
     }
 }
 

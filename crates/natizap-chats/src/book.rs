@@ -69,6 +69,42 @@ pub enum Mute {
     Until(i64),
 }
 
+impl Mute {
+    /// The mute in seconds, as the book counts: a stamp in
+    /// milliseconds (WhatsApp's app-state unit, and what an older
+    /// cache may hold) is read back to seconds, so a timed mute
+    /// never stands for tens of thousands of years.
+    pub(crate) fn in_seconds(self) -> Self {
+        match self {
+            Self::Until(until) if until > 100_000_000_000 => Self::Until(until / 1000),
+            other => other,
+        }
+    }
+
+    /// Whether the mute still stands at Unix time `now`.
+    pub(crate) fn stands(self, now: i64) -> bool {
+        match self.in_seconds() {
+            Self::Forever => true,
+            Self::Until(until) => until > now,
+        }
+    }
+
+    /// The mute while it still stands at `now`, in seconds;
+    /// `None` once a timed mute has run out.
+    pub(crate) fn live(self, now: i64) -> Option<Self> {
+        self.stands(now).then(|| self.in_seconds())
+    }
+}
+
+/// Unix time now, in seconds.
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
 /// A chat as the list knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -152,11 +188,7 @@ impl Chat {
     /// Whether notifications are silenced at Unix time `now`.
     #[must_use]
     pub(crate) fn is_muted(&self, now: i64) -> bool {
-        match self.mute {
-            Some(Mute::Forever) => true,
-            Some(Mute::Until(until)) => until > now,
-            None => false,
-        }
+        self.mute.is_some_and(|mute| mute.stands(now))
     }
 
     /// Whether the chat is snoozed at Unix time `now`.
@@ -233,7 +265,13 @@ impl Chat {
         self.read_until = self.read_until.max(other.read_until);
         self.read_here_until = self.read_here_until.max(other.read_here_until);
         self.pinned_at = self.pinned_at.max(other.pinned_at);
-        self.mute = self.mute.or(other.mute);
+        // A timed mute that has run out is no mute: it must not
+        // win over the other address's live one, nor stand again.
+        let now = now_seconds();
+        self.mute = self
+            .mute
+            .and_then(|mute| mute.live(now))
+            .or_else(|| other.mute.and_then(|mute| mute.live(now)));
         self.favorite |= other.favorite;
         self.auto_download = self.auto_download.or(other.auto_download);
         self.blurred |= other.blurred;
@@ -874,7 +912,15 @@ impl ChatBook {
                     } else {
                         chat.pinned_at = chat.pinned_at.or(history.pinned_at);
                     }
-                    chat.mute = chat.mute.or(history.mute);
+                    // As in `absorb`: an expired timed mute, here
+                    // or in the snapshot, is no mute, so a replay
+                    // of the old mute cannot resurrect it after
+                    // it ran out and was cleared.
+                    let now = now_seconds();
+                    chat.mute = chat
+                        .mute
+                        .and_then(|mute| mute.live(now))
+                        .or_else(|| history.mute.and_then(|mute| mute.live(now)));
                     if first_seen {
                         chat.archived = history.archived;
                     }
@@ -1037,7 +1083,14 @@ impl ChatBook {
             }
             ChatChange::LookedUp(id) => self.person(id).looked_up = true,
             ChatChange::Pinned(id, pin) => self.apply_pin(&id, pin),
-            ChatChange::Muted(id, mute) => self.update(&id, |chat| chat.mute = mute),
+            ChatChange::Muted(id, mute) => {
+                // A replayed mute whose time has passed (the
+                // app-state full sync brings it back at every
+                // connect) is an unmute, not a mute standing
+                // again; a live one is kept in seconds.
+                let mute = mute.and_then(|mute| mute.live(now_seconds()));
+                self.update(&id, |chat| chat.mute = mute);
+            }
             ChatChange::Disappearing(id, seconds) => {
                 self.update(&id, |chat| chat.disappearing = seconds);
             }
@@ -1420,6 +1473,36 @@ impl ChatBook {
              pinned_locked={locked} pinned_snoozed={snoozed}",
             if applied { "applied" } else { "skipped" }
         ));
+    }
+
+    /// Clears every timed mute that has run out by Unix time
+    /// `now`, returning the chats it unmuted. Filtering the row
+    /// alone left the expired mute standing in the book and the
+    /// cache: the icon and the notifier only cleared when some
+    /// other change rebuilt the list, a restart or a history
+    /// replay could bring the mute back, and the phone was
+    /// never told. Forever mutes are untouched. A stamp held
+    /// in milliseconds is first read back to seconds, and only
+    /// cleared if that time has passed too.
+    pub(crate) fn expire_mutes(&mut self, now: i64) -> Vec<ChatId> {
+        let mut unmuted = Vec::new();
+        for chat in self.chats.values_mut() {
+            let Some(mute) = chat.mute else { continue };
+            match mute.live(now) {
+                Some(live) => {
+                    if live != mute {
+                        chat.mute = Some(live);
+                        self.dirty.chats.insert(chat.id.clone());
+                    }
+                }
+                None => {
+                    chat.mute = None;
+                    self.dirty.chats.insert(chat.id.clone());
+                    unmuted.push(chat.id.clone());
+                }
+            }
+        }
+        unmuted
     }
 
     /// The chat list as shown at Unix time `now`: pinned chats first,
@@ -2384,6 +2467,50 @@ mod tests {
         assert_eq!(book.listed(1_000).len(), 1);
         book.apply(ChatChange::Snoozed(id("a@s.whatsapp.net"), None));
         assert_eq!(book.snoozed(500).len(), 0);
+    }
+
+    #[test]
+    fn a_timed_mute_is_cleared_when_its_time_runs_out() {
+        let mut book = book_with(
+            &[
+                "a@s.whatsapp.net",
+                "b@s.whatsapp.net",
+                "c@s.whatsapp.net",
+                "d@s.whatsapp.net",
+            ],
+            &[],
+        );
+        let now = 1_800_000_000;
+        // Ran out, still standing, forever, and a millisecond
+        // stamp whose seconds have also passed.
+        book.chats.get_mut(&id("a@s.whatsapp.net")).unwrap().mute = Some(Mute::Until(now - 1));
+        book.chats.get_mut(&id("b@s.whatsapp.net")).unwrap().mute = Some(Mute::Until(now + 3_600));
+        book.chats.get_mut(&id("c@s.whatsapp.net")).unwrap().mute = Some(Mute::Forever);
+        book.chats.get_mut(&id("d@s.whatsapp.net")).unwrap().mute =
+            Some(Mute::Until((now - 60) * 1000));
+        let mut unmuted = book.expire_mutes(now);
+        unmuted.sort();
+        assert_eq!(
+            unmuted,
+            vec![id("a@s.whatsapp.net"), id("d@s.whatsapp.net")]
+        );
+        assert_eq!(book.get(&id("a@s.whatsapp.net")).unwrap().mute, None);
+        assert_eq!(
+            book.get(&id("b@s.whatsapp.net")).unwrap().mute,
+            Some(Mute::Until(now + 3_600))
+        );
+        assert_eq!(
+            book.get(&id("c@s.whatsapp.net")).unwrap().mute,
+            Some(Mute::Forever)
+        );
+        // Cleared once: the next tick has nothing to unmute,
+        // and a replayed expired mute does not stand again.
+        assert!(book.expire_mutes(now + 60).is_empty());
+        book.apply(ChatChange::Muted(
+            id("a@s.whatsapp.net"),
+            Some(Mute::Until(1_000)),
+        ));
+        assert_eq!(book.get(&id("a@s.whatsapp.net")).unwrap().mute, None);
     }
 
     #[test]
