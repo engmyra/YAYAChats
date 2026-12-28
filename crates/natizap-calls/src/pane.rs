@@ -155,7 +155,11 @@ impl CallsPane {
     }
 
     /// The schedule dialog, while it shows.
-    fn schedule_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn schedule_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let theme = *cx.theme();
         let composer = self.scheduling.clone()?;
         let view = cx.weak_entity();

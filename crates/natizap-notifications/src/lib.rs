@@ -745,7 +745,7 @@ impl Notifier {
             self.preferences.messages
         };
         if alert.sound {
-            self.play(alert.tone, true);
+            self.play(alert.tone, self.preferences.custom_sound.clone());
         }
     }
 
@@ -771,7 +771,7 @@ impl Notifier {
         self.deliver(popup, None, cx);
         let alert = self.preferences.messages;
         if alert.sound {
-            self.play(alert.tone, true);
+            self.play(alert.tone, self.preferences.custom_sound.clone());
         }
     }
 
@@ -795,7 +795,7 @@ impl Notifier {
         self.deliver(popup, None, cx);
         let alert = self.preferences.messages;
         if alert.sound && sound {
-            self.play(alert.tone, true);
+            self.play(alert.tone, self.preferences.custom_sound.clone());
         }
     }
 

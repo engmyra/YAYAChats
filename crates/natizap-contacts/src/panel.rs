@@ -456,7 +456,7 @@ impl ProfilePanel {
                         .variant(ButtonVariant::Ghost)
                         .round()
                         .tooltip(cx.tr("More"))
-                        .on_press(cx.listener(|panel, event, _, cx| {
+                        .on_press(cx.listener(|panel, event: &gpui::MouseDownEvent, _, cx| {
                             panel.header_menu = Some(event.position);
                             cx.notify();
                         })),
@@ -616,7 +616,7 @@ impl ProfilePanel {
 
     /// The name, number, category and opening hours under the picture.
     /// A way to write to the person, unless this is a group or yourself.
-    fn message_button(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn message_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.chat.is_group() || self.own {
             return None;
         }
