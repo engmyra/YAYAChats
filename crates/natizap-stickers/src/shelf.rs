@@ -458,7 +458,7 @@ impl StickerShelf {
                 // -- but rejecting it even with the file left
                 // the copied sound orphaned and the favorite
                 // sending silent, badge and all missing.
-                let usable = !sound.link_expired() || self.existing_sound(sticker);
+                let usable = !sound.link_expired() || self.existing_sound(&sticker);
                 let better = match self.heard.get(&sticker.hash) {
                     None => usable,
                     Some(kept) => kept.link_expired() && usable,
@@ -470,7 +470,7 @@ impl StickerShelf {
             // Before the mutable borrow below: asking inside the
             // match borrows all of self while favorite holds
             // self.favorites (E0502).
-            let sound_file = self.existing_sound(sticker);
+            let sound_file = self.existing_sound(&sticker);
             let Some(favorite) = self
                 .favorites
                 .iter_mut()
