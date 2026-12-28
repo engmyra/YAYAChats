@@ -505,6 +505,9 @@ impl MessageLog {
                     for (lid, phone) in info.phones {
                         export.phones.entry(lid).or_insert(phone);
                     }
+                    // Roster usernames name undisclosed senders in
+                    // the export too, before any pairing ask.
+                    export.names = with_usernames(&export.names, &info.usernames);
                 }
             }
             // Whoever is still unpaired — left the group, or the

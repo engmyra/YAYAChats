@@ -91,7 +91,10 @@ impl MessageLog {
                 own = true;
                 continue;
             }
-            let known = PersonName::among(&self.names, addresses().copied());
+            let mut known = PersonName::among(&self.names, addresses().copied());
+            if known.username.is_none() {
+                known.username.clone_from(&member.username);
+            }
             let phone = addresses().find_map(|address| address.phone_number());
             let beside = match (&known.username, &phone) {
                 (Some(username), Some(phone)) => Some(format!("@{username} · {phone}")),

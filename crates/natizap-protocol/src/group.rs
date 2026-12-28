@@ -42,6 +42,12 @@ pub struct GroupInfo {
     /// Each member's phone-number address by their other address, so a
     /// member writing under a LID still shows a number.
     pub phones: Vec<(ChatId, ChatId)>,
+    /// Each member's Meta username by every address the roster gives
+    /// for them. The roster carries it even when WhatsApp will not
+    /// disclose the phone number behind a LID (plan B for the
+    /// undisclosed pairing asks): the sender then reads `@username`
+    /// instead of the raw `@lid`.
+    pub usernames: Vec<(ChatId, String)>,
     /// The group's name.
     pub subject: String,
     /// What the group says about itself.
@@ -63,6 +69,9 @@ pub struct Member {
     pub address: ChatId,
     /// Their phone-number address, when the group shares it.
     pub phone: Option<ChatId>,
+    /// Their Meta username, without the `@`, when the roster
+    /// carries one: shown when no name or number is disclosed.
+    pub username: Option<String>,
     /// What they may do there.
     pub role: Role,
 }
@@ -143,12 +152,55 @@ pub(crate) async fn info(client: Arc<Client>, group: Jid) -> Result<GroupInfo, A
         .collect();
     let own = actions::own_addresses(&client);
     let address = |jid: &Jid| ChatId::new(&jid.to_string());
+    let mut usernames: Vec<(ChatId, String)> = Vec::new();
+    for participant in &metadata.participants {
+        if let Some(username) = participant
+            .username
+            .as_deref()
+            .map(str::trim)
+            .map(|name| name.trim_start_matches('@'))
+            .filter(|name| !name.is_empty())
+        {
+            for jid in [
+                Some(&participant.jid),
+                participant.phone_number.as_ref(),
+                participant.lid.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                usernames.push((address(jid), username.to_owned()));
+            }
+        }
+    }
+    // The creator may have left: their username still names the
+    // origin line and any history they sent here.
+    if let (Some(username), Some(creator)) = (
+        metadata
+            .creator_username
+            .as_deref()
+            .map(str::trim)
+            .map(|name| name.trim_start_matches('@'))
+            .filter(|name| !name.is_empty()),
+        metadata.creator_pn.as_ref().or(metadata.creator.as_ref()),
+    ) {
+        usernames.push((address(creator), username.to_owned()));
+    }
+    usernames.sort();
+    usernames.dedup();
     let members = metadata
         .participants
         .iter()
         .map(|participant| Member {
             address: address(&participant.jid),
             phone: participant.phone_number.as_ref().map(address),
+            username: participant
+                .username
+                .as_deref()
+                .map(str::trim)
+                .map(|name| name.trim_start_matches('@'))
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             role: match participant.participant_type {
                 ParticipantType::SuperAdmin => Role::Owner,
                 ParticipantType::Admin => Role::Admin,
@@ -176,6 +228,7 @@ pub(crate) async fn info(client: Arc<Client>, group: Jid) -> Result<GroupInfo, A
         }),
         community_announcements: metadata.is_default_sub_group,
         phones,
+        usernames,
         subject: metadata.subject.unwrap_or_default(),
         description: metadata
             .description

@@ -62,22 +62,32 @@ pub(crate) fn listed(
         .iter()
         .map(|member| {
             let own = is_own(&member.address) || member.phone.as_ref().is_some_and(&is_own);
-            let known =
+            let mut known =
                 PersonName::among(names, std::iter::once(&member.address).chain(&member.phone));
+            if known.username.is_none() {
+                known.username.clone_from(&member.username);
+            }
             let phone = member
                 .phone
                 .as_ref()
                 .or(Some(&member.address))
                 .and_then(ChatId::phone_number);
             let saved = known.saved;
+            let beside = match (&known.username, &phone) {
+                (Some(username), Some(phone)) => Some(format!("@{username} · {phone}")),
+                (Some(username), None) => Some(format!("@{username}")),
+                (None, phone) => phone.clone(),
+            };
             let (name, phone) = if own {
                 ("You".to_owned(), None)
             } else if let Some(saved) = &saved {
                 (saved.clone(), None)
             } else if let Some(business) = known.business.as_ref() {
-                (business.clone(), phone)
+                (business.clone(), beside)
             } else if let Some(chosen) = known.chosen.as_ref() {
-                (format!("~ {chosen}"), phone)
+                (format!("~ {chosen}"), beside)
+            } else if let Some(username) = known.username.as_ref() {
+                (format!("@{username}"), phone)
             } else {
                 (
                     phone
@@ -364,6 +374,7 @@ mod tests {
         Member {
             address: ChatId::new(address),
             phone: phone.map(ChatId::new),
+            username: None,
             role,
         }
     }
@@ -410,6 +421,14 @@ mod tests {
                 ("~ Caio", Some("+55 11 91111-1111")),
             ]
         );
+        // Plan B: a member whose number is undisclosed but whose
+        // roster entry carries a username lists as `@username`,
+        // never "Unknown contact" or the raw LID.
+        let mut hidden = member("9@lid", None, Role::Member);
+        hidden.username = Some("hidden.one".into());
+        let listed = listed(&[hidden], &HashMap::new(), |_| false);
+        assert_eq!(listed[0].name, "@hidden.one");
+        assert_eq!(listed[0].phone, None);
         // The number itself is kept for saved contacts too, as
         // `+` and digits, for the group tools' export.
         let numbers: Vec<(Option<&str>, bool)> = listed

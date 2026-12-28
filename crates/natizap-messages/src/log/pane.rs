@@ -507,6 +507,7 @@ impl MessageLog {
             .map(|me| Member {
                 address: me.phone.clone(),
                 phone: Some(me.phone),
+                username: None,
                 role: Role::Owner,
             })
             .into_iter()
@@ -601,7 +602,12 @@ impl MessageLog {
                 }
             }
             let mut disclosed = 0usize;
-            let mut usernames: Vec<(ChatId, String)> = Vec::new();
+            // Plan B first: the roster itself carries a username
+            // for members whose number WhatsApp will not disclose,
+            // so their bubbles read `@username` even when every
+            // pairing ask below comes back undisclosed.
+            let roster_usernames = group.usernames.len();
+            let mut usernames: Vec<(ChatId, String)> = group.usernames.clone();
             for batch in unresolved.chunks(50) {
                 let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
                 match asking.await {
@@ -631,7 +637,7 @@ impl MessageLog {
             // load had run at all, while a sender the roster
             // does not carry stayed raw `@lid`.
             natizap_ui::log_note(&format!(
-                "lid pairing: group load members {}, roster asked {}, disclosed {disclosed}",
+                "lid pairing: group load members {}, roster asked {}, disclosed {disclosed}, roster usernames {roster_usernames}",
                 group.members.len(),
                 unresolved.len()
             ));

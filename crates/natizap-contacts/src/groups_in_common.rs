@@ -327,6 +327,7 @@ mod tests {
             name: name.into(),
             size: members.len(),
             members: members.iter().map(|member| ChatId::new(member)).collect(),
+            usernames: Vec::new(),
         }
     }
 

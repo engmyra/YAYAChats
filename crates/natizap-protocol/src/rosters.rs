@@ -21,6 +21,9 @@ pub struct GroupRoster {
     pub size: usize,
     /// Every address of every member.
     pub members: Vec<ChatId>,
+    /// Each member's Meta username by every address the roster
+    /// gives for them, when it carries one.
+    pub usernames: Vec<(ChatId, String)>,
 }
 
 impl Protocol {
@@ -80,6 +83,8 @@ async fn rosters(client: Arc<Client>) -> Result<Vec<GroupRoster>, ActionError> {
                     name: names.remove(&id).unwrap_or_default(),
                     size: group.participants.len(),
                     members: group.participants.iter().map(address).collect(),
+                    // Routing info carries addresses only, no usernames.
+                    usernames: Vec::new(),
                     id: address(&id),
                 }),
                 Err(error) => tracing::warn!(%error, "could not read who is in a big group"),
@@ -99,11 +104,35 @@ fn roster(group: &GroupMetadata, name: String) -> GroupRoster {
             member.lid.as_ref(),
         ]
     });
+    let mut usernames: Vec<(ChatId, String)> = Vec::new();
+    for member in &group.participants {
+        if let Some(username) = member
+            .username
+            .as_deref()
+            .map(str::trim)
+            .map(|name| name.trim_start_matches('@'))
+            .filter(|name| !name.is_empty())
+        {
+            for jid in [
+                Some(&member.jid),
+                member.phone_number.as_ref(),
+                member.lid.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                usernames.push((address(jid), username.to_owned()));
+            }
+        }
+    }
+    usernames.sort();
+    usernames.dedup();
     GroupRoster {
         id: address(&group.id),
         name,
         size: group.participants.len(),
         members: members.flatten().map(address).collect(),
+        usernames,
     }
 }
 
