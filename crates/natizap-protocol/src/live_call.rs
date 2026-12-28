@@ -315,19 +315,39 @@ impl Protocol {
         })
     }
 
-    /// Joins the call at `link`, a scheduled call's join link
-    /// (fix382), with `voice` as its sound and, for a video call,
-    /// `video` as its pictures. The link itself says which kind of
-    /// call it is (fix390): joining by the call window's guess
-    /// instead — camera ends present or not — made the library
-    /// refuse a video link joined without a camera, and a voice
-    /// link joined with one, while the window sat calling members
-    /// who never heard anything. A video link needs video ends,
-    /// as the library insists; an audio link takes none, so ends
-    /// offered to one are dropped rather than refused.
+    /// Starts/joins a scheduled call (fix382) whose invitation is
+    /// in `peer`'s chat, by its join `link`, with `voice` as its
+    /// sound and, for a video call, `video` as its pictures. The
+    /// link itself says which kind of call it is (fix390):
+    /// joining by the call window's guess instead — camera ends
+    /// present or not — made the library refuse a video link
+    /// joined without a camera, and a voice link joined with one.
+    /// A video link needs video ends, as the library insists; an
+    /// audio link takes none, so ends offered to one are dropped
+    /// rather than refused.
+    ///
+    /// Which call is actually placed (fix395): joining a call
+    /// link rings nobody -- WhatsApp behaviour, not a bug: alone
+    /// in the link's room the library waits inside `start()` for
+    /// someone else to connect (the relay is allocated only
+    /// then), so the organiser waited and the invited members
+    /// heard nothing, and no handle exists yet to ring them
+    /// with. So when the invitation's chat names who to ring --
+    /// a person, or a group whose members a group call rings --
+    /// starting the scheduled call places that real call offer
+    /// instead, and the other side's phone rings as an incoming
+    /// call. The link itself is only the fallback for a chat
+    /// that names nobody callable (no participant list), where
+    /// waiting in the link's room is all WhatsApp offers; that
+    /// fallback also sends the chat one call-started message
+    /// carrying the link, so somebody is told. Plainly: a real
+    /// offer and the link's room are different calls -- someone
+    /// who joins by the link alone (a guest, another app) will
+    /// not meet a call placed this way, and vice versa.
     pub fn join_call_link(
         &self,
         link: &str,
+        peer: &ChatId,
         voice: Voice,
         video: Option<Video>,
         cx: &App,
@@ -360,24 +380,96 @@ impl Protocol {
             "joining a scheduled call by its link"
         );
         let link = link.to_owned();
+        let peer = peer.clone();
         let started = self.connection.run(cx, move |client| async move {
             use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
-            let media = if link_video.unwrap_or(video_ends.is_some()) {
+            let video_call = link_video.unwrap_or(video_ends.is_some());
+            let media = if video_call {
                 CallLinkMedia::Video
             } else {
                 CallLinkMedia::Audio
             };
-            let voip = client.voip();
-            let call = voip
-                .call_link(&link, media)
-                .audio(voice.microphone, voice.speaker);
-            let call = match video_ends {
-                Some((camera, screen)) => call.video(camera, screen),
-                None => call,
+            // Who the invitation names, when it names anyone
+            // callable (fix395): a group rings its members, a
+            // person rings on their phone. Anything else -- a
+            // broadcast, a channel, a bot, an address that does
+            // not parse -- has no participant list to ring, and
+            // the link below is the only way in.
+            let own: Vec<Jid> = [client.pn(), client.lid()]
+                .into_iter()
+                .flatten()
+                .map(|jid| jid.to_non_ad())
+                .collect();
+            let ring = actions::jid(&peer).ok().filter(|to| {
+                (peer.is_group() || to.is_pn() || to.is_lid()) && !own.contains(&to.to_non_ad())
+            });
+            let handle = match ring {
+                Some(to) if peer.is_group() => {
+                    tracing::info!("starting scheduled call as a group call ringing its members");
+                    Box::pin(place_group_call(&client, &to, voice, video_ends)).await?
+                }
+                Some(to) => {
+                    tracing::info!("starting scheduled call as a direct call ringing the invitee");
+                    let voip = client.voip();
+                    let call = voip.call(&to).audio(voice.microphone, voice.speaker);
+                    let call = match video_ends {
+                        Some((camera, screen)) => call.video(camera, screen),
+                        None => call,
+                    };
+                    Box::pin(call.start())
+                        .await
+                        .map_err(|error| ActionError::refused(&error))?
+                }
+                None => {
+                    tracing::warn!(
+                        peer = %peer.as_str(),
+                        "scheduled call has no callable participant list; joining by link only, which rings nobody"
+                    );
+                    // The link fallback still tells the chat, once
+                    // per join attempt (the desk refuses a second
+                    // start while this call is under way), sent
+                    // alongside the join so connecting (fix390)
+                    // is never delayed by it. A link WhatsApp
+                    // will not preview is not announced; the join
+                    // itself still runs and reports its failure.
+                    if peer.is_conversation()
+                        && let Ok(to) = actions::jid(&peer)
+                    {
+                        let (client, link) = (client.clone(), link.clone());
+                        tokio::spawn(async move {
+                            if let Err(error) =
+                                client.voip().preview_call_link(&link, media).await
+                            {
+                                tracing::warn!(%error, "no call-started message: link preview refused");
+                                return;
+                            }
+                            let group = peer.is_group();
+                            let text = call_started_text(&link, video_call, group);
+                            match actions::send_text(client, to, text, None, Vec::new(), group)
+                                .await
+                            {
+                                Ok(_) => {
+                                    tracing::info!(group, "scheduled call started message sent");
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "scheduled call started message failed");
+                                }
+                            }
+                        });
+                    }
+                    let voip = client.voip();
+                    let call = voip
+                        .call_link(&link, media)
+                        .audio(voice.microphone, voice.speaker);
+                    let call = match video_ends {
+                        Some((camera, screen)) => call.video(camera, screen),
+                        None => call,
+                    };
+                    Box::pin(call.start())
+                        .await
+                        .map_err(|error| ActionError::refused(&error))?
+                }
             };
-            let handle = Box::pin(call.start())
-                .await
-                .map_err(|error| ActionError::refused(&error))?;
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
         follow(started, signals, opus, false, cx)
@@ -463,6 +555,22 @@ impl Protocol {
 /// rung whole; WhatsApp's own clients ask who to ring instead, which
 /// natizap does not yet, so the call is refused in words, below.
 const GROUP_CALL_MAX_REMOTE: usize = 31;
+
+/// The one message the link fallback of a starting scheduled
+/// call sends its chat (fix395): plain words a phone notification
+/// shows, the join link to tap, and `@all` in a group so it
+/// notifies even in a muted group. A bare link token is written
+/// out as the address a phone opens.
+fn call_started_text(link: &str, video: bool, group: bool) -> String {
+    let link = if link.contains("call.whatsapp.com") {
+        link.to_owned()
+    } else {
+        let kind = if video { "video" } else { "voice" };
+        format!("https://call.whatsapp.com/{kind}/{link}")
+    };
+    let mention = if group { "@all " } else { "" };
+    format!("{mention}\u{1f4de} Scheduled call started. Join here: {link}")
+}
 
 /// Places a call bound to `group`, ringing its members as they are now.
 ///
@@ -670,6 +778,18 @@ mod tests {
         assert_eq!(
             ring_targets(&members, &[own_pn, own_lid]),
             [ana_lid, Jid::pn("5511922222222")]
+        );
+    }
+
+    #[test]
+    fn a_started_scheduled_call_announces_its_join_link() {
+        assert_eq!(
+            call_started_text("https://call.whatsapp.com/video/abc", true, true),
+            "@all \u{1f4de} Scheduled call started. Join here: https://call.whatsapp.com/video/abc"
+        );
+        assert_eq!(
+            call_started_text("tok", false, false),
+            "\u{1f4de} Scheduled call started. Join here: https://call.whatsapp.com/voice/tok"
         );
     }
 

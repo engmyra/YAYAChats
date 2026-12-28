@@ -58,7 +58,7 @@ impl Begin {
         match self {
             Self::Place(video) => protocol.place_call(peer, voice, video, cx),
             Self::Answer(ring, video) => protocol.answer_call(&ring, voice, video, cx),
-            Self::JoinLink(link, video) => protocol.join_call_link(&link, voice, video, cx),
+            Self::JoinLink(link, video) => protocol.join_call_link(&link, peer, voice, video, cx),
         }
     }
 }
