@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use futures::FutureExt;
 use natizap_protocol::whatsapp_rust::prelude::Event;
-use natizap_protocol::{Account, Anchor, ChatId, ContentKind, PersonName, Ringing, Unread};
+use natizap_protocol::{
+    Account, Anchor, ChatId, ContentKind, ON_DEMAND_HISTORY_SYNC, PersonName, Ringing, Unread,
+};
 
 use super::{
     Aside, DateFilter, FIRST_PAINT_MESSAGES, Input, LIGHT_ROWS, Lane, Lanes, Older, OpenChat,
@@ -646,6 +648,19 @@ impl Worker {
                     return;
                 }
                 let history = matches!(*event, Event::HistorySync(_));
+                // Only an on-demand chunk answers a history ask
+                // made here (the fanout already dropped any
+                // on-demand chunk no ask stood behind, before
+                // decoding). A server-pushed chunk — bootstrap,
+                // recent, full — is filed as the link's own
+                // sync, but it neither advances a recovery
+                // chain nor is searched for a pending ask: it
+                // carries hundreds of chats, none of them the
+                // answer waited for.
+                let on_demand = matches!(
+                    &*event,
+                    Event::HistorySync(chunk) if chunk.sync_type() == ON_DEMAND_HISTORY_SYNC
+                );
                 let live = matches!(*event, Event::Messages(_));
                 let changes = self.translating.changes(&event);
                 if live {
@@ -712,7 +727,7 @@ impl Worker {
                     // (it filters what it sends), so only an
                     // empty answer or the pages running out
                     // ends the chain.
-                    if !self.recovering.is_empty() {
+                    if on_demand && !self.recovering.is_empty() {
                         let mut oldest: HashMap<ChatId, (usize, Anchor)> = HashMap::new();
                         for change in &changes {
                             if let MessageChange::Received(message) = change {
@@ -737,6 +752,11 @@ impl Worker {
                                 }
                             }
                         }
+                        // Chats in the chunk no chain ask names
+                        // (a page asked for one chat can carry
+                        // others): counted, one summary line,
+                        // never a line per chat.
+                        let mut unmatched = 0usize;
                         for (chat, (count, anchor)) in oldest {
                             // The chunk may file the chat under
                             // its other address (LID vs phone):
@@ -755,10 +775,7 @@ impl Worker {
                                     })
                             };
                             let Some(asked) = asked else {
-                                natizap_ui::log_note(&format!(
-                                    "history recovery: chunk chat={} messages={count} matched no pending ask",
-                                    chat.as_str()
-                                ));
+                                unmatched += 1;
                                 continue;
                             };
                             let Some((left, last)) = self.recovering.remove(&asked) else {
@@ -799,6 +816,11 @@ impl Worker {
                                 before: anchor,
                                 count: PHONE_PAGE,
                             });
+                        }
+                        if unmatched > 0 {
+                            natizap_ui::log_note(&format!(
+                                "history recovery: chunk carried {unmatched} chats matched no pending ask"
+                            ));
                         }
                     }
                 } else {

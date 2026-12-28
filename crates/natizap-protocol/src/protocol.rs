@@ -581,7 +581,10 @@ impl Protocol {
     }
 
     /// Asks the phone to send again the `count` messages of `chat` sent
-    /// before `before`. They arrive as a history sync.
+    /// before `before`. They arrive as an on-demand history sync
+    /// chunk carrying this ask's session id; the fanout admits
+    /// that chunk and drops any on-demand chunk no ask here
+    /// stands behind, before anyone decodes it.
     pub fn resend_history(
         &self,
         chat: &ChatId,
@@ -594,18 +597,27 @@ impl Protocol {
             Err(error) => return Task::ready(Err(error)),
         };
         let before = before.clone();
+        let fanout = self.fanout.clone();
         self.connection.run(cx, move |client| async move {
-            client
-                .fetch_message_history(
+            // The session id is chosen and registered before
+            // the ask goes out, so its answer is expected from
+            // the moment it could arrive.
+            let session = client.generate_message_id();
+            fanout.expect_history(session.as_str().to_owned());
+            let asked = client
+                .fetch_message_history_with_id(
                     &jid,
                     &before.id,
                     before.from_me,
                     before.sent_at.saturating_mul(1000),
                     i32::from(count),
+                    &session,
                 )
-                .await
-                .map(drop)
-                .map_err(|error| ActionError::Rejected(error.to_string()))
+                .await;
+            if asked.is_err() {
+                fanout.forget_history(session.as_str());
+            }
+            asked.map_err(|error| ActionError::Rejected(error.to_string()))
         })
     }
 
