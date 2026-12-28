@@ -155,25 +155,24 @@ impl CallsPane {
     }
 
     /// The schedule dialog, while it shows.
-    fn schedule_dialog(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    fn schedule_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let theme = *cx.theme();
         let composer = self.scheduling.clone()?;
         let view = cx.weak_entity();
-        Some(dialog(
-            window,
-            composer,
-            move |_, cx| {
-                let _ = view.update(cx, |pane, cx| {
-                    pane.scheduling = None;
-                    cx.notify();
-                });
-            },
-            theme,
-        ))
+        Some(
+            dialog(
+                window,
+                composer,
+                move |_, cx| {
+                    let _ = view.update(cx, |pane, cx| {
+                        pane.scheduling = None;
+                        cx.notify();
+                    });
+                },
+                theme,
+            )
+            .into_any_element(),
+        )
     }
 
     fn row(&self, group: &CallGroup, cx: &mut Context<Self>) -> impl IntoElement + use<> {
