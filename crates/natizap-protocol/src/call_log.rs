@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 use whatsapp_rust::prelude::{Event, EventKind, wa};
 use whatsapp_rust::wacore::types::call::{CallAction, ElsewhereOutcome};
+use whatsapp_rust::wacore::types::events::CallLogSync;
 
 use crate::ChatId;
 use crate::live_call::AnsweredHere;
@@ -110,6 +111,9 @@ impl CallFollower {
         EventKind::MissedCall,
         EventKind::CallEndedElsewhere,
         EventKind::HistorySync,
+        // Calls placed or taken on the phone put no signalling on
+        // this socket; the phone syncs them through app state.
+        EventKind::CallLogSync,
     ];
 
     /// The calls `event` finished telling about.
@@ -150,6 +154,38 @@ impl CallFollower {
                 at: missed.timestamp.as_secs(),
                 seconds: None,
             })],
+            // A call the phone made or took, synced after it ended:
+            // without this it never showed here at all. The synced
+            // record is the phone's own word, so it corrects an
+            // earlier missed report, but an answered call is never
+            // corrected back, and the same word twice files once.
+            Event::CallLogSync(sync) => {
+                let Some(record) = from_synced(sync) else {
+                    return Vec::new();
+                };
+                self.ringing.remove(&record.id);
+                if let Some(kept) = self.ended.iter().find(|kept| kept.id == record.id) {
+                    let answered = matches!(
+                        kept.outcome,
+                        CallOutcome::Answered | CallOutcome::AnsweredElsewhere
+                    );
+                    let downgrade = answered
+                        && matches!(record.outcome, CallOutcome::Missed | CallOutcome::Declined);
+                    if downgrade
+                        || (kept.outcome == record.outcome
+                            && (record.seconds.is_none() || kept.seconds == record.seconds))
+                    {
+                        return Vec::new();
+                    }
+                }
+                tracing::info!(
+                    call = %record.id,
+                    incoming = record.incoming,
+                    outcome = record.outcome.key(),
+                    "call synced from the phone filed in the history"
+                );
+                vec![self.remember(record)]
+            }
             Event::HistorySync(history) => history.get().map_or_else(Vec::new, |history| {
                 history
                     .call_log_records
@@ -307,22 +343,10 @@ impl CallFollower {
     }
 }
 
-/// A call from the history the phone sends right after linking.
-fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
+/// How a phone-kept call record ended, when it is over.
+fn outcome_of(record: &wa::CallLogRecord) -> Option<CallOutcome> {
     use wa::call_log_record::CallResult;
-    let incoming = record.is_incoming.unwrap_or(false);
-    let group = record.group_jid.as_deref().map(ChatId::new);
-    let peer = if incoming {
-        record.call_creator_jid.as_deref().map(ChatId::new)
-    } else {
-        record
-            .participants
-            .iter()
-            .find_map(|participant| participant.user_jid.as_deref())
-            .map(ChatId::new)
-    }
-    .or_else(|| group.clone())?;
-    let outcome = match record.call_result? {
+    Some(match record.call_result? {
         CallResult::CONNECTED => CallOutcome::Answered,
         CallResult::ACCEPTEDELSEWHERE => CallOutcome::AnsweredElsewhere,
         CallResult::REJECTED => CallOutcome::Declined,
@@ -333,19 +357,73 @@ fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
         | CallResult::FAILED => CallOutcome::Missed,
         // Not over yet, or a result added later: nothing to file.
         _ => return None,
-    };
+    })
+}
+
+/// Who a phone-kept record was with: the caller for a call that
+/// came in, the first person rung for one the account made.
+fn peer_of(record: &wa::CallLogRecord, incoming: bool) -> Option<ChatId> {
+    if incoming {
+        record.call_creator_jid.as_deref().map(ChatId::new)
+    } else {
+        record
+            .participants
+            .iter()
+            .find_map(|participant| participant.user_jid.as_deref())
+            .map(ChatId::new)
+    }
+}
+
+fn seconds_of(record: &wa::CallLogRecord) -> Option<u32> {
+    record
+        .duration
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .filter(|seconds| *seconds > 0)
+}
+
+/// A call from the history the phone sends right after linking.
+fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
+    let incoming = record.is_incoming.unwrap_or(false);
+    let group = record.group_jid.as_deref().map(ChatId::new);
+    let peer = peer_of(record, incoming).or_else(|| group.clone())?;
     Some(CallRecord {
         id: record.call_id.clone()?,
         peer,
         group,
         incoming,
         video: record.is_video.unwrap_or(false),
-        outcome,
+        outcome: outcome_of(record)?,
         at: record.start_time?,
-        seconds: record
-            .duration
-            .and_then(|seconds| u32::try_from(seconds).ok())
-            .filter(|seconds| *seconds > 0),
+        seconds: seconds_of(record),
+    })
+}
+
+/// A call the phone synced through app state after making or
+/// taking it. Direction and identity come from the mutation's
+/// index, never the record: `is_incoming` means opposite things
+/// in records the phone and WhatsApp Web wrote, and the record's
+/// creator may be left unset where the index always carries it.
+fn from_synced(sync: &CallLogSync) -> Option<CallRecord> {
+    let record = &sync.record;
+    let incoming = !sync.from_me;
+    let group = record.group_jid.as_deref().map(ChatId::new);
+    let peer = peer_of(record, incoming)
+        .or_else(|| {
+            // The record left the creator out: the index has it.
+            // For a call the account made that is the account
+            // itself, so only an incoming call can use it.
+            incoming.then(|| ChatId::new(&sync.call_creator_jid.to_non_ad().to_string()))
+        })
+        .or_else(|| group.clone())?;
+    Some(CallRecord {
+        id: sync.call_id.clone(),
+        peer,
+        group,
+        incoming,
+        video: record.is_video.unwrap_or(false),
+        outcome: outcome_of(record)?,
+        at: record.start_time?,
+        seconds: seconds_of(record),
     })
 }
 
@@ -525,6 +603,72 @@ mod tests {
             ElsewhereOutcome::Rejected,
         ));
         assert_eq!(follower.hear(&elsewhere), Vec::new());
+    }
+
+    fn synced(from_me: bool, record: wa::CallLogRecord) -> Event {
+        Event::CallLogSync(
+            CallLogSync::builder()
+                .call_creator_jid(if from_me {
+                    Jid::pn("5511888880000")
+                } else {
+                    caller()
+                })
+                .call_id("CALL1".into())
+                .from_me(from_me)
+                .timestamp(whatsapp_rust::time::now_utc())
+                .record(Box::new(record))
+                .from_full_sync(false)
+                .build(),
+        )
+    }
+
+    fn phone_record(result: wa::call_log_record::CallResult) -> wa::CallLogRecord {
+        let mut record = wa::CallLogRecord::default();
+        record.start_time = Some(1_700_000_000);
+        record.call_result = Some(result);
+        record
+    }
+
+    #[test]
+    fn a_call_made_on_the_phone_is_filed_outgoing() {
+        use wa::call_log_record::CallResult;
+        let mut record = phone_record(CallResult::CONNECTED);
+        // The trap: a record WhatsApp Web wrote spells a call the
+        // account made as incoming. Direction is the index's word.
+        record.is_incoming = Some(true);
+        record.duration = Some(91);
+        let mut participant = wa::call_log_record::ParticipantInfo::default();
+        participant.user_jid = Some("5511912345678@s.whatsapp.net".into());
+        record.participants = vec![participant];
+        let mut follower = CallFollower::new(AnsweredHere::default());
+        let filed = follower.hear(&synced(true, record));
+        assert_eq!(filed.len(), 1);
+        assert!(!filed[0].incoming);
+        assert_eq!(filed[0].peer, ChatId::new("5511912345678@s.whatsapp.net"));
+        assert_eq!(filed[0].outcome, CallOutcome::Answered);
+        assert_eq!(filed[0].seconds, Some(91));
+        // The same sync again, as a full sync repeats it, files once.
+        let mut again = phone_record(CallResult::CONNECTED);
+        again.duration = Some(91);
+        let mut participant = wa::call_log_record::ParticipantInfo::default();
+        participant.user_jid = Some("5511912345678@s.whatsapp.net".into());
+        again.participants = vec![participant];
+        assert_eq!(follower.hear(&synced(true, again)), Vec::new());
+    }
+
+    #[test]
+    fn a_call_taken_on_the_phone_names_the_caller_from_the_index() {
+        use wa::call_log_record::CallResult;
+        // The record left its creator out; the index carries it.
+        let mut record = phone_record(CallResult::ACCEPTEDELSEWHERE);
+        record.duration = Some(42);
+        let mut follower = CallFollower::new(AnsweredHere::default());
+        let filed = follower.hear(&synced(false, record));
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].incoming);
+        assert_eq!(filed[0].peer, ChatId::new("5511912345678@s.whatsapp.net"));
+        assert_eq!(filed[0].outcome, CallOutcome::AnsweredElsewhere);
+        assert_eq!(filed[0].seconds, Some(42));
     }
 
     #[test]

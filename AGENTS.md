@@ -645,7 +645,11 @@ contacts are, and the chat list who has a status
 (`ChatListView::set_status_rings`). Its Calls button shows the calls'
 `CallsPane`, whose `CallChatRequested` opens that chat. The call history
 (`CallLog`) emits `CallsFiled` for the calls it files, which the binary
-hands to `MessageLog::file_calls` so each shows in its chat. The calls'
+hands to `MessageLog::file_calls` so each shows in its chat; calls the
+phone made or took, which put no signalling on this socket, file from
+the phone's app-state call-log sync (`CallLogSync`, direction from the
+mutation index, never the record's `is_incoming`), so they show in the
+history and their chats too. The calls'
 `CallDesk` lives in the `Shell` with the other features, so a call goes
 on with the window closed; its `CallRang` opens a closed window. A call ringing shows as the
 calls' `RingWindow`, a compact always-on-top box (380x84) over the
