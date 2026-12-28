@@ -426,7 +426,7 @@ mod tests {
         // never "Unknown contact" or the raw LID.
         let mut hidden = member("9@lid", None, Role::Member);
         hidden.username = Some("hidden.one".into());
-        let hidden_listed = listed(&[hidden], &HashMap::new(), |_| false);
+        let hidden_listed = super::listed(&[hidden], &HashMap::new(), |_| false);
         assert_eq!(hidden_listed[0].name, "@hidden.one");
         assert_eq!(hidden_listed[0].phone, None);
         // The number itself is kept for saved contacts too, as
