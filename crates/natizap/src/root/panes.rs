@@ -574,7 +574,7 @@ impl Root {
                 .items_center()
                 .gap_2()
                 .px_2()
-                .py_1()
+                .py(px(2.0))
                 .child(
                     button(
                         "voice-bar-toggle",

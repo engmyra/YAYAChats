@@ -384,7 +384,7 @@ impl Root {
             div()
                 .flex_none()
                 .px_3()
-                .pt(px(6.0))
+                .pt(px(2.0))
                 .flex()
                 .items_center()
                 .gap_1()

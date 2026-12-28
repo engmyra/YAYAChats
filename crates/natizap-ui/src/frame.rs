@@ -17,8 +17,10 @@ use crate::theme::Theme;
 /// for the shadow.
 const EDGE: Pixels = px(10.0);
 const CORNER_RADIUS: Pixels = px(10.0);
-/// Height of a [`title_strip`].
-pub const TITLE_STRIP_HEIGHT: Pixels = px(40.0);
+/// Height of a [`title_strip`]: the window buttons are 28 high and
+/// a space tab row 30, so 32 holds both with the dead band over
+/// the panes' tabs kept small.
+pub const TITLE_STRIP_HEIGHT: Pixels = px(32.0);
 /// macOS's close, minimize and zoom buttons: 12 points high, with their
 /// first one this far in from the window's left edge.
 const TRAFFIC_LIGHTS_INSET: Pixels = px(14.0);
