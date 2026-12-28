@@ -158,6 +158,12 @@ impl ChatListView {
             menu = menu.action(Icon::Bell, text, move |_, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.close_popup(cx);
+                    // Tick the choice at once, under every address
+                    // the chat goes by: the notifier's word back
+                    // through `set_chat_tones` says the same, but
+                    // the menu must not reopen unticked while that
+                    // round trip is still in flight (fix393).
+                    this.note_tone_choice(&chat, &addresses, tone);
                     cx.emit(ChatToneChosen {
                         chat: chat.clone(),
                         addresses: Arc::clone(&addresses),
@@ -178,6 +184,40 @@ impl ChatListView {
                 this.browse_tone_file(chat.clone(), Arc::clone(&addresses), cx);
             });
         })
+    }
+
+    /// Records a tone just chosen in this menu, under the chat
+    /// and every address it goes by, so its tick stands on the
+    /// next opening: a built-in tone lifts a chosen file, and
+    /// Default (`None`) lifts both. Choosing a tone turns the
+    /// chat's sound back on, as the notifier does with the
+    /// choice itself; Default leaves the sound as it stands.
+    fn note_tone_choice(&mut self, chat: &ChatId, addresses: &[ChatId], tone: Option<ChatTone>) {
+        for address in addresses.iter().chain([chat]) {
+            self.chat_tone_files.remove(address);
+            match tone {
+                Some(tone) => {
+                    self.chat_tones.insert(address.clone(), tone);
+                    self.sound_off.remove(address);
+                }
+                None => {
+                    self.chat_tones.remove(address);
+                }
+            }
+        }
+    }
+
+    /// Records a sound file just browsed to, under the chat and
+    /// every address it goes by, lifting a chosen built-in tone
+    /// and turning the chat's sound back on, as choosing a tone
+    /// does.
+    fn note_tone_file_choice(&mut self, chat: &ChatId, addresses: &[ChatId], file: &Path) {
+        for address in addresses.iter().chain([chat]) {
+            self.chat_tones.remove(address);
+            self.chat_tone_files
+                .insert(address.clone(), file.to_path_buf());
+            self.sound_off.remove(address);
+        }
     }
 
     /// Asks for a sound file for `chat` alone to chime with.
@@ -205,7 +245,11 @@ impl ChatListView {
                 ));
                 return;
             }
-            let _ = this.update(cx, |_, cx| {
+            let _ = this.update(cx, |this, cx| {
+                // As a chosen tone: Browse shows the file's name
+                // from the next opening, not only once the
+                // notifier's word comes back (fix393).
+                this.note_tone_file_choice(&chat, &addresses, &file);
                 cx.emit(ChatToneFileChosen {
                     chat,
                     addresses,

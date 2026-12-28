@@ -435,6 +435,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_chats_own_tone_matches_either_of_its_addresses() {
+        // Kept under the phone number, found by an arrival
+        // WhatsApp named by the LID first (fix393); a group's
+        // own file likewise stands over its kind's tone.
+        let preferences = Preferences {
+            chat_tones: vec![(ChatId::new(PERSON), Tone::Marimba)],
+            chat_tone_files: vec![(ChatId::new(GROUP), "/a/ding.mp3".into())],
+            ..Preferences::default()
+        };
+        let quiet = quiet(false, &[], &[]);
+        assert_eq!(
+            quiet.tone_for(&arrival(&["1234@lid", PERSON]), &preferences),
+            Some(Tone::Marimba)
+        );
+        assert_eq!(
+            quiet.tone_for(&arrival(&[GROUP]), &preferences),
+            Some(Tone::Bubble)
+        );
+        assert!(preferences.chat_tone_file(&[ChatId::new(GROUP)]).is_some());
+    }
+
+    #[test]
     fn do_not_disturb_lets_through_only_the_chats_allowed() {
         let quiet = Quiet {
             hush: Some([ChatId::new(PERSON)].into()),

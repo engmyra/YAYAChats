@@ -158,6 +158,20 @@ impl std::fmt::Debug for Notifier {
     }
 }
 
+/// `chat` and every address it is known under, each once: a
+/// choice kept for a chat alone is kept under all of them, so
+/// it matches however WhatsApp names the chat when a message
+/// arrives, and however its row is named when its menu opens.
+fn every_address(chat: &ChatId, addresses: &[ChatId]) -> Vec<ChatId> {
+    let mut every: Vec<ChatId> = Vec::new();
+    for address in addresses.iter().chain([chat]) {
+        if !every.contains(address) {
+            every.push(address.clone());
+        }
+    }
+    every
+}
+
 impl EventEmitter<NotificationOpened> for Notifier {}
 impl EventEmitter<NotificationMarkedRead> for Notifier {}
 impl EventEmitter<ReplyRequested> for Notifier {}
@@ -386,12 +400,27 @@ impl Notifier {
             .chat_tone_files
             .retain(|(kept, _)| kept != chat && !addresses.contains(kept));
         if let Some(tone) = tone {
-            preferences.chat_tones.push((chat.clone(), tone));
+            // Kept under the chat and every address it goes by
+            // (its LID and its phone number alike), not the row's
+            // id alone: an arrival names the chat by whichever
+            // address WhatsApp used, and a choice kept under only
+            // the other one never matched it, so the chat chimed
+            // with its kind's tone and its menu ticked nothing
+            // once the row was known by the twin address (fix393).
+            for address in every_address(chat, addresses) {
+                preferences.chat_tones.push((address, tone));
+            }
             preferences
                 .sound_off
                 .retain(|kept| kept != chat && !addresses.contains(kept));
         }
         self.set_preferences(preferences, cx);
+        // Heard at once, as a browsed file is: choosing a tone
+        // in silence left no way to tell the choice had landed
+        // until the next message arrived (fix393).
+        if let Some(tone) = tone {
+            self.preview(tone);
+        }
     }
 
     /// Chooses the sound file `chat` alone chimes with, lifting
@@ -417,9 +446,13 @@ impl Notifier {
         preferences
             .sound_off
             .retain(|kept| kept != chat && !addresses.contains(kept));
-        preferences
-            .chat_tone_files
-            .push((chat.clone(), file.clone()));
+        // Under every address, as a chosen tone is, so an
+        // arrival under the twin address chimes with the file
+        // and the menu names it whichever address the row
+        // carries (fix393).
+        for address in every_address(chat, addresses) {
+            preferences.chat_tone_files.push((address, file.clone()));
+        }
         self.set_preferences(preferences, cx);
         self.preview_file(&file);
     }

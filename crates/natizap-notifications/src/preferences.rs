@@ -200,8 +200,13 @@ impl Preferences {
     /// (and instead of a custom sound file).
     #[must_use]
     pub fn chat_tone(&self, addresses: &[ChatId]) -> Option<Tone> {
+        // Newest first: a choice made under one address and
+        // remade under its twin leaves the older entry standing
+        // where the twin was not yet known, and the remake is
+        // the one in force (fix393).
         self.chat_tones
             .iter()
+            .rev()
             .find(|(chat, _)| addresses.contains(chat))
             .map(|(_, tone)| *tone)
     }
@@ -212,8 +217,10 @@ impl Preferences {
     /// instead of the custom sound file for every chat).
     #[must_use]
     pub fn chat_tone_file(&self, addresses: &[ChatId]) -> Option<&PathBuf> {
+        // Newest first, as `chat_tone` reads.
         self.chat_tone_files
             .iter()
+            .rev()
             .find(|(chat, _)| addresses.contains(chat))
             .map(|(_, file)| file)
     }
@@ -523,6 +530,44 @@ mod tests {
         // Garbled lines choose nothing.
         let preferences = Preferences::parse("chat_tone_file=|/x.mp3\nchat_tone_file=a@lid|\n");
         assert!(preferences.chat_tone_files.is_empty());
+    }
+
+    #[test]
+    fn a_chats_tone_kept_under_every_address_reads_back_and_newest_wins() {
+        // Chosen while the row carried both addresses, the tone
+        // is kept under the LID and the phone number alike, so
+        // either naming of the chat finds it after a restart.
+        let preferences = Preferences {
+            chat_tones: vec![
+                (ChatId::new("1234@lid"), Tone::Soft),
+                (ChatId::new("5511900000001@s.whatsapp.net"), Tone::Soft),
+            ],
+            chat_tone_files: vec![(ChatId::new("120363000000000001@g.us"), "/a/ding.mp3".into())],
+            ..Preferences::default()
+        };
+        let read = Preferences::parse(&preferences.format());
+        assert_eq!(read, preferences);
+        assert_eq!(read.chat_tone(&[ChatId::new("1234@lid")]), Some(Tone::Soft));
+        assert_eq!(
+            read.chat_tone(&[ChatId::new("5511900000001@s.whatsapp.net")]),
+            Some(Tone::Soft)
+        );
+        // Remade under the twin alone, the newer choice wins
+        // over the older entry an arrival still names.
+        let remade = Preferences {
+            chat_tones: vec![
+                (ChatId::new("1234@lid"), Tone::Bubble),
+                (ChatId::new("5511900000001@s.whatsapp.net"), Tone::Marimba),
+            ],
+            ..Preferences::default()
+        };
+        assert_eq!(
+            remade.chat_tone(&[
+                ChatId::new("1234@lid"),
+                ChatId::new("5511900000001@s.whatsapp.net"),
+            ]),
+            Some(Tone::Marimba)
+        );
     }
 
     #[test]

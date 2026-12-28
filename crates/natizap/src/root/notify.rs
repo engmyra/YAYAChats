@@ -246,6 +246,16 @@ impl Root {
         cx.observe(chats, move |_, _, cx| tell(cx)).detach();
         let choosing = notifier.clone();
         cx.subscribe(chat_list, move |_, _, chosen: &ChatToneChosen, cx| {
+            // Said in the log so a choice that never lands can
+            // be told from one kept under an address the arrival
+            // does not name: no line at all means the flyout
+            // press never reached the action (fix393).
+            natizap_ui::log_note(&format!(
+                "chat tone chosen: chat={} tone={:?} addresses={}",
+                chosen.chat.as_str(),
+                chosen.tone,
+                chosen.addresses.len()
+            ));
             let tone = chosen.tone.map(|tone| match tone {
                 ChatTone::Bubble => Tone::Bubble,
                 ChatTone::Marimba => Tone::Marimba,
@@ -258,6 +268,15 @@ impl Root {
         .detach();
         let browsing = notifier.clone();
         cx.subscribe(chat_list, move |_, _, chosen: &ChatToneFileChosen, cx| {
+            natizap_ui::log_note(&format!(
+                "chat tone file chosen: chat={} file={} addresses={}",
+                chosen.chat.as_str(),
+                chosen.file.file_name().map_or_else(
+                    || chosen.file.display().to_string(),
+                    |name| { name.to_string_lossy().into_owned() }
+                ),
+                chosen.addresses.len()
+            ));
             browsing.update(cx, |notifier, cx| {
                 notifier.set_chat_tone_file(
                     &chosen.chat,
@@ -270,6 +289,12 @@ impl Root {
         .detach();
         let silencing = notifier.clone();
         cx.subscribe(chat_list, move |_, _, toggled: &ChatSoundToggled, cx| {
+            natizap_ui::log_note(&format!(
+                "chat sound chosen: chat={} sound={} addresses={}",
+                toggled.chat.as_str(),
+                if toggled.sound { "on" } else { "off" },
+                toggled.addresses.len()
+            ));
             silencing.update(cx, |notifier, cx| {
                 notifier.set_sound_off(&toggled.chat, &toggled.addresses, !toggled.sound, cx);
             });
