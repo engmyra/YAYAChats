@@ -1066,7 +1066,8 @@ impl ChatList {
             let _ = this.update(cx, |list, _cx| {
                 list.lid_asking = false;
                 match answer {
-                    Ok(pairs) => {
+                    Ok(found) => {
+                        let pairs = found.pairs;
                         // Disclosed addresses are done for the
                         // run: their name and chat meet through
                         // SameChat below, and the pairing itself
@@ -1110,6 +1111,15 @@ impl ChatList {
                         }
                         for (lid, phone) in pairs {
                             list.send(Input::Change(ChatChange::SameChat(lid, phone)));
+                        }
+                        // The username rode in the same answer:
+                        // filed under both addresses, it names a
+                        // non-contact beside their number instead
+                        // of leaving the number alone.
+                        for (address, username) in found.usernames {
+                            list.send(Input::Change(ChatChange::Username(
+                                address, username,
+                            )));
                         }
                     }
                     Err(error) => {
@@ -1819,6 +1829,7 @@ mod tests {
                     saved: Some("Christopher Rollout LTS".to_owned()),
                     chosen: None,
                     business: None,
+                    username: None,
                 },
             ),
             (
@@ -1827,6 +1838,7 @@ mod tests {
                     saved: None,
                     chosen: Some("Gift TL".to_owned()),
                     business: None,
+                    username: None,
                 },
             ),
         ]);

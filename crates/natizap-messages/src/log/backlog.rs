@@ -370,6 +370,7 @@ mod tests {
                         saved: saved.map(str::to_owned),
                         chosen: chosen.map(str::to_owned),
                         business: None,
+                        username: None,
                     },
                 )
             })

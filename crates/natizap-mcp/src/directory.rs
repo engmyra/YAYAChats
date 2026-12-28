@@ -345,6 +345,7 @@ mod tests {
             saved: Some(name.to_owned()),
             chosen: None,
             business: None,
+            username: None,
         }
     }
 
@@ -423,6 +424,7 @@ mod tests {
                 saved: None,
                 chosen: Some("Fleet".into()),
                 business: None,
+                username: None,
             },
         )]);
         let bare = Message {

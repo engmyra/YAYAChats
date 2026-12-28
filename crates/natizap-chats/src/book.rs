@@ -230,6 +230,8 @@ pub(crate) struct Person {
     pub(crate) push_name: Option<String>,
     /// For a business account, the name WhatsApp verified for it.
     pub(crate) business_name: Option<String>,
+    /// Their Meta username, without the `@`, when published.
+    pub(crate) username: Option<String>,
     /// WhatsApp vouches for the business, which then shows a seal.
     pub(crate) verified: bool,
     /// WhatsApp was already asked whether this is a business, so it is not
@@ -363,6 +365,9 @@ pub(crate) enum ChatChange {
     ContactName(ChatId, String),
     /// Name the person chose for themselves.
     PushName(ChatId, String),
+    /// Their Meta username, without the `@`, learned from the
+    /// contacts service beside their pairing.
+    Username(ChatId, String),
     /// A business account's verified name, and whether WhatsApp vouches for
     /// it with a seal, when the source says.
     BusinessName(ChatId, String, Option<bool>),
@@ -909,6 +914,7 @@ impl ChatBook {
                 self.person(id).contact_name = Some(name);
             }
             ChatChange::PushName(id, name) => self.person(id).push_name = Some(name),
+            ChatChange::Username(id, name) => self.person(id).username = Some(name),
             ChatChange::BusinessName(id, name, verified) => {
                 let person = self.person(id);
                 person.business_name = Some(name);
@@ -1308,6 +1314,11 @@ impl ChatBook {
                     .find_map(|person| named(&person.push_name))
                     .map(|name| format!("~ {name}"))
             })
+            .or_else(|| {
+                people()
+                    .find_map(|person| named(&person.username))
+                    .map(|name| format!("@{name}"))
+            })
             .or_else(|| addresses().find_map(ChatId::phone_number))
             // A group is not a contact: until its subject is known
             // it is a group, not an "Unknown contact".
@@ -1358,8 +1369,12 @@ impl ChatBook {
                     saved: named(&person.contact_name),
                     chosen: named(&person.push_name),
                     business: named(&person.business_name),
+                    username: named(&person.username),
                 };
-                (name.saved.is_some() || name.chosen.is_some() || name.business.is_some())
+                (name.saved.is_some()
+                    || name.chosen.is_some()
+                    || name.business.is_some()
+                    || name.username.is_some())
                     .then(|| (id.clone(), name))
             })
             .collect();
@@ -1386,8 +1401,16 @@ impl ChatBook {
                         .get(alias)
                         .and_then(|name| name.business.clone())
                         .or_else(|| names.get(chat).and_then(|name| name.business.clone())),
+                    username: names
+                        .get(alias)
+                        .and_then(|name| name.username.clone())
+                        .or_else(|| names.get(chat).and_then(|name| name.username.clone())),
                 };
-                if merged.saved.is_none() && merged.chosen.is_none() && merged.business.is_none() {
+                if merged.saved.is_none()
+                    && merged.chosen.is_none()
+                    && merged.business.is_none()
+                    && merged.username.is_none()
+                {
                     continue;
                 }
                 for address in [alias, chat] {
@@ -2550,6 +2573,7 @@ mod tests {
                     saved: Some("Ana".into()),
                     chosen: Some("aninha".into()),
                     business: None,
+                    username: None,
                 }),
                 "{address}"
             );
@@ -2732,6 +2756,7 @@ mod tests {
                 saved: Some("Ana Souza".into()),
                 chosen: Some("aninha".into()),
                 business: None,
+                username: None,
             })
         );
         assert_eq!(names.len(), 1);

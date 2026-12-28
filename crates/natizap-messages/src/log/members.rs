@@ -93,10 +93,20 @@ impl MessageLog {
             }
             let known = PersonName::among(&self.names, addresses().copied());
             let phone = addresses().find_map(|address| address.phone_number());
+            let beside = match (&known.username, &phone) {
+                (Some(username), Some(phone)) => Some(format!("@{username} · {phone}")),
+                (Some(username), None) => Some(format!("@{username}")),
+                (None, phone) => phone.clone(),
+            };
             let (rank, name, phone) = match (known.saved, known.business, known.chosen) {
                 (Some(saved), _, _) => (0, saved, phone),
-                (None, Some(business), _) => (1, business, phone),
-                (None, None, Some(chosen)) => (1, format!("~ {chosen}"), phone),
+                (None, Some(business), _) => (1, business, beside),
+                (None, None, Some(chosen)) => (1, format!("~ {chosen}"), beside),
+                (None, None, None) if known.username.is_some() => (
+                    1,
+                    format!("@{}", known.username.as_deref().unwrap_or_default()),
+                    phone,
+                ),
                 (None, None, None) => (
                     2,
                     phone

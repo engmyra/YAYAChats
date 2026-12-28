@@ -383,6 +383,7 @@ mod tests {
                     saved: Some("Bia".into()),
                     chosen: None,
                     business: None,
+                    username: None,
                 },
             ),
             (
@@ -391,6 +392,7 @@ mod tests {
                     saved: None,
                     chosen: Some("Caio".into()),
                     business: None,
+                    username: None,
                 },
             ),
         ]);

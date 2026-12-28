@@ -2392,6 +2392,7 @@ mod tests {
                 saved: Some("Ana / work: plans".to_owned()),
                 chosen: None,
                 business: None,
+                username: None,
             },
         );
         assert_eq!(

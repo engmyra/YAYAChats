@@ -454,6 +454,7 @@ mod tests {
             saved: saved.map(str::to_owned),
             chosen: None,
             business: None,
+            username: None,
         };
         let ana = ChatId::new("5511900000001@s.whatsapp.net");
         let anabel = ChatId::new("5511900000002@s.whatsapp.net");

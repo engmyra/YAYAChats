@@ -429,9 +429,6 @@ fn history_changes(history: &LazyHistorySync) -> Vec<ChatChange> {
                 .iter()
                 .filter_map(|entry| entry.message.as_option())
             {
-                let Some(name) = info.verified_biz_name.clone() else {
-                    continue;
-                };
                 let key = info.key.as_option();
                 if key.and_then(|key| key.from_me).unwrap_or(false) {
                     continue;
@@ -441,11 +438,25 @@ fn history_changes(history: &LazyHistorySync) -> Vec<ChatChange> {
                     .as_ref()
                     .or_else(|| key.and_then(|key| key.participant.as_ref()))
                     .map(|jid| ChatId::new(jid));
-                if let Some(sender) = sender
-                    && !filed.contains(&sender)
+                let Some(sender) = sender else { continue };
+                if filed.contains(&sender) {
+                    continue;
+                }
+                filed.push(sender.clone());
+                if let Some(name) = info.verified_biz_name.clone() {
+                    changes.push(ChatChange::BusinessName(sender.clone(), name, None));
+                }
+                // Their chosen name rides on their history
+                // messages too: filed nowhere, a non-contact
+                // known only from history showed their number
+                // alone (or raw `@lid`) with no `~ name` beside
+                // it, although every message carried it.
+                if let Some(name) = info
+                    .push_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
                 {
-                    filed.push(sender.clone());
-                    changes.push(ChatChange::BusinessName(sender, name, None));
+                    changes.push(ChatChange::PushName(sender, name));
                 }
             }
         } else if let Some(name) = conversation

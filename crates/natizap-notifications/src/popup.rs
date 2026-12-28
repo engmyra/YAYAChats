@@ -358,6 +358,7 @@ mod tests {
                         saved: Some("Ana".into()),
                         chosen: Some("Aninha".into()),
                         business: None,
+                        username: None,
                     },
                 ),
                 (
@@ -366,6 +367,7 @@ mod tests {
                         saved: None,
                         chosen: Some("Gift TL".into()),
                         business: None,
+                        username: None,
                     },
                 ),
                 (
@@ -374,6 +376,7 @@ mod tests {
                         saved: None,
                         chosen: Some("Beto".into()),
                         business: None,
+                        username: None,
                     },
                 ),
                 (
@@ -382,6 +385,7 @@ mod tests {
                         saved: Some("Bruno".into()),
                         chosen: None,
                         business: None,
+                        username: None,
                     },
                 ),
             ])),

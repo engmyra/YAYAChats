@@ -74,6 +74,10 @@ pub struct PersonName {
     pub chosen: Option<String>,
     /// Verified by WhatsApp for a business account.
     pub business: Option<String>,
+    /// Their Meta username, without the `@`, when WhatsApp
+    /// publishes one: shown `@username` beside their number,
+    /// so a non-contact is not a bare number or raw `@lid`.
+    pub username: Option<String>,
 }
 
 impl PersonName {
@@ -92,6 +96,7 @@ impl PersonName {
             found.saved = found.saved.or_else(|| known.saved.clone());
             found.chosen = found.chosen.or_else(|| known.chosen.clone());
             found.business = found.business.or_else(|| known.business.clone());
+            found.username = found.username.or_else(|| known.username.clone());
         }
         found
     }
@@ -108,6 +113,7 @@ mod tests {
             saved: saved.map(Into::into),
             chosen: chosen.map(Into::into),
             business: business.map(Into::into),
+            username: None,
         };
         let names = HashMap::from([
             (lid.clone(), name(None, Some("aninha"), Some("Ana Shop"))),

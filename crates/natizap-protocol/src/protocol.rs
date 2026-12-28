@@ -522,7 +522,7 @@ impl Protocol {
         &self,
         chats: &[ChatId],
         cx: &App,
-    ) -> Task<Result<Vec<(ChatId, ChatId)>, ActionError>> {
+    ) -> Task<Result<crate::LidPairs, ActionError>> {
         let mut jids = Vec::with_capacity(chats.len());
         for chat in chats {
             match actions::jid(chat) {

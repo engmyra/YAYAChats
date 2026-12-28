@@ -76,6 +76,7 @@ fn names_a_member_as_the_address_book_or_they_did() {
                     saved: Some("Bruno Lima".into()),
                     chosen: None,
                     business: None,
+                    username: None,
                 },
             ),
             (
@@ -84,6 +85,7 @@ fn names_a_member_as_the_address_book_or_they_did() {
                     saved: None,
                     chosen: Some("Carla".into()),
                     business: None,
+                    username: None,
                 },
             ),
         ])),
@@ -265,6 +267,7 @@ fn shows_whom_a_mention_names() {
             saved: Some("Ana".into()),
             chosen: None,
             business: None,
+            username: None,
         },
     )]);
     let members = Members {

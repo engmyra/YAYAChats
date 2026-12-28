@@ -208,12 +208,16 @@ async fn ask_pairs(
     protocol: &Entity<Protocol>,
     lids: &[ChatId],
     cx: &mut AsyncApp,
-) -> HashMap<ChatId, ChatId> {
+) -> (HashMap<ChatId, ChatId>, Vec<(ChatId, String)>) {
     let mut phones = HashMap::new();
+    let mut usernames = Vec::new();
     for batch in lids.chunks(50) {
         let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
         match asking.await {
-            Ok(pairs) => phones.extend(pairs),
+            Ok(found) => {
+                phones.extend(found.pairs);
+                usernames.extend(found.usernames);
+            }
             // Never swallowed: a refused ask and an undisclosed
             // pairing leave the same raw `@lid`, and only the log
             // tells them apart.
@@ -229,7 +233,27 @@ async fn ask_pairs(
             phones.len()
         ));
     }
-    phones
+    (phones, usernames)
+}
+
+/// `names` with the usernames a pairing ask learned merged in,
+/// so a written-out sender reads `@username` beside their
+/// number, not the number alone.
+fn with_usernames(
+    names: &Arc<HashMap<ChatId, PersonName>>,
+    usernames: &[(ChatId, String)],
+) -> Arc<HashMap<ChatId, PersonName>> {
+    if usernames.is_empty() {
+        return Arc::clone(names);
+    }
+    let mut merged = (**names).clone();
+    for (address, username) in usernames {
+        let entry = merged.entry(address.clone()).or_default();
+        if entry.username.is_none() {
+            entry.username = Some(username.clone());
+        }
+    }
+    Arc::new(merged)
 }
 
 impl MessageLog {
@@ -299,10 +323,10 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let asked = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
             let records = paired(records, &asked);
             phones.extend(asked);
-            named_mentions(records, &names, &phones)
+            named_mentions(records, &with_usernames(&names, &usernames), &phones)
         })
     }
 
@@ -361,10 +385,10 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let asked = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
             let records = paired(records, &asked);
             phones.extend(asked);
-            named_mentions(records, &names, &phones)
+            named_mentions(records, &with_usernames(&names, &usernames), &phones)
         })
     }
 
@@ -412,10 +436,10 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let asked = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
             let records = paired(records, &asked);
             phones.extend(asked);
-            named_mentions(records, &names, &phones)
+            named_mentions(records, &with_usernames(&names, &usernames), &phones)
         })
     }
 
@@ -505,9 +529,11 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            for (lid, phone) in ask_pairs(&protocol, &lids, cx).await {
+            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
+            for (lid, phone) in asked {
                 export.phones.entry(lid).or_insert(phone);
             }
+            export.names = with_usernames(&export.names, &usernames);
             cx.background_executor()
                 .spawn(async move { export.write(&messages, &into) })
                 .await

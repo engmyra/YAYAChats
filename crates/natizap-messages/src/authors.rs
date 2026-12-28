@@ -110,7 +110,16 @@ impl<'a> Senders<'a> {
 
     /// What is known of `person`'s name, under either address, and the
     /// name they chose on a message here under either address.
-    fn naming(&self, person: &ChatId) -> (Option<String>, Option<String>, Option<String>, ChatId) {
+    fn naming(
+        &self,
+        person: &ChatId,
+    ) -> (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        ChatId,
+    ) {
         let phone_address = self.phone_address(person);
         // Merged field by field across both addresses, so the result
         // is owned: no part of it may borrow from the local merge.
@@ -122,18 +131,19 @@ impl<'a> Senders<'a> {
             .or_else(|| self.names.get(&phone_address).copied())
             .map(str::to_owned)
             .or(known.chosen);
-        (known.saved, chosen, known.business, phone_address)
+        (known.saved, chosen, known.business, known.username, phone_address)
     }
 }
 
 impl Senders<'_> {
     /// What `person` is called, as their messages would name them.
     pub(crate) fn name_of(&self, person: &ChatId) -> SharedString {
-        let (saved, chosen, business, phone_address) = self.naming(person);
+        let (saved, chosen, business, username, phone_address) = self.naming(person);
         shown_name(
             saved.as_deref(),
             chosen.as_deref(),
             business.as_deref(),
+            username.as_deref(),
             phone_address.phone_number(),
             person,
         )
@@ -146,15 +156,20 @@ impl Senders<'_> {
     /// are known, else whichever one is, and the raw address only for
     /// a LID nobody here can pair or name.
     pub(crate) fn name_and_number(&self, person: &ChatId) -> String {
-        let (saved, chosen, business, phone_address) = self.naming(person);
+        let (saved, chosen, business, username, phone_address) = self.naming(person);
         let phone = phone_address.phone_number();
-        let (name, _) = shown_name(
+        let (name, beside) = shown_name(
             saved.as_deref(),
             chosen.as_deref(),
             business.as_deref(),
+            username.as_deref(),
             phone.clone(),
             person,
         );
+        // The username rides beside the name with the number:
+        // written out, a non-contact is `~ chosen  @username
+        // +number`, never the number alone.
+        let phone = beside.or(phone);
         match phone {
             Some(phone) if name != phone => format!("{name}  {phone}"),
             _ => name,
@@ -190,6 +205,7 @@ impl Senders<'_> {
                 .or(known.business)
                 .or_else(|| self.names.get(&person).map(|&chosen| chosen.to_owned()))
                 .or(known.chosen)
+                .or_else(|| known.username.map(|name| format!("@{name}")))
                 // Only a number its country's plan knows comes back
                 // spaced out: unknown digits may be a LID, and stay
                 // digits.
@@ -215,14 +231,26 @@ fn shown_name(
     saved: Option<&str>,
     chosen: Option<&str>,
     business: Option<&str>,
+    username: Option<&str>,
     phone: Option<String>,
     id: &ChatId,
 ) -> (String, Option<String>) {
-    match (saved, business, chosen) {
-        (Some(saved), _, _) => (saved.to_owned(), None),
-        (None, Some(business), _) => (business.to_owned(), phone),
-        (None, None, Some(chosen)) => (format!("~ {chosen}"), phone),
-        (None, None, None) => (phone.unwrap_or_else(|| id.as_str().to_owned()), None),
+    // Beside a name that is not the username itself, the
+    // username stands with the number: a non-contact sender
+    // reads `~ chosen` over `@username · +number`, not the
+    // number alone. With no other name, the username is the
+    // name and the number stands beside it.
+    let beside = match (username, &phone) {
+        (Some(username), Some(phone)) => Some(format!("@{username} · {phone}")),
+        (Some(username), None) => Some(format!("@{username}")),
+        (None, phone) => phone.clone(),
+    };
+    match (saved, business, chosen, username) {
+        (Some(saved), _, _, _) => (saved.to_owned(), None),
+        (None, Some(business), _, _) => (business.to_owned(), beside),
+        (None, None, Some(chosen), _) => (format!("~ {chosen}"), beside),
+        (None, None, None, Some(username)) => (format!("@{username}"), phone),
+        (None, None, None, None) => (phone.unwrap_or_else(|| id.as_str().to_owned()), None),
     }
 }
 
@@ -243,7 +271,14 @@ impl Author {
             .or_else(|| senders.names.get(sender).copied())
             .or_else(|| senders.names.get(phone_address).copied())
             .or(known.chosen.as_deref());
-        let (name, phone) = shown_name(saved, chosen, business, phone, sender);
+        let (name, phone) = shown_name(
+            saved,
+            chosen,
+            business,
+            known.username.as_deref(),
+            phone,
+            sender,
+        );
         Self {
             id: sender.clone(),
             profile: phone_address.clone(),
@@ -382,12 +417,14 @@ impl MentionNamer {
             .map(String::as_str)
             .or_else(|| self.chosen.get(&phone_address).map(String::as_str))
             .or_else(|| known.and_then(|known| known.chosen.as_deref()));
+        let username = known.and_then(|known| known.username.as_deref());
         let phone = phone_address.phone_number();
-        let name = match (saved, business, chosen) {
-            (Some(saved), _, _) => saved.to_owned(),
-            (None, Some(business), _) => business.to_owned(),
-            (None, None, Some(chosen)) => format!("~ {chosen}"),
-            (None, None, None) => {
+        let name = match (saved, business, chosen, username) {
+            (Some(saved), _, _, _) => saved.to_owned(),
+            (None, Some(business), _, _) => business.to_owned(),
+            (None, None, Some(chosen), _) => format!("~ {chosen}"),
+            (None, None, None, Some(username)) => format!("@{username}"),
+            (None, None, None, None) => {
                 // The number alone, only where it is truly theirs: a
                 // pairing says so, or the digits are a number their
                 // country's plan knows, spaced as it writes it. An
@@ -396,8 +433,11 @@ impl MentionNamer {
                 return phone.filter(|shown| paired || shown.contains(' '));
             }
         };
-        match phone {
-            Some(phone) if name != phone => Some(format!("{name}  {phone}")),
+        match (username, phone) {
+            (Some(username), Some(phone)) if name != format!("@{username}") => {
+                Some(format!("{name}  @{username}  {phone}"))
+            }
+            (_, Some(phone)) if name != phone => Some(format!("{name}  {phone}")),
             _ => Some(name),
         }
     }
@@ -432,6 +472,7 @@ mod mention_tests {
             saved: saved.map(str::to_owned),
             chosen: chosen.map(str::to_owned),
             business: None,
+            username: None,
         }
     }
 
@@ -471,6 +512,32 @@ mod mention_tests {
                 .into_iter()
             ),
             [ChatId::new("11122233344455@lid")]
+        );
+    }
+
+    #[test]
+    fn a_username_stands_beside_the_number() {
+        let lid = ChatId::new("1065235796177@lid");
+        // Non-contact with a chosen name: username with number.
+        assert_eq!(
+            shown_name(
+                None,
+                Some("Ana"),
+                None,
+                Some("ana.k"),
+                Some("+260 978 000 000".into()),
+                &lid,
+            ),
+            (
+                "~ Ana".to_owned(),
+                Some("@ana.k · +260 978 000 000".to_owned())
+            )
+        );
+        // No other name: username is the name, number beside it,
+        // never the raw `@lid`.
+        assert_eq!(
+            shown_name(None, None, None, Some("ana.k"), None, &lid),
+            ("@ana.k".to_owned(), None)
         );
     }
 

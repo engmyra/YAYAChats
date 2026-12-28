@@ -16,6 +16,8 @@ use crate::{ActionError, ChatId};
 pub struct Profile {
     /// Their about line, when they share it with this account.
     pub about: Option<String>,
+    /// Their Meta username, without the `@`, when published.
+    pub username: Option<String>,
     /// Set for business accounts.
     pub business: Option<Business>,
 }
@@ -38,6 +40,10 @@ pub(crate) async fn profile(client: Arc<Client>, jid: Jid) -> Result<Profile, Ac
     };
     Ok(Profile {
         about: about_of(info.status),
+        username: info
+            .username
+            .map(|name| name.to_string())
+            .filter(|name| !name.trim().is_empty()),
         business,
     })
 }
@@ -108,6 +114,17 @@ pub(crate) async fn picture(
     Ok(Some(response.body))
 }
 
+/// What a pairing ask learned: the LID/phone pairs, and each
+/// person's Meta username (without `@`) by the address asked
+/// under and its pair, where WhatsApp publishes one. The
+/// username rode in the same contacts answer all along and was
+/// thrown away, leaving a non-contact a bare number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LidPairs {
+    pub pairs: Vec<(ChatId, ChatId)>,
+    pub usernames: Vec<(ChatId, String)>,
+}
+
 /// The LID and phone-number pair for each of `jids` WhatsApp will
 /// disclose: first from the mappings the library already keeps on
 /// disk (learned from messages, history and app-state, but never
@@ -118,8 +135,9 @@ pub(crate) async fn picture(
 pub(crate) async fn lid_pairs(
     client: std::sync::Arc<Client>,
     jids: Vec<Jid>,
-) -> Result<Vec<(ChatId, ChatId)>, ActionError> {
+) -> Result<LidPairs, ActionError> {
     let mut pairs: Vec<(ChatId, ChatId)> = Vec::new();
+    let mut usernames: Vec<(ChatId, String)> = Vec::new();
     let mut missing = Vec::new();
     for jid in &jids {
         match client.get_lid_pn_entry(jid).await {
@@ -137,6 +155,20 @@ pub(crate) async fn lid_pairs(
             .await
             .map_err(|error| ActionError::refused(&error))?;
         for entry in info.values() {
+            if let Some(username) = entry
+                .username
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                usernames.push((ChatId::new(&entry.jid.to_string()), username.to_owned()));
+                if let Some(lid) = &entry.lid {
+                    usernames.push((ChatId::new(&lid.to_string()), username.to_owned()));
+                }
+                if let Some(pn) = &entry.pn_jid {
+                    usernames.push((ChatId::new(&pn.to_string()), username.to_owned()));
+                }
+            }
             let pair = match (&entry.lid, &entry.pn_jid) {
                 (Some(lid), Some(pn)) => Some((lid.clone(), pn.clone())),
                 (Some(lid), None) if entry.jid.to_string().ends_with("@s.whatsapp.net") => {
@@ -154,5 +186,7 @@ pub(crate) async fn lid_pairs(
     }
     pairs.sort();
     pairs.dedup();
-    Ok(pairs)
+    usernames.sort();
+    usernames.dedup();
+    Ok(LidPairs { pairs, usernames })
 }

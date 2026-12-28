@@ -76,7 +76,7 @@ pub use outgoing::{Forward, Outgoing, SentMedia};
 pub use own::Me;
 pub use place::Place;
 pub use polls::{Account, SealedVote};
-pub use profile::Profile;
+pub use profile::{LidPairs, Profile};
 pub use protocol::{Protocol, StartError};
 pub use read_elsewhere::ReadElsewhere;
 pub use rosters::GroupRoster;

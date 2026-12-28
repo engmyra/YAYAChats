@@ -505,6 +505,20 @@ impl Worker {
                 }
             }
             Input::Members(chat, known) => {
+                // Usernames a pairing ask learned ride in
+                // `known.names`: merge them into the worker's
+                // names so every seat (and reopen) keeps them,
+                // not only this group's reading.
+                if !known.names.is_empty() {
+                    let mut names = (*self.names).clone();
+                    for (address, learned) in known.names.iter() {
+                        let entry = names.entry(address.clone()).or_default();
+                        if entry.username.is_none() {
+                            entry.username = learned.username.clone();
+                        }
+                    }
+                    self.names = Arc::new(names);
+                }
                 for seat in self.seats.values_mut().filter(|seat| seat.chat.id == chat) {
                     seat.members = Members {
                         names: Arc::clone(&self.names),

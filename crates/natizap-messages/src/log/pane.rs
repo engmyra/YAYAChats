@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::Local;
 use gpui::{App, AppContext as _, Context};
 use natizap_protocol::{
-    ChatId, GroupInfo, GroupNotice, Member, NoticeKind as GroupNoticeKind, Role,
+    ChatId, GroupInfo, GroupNotice, Member, NoticeKind as GroupNoticeKind, PersonName, Role,
 };
 use natizap_ui::Tr as _;
 
@@ -601,12 +601,14 @@ impl MessageLog {
                 }
             }
             let mut disclosed = 0usize;
+            let mut usernames: Vec<(ChatId, String)> = Vec::new();
             for batch in unresolved.chunks(50) {
                 let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
                 match asking.await {
-                    Ok(pairs) => {
-                        disclosed += pairs.len();
-                        for (lid, phone) in pairs {
+                    Ok(found) => {
+                        disclosed += found.pairs.len();
+                        usernames.extend(found.usernames);
+                        for (lid, phone) in found.pairs {
                             if !group.phones.contains(&(lid.clone(), phone.clone())) {
                                 group.phones.push((lid.clone(), phone.clone()));
                             }
@@ -641,7 +643,7 @@ impl MessageLog {
                         Vec::new()
                     },
                     phones: group.phones.iter().cloned().collect(),
-                    ..Members::default()
+                    names: username_names(&usernames),
                 };
                 // The chat may have closed meanwhile.
                 let mut shown = false;
@@ -688,7 +690,19 @@ impl MessageLog {
             .collect();
         let lids: Vec<ChatId> = raw_lid_senders(items)
             .into_iter()
-            .filter(|lid| !known.contains(lid))
+            // A sender already paired (number showing) is still
+            // asked once: the same answer carries their username,
+            // which stands beside the number. Raw `@lid` senders
+            // the roster already paired are the only ones skipped.
+            .filter(|lid| {
+                !known.contains(lid)
+                    || items.iter().any(|item| {
+                        matches!(item, Item::Bubble(bubble)
+                            if bubble.author.as_ref().is_some_and(|author| {
+                                &author.id == lid && is_number_only(author)
+                            }))
+                    })
+            })
             .filter(|lid| match self.sender_asked.get(lid) {
                 None => true,
                 Some(None) => false,
@@ -710,11 +724,15 @@ impl MessageLog {
         let chat = chat.clone();
         cx.spawn(async move |this, cx| {
             let mut pairs: Vec<(ChatId, ChatId)> = Vec::new();
+            let mut usernames: Vec<(ChatId, String)> = Vec::new();
             let mut refused = false;
             for batch in lids.chunks(50) {
                 let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
                 match asking.await {
-                    Ok(found) => pairs.extend(found),
+                    Ok(found) => {
+                        pairs.extend(found.pairs);
+                        usernames.extend(found.usernames);
+                    }
                     Err(error) => {
                         refused = true;
                         natizap_ui::log_note(&format!(
@@ -734,7 +752,7 @@ impl MessageLog {
                 for lid in &lids {
                     log.sender_asked.insert(lid.clone(), retry_at);
                 }
-                if pairs.is_empty() {
+                if pairs.is_empty() && usernames.is_empty() {
                     return;
                 }
                 let mut phones: Vec<(ChatId, ChatId)> = Vec::new();
@@ -770,7 +788,7 @@ impl MessageLog {
                 let members = Members {
                     community_admins,
                     phones: phones.into_iter().collect(),
-                    ..Members::default()
+                    names: username_names(&usernames),
                 };
                 log.send_input(Input::Members(chat, members));
                 cx.notify();
@@ -780,9 +798,31 @@ impl MessageLog {
     }
 }
 
-/// Bubble senders still named by their raw `@lid` address, once
-/// each: nobody here could pair or name them from the roster,
-/// the store or the names map.
+/// Usernames a pairing ask learned, as a names map the worker
+/// merges into its own: the bubble then reads `@username`
+/// beside the number instead of the number alone.
+fn username_names(usernames: &[(ChatId, String)]) -> Arc<HashMap<ChatId, PersonName>> {
+    Arc::new(
+        usernames
+            .iter()
+            .map(|(address, username)| {
+                (
+                    address.clone(),
+                    PersonName {
+                        username: Some(username.clone()),
+                        ..PersonName::default()
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Bubble senders still named by their raw `@lid` address, or by
+/// their number alone with no name beside it, once each: nobody
+/// here could pair or name them from the roster, the store or
+/// the names map, and the pairing ask is also where their
+/// username is learned.
 fn raw_lid_senders(items: &[Item]) -> Vec<ChatId> {
     let mut lids: Vec<ChatId> = Vec::new();
     for item in items {
@@ -790,11 +830,21 @@ fn raw_lid_senders(items: &[Item]) -> Vec<ChatId> {
         let Some(author) = &bubble.author else {
             continue;
         };
-        if is_raw_lid(author) && !lids.contains(&author.id) {
+        if (is_raw_lid(author) || is_number_only(author)) && !lids.contains(&author.id) {
             lids.push(author.id.clone());
         }
     }
     lids
+}
+
+/// Whether `author` is named by their number alone: no saved,
+/// business or chosen name, and no username beside it yet.
+fn is_number_only(author: &crate::authors::Author) -> bool {
+    author.phone.is_none()
+        && author
+            .profile
+            .phone_number()
+            .is_some_and(|number| number == author.name.as_str())
 }
 
 /// Whether `author` is still named by their raw `@lid` address.

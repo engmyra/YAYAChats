@@ -486,9 +486,56 @@ impl ProfilePanel {
     /// puts on the clipboard. A business shows the name WhatsApp
     /// verified, as the phone does.
     fn shown_name(&self) -> String {
-        self.business()
+        if let Some(name) = self
+            .business()
             .and_then(|business| business.name.clone())
-            .unwrap_or_else(|| self.title.to_string())
+        {
+            return name;
+        }
+        // The names map knows this person under either address
+        // even when the title handed over was their raw `@lid`:
+        // the panel never heads itself with that address.
+        let known = PersonName::among(&self.names, [&self.chat, &self.seen_as]);
+        if let Some(saved) = known.saved {
+            return saved;
+        }
+        if let Some(business) = known.business {
+            return business;
+        }
+        let title = self.title.to_string();
+        let raw = title.trim().is_empty()
+            || title == self.chat.as_str()
+            || title == self.seen_as.as_str();
+        if !raw {
+            return title;
+        }
+        if let Some(chosen) = known.chosen {
+            return format!("~ {chosen}");
+        }
+        if let Some(username) = self.username() {
+            return format!("@{username}");
+        }
+        self.chat
+            .phone_number()
+            .or_else(|| self.seen_as.phone_number())
+            .unwrap_or_else(|| {
+                if self.chat.is_group() {
+                    "Group".to_owned()
+                } else {
+                    "Unknown contact".to_owned()
+                }
+            })
+    }
+
+    /// Their Meta username, from the profile fetch or the names
+    /// map, without the `@`.
+    fn username(&self) -> Option<String> {
+        self.profile
+            .as_ref()
+            .and_then(|profile| profile.username.clone())
+            .or_else(|| {
+                PersonName::among(&self.names, [&self.chat, &self.seen_as]).username
+            })
     }
 
     fn identity(&self, theme: Theme, cx: &App) -> Div {
@@ -521,15 +568,33 @@ impl ProfilePanel {
                     .when(verified, |name| name.child(verified_seal(20.0, theme))),
             )
             .children(
-                self.chat
-                    .phone_number()
-                    .or_else(|| self.seen_as.phone_number())
-                    .map(|phone| {
-                        div()
-                            .text_size(px(15.0))
-                            .text_color(rgb(theme.muted))
-                            .child(phone)
-                    }),
+                // `@username · +number`: a non-contact shows
+                // both, never the number alone and never a
+                // raw `@lid` where the number is undisclosed.
+                match (
+                    self.username(),
+                    self.chat
+                        .phone_number()
+                        .or_else(|| self.seen_as.phone_number()),
+                ) {
+                    (Some(username), Some(phone))
+                        if self.shown_name() != format!("@{username}") =>
+                    {
+                        Some(format!("@{username} · {phone}"))
+                    }
+                    (Some(username), None)
+                        if self.shown_name() != format!("@{username}") =>
+                    {
+                        Some(format!("@{username}"))
+                    }
+                    (_, phone) => phone,
+                }
+                .map(|line| {
+                    div()
+                        .text_size(px(15.0))
+                        .text_color(rgb(theme.muted))
+                        .child(line)
+                }),
             )
             .children(self.group.as_ref().map(|group| {
                 let kind = cx.tr(if group.community.is_some() {

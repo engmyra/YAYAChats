@@ -82,6 +82,9 @@ const MIGRATIONS: &[&str] = &[
     // Latest message time known read: guards unread recovery
     // from resurrecting badges read away in this app.
     "ALTER TABLE chats ADD COLUMN read_until INTEGER;",
+    // Their Meta username, shown beside the number for people
+    // not in the address book.
+    "ALTER TABLE people ADD COLUMN username TEXT;",
 ];
 
 /// Every table holding one account's chats: what a different
@@ -187,7 +190,7 @@ impl ChatStore {
         let people = self
             .connection
             .prepare(
-                "SELECT id, contact_name, push_name, business_name, verified, looked_up FROM people",
+                "SELECT id, contact_name, push_name, business_name, verified, looked_up, username FROM people",
             )?
             .query_map([], |row| {
                 Ok((
@@ -198,6 +201,7 @@ impl ChatStore {
                         business_name: row.get(3)?,
                         verified: row.get(4)?,
                         looked_up: row.get(5)?,
+                        username: row.get(6)?,
                     },
                 ))
             })?
@@ -440,7 +444,7 @@ impl ChatStore {
                 }
             }
             let mut person =
-                tx.prepare_cached("INSERT OR REPLACE INTO people VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+                tx.prepare_cached("INSERT OR REPLACE INTO people VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             for id in &dirty.people {
                 if let Some(names) = book.person_named(id) {
                     person.execute(params![
@@ -450,6 +454,7 @@ impl ChatStore {
                         names.business_name,
                         names.verified,
                         names.looked_up,
+                        names.username,
                     ])?;
                 }
             }
