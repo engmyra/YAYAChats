@@ -426,9 +426,9 @@ mod tests {
         // never "Unknown contact" or the raw LID.
         let mut hidden = member("9@lid", None, Role::Member);
         hidden.username = Some("hidden.one".into());
-        let listed = listed(&[hidden], &HashMap::new(), |_| false);
-        assert_eq!(listed[0].name, "@hidden.one");
-        assert_eq!(listed[0].phone, None);
+        let hidden_listed = listed(&[hidden], &HashMap::new(), |_| false);
+        assert_eq!(hidden_listed[0].name, "@hidden.one");
+        assert_eq!(hidden_listed[0].phone, None);
         // The number itself is kept for saved contacts too, as
         // `+` and digits, for the group tools' export.
         let numbers: Vec<(Option<&str>, bool)> = listed
