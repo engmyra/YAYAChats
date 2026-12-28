@@ -203,7 +203,6 @@ impl CallFollower {
             }
             Event::Messages(_) => event
                 .messages()
-                .iter()
                 .filter_map(|inbound| {
                     let content = Content::of(&inbound.message)?;
                     let Some(Extra::ScheduledCall(call)) = content.extra else {
