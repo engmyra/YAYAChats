@@ -43,6 +43,32 @@ fn leaving_bridge_and_panel_is_away() {
 }
 
 #[test]
+fn a_press_in_the_flyout_is_inside_the_pair() {
+    // The pair's bounds are the main panel alone, so the
+    // dismiss check asks the hover state: on the parent entry,
+    // the bridge or the panel is inside and must not dismiss
+    // (Select tone swaps the flyout from a press in it); away
+    // from all three is outside and dismisses as before.
+    for hover in [
+        FlyoutHover {
+            parent: Some(2),
+            ..FlyoutHover::default()
+        },
+        FlyoutHover {
+            on_bridge: true,
+            ..FlyoutHover::default()
+        },
+        FlyoutHover {
+            on_panel: true,
+            ..FlyoutHover::default()
+        },
+    ] {
+        assert!(hover.inside());
+    }
+    assert!(!FlyoutHover::default().inside());
+}
+
+#[test]
 fn a_flyout_with_room_below_stays_level_with_its_parent() {
     // At the window's top and in its middle alike, and when its
     // bottom lands exactly on the window's bottom margin.

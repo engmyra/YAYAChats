@@ -180,10 +180,16 @@ impl FlyoutHover {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    /// Whether the pointer is on the parent entry, the bridge
+    /// or the flyout panel: inside the pair, wherever it is.
+    fn inside(&self) -> bool {
+        self.parent.is_some() || self.on_bridge || self.on_panel
+    }
+
     /// The generation a hide may run under, when the pointer is away
     /// from both the parent entry and the flyout panel.
     fn away(&mut self) -> Option<u64> {
-        if self.parent.is_some() || self.on_bridge || self.on_panel {
+        if self.inside() {
             return None;
         }
         self.keep();
@@ -200,6 +206,12 @@ struct FlyoutTracker {
 }
 
 impl FlyoutTracker {
+    /// Whether the pointer is inside the pair: on the parent
+    /// entry, the bridge or the flyout panel.
+    fn inside(&self, cx: &App) -> bool {
+        self.hover.read(cx).inside()
+    }
+
     fn entered_parent(&self, index: usize, cx: &mut App) {
         self.hover.update(cx, |hover, _| {
             hover.parent = Some(index);
@@ -564,16 +576,33 @@ impl RenderOnce for Menu {
                 );
             (flyout_panel, flipped)
         });
-        let mut pair = div()
-            .id("menu")
-            .relative()
-            .flex()
-            .items_start()
-            // Pressing outside both panels dismisses; a press on either
-            // is inside, so picking from the flyout keeps the pair.
-            .when_some(on_dismiss, |pair, on_dismiss| {
-                pair.on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
-            });
+        // Pressing outside both panels dismisses. The pair's own
+        // bounds are the main panel alone, the flyout hanging
+        // absolute beside it, so a press in the flyout read as
+        // outside and dismissed in the capture phase, before the
+        // row pressed could run: a choice that only acts (mute
+        // for an hour) still landed, but one that swaps the
+        // flyout (Select tone, Edit labels) found the menu
+        // already closed and showed nothing, and picking several
+        // labels closed the menu at the first. The hover state
+        // knows where the pointer is: a press while it is on the
+        // parent entry, the bridge or the flyout panel is inside
+        // the pair and never dismisses.
+        let dismiss_tracker = tracker.clone();
+        let mut pair = div().id("menu").relative().flex().items_start().when_some(
+            on_dismiss,
+            |pair, on_dismiss| {
+                pair.on_mouse_down_out(move |_, window, cx| {
+                    if dismiss_tracker
+                        .as_ref()
+                        .is_some_and(|tracker| tracker.inside(cx))
+                    {
+                        return;
+                    }
+                    on_dismiss(window, cx);
+                })
+            },
+        );
         pair = match beside {
             Some((flyout, true)) => pair.child(flyout).child(main_panel),
             Some((flyout, false)) => pair.child(main_panel).child(flyout),
