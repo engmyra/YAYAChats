@@ -65,7 +65,7 @@ impl ProfilePanel {
             .filter(|name| !name.trim().is_empty())
     }
 
-    fn start_adding_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_adding_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Start from the saved name, else the name they chose, else
         // the title when it is a name and not a number or a raw
         // address: the user edits, not retypes.
@@ -117,7 +117,6 @@ impl ProfilePanel {
             return None;
         }
         let theme = *cx.theme();
-        let saved = self.saved_contact_name();
         let mut section = div().w_full().flex().flex_col().items_center().gap_2();
         if let Some(input) = &self.add_contact.editing {
             let number = self
@@ -169,25 +168,9 @@ impl ProfilePanel {
                                 .on_click(cx.listener(|panel, _, _, cx| panel.save_contact(cx))),
                         ),
                 );
-        } else {
-            section = section.child(
-                Button::new("add-to-contacts")
-                    .icon(if saved.is_some() {
-                        Icon::Edit
-                    } else {
-                        Icon::Plus
-                    })
-                    .label(cx.tr(if saved.is_some() {
-                        "Edit contact name"
-                    } else {
-                        "Add to contacts"
-                    }))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(cx.listener(|panel, _, window, cx| {
-                        panel.start_adding_contact(window, cx);
-                    })),
-            );
         }
+        // No Add/Edit button here: the pencil beside the name
+        // opens this form, the one rename entry.
         if let Some(result) = &self.add_contact.result {
             section = section.child(
                 div()

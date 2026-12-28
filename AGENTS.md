@@ -502,10 +502,15 @@ opens on the contact's notes and tags at its top, ready to edit, and the
 binary tells each pane on every draw what tags its header shows and
 whether anything is kept (`ConversationView::set_header_notes`, from the
 chat list's book; groups, channels and your own chat show no button).
-Under a contact's name and number the panel offers Copy name, Copy
-number and Copy both (the name over the number; only the name when
-no number shows, and none of them for a group), saying what was
-copied under the buttons. The panel emits `TileOpened`,
+A person's contact info (fix383) heads with a large ringed picture,
+the bold name with a pencil that edits the saved contact name, the
+`@username · +number` line, a blue Message pill, then Copy name, Copy
+number and Copy both as outline pills (the name over the identity
+line as shown; only the name when no line shows, and none of them
+for a group), saying what was copied under the buttons; the header
+overflow menu offers message and copy actions only — the pencil
+beside the name is the one rename entry.
+Business and group info keep their own heads. The panel emits `TileOpened`,
 `MediaRequested` and `StarredRequested`, which the binary answers
 with `ConversationView::show_tile`, `ConversationView::browse_media`
 and `ConversationView::browse_starred`. In that media, links and
