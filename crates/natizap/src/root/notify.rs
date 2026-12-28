@@ -225,6 +225,13 @@ impl Root {
                         files.insert(address, file.clone());
                     }
                 }
+                // The notifier decides by the same expanded set
+                // the menu ticks by: kept under one address, a
+                // chat arriving under its other alone still
+                // stays silent, its card still showing.
+                notifier.update(cx, |notifier, _| {
+                    notifier.set_sound_off_addresses(off.clone());
+                });
                 list.update(cx, |list, cx| {
                     list.set_sound_off(off, cx);
                     list.set_chat_tones(tones, cx);

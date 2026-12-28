@@ -352,7 +352,16 @@ impl Notifier {
             .sound_off
             .retain(|kept| kept != chat && !addresses.contains(kept));
         if off {
-            preferences.sound_off.push(chat.clone());
+            // Every address is kept, not `chat` alone: a message
+            // may arrive under the chat's other address with
+            // nothing beside it, and the silencing must match
+            // that arrival too, across a restart and before the
+            // chat list has expanded anything.
+            for address in std::iter::once(chat).chain(addresses) {
+                if !preferences.sound_off.contains(address) {
+                    preferences.sound_off.push(address.clone());
+                }
+            }
         }
         self.set_preferences(preferences, cx);
     }
@@ -667,6 +676,14 @@ impl Notifier {
     /// message holds an alert word.
     pub fn set_muted(&mut self, addresses: HashSet<ChatId>) {
         self.quiet.muted = addresses;
+    }
+
+    /// Every address of every chat whose sound is off, expanded
+    /// through the chat list: a choice kept under one address
+    /// (by an older version, or before the other was known)
+    /// still silences a message arriving under the other alone.
+    pub fn set_sound_off_addresses(&mut self, addresses: HashSet<ChatId>) {
+        self.quiet.sound_off = addresses;
     }
 
     /// Every address of every snoozed chat: always silent until it

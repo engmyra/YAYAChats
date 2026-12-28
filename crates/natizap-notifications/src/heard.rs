@@ -129,6 +129,12 @@ pub(crate) struct Quiet {
     /// Every address of the archived chats: silent, unless the user
     /// asked to hear mentions there and this message is one.
     pub(crate) archived: HashSet<ChatId>,
+    /// Every address of the chats whose sound is off, expanded
+    /// through the chat list as `muted` is: the kept choice names
+    /// one address, but a message may arrive under the chat's
+    /// other one alone (its LID with no phone number beside it,
+    /// or the reverse), and the decision must know it either way.
+    pub(crate) sound_off: HashSet<ChatId>,
     /// While Do Not Disturb holds, the chats that get through it.
     pub(crate) hush: Option<HashSet<ChatId>>,
     /// Messages with an alert word get through Do Not Disturb too.
@@ -156,6 +162,7 @@ impl Quiet {
         let own_file = preferences.chat_tone_file(&arrival.chat).is_some();
         let silenced = arrival.from_me
             || preferences.sound_off(&arrival.chat)
+            || arrival.chat.iter().any(|id| self.sound_off.contains(id))
             || !(alert.sound || alerted || own_tone.is_some() || own_file)
             || self.is_silent(arrival, preferences.archived_mentions)
             || self.focused
@@ -295,6 +302,7 @@ pub(crate) mod tests {
                 .collect::<HashSet<_>>(),
             snoozed: HashSet::new(),
             archived: HashSet::new(),
+            sound_off: HashSet::new(),
             hush: None,
             alerts_through_focus: false,
         }
@@ -344,6 +352,44 @@ pub(crate) mod tests {
         assert_eq!(quiet.tone_for(&arrival(&[PERSON]), &preferences), None);
         assert!(quiet.shows(&arrival(&[PERSON]), &preferences));
         assert!(quiet.tone_for(&arrival(&[OTHER]), &preferences).is_some());
+    }
+
+    #[test]
+    fn sound_off_known_by_the_other_address_still_silences() {
+        // The kept choice names the phone number; the message
+        // arrives under the LID alone, no phone number beside
+        // it. The expanded set the chat list feeds knows both,
+        // so the chat shows but never chimes, alert word or
+        // not, while another chat still sounds.
+        let preferences = Preferences {
+            sound_off: vec![ChatId::new(PERSON)],
+            ..Preferences::default()
+        };
+        let quiet = Quiet {
+            sound_off: [ChatId::new(PERSON), ChatId::new("1234@lid")].into(),
+            ..quiet(false, &[], &[])
+        };
+        assert_eq!(quiet.tone_for(&arrival(&["1234@lid"]), &preferences), None);
+        assert!(quiet.shows(&arrival(&["1234@lid"]), &preferences));
+        let mut alerted = arrival(&["1234@lid"]);
+        alerted.alert = Some("urgent".into());
+        assert_eq!(quiet.tone_for(&alerted, &preferences), None);
+        assert!(quiet.tone_for(&arrival(&[OTHER]), &preferences).is_some());
+    }
+
+    #[test]
+    fn a_groups_sound_off_shows_but_never_chimes() {
+        let preferences = Preferences {
+            sound_off: vec![ChatId::new(GROUP)],
+            ..Preferences::default()
+        };
+        let quiet = Quiet {
+            sound_off: [ChatId::new(GROUP)].into(),
+            ..quiet(false, &[], &[])
+        };
+        assert_eq!(quiet.tone_for(&arrival(&[GROUP]), &preferences), None);
+        assert!(quiet.shows(&arrival(&[GROUP]), &preferences));
+        assert!(quiet.tone_for(&arrival(&[PERSON]), &preferences).is_some());
     }
 
     #[test]
