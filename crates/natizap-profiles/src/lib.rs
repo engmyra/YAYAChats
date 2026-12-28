@@ -29,6 +29,10 @@ const BUSY_REST: Duration = Duration::from_secs(30);
 enum Known {
     /// On disk at this path.
     Picture(PathBuf),
+    /// Changed by its owner and being fetched again: the old
+    /// picture at this path stays drawn until the new one lands,
+    /// instead of the initial showing while it downloads.
+    Refreshing(PathBuf),
     /// The chat has none, or hides it from this account.
     Missing,
     /// Asked for and not yet answered.
@@ -100,7 +104,7 @@ impl ProfilePictures {
     /// arrives.
     pub fn picture(&mut self, chat: &ChatId, cx: &mut Context<Self>) -> Option<PathBuf> {
         match self.known.get(chat) {
-            Some(Known::Picture(path)) => Some(path.clone()),
+            Some(Known::Picture(path) | Known::Refreshing(path)) => Some(path.clone()),
             Some(Known::Missing | Known::Pending) => None,
             None if !self.scanned => None,
             None => {
@@ -115,8 +119,7 @@ impl ProfilePictures {
     /// Fetches `chat`'s picture again, as after this account changed its
     /// own: WhatsApp does not always tell the device that changed it.
     pub fn refresh(&mut self, chat: &ChatId, cx: &mut Context<Self>) {
-        self.known.remove(chat);
-        self.picture(chat, cx);
+        self.refetch(chat.clone(), cx);
         cx.notify();
     }
 
@@ -132,10 +135,31 @@ impl ProfilePictures {
     /// Someone changed or removed their picture: fetch it again if it was
     /// on screen.
     fn changed(&mut self, chat: ChatId, cx: &mut Context<Self>) {
-        if self.known.remove(&chat).is_some() {
-            self.queue.push_back(chat);
-            self.fetch_next(cx);
+        if self.known.contains_key(&chat) {
+            self.refetch(chat, cx);
         }
+    }
+
+    /// Fetches `chat`'s picture again, keeping the old one drawn
+    /// meanwhile. One fetch per chat: a second change while one
+    /// is already queued or running queues nothing more.
+    fn refetch(&mut self, chat: ChatId, cx: &mut Context<Self>) {
+        match self.known.get(&chat) {
+            Some(Known::Picture(path)) => {
+                let path = path.clone();
+                self.known.insert(chat.clone(), Known::Refreshing(path));
+            }
+            Some(Known::Missing) => {
+                self.known.insert(chat.clone(), Known::Pending);
+            }
+            Some(Known::Pending | Known::Refreshing(_)) => return,
+            None if !self.scanned => return,
+            None => {
+                self.known.insert(chat.clone(), Known::Pending);
+            }
+        }
+        self.queue.push_back(chat);
+        self.fetch_next(cx);
     }
 
     /// Fetches one picture at a time, so a long chat list does not flood
@@ -148,6 +172,7 @@ impl ProfilePictures {
             return;
         };
         self.fetching = true;
+        let refreshing = matches!(self.known.get(&chat), Some(Known::Refreshing(_)));
         let fetching = self.protocol.read(cx).profile_picture(&chat, false, cx);
         let dir = self.dir.clone();
         cx.spawn(async move |this, cx| {
@@ -166,7 +191,14 @@ impl ProfilePictures {
                         Ok(path) => Some(Known::Picture(path)),
                         Err(error) => {
                             tracing::warn!(%error, "could not save a profile picture");
-                            Some(Known::Missing)
+                            // The old picture, if one is drawn, stays;
+                            // a first fetch that cannot save is not
+                            // asked again on every redraw.
+                            if refreshing {
+                                None
+                            } else {
+                                Some(Known::Missing)
+                            }
                         }
                     }
                 }
@@ -184,11 +216,21 @@ impl ProfilePictures {
                     Some(known) => {
                         pictures.known.insert(chat, known);
                     }
-                    // Still wanted, so asked again once the rest is over.
+                    // Still wanted, so asked again once the rest is
+                    // over; the old picture stays drawn meanwhile.
                     None if busy => pictures.queue.push_back(chat),
-                    None => {
-                        pictures.known.remove(&chat);
-                    }
+                    // Offline, interrupted or unsaved: an old
+                    // picture being refreshed stays drawn as it
+                    // was, a first fetch is asked again on sight.
+                    None => match pictures.known.get(&chat) {
+                        Some(Known::Refreshing(path)) => {
+                            let path = path.clone();
+                            pictures.known.insert(chat, Known::Picture(path));
+                        }
+                        _ => {
+                            pictures.known.remove(&chat);
+                        }
+                    },
                 }
                 cx.notify();
             });

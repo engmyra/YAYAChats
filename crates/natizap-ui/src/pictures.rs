@@ -68,7 +68,12 @@ impl PictureSize {
     fn budget(self) -> usize {
         const MB: usize = 1 << 20;
         match self {
-            Self::Avatar => MB,
+            // An avatar decodes at 128px, 64 KB of pixels: 1 MB held
+            // only sixteen, so any list longer than a screenful
+            // evicted the rows above and scrolling back re-decoded
+            // them, the row blank for a moment. 8 MB holds about
+            // 128 avatars, a long chat list and the groups in it.
+            Self::Avatar => 8 * MB,
             Self::Sticker => 2 * MB,
             Self::Inline => 3 * MB,
             // The photo showing and the one each side of it, preloaded
@@ -607,7 +612,16 @@ impl Pictures {
         // full 40 MB decoded (as much again on the GPU) sitting in RAM
         // long after the viewer or chat was left. Off screen and
         // unused for a while is enough; re-decoding is cheap.
-        let idle_before = Instant::now() - Duration::from_secs(10);
+        // Avatars are kept two minutes off screen: ten seconds
+        // dropped them while reading one chat, so coming back to
+        // the list re-decoded every row and they flickered in.
+        // The budget above still caps how many are held.
+        let idle = if self.size == PictureSize::Avatar {
+            Duration::from_secs(120)
+        } else {
+            Duration::from_secs(10)
+        };
+        let idle_before = Instant::now() - idle;
         let preloaded_before = Instant::now() - PRELOADED_IDLE;
         let before = self.bytes;
         let stale: Vec<u64> = self
