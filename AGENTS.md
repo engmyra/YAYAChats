@@ -973,8 +973,12 @@ draw (`Root::tell_blur`); tab titles hide with the names.
 A chat snoozed from its menu (`ChatList::set_snoozed`, on this computer
 only) leaves the list for the Snoozed folder and stays silent until it
 wakes on its own; the lock outranks a snooze and an archived chat stays
-archived. Muted and archived chats stay silent unless the
-archived-mentions setting is on, when a group message mentioning or
+archived. Archiving applies once and stays: the app-state replay of an
+archive a chat already stands under (at every reconnect, under either
+address) is a silent no-op, nothing rewritten or logged, and a replay
+older than the newest archive decision this run never undoes a manual
+unarchive (or archive); a newer phone action still lands. Muted and
+archived chats stay silent unless the archived-mentions setting is on, when a group message mentioning or
 replying to the user notifies with the notification box and a chime,
 even while the window is in use and the chat is not on screen; alert
 words notify the same way there, never through a snooze. A message

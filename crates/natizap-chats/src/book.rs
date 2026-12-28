@@ -479,6 +479,23 @@ pub(crate) struct ChatBook {
     /// after a newer one, and the older must not win. Memory
     /// only; the replay it guards against is per connect.
     pin_action_at: HashMap<ChatId, i64>,
+    /// Newest archive/unarchive action time applied or confirmed
+    /// per chat this run, as `pin_action_at` for pins: app-state
+    /// full sync replays every archive index at every connect,
+    /// and a replay older than the newest decision this run (a
+    /// manual unarchive here, say) must not undo it. Memory
+    /// only; the replay it guards against is per connect, and
+    /// the archived flag itself is persisted, so a replay that
+    /// merely confirms it needs no time to be a no-op.
+    archive_action_at: HashMap<ChatId, i64>,
+    /// Archive actions already logged as skipped this run, by
+    /// the address they were made to, the state they asked for,
+    /// when they were made and why they were skipped: the same
+    /// stale-alias or unknown-chat index replayed at every
+    /// reconnect is logged once a run, not once a connect. The
+    /// action itself is still judged afresh each time; only
+    /// its log line is remembered.
+    archive_skip_logged: HashSet<(ChatId, bool, i64, &'static str)>,
     /// Pin changes received/applied/skipped this run, for the
     /// diagnostic log line: counts only, never which chat.
     pin_counts: (u32, u32, u32),
@@ -514,6 +531,8 @@ impl ChatBook {
             people: people.into_iter().collect(),
             open: None,
             pin_action_at: HashMap::new(),
+            archive_action_at: HashMap::new(),
+            archive_skip_logged: HashSet::new(),
             pin_counts: (0, 0, 0),
             dirty: Dirty::default(),
         }
@@ -1007,7 +1026,46 @@ impl ChatBook {
             }
             ChatChange::Archived(id, archived, action) => {
                 let resolved = self.resolve(&id).clone();
-                if archived && resolved != id && !self.alias_action_current(&resolved, action) {
+                if self
+                    .chats
+                    .get(&resolved)
+                    .is_some_and(|chat| chat.archived == archived)
+                {
+                    // Already in the state asked for: the
+                    // connect replay of an archive index the
+                    // chat already stands under, a duplicate
+                    // index under its other address, or the
+                    // menu asking twice. Archiving applies
+                    // once and stays; a repeat is a no-op, with
+                    // no state rewrite (nothing dirty, so no
+                    // cache write) and no log line, however
+                    // often the replay brings it back. The
+                    // action's time is still noted, so an older
+                    // replay asking for the other state is
+                    // known stale below.
+                    self.note_archive_action(&resolved, action.action_at);
+                } else if action.full_sync
+                    && action.action_at > 0
+                    && self
+                        .archive_action_at
+                        .get(&resolved)
+                        .is_some_and(|&newest| action.action_at < newest)
+                {
+                    // A replay older than the newest archive
+                    // decision applied this run: unarchived by
+                    // hand here after the phone archived it,
+                    // say, and the connect replay of that
+                    // archive must not take the chat out of the
+                    // list again. Silent, as the same-state
+                    // repeat above: it changes nothing. A
+                    // replay with no time said, or one made in
+                    // the same second as the newest decision,
+                    // still lands below, as with pins: nothing
+                    // proves it the older of the two.
+                } else if archived
+                    && resolved != id
+                    && !self.alias_action_current(&resolved, action)
+                {
                     // As with a delete: an archive addressed to an
                     // alias whose range ends before the live chat's
                     // latest message is the moved-away stub replayed
@@ -1015,21 +1073,33 @@ impl ChatBook {
                     // row out of the list. One covering the latest
                     // message is the phone archiving this chat.
                     // Unarchiving through an alias still restores it.
-                    natizap_ui::log_note(&format!(
-                        "chat archive for alias {} ignored as stale, chat lives at {}",
-                        id.as_str(),
-                        resolved.as_str()
-                    ));
+                    self.log_archive_skip_once(
+                        &id,
+                        archived,
+                        action.action_at,
+                        "alias_stale",
+                        format!(
+                            "chat archive for alias {} ignored as stale, chat lives at {}",
+                            id.as_str(),
+                            resolved.as_str()
+                        ),
+                    );
                 } else if archived && !self.chats.contains_key(&resolved) {
                     // An archive for an address with no chat
                     // here must not create the empty Unknown
                     // stub rows the connect replay left in the
                     // archive. A chat first seen later settles
                     // its archive from its history snapshot.
-                    natizap_ui::log_note(&format!(
-                        "chat archive for unknown {} ignored, no chat row",
-                        id.as_str()
-                    ));
+                    self.log_archive_skip_once(
+                        &id,
+                        archived,
+                        action.action_at,
+                        "unknown",
+                        format!(
+                            "chat archive for unknown {} ignored, no chat row",
+                            id.as_str()
+                        ),
+                    );
                 } else {
                     if archived {
                         natizap_ui::log_note(&format!(
@@ -1038,6 +1108,7 @@ impl ChatBook {
                         ));
                     }
                     self.update(&id, |chat| chat.archived = archived);
+                    self.note_archive_action(&resolved, action.action_at);
                 }
             }
             ChatChange::Favorites(ids) => self.set_favorites(&ids),
@@ -1181,17 +1252,36 @@ impl ChatBook {
         }
     }
 
-    /// Folds a pin/unpin in, guarding the full-sync replay the
-    /// way archive/delete already guard theirs: an unpin
-    /// addressed to an alias is the stale duplicate index for
-    /// the address the chat moved away from, and resolving it
-    /// unpinned the live row while the phone kept it pinned.
-    /// A replayed action older than the newest one applied for
-    /// the chat this run likewise loses, whichever address it
-    /// came under. A live action, and any pin, still lands: a
-    /// pin for a chat with no row makes its row, and a pinned
-    /// chat leaves the archive, as on the phone. An unpin for
-    /// a chat with no row makes no empty stub.
+    /// Notes `action_at` as an archive decision time for
+    /// `resolved`, keeping the newest: the guard a full-sync
+    /// replay older than it is judged against. A source that
+    /// says no time notes nothing.
+    fn note_archive_action(&mut self, resolved: &ChatId, action_at: i64) {
+        if action_at > 0 {
+            let newest = self.archive_action_at.entry(resolved.clone()).or_insert(0);
+            *newest = (*newest).max(action_at);
+        }
+    }
+
+    /// Logs a skipped archive action once a run: the same index
+    /// replayed at every reconnect said the same line at every
+    /// connect, burying the one archive that did land.
+    fn log_archive_skip_once(
+        &mut self,
+        id: &ChatId,
+        archived: bool,
+        action_at: i64,
+        reason: &'static str,
+        line: String,
+    ) {
+        if self
+            .archive_skip_logged
+            .insert((id.clone(), archived, action_at, reason))
+        {
+            natizap_ui::log_note(&line);
+        }
+    }
+
     /// Whether an archive/delete/clear addressed to an alias is
     /// about the chat as it stands: it covers the latest known
     /// message and was not made before that message arrived. The
@@ -1216,6 +1306,17 @@ impl ChatBook {
         }
     }
 
+    /// Folds a pin/unpin in, guarding the full-sync replay the
+    /// way archive/delete already guard theirs: an unpin
+    /// addressed to an alias is the stale duplicate index for
+    /// the address the chat moved away from, and resolving it
+    /// unpinned the live row while the phone kept it pinned.
+    /// A replayed action older than the newest one applied for
+    /// the chat this run likewise loses, whichever address it
+    /// came under. A live action, and any pin, still lands: a
+    /// pin for a chat with no row makes its row, and a pinned
+    /// chat leaves the archive, as on the phone. An unpin for
+    /// a chat with no row makes no empty stub.
     fn apply_pin(&mut self, id: &ChatId, pin: PinChange) {
         let resolved = self.resolve(id).clone();
         let source = if pin.full_sync { "full_sync" } else { "live" };
@@ -1249,6 +1350,13 @@ impl ChatBook {
                 chat.archived = false;
             }
         });
+        if pin.pinned_at.is_some() {
+            // Pinning takes the chat out of the archive, as on
+            // the phone: that is the newest archive decision
+            // too, so an older archive replayed after it does
+            // not archive the pinned chat back out of the list.
+            self.note_archive_action(&resolved, pin.action_at);
+        }
         if pin.action_at > 0 {
             let newest = self.pin_action_at.entry(resolved).or_insert(0);
             *newest = (*newest).max(pin.action_at);
@@ -1650,6 +1758,12 @@ impl ChatBook {
         }
         self.aliases.insert(alias.clone(), keep.clone());
         self.dirty.aliases.push((alias.clone(), keep.clone()));
+        // The newest archive decision follows the merge too:
+        // noted under the alias, a stale archive replayed for
+        // the kept address would not be known stale.
+        if let Some(at) = self.archive_action_at.remove(&alias) {
+            self.note_archive_action(&keep, at);
+        }
         // The chat on screen follows the merge: left naming
         // the alias, it matched nothing that arrives under
         // the kept address, and the open chat counted its
@@ -2113,6 +2227,69 @@ mod tests {
 
         assert_eq!(book.listed(0).len(), 0);
         assert_eq!(book.archived().len(), 1);
+    }
+
+    #[test]
+    fn archive_applies_once_and_replays_change_nothing() {
+        let mut book = ChatBook::default();
+        let chat = id("a@g.us");
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 50, false)));
+        book.take_dirty();
+        // Archived on the phone, then the same index replayed
+        // at every reconnect, under the chat's own address and
+        // again by hand: only the first lands. A repeat marks
+        // nothing dirty, so nothing is rewritten or logged.
+        let phone_archive = CoveredAction {
+            covered_until: Some(50),
+            action_at: 60,
+            full_sync: true,
+        };
+        book.apply(ChatChange::Archived(chat.clone(), true, phone_archive));
+        assert_eq!(book.archived().len(), 1);
+        assert!(book.take_dirty().chats.contains(&chat));
+        for action in [
+            phone_archive,
+            CoveredAction {
+                action_at: 0,
+                ..phone_archive
+            },
+            CoveredAction::local(100),
+        ] {
+            book.apply(ChatChange::Archived(chat.clone(), true, action));
+            assert_eq!(book.archived().len(), 1);
+            assert!(book.take_dirty().chats.is_empty());
+        }
+        // An unarchive replayed from before the manual archive
+        // above does not undo it; a newer one from the phone
+        // still restores the chat, and its repeat is likewise
+        // a no-op.
+        book.apply(ChatChange::Archived(
+            chat.clone(),
+            false,
+            CoveredAction {
+                covered_until: Some(50),
+                action_at: 90,
+                full_sync: true,
+            },
+        ));
+        assert_eq!(book.archived().len(), 1);
+        assert!(book.take_dirty().chats.is_empty());
+        let phone_unarchive = CoveredAction {
+            covered_until: Some(50),
+            action_at: 110,
+            full_sync: true,
+        };
+        book.apply(ChatChange::Archived(chat.clone(), false, phone_unarchive));
+        assert_eq!(book.listed(0).len(), 1);
+        book.take_dirty();
+        book.apply(ChatChange::Archived(chat.clone(), false, phone_unarchive));
+        assert_eq!(book.listed(0).len(), 1);
+        assert!(book.take_dirty().chats.is_empty());
+        // And the archive replayed from before that unarchive
+        // does not re-archive it at the next reconnect.
+        book.apply(ChatChange::Archived(chat, true, phone_archive));
+        assert_eq!(book.listed(0).len(), 1);
+        assert!(book.take_dirty().chats.is_empty());
     }
 
     #[test]
@@ -2593,12 +2770,28 @@ mod tests {
             CoveredAction::local(70),
         ));
         assert_eq!(book.listed(0).len(), 1);
+        // The same phone archive replayed at the next connect
+        // is older than that unarchive: it must not take the
+        // chat out of the list again.
         book.apply(ChatChange::Archived(
             lid.clone(),
             true,
             CoveredAction {
                 full_sync: true,
                 ..phone_action
+            },
+        ));
+        assert_eq!(book.listed(0).len(), 1);
+        assert_eq!(book.archived().len(), 0);
+        // An archive made on the phone after it, replayed at a
+        // connect after being made offline, still follows.
+        book.apply(ChatChange::Archived(
+            lid.clone(),
+            true,
+            CoveredAction {
+                covered_until: Some(50),
+                action_at: 80,
+                full_sync: true,
             },
         ));
         assert_eq!(book.archived().len(), 1);
