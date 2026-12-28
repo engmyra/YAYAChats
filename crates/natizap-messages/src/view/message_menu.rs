@@ -365,7 +365,7 @@ impl ConversationView {
             bubble.participant.clone(),
         );
         {
-            let (view, id) = (view.clone(), id.clone());
+            let (view, id, sender) = (view.clone(), id.clone(), sender.clone());
             dialog = dialog.action(
                 cx.tr("Delete for me"),
                 ButtonVariant::Secondary,
