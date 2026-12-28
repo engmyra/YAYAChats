@@ -7,11 +7,11 @@ use gpui::{AnyElement, App, Div, ElementId, Stateful, Window, div, px, rgb};
 use crate::theme::{ActiveTheme as _, Theme};
 
 /// Width the rail takes.
-pub const RAIL_WIDTH: f32 = 64.0;
+pub const RAIL_WIDTH: f32 = 52.0;
 /// How round the rail's ends are: a capsule standing on its own.
-const RAIL_RADIUS: f32 = 24.0;
+const RAIL_RADIUS: f32 = 18.0;
 /// Size of the avatar at the rail's foot.
-pub const RAIL_AVATAR: f32 = 34.0;
+pub const RAIL_AVATAR: f32 = 32.0;
 
 /// The rail: places at the top, settings and the account at the bottom.
 #[derive(IntoElement, Default)]
@@ -55,7 +55,7 @@ impl Rail {
 impl RenderOnce for Rail {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
-        let stack = || div().flex().flex_col().items_center().gap_2();
+        let stack = || div().flex().flex_col().items_center().gap_1();
         div()
             .w(px(RAIL_WIDTH))
             .h_full()
@@ -63,7 +63,7 @@ impl RenderOnce for Rail {
             .flex()
             .flex_col()
             .justify_between()
-            .py_3()
+            .py_2()
             .rounded(px(RAIL_RADIUS))
             .bg(rgb(theme.panel))
             .map(|rail| theme.glass_low(rail))
@@ -82,7 +82,7 @@ pub fn rail_avatar(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .p(px(3.0))
+        .p(px(2.0))
         .rounded_full()
         .border_2()
         .border_color(if selected {

@@ -22,7 +22,7 @@ use super::{Place, Root};
 
 /// Where the drawer slides out to: beside the rail, past the window's
 /// margin and the gap after the rail.
-const DRAWER_LEFT: f32 = 12.0 + RAIL_WIDTH + 8.0;
+const DRAWER_LEFT: f32 = 8.0 + RAIL_WIDTH + 4.0;
 /// How round a sheet's corners are: the side column, a profile beside.
 const SHEET_RADIUS: f32 = 26.0;
 /// The narrowest a conversation gets with a profile beside it; narrower
@@ -686,16 +686,16 @@ impl Root {
             .w_full()
             .relative()
             .flex()
-            .px_3()
-            .pb_3()
+            .px_2()
+            .pb_2()
             // A handle is let go wherever the pointer is.
             .on_drop(cx.listener(|this, _: &Resizing, _, cx| this.end_resizing(cx)))
             .child(
                 div()
                     .h_full()
                     .flex()
-                    .gap_2()
-                    .pt_3()
+                    .gap_1()
+                    .pt_2()
                     .child(self.rail(cx))
                     .children(side),
             )
@@ -748,7 +748,7 @@ impl Root {
                 div()
                     .absolute()
                     .top(px(20.0))
-                    .left(px(12.0 + RAIL_WIDTH + 8.0))
+                    .left(px(8.0 + RAIL_WIDTH + 4.0))
                     // Wider than the chats column when the call needs
                     // it (timer, recording badge and seven controls
                     // crowded into the column merged into one strip),
