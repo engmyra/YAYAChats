@@ -600,6 +600,16 @@ fn azan_card_div(
     card
 }
 
+/// The minimized azan pill's own size, and its floating
+/// window's: the pill plus a 6px transparent margin each side
+/// for its resting shadow, as the azkar pill's window is. The
+/// window was 320x76 around a ~240x50 pill, and the floating
+/// glass shadow darkened that margin and clipped at the
+/// window's edge, so the pill stood in a dead dark rectangle
+/// over the desktop (fix366).
+const AZAN_PILL_SIZE: (f32, f32) = (252.0, 50.0);
+const AZAN_PILL_FLOAT_SIZE: (f32, f32) = (AZAN_PILL_SIZE.0 + 12.0, AZAN_PILL_SIZE.1 + 12.0);
+
 /// The minimized azan: a small pill naming the prayer while the
 /// sound plays, closing by itself when the sound ends. The
 /// chevron expands it back to the full card; the cross dismisses
@@ -611,8 +621,10 @@ fn azan_minimized_pill(
     on_dismiss: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     theme
-        .glass(div())
+        .glass_low(div())
         .id("azan-minimized")
+        .w(px(AZAN_PILL_SIZE.0))
+        .h(px(AZAN_PILL_SIZE.1))
         .flex()
         .items_center()
         .gap_2()
@@ -640,16 +652,20 @@ fn azan_minimized_pill(
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(
                     div()
+                        .truncate()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("{} \u{b7} {}", call.name, call.time)),
                 )
                 .child(
                     div()
+                        .truncate()
                         .text_size(px(11.5))
                         .text_color(rgb(theme.muted))
                         .child(if call.silenced {
@@ -926,9 +942,7 @@ impl Render for AzanFloatView {
             let dismiss_pane = self.pane.clone();
             return div()
                 .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
+                .p(px(6.0))
                 .child(azan_minimized_pill(
                     &call,
                     theme,
@@ -1082,7 +1096,7 @@ impl Root {
         // Minimized, the pill sits small in the desktop's corner
         // like the azkar pill; full, the card centers.
         let float_size = if call.minimized {
-            size(px(320.0), px(76.0))
+            size(px(AZAN_PILL_FLOAT_SIZE.0), px(AZAN_PILL_FLOAT_SIZE.1))
         } else {
             size(px(AZAN_FLOAT_SIZE.0), px(AZAN_FLOAT_SIZE.1))
         };
