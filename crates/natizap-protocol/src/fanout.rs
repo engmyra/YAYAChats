@@ -115,7 +115,7 @@ impl Fanout {
                 .pending
                 .iter()
                 .position(|(id, _)| id == session)
-                .map(|at| asks.pending.remove(at)),
+                .and_then(|at| asks.pending.remove(at)),
             None => asks.pending.pop_front(),
         };
         if answered.is_some() {
