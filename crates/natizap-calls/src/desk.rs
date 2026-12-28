@@ -546,6 +546,17 @@ impl CallDesk {
         if self.call.is_some() {
             return;
         }
+        // The link names the call's kind (fix390); the row's or
+        // card's word can disagree with it, and joining a video
+        // link as voice (or the reverse) is refused by the
+        // library while the window calls members in silence.
+        let video = if link.contains("/video/") {
+            true
+        } else if link.contains("/voice/") || link.contains("/audio/") {
+            false
+        } else {
+            video
+        };
         let at = now();
         let (video, ends) = if video {
             Self::video_for_call(cx).unzip()

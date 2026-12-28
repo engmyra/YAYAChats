@@ -317,8 +317,14 @@ impl Protocol {
 
     /// Joins the call at `link`, a scheduled call's join link
     /// (fix382), with `voice` as its sound and, for a video call,
-    /// `video` as its pictures. A video link needs video ends, as
-    /// the library insists; an audio link takes none.
+    /// `video` as its pictures. The link itself says which kind of
+    /// call it is (fix390): joining by the call window's guess
+    /// instead — camera ends present or not — made the library
+    /// refuse a video link joined without a camera, and a voice
+    /// link joined with one, while the window sat calling members
+    /// who never heard anything. A video link needs video ends,
+    /// as the library insists; an audio link takes none, so ends
+    /// offered to one are dropped rather than refused.
     pub fn join_call_link(
         &self,
         link: &str,
@@ -328,11 +334,35 @@ impl Protocol {
     ) -> Task<Result<LiveCall, ActionError>> {
         let signals = self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]);
         let opus = voice.opus.clone();
-        let video_ends = video.map(|video| video.endpoints(cx));
+        // `call.whatsapp.com/video/…` or `…/voice/…`: the segment
+        // is the call's kind. A bare token carries none, and the
+        // ends offered are the only word then.
+        let link_video = if link.contains("/video/") {
+            Some(true)
+        } else if link.contains("/voice/") || link.contains("/audio/") {
+            Some(false)
+        } else {
+            None
+        };
+        let video_ends = match link_video {
+            Some(false) => None,
+            _ => video.map(|video| video.endpoints(cx)),
+        };
+        if link_video == Some(true) && video_ends.is_none() {
+            // Said plainly in the call window instead of a join
+            // the library would refuse behind a calling screen.
+            return Task::ready(Err(ActionError::Rejected(
+                "this is a video call link and no camera could be opened for it".into(),
+            )));
+        }
+        tracing::info!(
+            video = link_video.unwrap_or(video_ends.is_some()),
+            "joining a scheduled call by its link"
+        );
         let link = link.to_owned();
         let started = self.connection.run(cx, move |client| async move {
             use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
-            let media = if video_ends.is_some() {
+            let media = if link_video.unwrap_or(video_ends.is_some()) {
                 CallLinkMedia::Video
             } else {
                 CallLinkMedia::Audio
