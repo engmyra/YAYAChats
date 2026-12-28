@@ -11,6 +11,9 @@ use crate::QrMatrix;
 const LIFECYCLE_EVENTS: &[EventKind] = &[
     EventKind::PairingQrCode,
     EventKind::PairingQrCodesExhausted,
+    EventKind::PairingCode,
+    EventKind::PairingCodeRefresh,
+    EventKind::PairingCodeError,
     EventKind::PairSuccess,
     EventKind::PairError,
     EventKind::QrScannedWithoutMultidevice,
@@ -86,6 +89,9 @@ pub enum SessionError {
 enum Update {
     Pairing(QrMatrix),
     PairingExpired,
+    PhoneCode(String, Duration),
+    PhoneCodeRefresh(bool),
+    PhoneCodeError(String),
     Paired,
     Connected,
     Disconnected,
@@ -117,6 +123,9 @@ impl Update {
                 Err(error) => Self::Failed(SessionError::Qr(error)),
             },
             Event::PairingQrCodesExhausted(_) => Self::PairingExpired,
+            Event::PairingCode(code) => Self::PhoneCode(code.code.clone(), code.timeout),
+            Event::PairingCodeRefresh(refresh) => Self::PhoneCodeRefresh(refresh.force_manual),
+            Event::PairingCodeError(error) => Self::PhoneCodeError(error.error.clone()),
             Event::PairSuccess(_) => Self::Paired,
             Event::PairError(e) => Self::Failed(SessionError::Pairing(e.error.clone())),
             Event::QrScannedWithoutMultidevice(_) => Self::Failed(SessionError::NoMultiDevice),
@@ -166,6 +175,19 @@ impl Update {
 pub struct Session {
     protocol: Entity<Protocol>,
     state: SessionState,
+    /// The phone number a pairing code was last asked for, kept so
+    /// WhatsApp asking for a refresh can mint the next code for the
+    /// same number without the user typing it again.
+    phone_number: Option<String>,
+    /// The pairing code to type on the phone, and how long WhatsApp
+    /// said it stands. QR rotations never clear it: the two clocks
+    /// are unrelated, and a code being typed outlives several QRs.
+    phone_code: Option<(String, Duration)>,
+    /// Why the last pairing-code ask failed, as the user reads it.
+    phone_error: Option<String>,
+    /// A pairing-code ask is in flight.
+    phone_asking: bool,
+    _phone_task: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -179,7 +201,7 @@ impl Session {
                     continue;
                 };
                 let applied = this.update(cx, |session, cx| {
-                    session.apply(update);
+                    session.apply(update, cx);
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -188,13 +210,18 @@ impl Session {
             }
         });
         cx.subscribe(&protocol, |session, _, error: &Arc<StartError>, cx| {
-            session.apply(Update::Failed(SessionError::Start(error.clone())));
+            session.apply(Update::Failed(SessionError::Start(error.clone())), cx);
             cx.notify();
         })
         .detach();
         Self {
             protocol,
             state: SessionState::Starting,
+            phone_number: None,
+            phone_code: None,
+            phone_error: None,
+            phone_asking: false,
+            _phone_task: None,
             _events: events,
         }
     }
@@ -220,10 +247,101 @@ impl Session {
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.protocol.update(cx, Protocol::restart);
         self.state = SessionState::Starting;
+        self.phone_number = None;
+        self.phone_code = None;
+        self.phone_error = None;
+        self.phone_asking = false;
+        self._phone_task = None;
         cx.notify();
     }
 
-    fn apply(&mut self, update: Update) {
+    /// The pairing code to type on the phone, while one stands.
+    #[must_use]
+    pub fn phone_code(&self) -> Option<(&str, Duration)> {
+        self.phone_code
+            .as_ref()
+            .map(|(code, timeout)| (code.as_str(), *timeout))
+    }
+
+    /// Why the last pairing-code ask failed, while that stands.
+    #[must_use]
+    pub fn phone_error(&self) -> Option<&str> {
+        self.phone_error.as_deref()
+    }
+
+    /// Whether a pairing-code ask is in flight.
+    #[must_use]
+    pub fn phone_asking(&self) -> bool {
+        self.phone_asking
+    }
+
+    /// Asks WhatsApp for a pairing code for `phone_number` as typed
+    /// (a plus sign, spaces and brackets are forgiven). A code
+    /// already standing for another number is withdrawn first, so
+    /// the phone never holds two live codes for this computer.
+    pub fn ask_phone_code(&mut self, typed: &str, cx: &mut Context<Self>) {
+        if self.phone_asking {
+            return;
+        }
+        let Some(phone_number) = phone_digits(typed) else {
+            self.phone_error = Some(
+                "Enter the full phone number with its country code, like +260 97 123 4567."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        };
+        self.phone_code = None;
+        self.phone_number = Some(phone_number.clone());
+        self.phone_error = None;
+        self.phone_asking = true;
+        let asking = self
+            .protocol
+            .read(cx)
+            .pair_with_phone_number(phone_number, cx);
+        self._phone_task = Some(cx.spawn(async move |this, cx| {
+            let result = asking.await;
+            let _ = this.update(cx, |session, cx| {
+                session.phone_asking = false;
+                match result {
+                    Ok(code) => {
+                        // The PairingCode event carries the timeout;
+                        // this only covers it arriving after the ask.
+                        if session.phone_code.is_none() {
+                            session.phone_code = Some((code, Duration::from_secs(180)));
+                        }
+                        session.phone_error = None;
+                    }
+                    Err(error) => {
+                        // The PairingCodeError event says the same;
+                        // keep whichever landed, never both.
+                        if session.phone_error.is_none() {
+                            session.phone_error = Some(error.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Withdraws the standing pairing code, back to the QR code.
+    pub fn cancel_phone_code(&mut self, cx: &mut Context<Self>) {
+        self.phone_number = None;
+        self.phone_code = None;
+        self.phone_error = None;
+        self.phone_asking = false;
+        self._phone_task = None;
+        let cancel = self.protocol.read(cx).cancel_phone_pairing(cx);
+        cx.spawn(async move |_, _| {
+            let _ = cancel.await;
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         self.state = match update {
             Update::Pairing(qr) => {
                 tracing::info!("pairing QR code issued");
@@ -233,8 +351,47 @@ impl Session {
                 tracing::info!("pairing QR codes expired");
                 SessionState::PairingExpired
             }
+            Update::PhoneCode(code, timeout) => {
+                if self.phone_number.is_none() {
+                    // Back to QR already withdrew this ask; a late
+                    // code must not reappear when the form reopens.
+                    return;
+                }
+                tracing::info!("phone pairing code issued");
+                self.phone_code = Some((code, timeout));
+                self.phone_error = None;
+                self.phone_asking = false;
+                return;
+            }
+            Update::PhoneCodeRefresh(force_manual) => {
+                tracing::info!(force_manual, "phone pairing code refresh asked");
+                self.phone_code = None;
+                self.phone_asking = false;
+                if force_manual {
+                    self.phone_error = Some("That code is finished. Ask for a new one.".to_owned());
+                } else if let Some(phone_number) = self.phone_number.clone() {
+                    // WhatsApp asked for the next code itself; mint
+                    // it for the same number without another tap.
+                    self.ask_phone_code(&phone_number, cx);
+                }
+                return;
+            }
+            Update::PhoneCodeError(error) => {
+                if self.phone_number.is_none() {
+                    return;
+                }
+                tracing::warn!(%error, "phone pairing code failed");
+                self.phone_code = None;
+                self.phone_error = Some(error);
+                self.phone_asking = false;
+                return;
+            }
             Update::Paired => {
                 tracing::info!("device linked");
+                self.phone_number = None;
+                self.phone_code = None;
+                self.phone_error = None;
+                self.phone_asking = false;
                 SessionState::Paired
             }
             Update::Connected => {
@@ -260,5 +417,46 @@ impl Session {
                 SessionState::Failed(error)
             }
         };
+    }
+}
+
+/// The digits WhatsApp wants for a typed phone number: country
+/// code first, no plus sign, spaces or brackets, and a leading
+/// `00` read as the plus it stands for. `None` when what was typed
+/// cannot be a full international number.
+fn phone_digits(typed: &str) -> Option<String> {
+    let mut digits: String = typed.chars().filter(char::is_ascii_digit).collect();
+    if let Some(rest) = digits.strip_prefix("00") {
+        digits = rest.to_owned();
+    }
+    ((7..=15).contains(&digits.len()) && !digits.starts_with('0')).then_some(digits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::phone_digits;
+
+    #[test]
+    fn a_typed_number_becomes_country_code_and_digits() {
+        assert_eq!(
+            phone_digits("+260 97 123 4567").as_deref(),
+            Some("260971234567")
+        );
+        assert_eq!(
+            phone_digits("00260 (97) 123-4567").as_deref(),
+            Some("260971234567")
+        );
+        assert_eq!(
+            phone_digits("260971234567").as_deref(),
+            Some("260971234567")
+        );
+    }
+
+    #[test]
+    fn a_number_without_its_country_code_is_refused() {
+        assert_eq!(phone_digits("097 123 4567"), None);
+        assert_eq!(phone_digits("12345"), None);
+        assert_eq!(phone_digits(""), None);
+        assert_eq!(phone_digits("+260 97 123 4567 8901 2"), None);
     }
 }

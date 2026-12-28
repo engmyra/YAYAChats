@@ -168,6 +168,42 @@ impl Protocol {
         self.connection.is_set()
     }
 
+    /// Asks WhatsApp for an eight-character pairing code for
+    /// `phone_number` (country code and digits, no plus sign), as
+    /// "Link with phone number instead" does on WhatsApp Web. The
+    /// code also arrives as an `Event::PairingCode`; a failure as
+    /// `Event::PairingCodeError`. QR pairing keeps running beside
+    /// it, and whichever the phone completes first links.
+    pub fn pair_with_phone_number(
+        &self,
+        phone_number: String,
+        cx: &App,
+    ) -> Task<Result<String, ActionError>> {
+        self.connection.run(cx, move |client| async move {
+            // A standing code would strand the phone between two
+            // codes, and WhatsApp refuses a second while one
+            // stands; withdraw any before asking for the next.
+            client.cancel_pair_code().await;
+            client
+                .pair_with_code(whatsapp_rust::pair_code::PairCodeOptions {
+                    phone_number,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| ActionError::refused(&error))
+        })
+    }
+
+    /// Withdraws a pairing code asked for with
+    /// [`Self::pair_with_phone_number`], so a new one may be asked
+    /// for at once instead of waiting out the old code.
+    pub fn cancel_phone_pairing(&self, cx: &App) -> Task<Result<(), ActionError>> {
+        self.connection.run(cx, |client| async move {
+            client.cancel_pair_code().await;
+            Ok(())
+        })
+    }
+
     /// Sends a text message to `chat`, optionally replying to another.
     /// `mentions` are the people its `@` and digits name, so their phones
     /// show their names and tell them.

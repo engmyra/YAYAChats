@@ -83,6 +83,31 @@ pub const PT_BR: Catalog = &[
         "Messages stay end-to-end encrypted and are kept on this computer.",
         "As mensagens continuam com criptografia de ponta a ponta e ficam guardadas neste computador.",
     ),
+    (
+        "Link with phone number instead",
+        "Conectar com o número de telefone",
+    ),
+    (
+        "Link with phone number",
+        "Conectar com o número de telefone",
+    ),
+    (
+        "Tap Link a device, then Link with phone number instead",
+        "Toque em Conectar um aparelho e depois em Conectar com o número de telefone",
+    ),
+    ("Type the code shown here", "Digite o código mostrado aqui"),
+    (
+        "Phone number with country code",
+        "Número de telefone com código do país",
+    ),
+    (
+        "The code stands for about {minutes} minutes.",
+        "O código vale por cerca de {minutes} minutos.",
+    ),
+    ("Asking WhatsApp…", "Pedindo ao WhatsApp…"),
+    ("Get a new code", "Pedir um novo código"),
+    ("Get code", "Pedir código"),
+    ("Back to QR code", "Voltar ao código QR"),
 ];
 
 #[cfg(test)]

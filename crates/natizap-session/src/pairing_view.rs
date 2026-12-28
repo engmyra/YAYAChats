@@ -1,9 +1,11 @@
 use gpui::prelude::*;
+use gpui::Focusable as _;
 use gpui::{
-    App, Context, Div, Entity, FontWeight, SharedString, Window, div, px, relative, rgb, svg,
+    App, Context, Div, Entity, FontWeight, SharedString, Stateful, Window, div, px, relative,
+    rgb, svg,
 };
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
-use natizap_ui::{Icon, Tr as _, fill};
+use natizap_ui::{Icon, Submitted, TextInput, Tr as _, fill};
 
 use crate::{QrMatrix, Session, SessionError, SessionState};
 
@@ -17,13 +19,34 @@ const QR_QUIET_ZONE: f32 = 20.0;
 #[derive(Debug)]
 pub struct PairingView {
     session: Entity<Session>,
+    /// The phone-number form stands instead of the QR code.
+    by_phone: bool,
+    phone: Entity<TextInput>,
 }
 
 impl PairingView {
     /// Creates a view that re-renders whenever `session` changes.
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session }
+        let phone = cx.new(|cx| TextInput::new("Phone number with country code", cx));
+        cx.observe(&phone, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&phone, |view, phone, Submitted(_), cx| {
+            let typed = phone.read(cx).text().to_owned();
+            view.session
+                .update(cx, |session, cx| session.ask_phone_code(&typed, cx));
+        })
+        .detach();
+        Self {
+            session,
+            by_phone: false,
+            phone,
+        }
+    }
+
+    fn show_phone_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.by_phone = true;
+        window.focus(&self.phone.focus_handle(cx), cx);
+        cx.notify();
     }
 }
 
@@ -31,7 +54,12 @@ impl Render for PairingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let body = match self.session.read(cx).state() {
-            SessionState::AwaitingPairing(qr) => pairing(qr, theme, cx),
+            SessionState::AwaitingPairing(qr) if !self.by_phone => {
+                let qr = qr.clone();
+                pairing(&qr, theme, self.phone_link(cx), cx)
+            }
+            SessionState::AwaitingPairing(_) => self.phone_form(theme, cx),
+            SessionState::PairingExpired if self.by_phone => self.phone_form(theme, cx),
             SessionState::Starting => notice(cx.tr("Connecting…"), cx.tr("Reaching WhatsApp."), theme),
             SessionState::Paired => notice(
                 cx.tr("Linked"),
@@ -49,7 +77,8 @@ impl Render for PairingView {
                 cx.tr("Codes refresh for a few minutes, then stop until you ask for a new one."),
                 theme,
             )
-            .child(Self::restart_button(cx.tr("Show a new code"), cx)),
+            .child(Self::restart_button(cx.tr("Show a new code"), cx))
+            .child(self.phone_link(cx)),
             SessionState::LoggedOut => notice(
                 cx.tr("This computer was unlinked"),
                 cx.tr(
@@ -57,7 +86,8 @@ impl Render for PairingView {
                 ),
                 theme,
             )
-            .child(Self::restart_button(cx.tr("Link again"), cx)),
+            .child(Self::restart_button(cx.tr("Link again"), cx))
+            .child(self.phone_link(cx)),
             SessionState::Failed(error) => notice(
                 cx.tr("YAYAChats could not connect"),
                 failure(error, cx),
@@ -104,6 +134,167 @@ impl PairingView {
                 this.session.update(cx, Session::restart);
             }))
             .child(label)
+    }
+    /// "Link with phone number instead", as WhatsApp Web words it.
+    fn phone_link(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = *cx.theme();
+        div()
+            .id("link-with-phone")
+            .mt_2()
+            .text_color(rgb(theme.accent))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.85))
+            .on_click(cx.listener(|this, _, window, cx| {
+                // An expired or unlinked session has no live
+                // connection to ask on; restart first, and the form
+                // is standing when the QR code returns.
+                if matches!(
+                    this.session.read(cx).state(),
+                    SessionState::PairingExpired | SessionState::LoggedOut
+                ) {
+                    this.session.update(cx, Session::restart);
+                }
+                this.show_phone_form(window, cx);
+            }))
+            .child(cx.tr("Link with phone number instead"))
+    }
+
+    /// The phone-number form: type the number, get the code, type
+    /// the code on the phone. The QR code keeps rotating behind
+    /// it; whichever the phone completes first links.
+    fn phone_form(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let session = self.session.read(cx);
+        let code = session
+            .phone_code()
+            .map(|(code, timeout)| (code.to_owned(), timeout.as_secs().div_ceil(60).max(1)));
+        let error = session.phone_error().map(str::to_owned);
+        let asking = session.phone_asking();
+        let steps = [
+            cx.tr("Open WhatsApp on your phone"),
+            cx.tr("Go to Settings, then Linked devices"),
+            cx.tr("Tap Link a device, then Link with phone number instead"),
+            cx.tr("Type the code shown here"),
+        ];
+        let mut form = div()
+            .w(px(420.0))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                heading(cx.tr("Link with phone number"))
+                    .text_size(px(28.0))
+                    .line_height(relative(1.1)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(steps.iter().enumerate().map(|(index, step)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(26.0))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(rgb(theme.raised))
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.accent))
+                                    .child((index + 1).to_string()),
+                            )
+                            .child(div().flex_1().min_w_0().child(*step))
+                    })),
+            )
+            .child(self.phone.clone());
+        if let Some((code, minutes)) = code {
+            let shown = if code.len() == 8 {
+                format!("{}-{}", &code[..4], &code[4..])
+            } else {
+                code
+            };
+            form = form
+                .child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .py_3()
+                        .rounded_2xl()
+                        .bg(rgb(theme.raised))
+                        .text_size(px(36.0))
+                        .font_weight(FontWeight::BOLD)
+                        .child(shown),
+                )
+                .child(
+                    div()
+                        .text_center()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.muted))
+                        .child(fill(
+                            cx.tr("The code stands for about {minutes} minutes."),
+                            &[("minutes", &minutes.to_string())],
+                        )),
+                );
+        }
+        if let Some(error) = error {
+            form = form.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.alert))
+                    .child(error),
+            );
+        }
+        form.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .id("get-phone-code")
+                        .px_5()
+                        .py_2p5()
+                        .rounded_full()
+                        .bg(rgb(theme.accent))
+                        .text_color(rgb(theme.accent_ink))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(0.9))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let typed = this.phone.read(cx).text().to_owned();
+                            this.session
+                                .update(cx, |session, cx| session.ask_phone_code(&typed, cx));
+                        }))
+                        .child(if asking {
+                            cx.tr("Asking WhatsApp…")
+                        } else if self.session.read(cx).phone_code().is_some() {
+                            cx.tr("Get a new code")
+                        } else {
+                            cx.tr("Get code")
+                        }),
+                )
+                .child(
+                    div()
+                        .id("back-to-qr")
+                        .text_color(rgb(theme.accent))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(0.85))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.by_phone = false;
+                            this.session.update(cx, Session::cancel_phone_code);
+                            cx.notify();
+                        }))
+                        .child(cx.tr("Back to QR code")),
+                ),
+        )
     }
 }
 
@@ -156,7 +347,7 @@ fn failure(error: &SessionError, cx: &App) -> String {
     }
 }
 
-fn pairing(qr: &QrMatrix, theme: Theme, cx: &App) -> Div {
+fn pairing(qr: &QrMatrix, theme: Theme, phone_link: Stateful<Div>, cx: &App) -> Div {
     let steps = [
         cx.tr("Open WhatsApp on your phone"),
         cx.tr("Go to Settings, then Linked devices"),
@@ -208,6 +399,7 @@ fn pairing(qr: &QrMatrix, theme: Theme, cx: &App) -> Div {
                                 .child(div().flex_1().min_w_0().child(*step))
                         })),
                 )
+                .child(phone_link)
                 .child(
                     div()
                         .flex()
