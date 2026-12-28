@@ -38,9 +38,9 @@ pub use switcher::{ChatSwitcher, NewChat, NewGroupRequested, PersonChosen, Switc
 pub use view::{
     AllMediaRequested, BubbleChatToggled, ChatAt, ChatForgotten, ChatHit, ChatHovered,
     ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, ChatSelected,
-    ChatSoundToggled, ChatStep, ChatTone, ChatToneChosen, ContactAddRequested, DraggedChat,
-    EarlierRequested, FilesDroppedOnChat, HideChatsRequested, HitChatsChanged, LetThroughToggled,
-    LockPasswordRequested, LockedChatRequested, NewChatRequested, NextChat, NextUnreadChat,
-    PreviewHiddenToggled, PreviousChat, QueryChanged, RecoverRequested, SearchChatOpened,
-    StatusRequested,
+    ChatSoundToggled, ChatStep, ChatTone, ChatToneChosen, ChatToneFileChosen, ContactAddRequested,
+    DraggedChat, EarlierRequested, FilesDroppedOnChat, HideChatsRequested, HitChatsChanged,
+    LetThroughToggled, LockPasswordRequested, LockedChatRequested, NewChatRequested, NextChat,
+    NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged, RecoverRequested,
+    SearchChatOpened, StatusRequested,
 };

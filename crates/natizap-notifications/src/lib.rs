@@ -358,8 +358,10 @@ impl Notifier {
     }
 
     /// Chooses the tone `chat` alone chimes with, or puts it back
-    /// to its kind's tone with `None`. Choosing a tone turns the
-    /// chat's sound back on. Local to this computer.
+    /// to its kind's tone with `None`. Either way a sound file
+    /// chosen for the chat is lifted, so Default clears it too.
+    /// Choosing a tone turns the chat's sound back on. Local to
+    /// this computer.
     pub fn set_chat_tone(
         &mut self,
         chat: &ChatId,
@@ -371,6 +373,9 @@ impl Notifier {
         preferences
             .chat_tones
             .retain(|(kept, _)| kept != chat && !addresses.contains(kept));
+        preferences
+            .chat_tone_files
+            .retain(|(kept, _)| kept != chat && !addresses.contains(kept));
         if let Some(tone) = tone {
             preferences.chat_tones.push((chat.clone(), tone));
             preferences
@@ -378,6 +383,36 @@ impl Notifier {
                 .retain(|kept| kept != chat && !addresses.contains(kept));
         }
         self.set_preferences(preferences, cx);
+    }
+
+    /// Chooses the sound file `chat` alone chimes with, lifting
+    /// any built-in tone chosen for it, and plays the file once
+    /// so the user hears what they picked. Choosing a file turns
+    /// the chat's sound back on, as choosing a tone does. A file
+    /// that later cannot be read falls back to the chat kind's
+    /// tone when it chimes. Local to this computer.
+    pub fn set_chat_tone_file(
+        &mut self,
+        chat: &ChatId,
+        addresses: &[ChatId],
+        file: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let mut preferences = self.preferences.clone();
+        preferences
+            .chat_tones
+            .retain(|(kept, _)| kept != chat && !addresses.contains(kept));
+        preferences
+            .chat_tone_files
+            .retain(|(kept, _)| kept != chat && !addresses.contains(kept));
+        preferences
+            .sound_off
+            .retain(|kept| kept != chat && !addresses.contains(kept));
+        preferences
+            .chat_tone_files
+            .push((chat.clone(), file.clone()));
+        self.set_preferences(preferences, cx);
+        self.preview_file(&file);
     }
 
     /// Whether new messages in the chat at `addresses` bubble
@@ -601,13 +636,20 @@ impl Notifier {
 
     /// Plays `tone`, so the user can hear it before choosing it.
     pub fn preview(&self, tone: Tone) {
-        self.play(tone, true);
+        self.play(tone, None);
     }
 
     /// Plays the custom sound file, so the user can hear the file
     /// they just chose.
     pub fn preview_custom(&self) {
-        self.play(Tone::default(), true);
+        self.play(Tone::default(), self.preferences.custom_sound.clone());
+    }
+
+    /// Plays `file`, so the user can hear the sound they just
+    /// chose for one chat; a file that cannot be read sounds the
+    /// default tone instead, as it will when the chat chimes.
+    pub fn preview_file(&self, file: &std::path::Path) {
+        self.play(Tone::default(), Some(file.to_path_buf()));
     }
 
     /// Whether natizap's window is the one the user is using.
@@ -1347,9 +1389,15 @@ impl Notifier {
         }) else {
             return;
         };
-        // A tone chosen for this chat alone is the sound asked
-        // for, so a custom sound file does not replace it.
-        let custom = self.preferences.chat_tone(&arrival.chat).is_none();
+        // A sound chosen for this chat alone is the sound asked
+        // for: its own file first, a built-in tone with no file
+        // over it, and only a chat with neither hears the custom
+        // sound file chosen for every chat.
+        let file = match self.preferences.chat_tone_file(&arrival.chat) {
+            Some(file) => Some(file.clone()),
+            None if self.preferences.chat_tone(&arrival.chat).is_some() => None,
+            None => self.preferences.custom_sound.clone(),
+        };
         let now = Instant::now();
         if self
             .chimed
@@ -1358,13 +1406,13 @@ impl Notifier {
             return;
         }
         self.chimed = Some(now);
-        self.play(tone, custom);
+        self.play(tone, file);
     }
 
-    fn play(&self, tone: Tone, custom: bool) {
+    fn play(&self, tone: Tone, file: Option<PathBuf>) {
         // The user's own sound file chimes instead of the built-in
         // tone; a file that cannot be read falls back to the tone.
-        if custom && let Some(file) = self.preferences.custom_sound.clone() {
+        if let Some(file) = file {
             let fallback = self
                 .tones
                 .iter()

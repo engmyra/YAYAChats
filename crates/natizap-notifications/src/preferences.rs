@@ -58,6 +58,12 @@ pub struct Preferences {
     /// tone is, in the order they were chosen. Local to this
     /// computer.
     pub chat_tones: Vec<(ChatId, Tone)>,
+    /// A sound file a chat alone chimes with, instead of a
+    /// built-in tone, in the order they were chosen. A chat is
+    /// in here or in `chat_tones`, never both: choosing either
+    /// lifts the other. A file that cannot be read falls back
+    /// to the chat kind's tone. Local to this computer.
+    pub chat_tone_files: Vec<(ChatId, PathBuf)>,
 }
 
 impl Default for Preferences {
@@ -79,6 +85,7 @@ impl Default for Preferences {
             custom_sound: None,
             sound_off: Vec::new(),
             chat_tones: Vec::new(),
+            chat_tone_files: Vec::new(),
         }
     }
 }
@@ -199,6 +206,18 @@ impl Preferences {
             .map(|(_, tone)| *tone)
     }
 
+    /// The sound file chosen for the chat at `addresses` alone,
+    /// when one was, under any of the addresses it is known by:
+    /// it chimes with that instead of a built-in tone (and
+    /// instead of the custom sound file for every chat).
+    #[must_use]
+    pub fn chat_tone_file(&self, addresses: &[ChatId]) -> Option<&PathBuf> {
+        self.chat_tone_files
+            .iter()
+            .find(|(chat, _)| addresses.contains(chat))
+            .map(|(_, file)| file)
+    }
+
     pub fn bubbles(&self, addresses: &[ChatId]) -> bool {
         addresses
             .iter()
@@ -297,7 +316,29 @@ impl Preferences {
                     {
                         let chat = ChatId::new(chat);
                         preferences.chat_tones.retain(|(kept, _)| *kept != chat);
+                        preferences
+                            .chat_tone_files
+                            .retain(|(kept, _)| *kept != chat);
                         preferences.chat_tones.push((chat, tone));
+                    }
+                }
+                // `chat|path`: a chat id holds no `|`, and a path
+                // may hold `:` and `=` (a Windows drive, a name),
+                // so the first `|` is the join and the rest of the
+                // line is the path as it stands.
+                ("chat_tone_file", _) => {
+                    if let Some((chat, file)) = value.split_once('|')
+                        && !chat.is_empty()
+                        && !file.is_empty()
+                    {
+                        let chat = ChatId::new(chat);
+                        preferences.chat_tones.retain(|(kept, _)| *kept != chat);
+                        preferences
+                            .chat_tone_files
+                            .retain(|(kept, _)| *kept != chat);
+                        preferences
+                            .chat_tone_files
+                            .push((chat, PathBuf::from(file)));
                     }
                 }
                 ("archived_mentions", Some(on)) => preferences.archived_mentions = on,
@@ -378,12 +419,21 @@ impl Preferences {
             text.push_str(tone.key());
             text.push('\n');
         }
+        for (chat, file) in &self.chat_tone_files {
+            text.push_str("chat_tone_file=");
+            text.push_str(chat.as_str());
+            text.push('|');
+            text.push_str(&file.display().to_string());
+            text.push('\n');
+        }
         text
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use natizap_protocol::ChatId;
 
     use super::{Alert, Preferences, Preview};
@@ -423,6 +473,12 @@ mod tests {
             bubble_place: Some((900.5, 640.0)),
             sound_off: vec![ChatId::new("120363000000000001@g.us")],
             chat_tones: vec![(ChatId::new("5511900000001@s.whatsapp.net"), Tone::Soft)],
+            chat_tone_files: vec![(
+                ChatId::new("120363000000000001@g.us"),
+                // A Windows path: drive colon, spaces and `=` in
+                // the name all read back as they were written.
+                PathBuf::from(r"C:\My Tones\ding=dong.mp3"),
+            )],
         };
         assert_eq!(Preferences::parse(&preferences.format()), preferences);
     }
@@ -442,6 +498,31 @@ mod tests {
             "bubble_chat=5511900000001@s.whatsapp.net\nbubble_chat=5511900000001@s.whatsapp.net\nbubble_chat=\n",
         );
         assert_eq!(read.bubble_chats.len(), 1);
+    }
+
+    #[test]
+    fn a_chats_own_file_is_known_by_either_address_and_wins_last() {
+        let chosen = ChatId::new("5511900000001@s.whatsapp.net");
+        let preferences = Preferences::parse(
+            "chat_tone=5511900000001@s.whatsapp.net:soft\n\
+             chat_tone_file=5511900000001@s.whatsapp.net|/home/ana/ding.mp3\n",
+        );
+        // The file, written last, lifts the built-in tone.
+        assert_eq!(preferences.chat_tone(&[chosen.clone()]), None);
+        assert_eq!(
+            preferences.chat_tone_file(&[ChatId::new("1234@lid"), chosen.clone()]),
+            Some(&PathBuf::from("/home/ana/ding.mp3"))
+        );
+        // And a built-in tone written after it lifts the file.
+        let preferences = Preferences::parse(
+            "chat_tone_file=5511900000001@s.whatsapp.net|/home/ana/ding.mp3\n\
+             chat_tone=5511900000001@s.whatsapp.net:soft\n",
+        );
+        assert_eq!(preferences.chat_tone(&[chosen.clone()]), Some(Tone::Soft));
+        assert_eq!(preferences.chat_tone_file(&[chosen]), None);
+        // Garbled lines choose nothing.
+        let preferences = Preferences::parse("chat_tone_file=|/x.mp3\nchat_tone_file=a@lid|\n");
+        assert!(preferences.chat_tone_files.is_empty());
     }
 
     #[test]

@@ -42,8 +42,8 @@ use labels::{LabelForm, dot_color};
 use menu::ChatPopup;
 pub use menu::{
     BubbleChatToggled, ChatForgotten, ChatSoundToggled, ChatTone, ChatToneChosen,
-    ContactAddRequested, EarlierRequested, LetThroughToggled, LockPasswordRequested,
-    PreviewHiddenToggled, RecoverRequested,
+    ChatToneFileChosen, ContactAddRequested, EarlierRequested, LetThroughToggled,
+    LockPasswordRequested, PreviewHiddenToggled, RecoverRequested,
 };
 use row::{Line, chat_row, folded_row};
 pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
@@ -100,6 +100,9 @@ pub struct ChatListView {
     /// The tone chosen for a chat alone, by every address it goes
     /// by; a chat not here chimes with its kind's tone.
     chat_tones: HashMap<ChatId, ChatTone>,
+    /// The sound file chosen for a chat alone, by every address
+    /// it goes by; a chat not here has no file of its own.
+    chat_tone_files: HashMap<ChatId, PathBuf>,
     /// How far the list is scrolled, for its scrollbar.
     scroll: UniformListScrollHandle,
     /// Row ids as last drawn, with the folder/filter/query they
@@ -215,6 +218,7 @@ impl EventEmitter<ChatForgotten> for ChatListView {}
 impl EventEmitter<LetThroughToggled> for ChatListView {}
 impl EventEmitter<PreviewHiddenToggled> for ChatListView {}
 impl EventEmitter<ChatToneChosen> for ChatListView {}
+impl EventEmitter<ChatToneFileChosen> for ChatListView {}
 impl EventEmitter<ChatSoundToggled> for ChatListView {}
 impl EventEmitter<BubbleChatToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
@@ -261,6 +265,7 @@ impl ChatListView {
             bubble_chats: HashSet::new(),
             sound_off: HashSet::new(),
             chat_tones: HashMap::new(),
+            chat_tone_files: HashMap::new(),
             scroll: UniformListScrollHandle::new(),
             anchored_rows: None,
             search_scroll: UniformListScrollHandle::new(),

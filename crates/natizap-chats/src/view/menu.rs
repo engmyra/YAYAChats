@@ -169,6 +169,18 @@ pub struct ChatToneChosen {
     pub tone: Option<ChatTone>,
 }
 
+/// The user browsed to a sound file this chat alone chimes
+/// with, from its menu's Select tone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatToneFileChosen {
+    /// The chat.
+    pub chat: ChatId,
+    /// Every address it is known under.
+    pub addresses: Arc<[ChatId]>,
+    /// The sound file chosen for it.
+    pub file: std::path::PathBuf,
+}
+
 /// The user turned this chat's notification sound off from its
 /// menu, or back on: its notifications still show either way.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +239,19 @@ impl ChatListView {
     ) {
         if self.chat_tones != tones {
             self.chat_tones = tones;
+            cx.notify();
+        }
+    }
+
+    /// The sound file chosen for a chat alone, by every address
+    /// it goes by, so its menu ticks Browse with the file's name.
+    pub fn set_chat_tone_files(
+        &mut self,
+        files: std::collections::HashMap<ChatId, std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat_tone_files != files {
+            self.chat_tone_files = files;
             cx.notify();
         }
     }

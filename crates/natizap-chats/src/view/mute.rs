@@ -4,13 +4,17 @@
 //! time, or forever. A mute syncs to the account's other devices,
 //! as the phone's does; the tone and the sound are this computer's.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use chrono::Local;
 use gpui::prelude::*;
-use gpui::{Context, Window};
+use gpui::{Context, PathPromptOptions, Window};
+use natizap_protocol::ChatId;
 use natizap_ui::{AlertDialog, ButtonVariant, DateTimePicker, Icon, Menu, Tr as _, fill};
 
 use super::ChatListView;
-use super::menu::{ChatSoundToggled, ChatTone, ChatToneChosen, Submenu};
+use super::menu::{ChatSoundToggled, ChatTone, ChatToneChosen, ChatToneFileChosen, Submenu};
 use super::snooze::wake_label;
 use crate::book::Mute;
 use crate::list::ChatRow;
@@ -121,8 +125,11 @@ impl ChatListView {
     }
 
     /// The tone this chat alone chimes with: its kind's tone by
-    /// default, or one of the built-in tones, ticked while chosen.
-    /// Choosing one turns the chat's sound back on.
+    /// default, one of the built-in tones, or a sound file of
+    /// the user's own browsed to, ticked while chosen — the
+    /// file's name beside Browse while one stands. Choosing
+    /// any of them turns the chat's sound back on; Default
+    /// clears a chosen file as it clears a chosen tone.
     pub(super) fn tone_menu(&self, row: &ChatRow, cx: &mut Context<Self>) -> Menu {
         let view = cx.weak_entity();
         let chosen = row
@@ -130,31 +137,83 @@ impl ChatListView {
             .iter()
             .chain([&row.id])
             .find_map(|address| self.chat_tones.get(address).copied());
+        let file = row
+            .addresses
+            .iter()
+            .chain([&row.id])
+            .find_map(|address| self.chat_tone_files.get(address));
         let mut menu = Menu::new();
         for (label, tone) in std::iter::once((cx.tr("Default tone"), None)).chain(
             ChatTone::ALL
                 .into_iter()
                 .map(|tone| (cx.tr(tone.name()), Some(tone))),
         ) {
-            let text = if chosen == tone {
+            let text = if chosen == tone && file.is_none() {
                 format!("✓ {label}")
             } else {
                 label.to_owned()
             };
-            let (chat, addresses) = (row.id.clone(), std::sync::Arc::clone(&row.addresses));
+            let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
             let view = view.clone();
             menu = menu.action(Icon::Bell, text, move |_, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.close_popup(cx);
                     cx.emit(ChatToneChosen {
                         chat: chat.clone(),
-                        addresses: std::sync::Arc::clone(&addresses),
+                        addresses: Arc::clone(&addresses),
                         tone,
                     });
                 });
             });
         }
-        menu
+        menu = menu.separator();
+        let label = match file {
+            Some(file) => format!("✓ {} — {}", cx.tr("Browse…"), short_file_name(file)),
+            None => cx.tr("Browse…").to_owned(),
+        };
+        let (chat, addresses) = (row.id.clone(), Arc::clone(&row.addresses));
+        menu.action(Icon::File, label, move |_, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.close_popup(cx);
+                this.browse_tone_file(chat.clone(), Arc::clone(&addresses), cx);
+            });
+        })
+    }
+
+    /// Asks for a sound file for `chat` alone to chime with.
+    /// The system's picker cannot be told which kinds to show,
+    /// so a file the player cannot sound is refused here and
+    /// nothing changes; a playable one is handed up, which
+    /// keeps it for the chat and plays it once. Cancelling
+    /// changes nothing.
+    fn browse_tone_file(&mut self, chat: ChatId, addresses: Arc<[ChatId]>, cx: &mut Context<Self>) {
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(cx.tr("Choose tone (MP3, WAV, OGG, M4A, FLAC…)").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let file = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            if !playable_tone_file(&file) {
+                natizap_ui::log_note(&format!(
+                    "tone file refused, not a sound the player plays: {}",
+                    file.display()
+                ));
+                return;
+            }
+            let _ = this.update(cx, |_, cx| {
+                cx.emit(ChatToneFileChosen {
+                    chat,
+                    addresses,
+                    file,
+                });
+            });
+        })
+        .detach();
     }
 
     /// Picking a day and time to mute the chat until, on the calendar.
@@ -191,5 +250,65 @@ impl ChatListView {
                     });
                 }),
         )
+    }
+}
+
+/// Whether `file` is a sound the notification player can sound:
+/// it decodes with the built-in FFmpeg, and these are the kinds
+/// offered. Anything else is refused at the picker, so a chat
+/// is never left chiming with a file that cannot play.
+fn playable_tone_file(file: &Path) -> bool {
+    file.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            [
+                "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac", "wma", "aiff", "aif",
+                "amr",
+            ]
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+        })
+}
+
+/// `file`'s name for the tone menu, shortened in the middle
+/// when long so the menu stays a menu.
+fn short_file_name(file: &Path) -> String {
+    let name = file.file_name().map_or_else(
+        || file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut chars = name.chars();
+    let head: String = chars.by_ref().take(28).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{playable_tone_file, short_file_name};
+
+    #[test]
+    fn only_sounds_the_player_plays_are_offered() {
+        for file in [
+            "ding.mp3", "DING.WAV", "a.b.ogg", "x.m4a", "x.flac", "x.opus",
+        ] {
+            assert!(playable_tone_file(Path::new(file)), "{file}");
+        }
+        for file in ["ding.txt", "photo.jpg", "ding", "ding.mp3.exe", ".mp3"] {
+            assert!(!playable_tone_file(Path::new(file)), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_long_file_name_is_shortened_for_the_menu() {
+        assert_eq!(short_file_name(Path::new("/a/ding.mp3")), "ding.mp3");
+        let long = short_file_name(Path::new("/a/abcdefghijklmnopqrstuvwxyz0123456789.mp3"));
+        assert_eq!(long.chars().count(), 29);
+        assert!(long.ends_with('…'));
     }
 }

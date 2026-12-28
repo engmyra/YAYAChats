@@ -153,9 +153,10 @@ impl Quiet {
         // for the chat alone sounds even while its kind's sound
         // is off: choosing it was asking to hear that chat.
         let own_tone = preferences.chat_tone(&arrival.chat);
+        let own_file = preferences.chat_tone_file(&arrival.chat).is_some();
         let silenced = arrival.from_me
             || preferences.sound_off(&arrival.chat)
-            || !(alert.sound || alerted || own_tone.is_some())
+            || !(alert.sound || alerted || own_tone.is_some() || own_file)
             || self.is_silent(arrival, preferences.archived_mentions)
             || self.focused
                 && (self.is_open(arrival) || !(preferences.other_chats || breakthrough));
@@ -361,6 +362,30 @@ pub(crate) mod tests {
             Some(Tone::Soft)
         );
         assert_eq!(quiet.tone_for(&arrival(&[OTHER]), &preferences), None);
+    }
+
+    #[test]
+    fn a_chats_own_file_chimes_even_while_its_kinds_sound_is_off() {
+        let mut preferences = Preferences {
+            messages: Alert {
+                sound: false,
+                tone: Tone::Bubble,
+            },
+            chat_tone_files: vec![(ChatId::new(PERSON), "/home/ana/ding.mp3".into())],
+            ..Preferences::default()
+        };
+        let quiet = quiet(false, &[], &[]);
+        // The kind's tone stands as the fallback the file plays
+        // over; the other chat stays silent with its kind.
+        assert_eq!(
+            quiet.tone_for(&arrival(&[PERSON]), &preferences),
+            Some(Tone::Bubble)
+        );
+        assert_eq!(quiet.tone_for(&arrival(&[OTHER]), &preferences), None);
+        // Disable sound still wins over the chosen file.
+        preferences.sound_off = vec![ChatId::new(PERSON)];
+        assert_eq!(quiet.tone_for(&arrival(&[PERSON]), &preferences), None);
+        assert!(quiet.shows(&arrival(&[PERSON]), &preferences));
     }
 
     #[test]

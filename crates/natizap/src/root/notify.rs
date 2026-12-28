@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::{Context, Entity, SharedString, Window};
 use natizap_chats::{
     BubbleChatToggled, ChatList, ChatListView, ChatRow, ChatSoundToggled, ChatTone, ChatToneChosen,
-    PreviewHiddenToggled,
+    ChatToneFileChosen, PreviewHiddenToggled,
 };
 use natizap_messages::MessageLog;
 use natizap_notifications::{Notifier, Tone};
@@ -218,9 +218,17 @@ impl Root {
                         tones.insert(address, tone);
                     }
                 }
+                let mut files: HashMap<ChatId, std::path::PathBuf> = HashMap::new();
+                for (chat, file) in preferences.chat_tone_files {
+                    let ids: HashSet<ChatId> = [chat].into_iter().collect();
+                    for address in chats.read(cx).addresses_of(&ids) {
+                        files.insert(address, file.clone());
+                    }
+                }
                 list.update(cx, |list, cx| {
                     list.set_sound_off(off, cx);
                     list.set_chat_tones(tones, cx);
+                    list.set_chat_tone_files(files, cx);
                 });
             }
         };
@@ -238,6 +246,18 @@ impl Root {
             });
             choosing.update(cx, |notifier, cx| {
                 notifier.set_chat_tone(&chosen.chat, &chosen.addresses, tone, cx);
+            });
+        })
+        .detach();
+        let browsing = notifier.clone();
+        cx.subscribe(chat_list, move |_, _, chosen: &ChatToneFileChosen, cx| {
+            browsing.update(cx, |notifier, cx| {
+                notifier.set_chat_tone_file(
+                    &chosen.chat,
+                    &chosen.addresses,
+                    chosen.file.clone(),
+                    cx,
+                );
             });
         })
         .detach();

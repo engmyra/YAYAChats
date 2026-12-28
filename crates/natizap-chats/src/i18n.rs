@@ -180,6 +180,11 @@ pub const PT_BR: Catalog = &[
     ("Unmute notifications", "Reativar notificações"),
     ("Select tone", "Selecionar toque"),
     ("Default tone", "Toque padrão"),
+    ("Browse…", "Procurar…"),
+    (
+        "Choose tone (MP3, WAV, OGG, M4A, FLAC…)",
+        "Escolher toque (MP3, WAV, OGG, M4A, FLAC…)",
+    ),
     ("Disable sound", "Desativar som"),
     ("Mute for 1 hour", "Silenciar por 1 hora"),
     ("Mute for 8 hours", "Silenciar por 8 horas"),
