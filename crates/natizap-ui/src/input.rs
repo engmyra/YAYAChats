@@ -65,6 +65,11 @@ pub struct TextInput {
     pub(crate) owner_menu: bool,
     /// A password or key: shown as stars, never copied or cut out.
     pub(crate) masked: bool,
+    /// The owner listens for [`FilesPasted`] (composer, caption), so a
+    /// paste carrying files or pictures goes to it. Without this, such
+    /// a paste inserts the clipboard's text instead: a spreadsheet
+    /// cell copy carries both, and a search box wants the text.
+    pub(crate) accepts_pasted_files: bool,
 }
 
 impl EventEmitter<Submitted> for TextInput {}
@@ -110,6 +115,7 @@ impl TextInput {
             menu_at: None,
             owner_menu: false,
             masked: false,
+            accepts_pasted_files: false,
         }
     }
 
@@ -162,6 +168,14 @@ impl TextInput {
     #[must_use]
     pub fn masked(mut self) -> Self {
         self.masked = true;
+        self
+    }
+
+    /// Pasted files and pictures go to the owner as [`FilesPasted`]
+    /// instead of the clipboard's text going into the field.
+    #[must_use]
+    pub fn accepting_pasted_files(mut self) -> Self {
+        self.accepts_pasted_files = true;
         self
     }
 
@@ -429,6 +443,21 @@ impl TextInput {
             }
         }
         let text = item.text();
+        if !self.accepts_pasted_files {
+            // No owner stages files here, so the text is the paste,
+            // even when a picture rides along (a spreadsheet copy).
+            if let Some(text) = text {
+                let text = plain_text(&text);
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                let text = if self.wraps {
+                    text.to_owned()
+                } else {
+                    text.replace('\t', " ")
+                };
+                self.insert_pasted(&text, window, cx);
+            }
+            return;
+        }
         if pasted.paths.is_empty() && pasted.images.is_empty() {
             // GPUI hands over a file manager's copied files only as their
             // locations, in text; text naming nothing but existing files

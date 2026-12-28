@@ -442,7 +442,7 @@ impl ConversationView {
         let messages = ListState::new(0, ListAlignment::Bottom, px(600.0));
         Self::watch_scroll(&messages, cx);
         Self::restore_drafts(&log, cx);
-        let composer = cx.new(|cx| TextInput::new("Message", cx).wrapping().menu_from_owner());
+        let composer = cx.new(|cx| TextInput::new("Message", cx).wrapping().menu_from_owner().accepting_pasted_files());
         let reminder_at = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         let rename_input = cx.new(|cx| TextInput::new("New file name", cx));
         let note_input = cx.new(|cx| TextInput::new("Note", cx).wrapping());
