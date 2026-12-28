@@ -13,7 +13,7 @@ use gpui::{
 };
 use natizap_protocol::{
     ActionError, ChatId, GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, HistoryShareResult,
-    MemberChange, Who,
+    MemberChange, RefusedMember, Who,
 };
 use natizap_ui::{Submitted, TextInput, Tr as _, fill};
 
@@ -92,10 +92,6 @@ pub(crate) struct Admin {
     pub(crate) editing: Option<(GroupField, Entity<TextInput>)>,
     /// A change waiting for WhatsApp.
     pub(crate) busy: bool,
-    /// After a refused add, adds and invite sends rest until
-    /// this moment: refusal -> invite fetch -> DM chaining is
-    /// the pattern that tips a watched session into unlinking.
-    pub(crate) add_cooldown_until: Option<std::time::Instant>,
     /// Why the last change failed, or who could not be added.
     pub(crate) note: Option<SharedString>,
     pub(crate) member_menu: Option<MemberMenu>,
@@ -118,125 +114,6 @@ pub(crate) struct Admin {
     pub(crate) confirm_leave: bool,
     /// The group's permissions are open in its profile.
     pub(crate) permissions: bool,
-}
-
-/// People whose privacy already refused a direct add to a group,
-/// kept outside the profile panel and on disk beside the log
-/// (`invite-only.txt`, one `group person refused-at zapfast` line
-/// each; lines without the marker were recorded under the old
-/// add shapes and are dropped on load, so each person gets
-/// exactly one trial of the zapfast shape fix349 sends, and a
-/// refusal of that shape is recorded with the marker and guards
-/// again):
-/// closing and reopening the profile, or restarting the app, must
-/// not forget and send the same refused add to WhatsApp again —
-/// repeated refusals are what got this device removed (fix340).
-/// An entry rests 30 days, long enough to stop refusal chains,
-/// short enough that a person who later opens their privacy can
-/// be added directly again. Joining the group clears it at once.
-pub(crate) mod invite_only {
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use natizap_protocol::ChatId;
-
-    const REST_SECS: i64 = 30 * 24 * 60 * 60;
-
-    static KEPT: Mutex<Option<HashMap<(String, String), i64>>> = Mutex::new(None);
-
-    /// Whether the missing-file warning below has been noted:
-    /// once per run is evidence enough, every add is noise.
-    static FILE_WARNED: AtomicBool = AtomicBool::new(false);
-
-    fn now() -> i64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
-    }
-
-    fn file() -> Option<PathBuf> {
-        let path = natizap_ui::log_path()
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(|dir| dir.join("invite-only.txt"));
-        if path.is_none() && !FILE_WARNED.swap(true, Ordering::Relaxed) {
-            // Without the file the guard is memory-only for this
-            // run and a restart forgets it: say so once, or the
-            // protection silently is not the one fix340 promised.
-            natizap_ui::log_note(
-                "invite-only guard: no data folder beside the log, guard is not persisted",
-            );
-        }
-        path
-    }
-
-    fn load() -> HashMap<(String, String), i64> {
-        let mut kept = HashMap::new();
-        if let Some(text) = file().and_then(|path| std::fs::read_to_string(path).ok()) {
-            for line in text.lines() {
-                let mut parts = line.split_whitespace();
-                if let (Some(group), Some(person), Some(at), Some(shape)) =
-                    (parts.next(), parts.next(), parts.next(), parts.next())
-                    && shape == "zapfast"
-                    && let Ok(at) = at.parse::<i64>()
-                    && now() - at < REST_SECS
-                {
-                    kept.insert((group.to_owned(), person.to_owned()), at);
-                }
-            }
-        }
-        kept
-    }
-
-    fn save(kept: &HashMap<(String, String), i64>) {
-        if let Some(path) = file() {
-            let mut lines: Vec<String> = kept
-                .iter()
-                .map(|((group, person), at)| format!("{group} {person} {at} zapfast"))
-                .collect();
-            lines.sort();
-            let tmp = path.with_extension("txt.tmp");
-            if std::fs::write(&tmp, lines.join("\n")).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
-    }
-
-    fn with<R>(act: impl FnOnce(&mut HashMap<(String, String), i64>) -> R) -> R {
-        let mut held = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let kept = held.get_or_insert_with(load);
-        act(kept)
-    }
-
-    pub(crate) fn contains(group: &ChatId, person: &ChatId) -> bool {
-        with(|kept| {
-            kept.get(&(group.as_str().to_owned(), person.as_str().to_owned()))
-                .is_some_and(|at| now() - at < REST_SECS)
-        })
-    }
-
-    pub(crate) fn add(group: &ChatId, person: &ChatId) {
-        with(|kept| {
-            kept.insert(
-                (group.as_str().to_owned(), person.as_str().to_owned()),
-                now(),
-            );
-            save(kept);
-        });
-    }
-
-    pub(crate) fn remove(group: &ChatId, person: &ChatId) {
-        with(|kept| {
-            if kept
-                .remove(&(group.as_str().to_owned(), person.as_str().to_owned()))
-                .is_some()
-            {
-                save(kept);
-            }
-        });
-    }
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
@@ -596,13 +473,6 @@ impl ProfilePanel {
         self.change_members(MemberChange::Add, people, cx);
     }
 
-    /// Minutes of add cooldown left, where one stands.
-    pub(crate) fn add_cooldown_minutes(&self) -> Option<u64> {
-        let until = self.admin.add_cooldown_until?;
-        let left = until.checked_duration_since(std::time::Instant::now())?;
-        Some((left.as_secs() / 60).max(1))
-    }
-
     pub(crate) fn change_members(
         &mut self,
         change: MemberChange,
@@ -616,21 +486,21 @@ impl ProfilePanel {
         if people.is_empty() || self.admin.busy {
             return;
         }
-        // Dedupe, and for an add drop anyone already in the
-        // group: duplicate or already-member participants are
-        // needless signal in the one question WhatsApp watches.
-        // Someone who joined through the invite link is in the
-        // group now, so their invite-only guard is spent (fix339).
+        // zapfast's filter (fix356): drop this account, anyone
+        // already in the group, and duplicates, then everyone
+        // left goes in the one add. No invite-only guard, no
+        // cooldown and no one-person cap stand in front of it.
+        let protocol = self.protocol.read(cx);
         let mut deduped: Vec<ChatId> = Vec::new();
         for person in people {
             let already = change == MemberChange::Add
-                && self.group.as_ref().is_some_and(|group| {
-                    group.members.iter().any(|member| {
-                        &member.address == person || member.phone.as_ref() == Some(person)
-                    })
-                });
+                && (protocol.is_own(person)
+                    || self.group.as_ref().is_some_and(|group| {
+                        group.members.iter().any(|member| {
+                            &member.address == person || member.phone.as_ref() == Some(person)
+                        })
+                    }));
             if already {
-                invite_only::remove(&self.chat, person);
                 self.admin.invite_for.retain(|kept| kept != person);
             } else if !deduped.contains(person) {
                 deduped.push(person.clone());
@@ -641,58 +511,6 @@ impl ProfilePanel {
             cx.notify();
             return;
         }
-        // Privacy refused a direct add for someone here already: the
-        // invite is the only way in, and a second add is one more
-        // refusal on a session that is watched for them. Checked
-        // against the kept invite-only guard, not `invite_for`, because sending the
-        // link empties the latter (fix339).
-        if change == MemberChange::Add
-            && deduped
-                .iter()
-                .any(|person| invite_only::contains(&self.chat, person))
-        {
-            // The refusal never reaches WhatsApp, so no answered
-            // line follows: this is the log's only trace that
-            // the guard, not a dead button, stopped the add.
-            natizap_ui::log_note("add refused locally: privacy already refused");
-            self.admin.note = Some(
-                cx.tr(
-                    "Their privacy does not allow a direct add. Send them the invite link below.",
-                )
-                .into(),
-            );
-            cx.notify();
-            return;
-        }
-        // The cooldown rests adds in general, checked after the
-        // already-in-group and invite-only answers above so those
-        // plainer truths are what the note says (fix339).
-        if change == MemberChange::Add
-            && let Some(minutes) = self.add_cooldown_minutes()
-        {
-            self.admin.note = Some(
-                fill(
-                    cx.tr("Adding is resting after a refused add. Wait {minutes} minutes, or add from the phone."),
-                    &[("minutes", &minutes.to_string())],
-                )
-                .into(),
-            );
-            cx.notify();
-            return;
-        }
-        // One person per add until a controlled test passes:
-        // multi-person adds in one IQ are needless signal while
-        // adds are provoking server unlinks.
-        let capped = if change == MemberChange::Add && deduped.len() > 1 {
-            deduped.len() - 1
-        } else {
-            0
-        };
-        let deduped: Vec<ChatId> = if capped > 0 {
-            deduped.into_iter().take(1).collect()
-        } else {
-            deduped
-        };
         let people = &deduped[..];
         // In a group where new members need an admin's approval, a plain
         // member's additions wait for that approval instead of landing;
@@ -704,93 +522,37 @@ impl ProfilePanel {
                 .is_some_and(|group| group.approval && !group.own_admin);
         let added_people = people.to_vec();
         let added = added_people.len();
-        // Pre-send line (fix350, Instinct's 349): if WhatsApp
-        // cuts the session before answering, the log still
-        // proves a stanza was on its way and in which shape.
-        // An add always goes as canonical PN (fix349).
+        // Pre-send line, local file only: if WhatsApp cuts the
+        // session before answering, the log still proves a
+        // stanza was on its way and in which shape.
         natizap_ui::log_note(&format!(
-            "group member change sending change={change:?} asked={added} namespace={} capped={capped}",
-            if change == MemberChange::Add
-                || !added_people
-                    .iter()
-                    .any(|person| person.as_str().ends_with("@lid"))
+            "group member change sending change={change:?} asked={added} namespace={}",
+            if change == MemberChange::Add {
+                "zapfast"
+            } else if added_people
+                .iter()
+                .any(|person| person.as_str().ends_with("@lid"))
             {
-                "pn"
-            } else {
                 "lid"
+            } else {
+                "pn"
             }
         ));
         let changing = self
             .protocol
             .read(cx)
             .change_group_members(&self.chat, change, people, cx);
-        {
-            // Which namespace the roster stands in vs the one
-            // being added: a PN-only participant into a
-            // LID-addressed group is the mismatch WA Web never
-            // sends, and the log must prove it either way.
-            let (mut lid, mut pn) = (0usize, 0usize);
-            if let Some(group) = &self.group {
-                for member in &group.members {
-                    if member.address.as_str().ends_with("@lid") {
-                        lid += 1;
-                    } else {
-                        pn += 1;
-                    }
-                }
-            }
-            let asked_lid = added_people
-                .iter()
-                .filter(|person| person.as_str().ends_with("@lid"))
-                .count();
-            natizap_ui::log_note(&format!(
-                "group member change asked change={change:?} count={added} roster_lid={lid} roster_pn={pn} asked_lid={asked_lid}"
-            ));
-        }
         self.run_change_reload(
             changing,
             "Could not change the group's members: {error}",
-            move |panel, (refused, detail): (Vec<ChatId>, String), cx| {
+            move |panel, (refused, detail): (Vec<RefusedMember>, String), cx| {
                 natizap_ui::log_note(&format!(
                     "group member change answered asked={added} refused={} {detail}",
                     refused.len()
                 ));
-                // An add WhatsApp never received, because the
-                // person's phone number is not disclosed for
-                // their LID, is not a privacy refusal: there is
-                // no invite to fall back to, and resting adds
-                // would only hide the real reason. Say what to
-                // do instead (fix349).
-                if change == MemberChange::Add
-                    && detail.contains("unresolved=")
-                    && !detail.contains("unresolved=0")
-                {
-                    panel.admin.note = Some(
-                        cx.tr(
-                            "Not added: WhatsApp has not disclosed this contact's phone number yet. Add them once from the phone, then this works here.",
-                        )
-                        .into(),
-                    );
-                    return;
-                }
-                if change == MemberChange::Add && !refused.is_empty() {
-                    panel.admin.add_cooldown_until = Some(
-                        std::time::Instant::now()
-                            + std::time::Duration::from_secs(600),
-                    );
-                    natizap_ui::log_note(
-                        "add cooldown started after refused add (600s)",
-                    );
-                }
+                let refused_people: Vec<ChatId> =
+                    refused.iter().map(|refused| refused.person.clone()).collect();
                 if change == MemberChange::Add && refused.len() < added {
-                    // Anyone who did get in no longer needs the
-                    // invite route, so the next add for them is
-                    // asked as usual (fix339).
-                    for person in &added_people {
-                        if !refused.contains(person) {
-                            invite_only::remove(&panel.chat, person);
-                        }
-                    }
                     // Say where sharing recent messages lives, now
                     // there is a new member to share with, instead
                     // of leaving it to be found in their menu.
@@ -801,7 +563,7 @@ impl ProfilePanel {
                         // the profile, not buried in their menu.
                         panel.admin.share_offer = added_people
                             .iter()
-                            .filter(|person| !refused.contains(person))
+                            .filter(|person| !refused_people.contains(person))
                             .cloned()
                             .collect();
                     }
@@ -820,29 +582,9 @@ impl ProfilePanel {
                             .into(),
                     });
                 }
-                if capped > 0 && refused.is_empty() {
-                    // Held back by the one-person cap, not refused
-                    // by WhatsApp and not undisclosed (fix350).
-                    let held = fill(
-                        cx.tr(
-                            "One person per add for now: {count} more were not sent. Add them one at a time.",
-                        ),
-                        &[("count", &capped.to_string())],
-                    );
-                    panel.admin.note = Some(match panel.admin.note.take() {
-                        Some(note) => format!("{note} {held}").into(),
-                        None => held.into(),
-                    });
-                }
                 if !refused.is_empty() {
                     if change == MemberChange::Add && !needs_approval {
-                        // Privacy refused a direct add: they are
-                        // NOT in the group and received nothing.
-                        // Fall back to the invite link, copied, so
-                        // it can be sent to them to join by tapping
-                        // it; recent messages can be shared only
-                        // after they have joined.
-                        panel.invite_link_for_refused(refused.clone(), cx);
+                        panel.note_refused_adds(refused, cx);
                     } else {
                         let note = if needs_approval {
                             "{count} not added yet: an admin must approve them first"
@@ -909,30 +651,44 @@ impl ProfilePanel {
         );
     }
 
-    /// The invite link as the fallback for people privacy would
-    /// not let be added directly: fetched and copied, with the
-    /// note saying they are not in the group yet and must join
-    /// through the link before anything can be shared with them.
-    fn invite_link_for_refused(&mut self, people: Vec<ChatId>, cx: &mut Context<Self>) {
-        // No automatic invite-link fetch on refusal: the buttons
-        // beside the note fetch it only when pressed. A burst of
-        // group questions right after a refused add is exactly
-        // the pattern that can tip a watched session into
-        // unlinking this device (fix325).
-        let count = people.len();
-        for person in &people {
-            invite_only::add(&self.chat, person);
-        }
-        self.admin.invite_for = people;
-        self.admin.note = Some(
-            fill(
-                cx.tr(
-                    "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Send them the invite link below, and share recent messages only after they join.",
-                ),
-                &[("count", &count.to_string())],
-            )
-            .into(),
-        );
+    /// Who could not be added, by name and reason, as zapfast
+    /// reports them (fix356): `403` privacy, `408` recently
+    /// left, `500` group full. The invite link is only
+    /// suggested for the privacy refusals, and fetched or sent
+    /// only when its button below is pressed: no metadata
+    /// reload, invite fetch or DM chaining follows a refusal
+    /// by itself.
+    fn note_refused_adds(&mut self, refused: Vec<RefusedMember>, cx: &mut Context<Self>) {
+        self.admin.invite_for = refused
+            .iter()
+            .filter(|refused| refused.code.as_deref() == Some("403"))
+            .map(|refused| refused.person.clone())
+            .collect();
+        let lines: Vec<String> = refused
+            .iter()
+            .map(|refused| {
+                let reason = match refused.code.as_deref() {
+                    Some("403") => cx.tr(
+                        "their privacy settings do not allow being added; send them the invite link below",
+                    ),
+                    Some("408") => cx.tr("they left this group recently and cannot rejoin yet"),
+                    Some("500") => cx.tr("the group is full"),
+                    _ => cx.tr("WhatsApp would not add them"),
+                };
+                fill(
+                    cx.tr("{name} could not be added: {reason}."),
+                    &[
+                        ("name", &self.person_name(&refused.person)),
+                        ("reason", reason),
+                    ],
+                )
+            })
+            .collect();
+        let note = lines.join(" ");
+        self.admin.note = Some(match self.admin.note.take() {
+            Some(added) => format!("{added} {note}").into(),
+            None => note.into(),
+        });
         cx.notify();
     }
 
@@ -941,10 +697,8 @@ impl ProfilePanel {
     /// refusal asks: they receive the link and join by tapping
     /// it. The note says who it reached and who it did not.
     pub(crate) fn send_invite_link(&mut self, cx: &mut Context<Self>) {
-        // The invite is the way in when privacy refuses a direct add, not
-        // a repeat of the refused action: resting it after the refusal
-        // only pushed the link back to the phone for ten minutes. The
-        // cooldown still holds for adds themselves (fix336).
+        // The invite is the way in when privacy refuses a direct add,
+        // sent only when this button is pressed (fix356).
         let people = std::mem::take(&mut self.admin.invite_for);
         if people.is_empty() || self.admin.busy {
             self.admin.invite_for = people;

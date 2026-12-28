@@ -562,7 +562,7 @@ impl ProfilePanel {
 
     /// What `person` is called here: their saved or chosen name, or their
     /// number.
-    fn person_name(&self, person: &ChatId) -> String {
+    pub(crate) fn person_name(&self, person: &ChatId) -> String {
         let known = self.names.get(person);
         known
             .and_then(|known| known.saved.clone())
@@ -634,13 +634,12 @@ impl ProfilePanel {
     }
 }
 
-/// Whether this account may add people: an admin always, a member where
-/// the group lets everyone. WhatsApp leaves the mode out of a group's
-/// metadata when it was never changed, and a new group lets everyone add,
-/// so no mode reads as everyone here rather than hiding the row Android
-/// shows.
+/// Whether this account may add people, as zapfast gates it
+/// (fix356): an admin always, a member only where the group
+/// explicitly lets everyone add. An unreported mode reads as
+/// admins only, not as everyone.
 fn can_add_members(own_admin: bool, add_members: Option<Who>) -> bool {
-    own_admin || add_members != Some(Who::Admins)
+    own_admin || add_members == Some(Who::Everyone)
 }
 
 /// Whether this account may share the invite link: an admin always, a
@@ -831,9 +830,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unreported_mode_reads_as_a_new_groups_default() {
-        // Everyone may add in a new group; its link is admins' to share.
-        assert!(can_add_members(false, None));
+    fn an_unreported_mode_reads_as_admins_only() {
+        // zapfast's gate: no explicit everyone mode, no add row
+        // for a plain member; its link is admins' to share too.
+        assert!(!can_add_members(false, None));
         assert!(!can_share_invite(false, None));
     }
 }

@@ -1,8 +1,9 @@
 //! Group tools in a group's profile, for its admins: exporting the
 //! member list as CSV, seeing who has not written in the history on
 //! this computer, and adding members in bulk from pasted numbers.
-//! Adding goes one by one through the same member change an admin's
-//! Add members uses, so privacy refusals come back per person.
+//! Adding goes in the one add zapfast sends, through the same
+//! member change an admin's Add members uses, so refusals come
+//! back per person with their reasons.
 
 mod view;
 
@@ -69,9 +70,8 @@ pub(crate) struct Parsed {
 pub(crate) struct Bulk {
     pub(crate) input: Entity<TextInput>,
     pub(crate) confirm: Option<Parsed>,
-    /// Added so far, and how many there are to add.
-    pub(crate) progress: Option<(usize, usize)>,
-    pub(crate) stop: bool,
+    /// How many are being added in the one add, while it runs.
+    pub(crate) progress: Option<usize>,
 }
 
 /// The tools' state in the panel.
@@ -247,171 +247,84 @@ impl ProfilePanel {
         cx.notify();
     }
 
-    /// Adds `people` one by one, saying how far it has got and who
-    /// could not be added and why.
+    /// Adds `people` all in the one add zapfast sends
+    /// (fix356), saying who could not be added and why. No
+    /// one-by-one loop, no stop at the first refusal, no
+    /// invite-only guard and no cooldown.
     pub(crate) fn add_in_bulk(&mut self, people: Vec<ChatId>, cx: &mut Context<Self>) {
         if people.is_empty() || self.admin.busy {
             return;
         }
-        // Privacy already refused a direct add for these people:
-        // the bulk path must not send them again either, or it
-        // walks around the single-add guard (fix339).
-        let mut skipped: Vec<ChatId> = Vec::new();
-        let people: Vec<ChatId> = people
-            .into_iter()
-            .filter(|person| {
-                if crate::group_admin::invite_only::contains(&self.chat, person) {
-                    skipped.push(person.clone());
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect();
-        if !skipped.is_empty() {
-            // As in the single add: skipped here means nothing
-            // was sent, so this line is the guard's only trace.
-            natizap_ui::log_note(&format!(
-                "bulk add refused locally count={}: privacy already refused",
-                skipped.len()
-            ));
+        // zapfast's filter: this account and duplicates never
+        // go in the add; people already in the group were
+        // counted out when the numbers were read.
+        let protocol = self.protocol.read(cx);
+        let mut people_deduped: Vec<ChatId> = Vec::new();
+        for person in people {
+            if !protocol.is_own(&person) && !people_deduped.contains(&person) {
+                people_deduped.push(person);
+            }
         }
+        let people = people_deduped;
         if people.is_empty() {
-            self.tools.note = Some(
-                cx.tr(
-                    "Their privacy does not allow a direct add. Send them the invite link below.",
-                )
-                .into(),
-            );
-            cx.notify();
-            return;
-        }
-        if let Some(minutes) = self.add_cooldown_minutes() {
-            self.tools.note = Some(
-                fill(
-                    cx.tr("Adding is resting after a refused add. Wait {minutes} minutes, or add from the phone."),
-                    &[("minutes", &minutes.to_string())],
-                )
-                .into(),
-            );
+            self.tools.note = Some(cx.tr("They are already in the group.").into());
             cx.notify();
             return;
         }
         self.admin.busy = true;
         if let Some(bulk) = &mut self.tools.bulk {
             bulk.confirm = None;
-            bulk.progress = Some((0, people.len()));
-            bulk.stop = false;
+            bulk.progress = Some(people.len());
         }
         self.tools.failures.clear();
-        for person in skipped {
-            let number = person
-                .phone_number()
-                .unwrap_or_else(|| person.as_str().to_owned());
-            self.tools.failures.push((
-                number,
-                "not added: privacy already refused a direct add; send them the group invite link from the profile"
-                    .to_owned(),
-            ));
-        }
         self.tools.note = None;
         cx.notify();
+        let total = people.len();
+        natizap_ui::log_note(&format!(
+            "group member change sending change=Add asked={total} namespace=zapfast"
+        ));
+        let adding =
+            self.protocol
+                .read(cx)
+                .change_group_members(&self.chat, MemberChange::Add, &people, cx);
         cx.spawn(async move |this, cx| {
-            let total = people.len();
-            let mut added = 0_usize;
-            for (index, person) in people.into_iter().enumerate() {
-                let number = person
-                    .phone_number()
-                    .unwrap_or_else(|| person.as_str().to_owned());
-                natizap_ui::log_note("bulk add asked count=1");
-                let adding = this.update(cx, |panel, cx| {
-                    let bulk = panel.tools.bulk.as_mut()?;
-                    if bulk.stop {
-                        return None;
-                    }
-                    bulk.progress = Some((index, total));
-                    cx.notify();
-                    let chat = panel.chat.clone();
-                    Some(panel.protocol.read(cx).change_group_members(
-                        &chat,
-                        MemberChange::Add,
-                        std::slice::from_ref(&person),
-                        cx,
-                    ))
-                });
-                let Ok(Some(adding)) = adding else {
-                    break;
-                };
-                // A privacy refusal also stands the person in
-                // the kept invite-only guard, so no later add, single or bulk,
-                // sends them again (fix339). An unresolved LID is
-                // not a privacy refusal and does not.
-                let (failure, privacy_refused) = match adding.await {
-                    Ok((refused_people, detail)) if refused_people.is_empty() => {
-                        natizap_ui::log_note(&format!(
-                            "bulk add answered refused=0 {detail}"
-                        ));
-                        (None, false)
-                    }
-                    Ok((_, detail)) => {
-                        natizap_ui::log_note(&format!(
-                            "bulk add answered refused=1 {detail}"
-                        ));
-                        let privacy = !detail.contains("unresolved=")
-                            || detail.contains("unresolved=0");
-                        (
-                            Some(
-                                "not added: privacy may not allow it; send them the group invite link from the profile"
-                                    .to_owned(),
-                            ),
-                            privacy,
-                        )
-                    }
-                    Err(error) => {
-                        natizap_ui::log_note(&format!(
-                            "bulk add failed error={error}"
-                        ));
-                        (Some(error.to_string()), false)
-                    }
-                };
-                let stop_run = failure.is_some();
-                if failure.is_none() {
-                    added += 1;
+            let (failures, added) = match adding.await {
+                Ok((refused, detail)) => {
+                    natizap_ui::log_note(&format!(
+                        "group member change answered asked={total} refused={} {detail}",
+                        refused.len()
+                    ));
+                    let failures = refused
+                        .iter()
+                        .map(|refused| {
+                            let number = refused
+                                .person
+                                .phone_number()
+                                .unwrap_or_else(|| refused.person.as_str().to_owned());
+                            let reason = match refused.code.as_deref() {
+                                Some("403") => {
+                                    "not added: privacy may not allow it; send them the group invite link from the profile"
+                                }
+                                Some("408") => {
+                                    "not added: they left this group recently and cannot rejoin yet"
+                                }
+                                Some("500") => "not added: the group is full",
+                                _ => "not added: WhatsApp would not add them",
+                            };
+                            (number, reason.to_owned())
+                        })
+                        .collect::<Vec<_>>();
+                    let added = total - refused.len();
+                    (failures, added)
                 }
-                let _ = this.update(cx, |panel, cx| {
-                    if privacy_refused {
-                        crate::group_admin::invite_only::add(&panel.chat, &person);
-                    }
-                    if failure.is_none() {
-                        crate::group_admin::invite_only::remove(&panel.chat, &person);
-                    }
-                    if let Some(reason) = failure {
-                        panel.tools.failures.push((number, reason));
-                    }
-                    if let Some(bulk) = &mut panel.tools.bulk {
-                        bulk.progress = Some((index + 1, total));
-                    }
-                    cx.notify();
-                });
-                if stop_run {
-                    natizap_ui::log_note("bulk add stopped at first refusal/error");
-                    let _ = this.update(cx, |panel, _| {
-                        panel.admin.add_cooldown_until = Some(
-                            std::time::Instant::now()
-                                + std::time::Duration::from_secs(600),
-                        );
-                    });
-                    natizap_ui::log_note(
-                        "add cooldown started after bulk refusal (600s)",
-                    );
-                    break;
+                Err(error) => {
+                    natizap_ui::log_note(&format!("bulk add failed error={error}"));
+                    (vec![(String::new(), error.to_string())], 0)
                 }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(3))
-                    .await;
-            }
+            };
             let _ = this.update(cx, |panel, cx| {
                 panel.admin.busy = false;
+                panel.tools.failures = failures;
                 if let Some(bulk) = &mut panel.tools.bulk {
                     bulk.progress = None;
                 }
@@ -422,10 +335,8 @@ impl ProfilePanel {
                     )
                     .into(),
                 );
-                // No reload after a bulk run, refused or not:
-                // routing + full metadata + join requests right
-                // after adds is the burst fix328 removed from
-                // the single-add path (fix332).
+                // No reload after a bulk add, refused or not:
+                // the group update notice refreshes the list.
                 cx.notify();
             });
         })

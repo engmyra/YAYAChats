@@ -60,7 +60,7 @@ pub use encryption::SecurityCode;
 pub use group::{GroupInfo, Member, Role, Who};
 pub use group_admin::{
     GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, HistoryShareResult, HistoryText,
-    MemberChange,
+    MemberChange, RefusedMember,
 };
 pub use group_notice::{GroupNotice, NoticeKind, NoticePerson};
 pub use i18n::PT_BR;

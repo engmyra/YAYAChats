@@ -333,7 +333,6 @@ impl ProfilePanel {
                                     input,
                                     confirm: None,
                                     progress: None,
-                                    stop: false,
                                 });
                                 cx.notify();
                             })),
@@ -349,8 +348,8 @@ impl ProfilePanel {
                             .text_color(rgb(theme.muted))
                             .child(
                                 cx.tr("One number per line or split by commas, with country \
-                                 code. They are added one by one; anyone whose \
-                                 privacy settings refuse is listed afterwards."),
+                                 code. They are added all at once; anyone \
+                                 WhatsApp refuses is listed afterwards."),
                             ),
                     )
                     .child(
@@ -363,28 +362,11 @@ impl ProfilePanel {
                             .child(bulk.input.clone()),
                     );
                 section = match bulk.progress {
-                    Some((done, total)) => section.child(
-                        div()
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().text_size(px(13.0)).child(fill(
-                                cx.tr("Adding {done} of {total}…"),
-                                &[("done", &done.to_string()), ("total", &total.to_string())],
-                            )))
-                            .child(
-                                Button::new("stop-bulk")
-                                    .label(cx.tr("Stop"))
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ButtonSize::Small)
-                                    .on_click(cx.listener(|panel, _, _, cx| {
-                                        if let Some(bulk) = &mut panel.tools.bulk {
-                                            bulk.stop = true;
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
+                    Some(total) => section.child(
+                        div().px_2().text_size(px(13.0)).child(fill(
+                            cx.tr("Adding {total}…"),
+                            &[("total", &total.to_string())],
+                        )),
                     ),
                     None => section.child(
                         div()

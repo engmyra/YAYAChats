@@ -538,8 +538,12 @@ for its admins (name, description, picture, members, rules, invite link,
 join requests, and group tools: member list CSV (name, number as
 `+` and digits, admin, saved contact, joined blank; all, saved-only
 or unsaved-only, and copying the numbers), inactive members by the
-history on this computer only, and adding members in bulk one by one from
-pasted numbers; non-admins see why those are not theirs), and a member's
+history on this computer only, and adding members in bulk from pasted numbers, all
+picked people in the one add zapfast sends (fix356: local LID-to-phone
+canonicalization only, no pre-add contacts query, self/existing/duplicates
+filtered, 409 already-in-group counts as added, 403/408/500 reported by
+name, invite link suggested only; no one-person cap, invite-only guard,
+add cooldown or one-by-one bulk loop); non-admins see why those are not theirs), and a member's
 menu there shares the group's recent messages with a member who joined
 lately (last 25, 50 or 100 text messages from the history on this
 computer, accepted and neither deleted nor edited, never while messages
