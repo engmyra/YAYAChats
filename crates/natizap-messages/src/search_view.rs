@@ -430,18 +430,18 @@ fn snippet(
         .as_ref()
         .and_then(|media| media.file_name.as_deref());
     let shown = match name {
-        Some(name) if !case.finds(&text, query) => name,
+        Some(name) if !case.finds_words(&text, query) => name,
         _ => text.as_str(),
     };
     // A photo found by the words read in it, its caption not holding
     // them, says so.
-    let flat = if message.kind == ContentKind::Photo && !case.finds(shown, query) {
+    let flat = if message.kind == ContentKind::Photo && !case.finds_words(shown, query) {
         cx.tr("Found in the photo's text").to_owned()
     } else {
         shown.replace('\n', " ")
     };
     // Starts a little before the first match, so the match shows.
-    let first = occurrences(&flat, query, case)
+    let first = word_occurrences(&flat, query, case)
         .first()
         .map_or(0, |range| range.start);
     let start = flat[..first]
@@ -454,8 +454,26 @@ fn snippet(
     } else {
         flat
     };
-    let found = occurrences(&line, query, case);
+    let found = word_occurrences(&line, query, case);
     (line.into(), found)
+}
+
+/// Every word of `query` in `text`, left to right and not overlapping:
+/// what the search underlines, since the words need not stand together
+/// (fix353d).
+fn word_occurrences(text: &str, query: &str, case: Case) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = query
+        .split_whitespace()
+        .flat_map(|word| occurrences(text, word, case))
+        .collect();
+    found.sort_by_key(|range| range.start);
+    let mut kept: Vec<Range<usize>> = Vec::with_capacity(found.len());
+    for range in found {
+        if kept.last().is_none_or(|last| range.start >= last.end) {
+            kept.push(range);
+        }
+    }
+    kept
 }
 
 /// Who wrote `message`, in groups, or "You".

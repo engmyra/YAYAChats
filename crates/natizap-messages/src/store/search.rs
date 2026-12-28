@@ -13,6 +13,16 @@ use crate::text_search::{Case, Kind, folded};
 /// read the chat's messages one by one.
 const TRIGRAM: usize = 3;
 
+/// `query` as the trigram index takes it: each word a phrase of its own,
+/// every one required, in any order (fix353d).
+fn fts_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
 /// Every way of writing `query` with each letter small or capital.
 fn spellings(query: &str) -> Vec<String> {
     query.chars().fold(vec![String::new()], |spelled, ch| {
@@ -48,8 +58,8 @@ impl MessageStore {
         }
         let mut values: Vec<Value> = Vec::new();
         let (source, matching) = if query.chars().count() >= TRIGRAM {
-            // A quoted FTS5 string: the query as one run of characters.
-            values.push(Value::from(format!("\"{}\"", query.replace('"', "\"\""))));
+            // Quoted FTS5 phrases, one a word, all of them required.
+            values.push(Value::from(fts_query(query)));
             (
                 "messages_fts JOIN messages ON messages.rowid = messages_fts.rowid",
                 "messages_fts MATCH ?".to_owned(),
@@ -102,7 +112,7 @@ impl MessageStore {
                 [message.text.as_deref(), name, message.local_note.as_deref()]
                     .into_iter()
                     .flatten()
-                    .any(|text| case.finds(text, query))
+                    .any(|text| case.finds_words(text, query))
             })
             .take(limit)
             .collect();

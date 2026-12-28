@@ -15,6 +15,13 @@ impl Case {
     pub(crate) fn finds(self, text: &str, query: &str) -> bool {
         !occurrences(text, query, self).is_empty()
     }
+
+    /// Whether `text` holds every word of `query`, in any order: the
+    /// search reads what is typed as words, not as one phrase (fix353d).
+    pub(crate) fn finds_words(self, text: &str, query: &str) -> bool {
+        let words: Vec<&str> = query.split_whitespace().collect();
+        !words.is_empty() && words.iter().all(|word| self.finds(text, word))
+    }
 }
 
 /// What kind of message a search looks among.
