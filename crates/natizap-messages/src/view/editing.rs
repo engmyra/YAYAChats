@@ -2,8 +2,8 @@
 //! under a bar saying so, and sending puts the new text in its place.
 
 use gpui::prelude::*;
-use gpui::{Context, Div, Focusable as _, MouseButton, Window, div, px, rgb, svg};
-use natizap_protocol::EDITABLE_FOR_SECONDS;
+use gpui::{Context, Div, Focusable as _, MouseButton, SharedString, Window, div, px, rgb, svg};
+use natizap_protocol::{ContentKind, EDITABLE_FOR_SECONDS};
 use natizap_ui::Icon;
 use natizap_ui::Tr as _;
 use natizap_ui::text_input::Up;
@@ -74,8 +74,13 @@ impl EditState {
 }
 
 /// Whether `bubble` can still be edited at `now`, in seconds since the
-/// epoch: this account's own text, accepted by WhatsApp, as it lets it be
-/// edited only for a while after sending.
+/// epoch: this account's own text, or the caption of its own photo,
+/// video or document, accepted by WhatsApp, as it lets it be edited
+/// only for a while after sending. A caption edit rebuilds that same
+/// kind of message from the stored attachment, so what opens only
+/// once and an album head (whose folded pictures are other messages)
+/// stay out, as do stickers and voice notes, which carry no caption
+/// to change.
 pub(super) fn editable(bubble: &Bubble, now: i64) -> bool {
     let text_only = matches!(
         &bubble.body,
@@ -85,10 +90,30 @@ pub(super) fn editable(bubble: &Bubble, now: i64) -> bool {
             extra: None,
             ..
         }
-    ) && bubble.media.is_none()
-        && bubble.poll.is_none();
+    ) && bubble.media.is_none();
+    let caption = matches!(
+        &bubble.body,
+        Body::Content {
+            text: Some(_),
+            media: Some(_),
+            extra: None,
+            ..
+        }
+    ) && bubble.album.is_empty()
+        && bubble.sealed.is_none()
+        && bubble.media.as_ref().is_some_and(|media| {
+            !media.fetch.view_once
+                && matches!(
+                    media.fetch.kind,
+                    ContentKind::Photo | ContentKind::Video | ContentKind::Document
+                )
+        });
     let accepted = !matches!(bubble.delivery, Delivery::Failed | Delivery::Sending);
-    bubble.from_me && text_only && accepted && now - bubble.sent_at < EDITABLE_FOR_SECONDS
+    bubble.from_me
+        && (text_only || caption)
+        && bubble.poll.is_none()
+        && accepted
+        && now - bubble.sent_at < EDITABLE_FOR_SECONDS
 }
 
 fn now() -> i64 {
@@ -129,8 +154,35 @@ impl ConversationView {
         };
         if text != editing.original.trim() {
             let text = text.to_owned();
-            self.log
-                .update(cx, |log, cx| log.edit_text(self.pane, editing.id, text, cx));
+            // A photo, video or document is edited as that same kind
+            // of message with the new caption; sending it as text
+            // would replace the attachment with a text bubble. The
+            // bubble is read again here, so the attachment fields
+            // sent are the ones stored for it now. A bubble no longer
+            // there sends nothing, rather than guessing its kind.
+            let bubble = self.bubble(&SharedString::from(editing.id.clone()), cx);
+            match bubble {
+                Some(bubble) => match bubble.media {
+                    Some(media)
+                        if matches!(
+                            media.fetch.kind,
+                            ContentKind::Photo | ContentKind::Video | ContentKind::Document
+                        ) && !media.fetch.view_once =>
+                    {
+                        let kind = media.fetch.kind;
+                        let media = media.fetch.media;
+                        self.log.update(cx, |log, cx| {
+                            log.edit_caption(self.pane, editing.id, kind, media, text, cx);
+                        });
+                    }
+                    _ => {
+                        self.log.update(cx, |log, cx| {
+                            log.edit_text(self.pane, editing.id, text, cx);
+                        });
+                    }
+                },
+                None => {}
+            }
         }
         true
     }
@@ -283,6 +335,45 @@ mod tests {
         assert!(editable(&mine, 1_000 + 60));
         assert!(!editable(&mine, 1_000 + EDITABLE_FOR_SECONDS));
         assert!(!editable(&bubble(false), 1_000 + 60));
+    }
+
+    fn captioned(kind: ContentKind) -> Bubble {
+        let mut message = text_message("1", 1_000, true, "before");
+        message.kind = kind;
+        message.media = Some(natizap_protocol::Media {
+            direct_path: "/v/media".into(),
+            ..natizap_protocol::Media::default()
+        });
+        bubble_of(message)
+    }
+
+    #[test]
+    fn a_fresh_photo_video_or_document_caption_can_be_edited() {
+        for kind in [
+            ContentKind::Photo,
+            ContentKind::Video,
+            ContentKind::Document,
+        ] {
+            assert!(editable(&captioned(kind), 1_000 + 60), "{kind:?}");
+            assert!(
+                !editable(&captioned(kind), 1_000 + EDITABLE_FOR_SECONDS),
+                "{kind:?}"
+            );
+        }
+        // A sticker carries no caption to change.
+        assert!(!editable(&captioned(ContentKind::Sticker), 1_000 + 60));
+    }
+
+    #[test]
+    fn a_view_once_caption_cannot_be_edited() {
+        let mut message = text_message("1", 1_000, true, "before");
+        message.kind = ContentKind::Photo;
+        message.media = Some(natizap_protocol::Media {
+            direct_path: "/v/media".into(),
+            ..natizap_protocol::Media::default()
+        });
+        message.view_once = Some(crate::message::ViewOnce::Sent);
+        assert!(!editable(&bubble_of(message), 1_000 + 60));
     }
 
     #[test]

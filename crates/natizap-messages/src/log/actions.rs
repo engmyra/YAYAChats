@@ -5,7 +5,7 @@ use chrono::Local;
 use gpui::{AppContext as _, Context};
 use std::path::PathBuf;
 
-use natizap_protocol::{ChatId, ContentKind, PinFor};
+use natizap_protocol::{ChatId, ContentKind, Media, PinFor};
 
 use super::Pane;
 use super::sending::send_note;
@@ -37,10 +37,13 @@ impl MessageLog {
             .waiting
             .retain(|waiting| waiting.message_id != message_id);
         self.saved_files.remove(&message_id);
-        let deleting = self
-            .protocol
-            .read(cx)
-            .delete_for_everyone(&chat, message_id.clone(), from_me, sender, cx);
+        let deleting = self.protocol.read(cx).delete_for_everyone(
+            &chat,
+            message_id.clone(),
+            from_me,
+            sender,
+            cx,
+        );
         self.send_input(Input::from(MessageChange::Deleted {
             chat,
             id: message_id,
@@ -139,6 +142,43 @@ impl MessageLog {
         cx.background_spawn(async move {
             if let Err(error) = editing.await {
                 tracing::warn!(%error, "message not edited");
+            }
+        })
+        .detach();
+    }
+
+    /// Puts `caption` in place of the caption of this account's photo,
+    /// video or document `message_id` in the open chat. The attachment
+    /// is rebuilt from `media` as the same kind of message, so it is
+    /// not re-uploaded and does not become a text bubble.
+    pub(crate) fn edit_caption(
+        &mut self,
+        pane: Pane,
+        message_id: String,
+        kind: ContentKind,
+        media: Media,
+        caption: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
+            return;
+        };
+        let editing = self.protocol.read(cx).edit_caption(
+            &chat,
+            message_id.clone(),
+            kind,
+            media,
+            caption.clone(),
+            cx,
+        );
+        self.send_input(Input::from(MessageChange::Edited {
+            chat,
+            id: message_id,
+            text: Some(caption),
+        }));
+        cx.background_spawn(async move {
+            if let Err(error) = editing.await {
+                tracing::warn!(%error, "message caption not edited");
             }
         })
         .detach();
