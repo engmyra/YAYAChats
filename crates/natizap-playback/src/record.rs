@@ -169,6 +169,30 @@ impl Heard {
         resample(&self.mono(), self.rate, rate)
     }
 
+    /// How long it plays.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a recording's frames are far inside f64's exact range"
+    )]
+    pub fn length(&self) -> Duration {
+        Duration::from_secs_f64(self.frames() as f64 / f64::from(self.rate.max(1)))
+    }
+
+    /// The peaks of `bars` stretches over its length, oldest first, as
+    /// shares of full scale: a finished voice note's waveform, drawn the
+    /// way the live one is while it is recorded.
+    #[must_use]
+    pub fn peaks(&self, bars: usize) -> Vec<f32> {
+        let bucket = self.frames().div_ceil(bars.max(1)).max(1);
+        wave_peaks(&self.interleaved, self.channels, bucket, bars)
+    }
+
+    /// How many frames were heard, a frame being every channel's sample.
+    fn frames(&self) -> usize {
+        self.interleaved.len() / self.channels.max(1)
+    }
+
     /// The channels averaged: voice notes are mono.
     fn mono(&self) -> Vec<f32> {
         #[expect(

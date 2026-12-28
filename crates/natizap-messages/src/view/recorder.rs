@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{Context, Div, SharedString, div, px, rgb, svg};
-use natizap_playback::{RecordError, Recorder};
+use natizap_playback::{Clip, Heard, RecordError, Recorder};
+use natizap_protocol::ChatId;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
@@ -17,6 +18,9 @@ use super::ConversationView;
 const TICK: Duration = Duration::from_millis(100);
 /// Bars in the recording bar's live waveform.
 const WAVE_BARS: usize = 36;
+/// The rate the recorded note is played back at, for the listen before
+/// it is sent.
+const PLAYBACK_RATE: u32 = 48_000;
 /// How long the reason the microphone would not record stays shown.
 const PROBLEM_SHOWN: Duration = Duration::from_secs(8);
 /// How long the copied confirmation stays shown.
@@ -48,9 +52,21 @@ impl ConversationView {
     }
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
+        // The chat the note is for is the one open now, not the one open
+        // when Send is pressed (fix353a).
+        let Some(chat) = self
+            .log
+            .read(cx)
+            .open_chat(self.pane)
+            .map(|open| open.id.clone())
+        else {
+            return;
+        };
         match Recorder::start() {
             Ok(recorder) => {
                 self.recorder = Some(recorder);
+                self.recording_for = Some(chat);
+                self.pending_voice = None;
                 cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(TICK).await;
@@ -164,12 +180,79 @@ impl ConversationView {
         let Some(recorder) = self.recorder.take() else {
             return;
         };
-        if send {
+        let chat = self.recording_for.take();
+        if send && let Some(chat) = chat {
             let heard = recorder.stop();
-            let reply = self.replying.take().map(|replying| replying.reply);
-            self.log
-                .update(cx, |log, cx| log.send_voice(self.pane, heard, reply, cx));
+            let peaks = heard.peaks(WAVE_BARS);
+            let length = heard.length();
+            self.pending_voice = Some(PendingVoice {
+                chat,
+                heard,
+                length,
+                peaks,
+                playing: None,
+            });
         }
+        cx.notify();
+    }
+
+    /// Whether a recorded note waits to be listened to and sent.
+    pub(super) fn pending_voice(&self) -> bool {
+        self.pending_voice.is_some()
+    }
+
+    /// Plays the recorded note back, or stops it while it plays.
+    fn listen_voice(&mut self, cx: &mut Context<Self>) {
+        if self
+            .pending_voice
+            .as_mut()
+            .and_then(|pending| pending.playing.take())
+            .is_some()
+        {
+            cx.notify();
+            return;
+        }
+        let Some(samples) = self
+            .pending_voice
+            .as_ref()
+            .map(|pending| pending.heard.samples_at(PLAYBACK_RATE))
+        else {
+            return;
+        };
+        match Clip::play(&samples, PLAYBACK_RATE) {
+            Ok(clip) => {
+                let length = clip.length();
+                if let Some(pending) = self.pending_voice.as_mut() {
+                    pending.playing = Some(clip);
+                }
+                // The button goes back to Play when the sound ends.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(length).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(pending) = this.pending_voice.as_mut() {
+                            pending.playing = None;
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not play the recording back");
+                self.show_problem(cx.tr("The recording could not be played.").into(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sends the recorded note to the chat it was recorded for.
+    fn send_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(PendingVoice { chat, heard, .. }) = self.pending_voice.take() else {
+            return;
+        };
+        let reply = self.replying.take().map(|replying| replying.reply);
+        self.log
+            .update(cx, |log, cx| log.send_voice_to(chat, heard, reply, cx));
         cx.notify();
     }
 
@@ -236,10 +319,103 @@ impl ConversationView {
                     .icon(Icon::Send)
                     .size(ButtonSize::Large)
                     .round()
-                    .tooltip(cx.tr("Send"))
+                    .tooltip(cx.tr("Stop and listen before sending"))
                     .on_click(cx.listener(|this, _, _, cx| this.finish_recording(true, cx))),
             )
     }
+
+    /// The composer while a recorded note waits: throw it away, play it
+    /// back, its length and waveform, and send it to the chat it was
+    /// recorded for.
+    pub(super) fn voice_preview_bar(&self, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let Some(pending) = self.pending_voice.as_ref() else {
+            return div();
+        };
+        let playing = pending.playing.is_some();
+        let seconds = pending.length.as_secs();
+        let peaks = pending.peaks.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                Button::new("discard-voice")
+                    .icon(Icon::Trash)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Large)
+                    .round()
+                    .tooltip(cx.tr("Discard"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_voice = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("listen-voice")
+                    .icon(if playing { Icon::Pause } else { Icon::Play })
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Large)
+                    .round()
+                    .tooltip(cx.tr("Listen"))
+                    .on_click(cx.listener(|this, _, _, cx| this.listen_voice(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(rgb(theme.text)).child(format!(
+                        "{}:{:02}",
+                        seconds / 60,
+                        seconds % 60
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .h(px(24.0))
+                            .children(peaks.iter().map(|level| {
+                                div()
+                                    .w(px(3.0))
+                                    .h(px(wave_bar_height(*level)))
+                                    .rounded(px(1.5))
+                                    .bg(rgb(if *level >= 0.02 {
+                                        theme.mint
+                                    } else {
+                                        theme.line
+                                    }))
+                            })),
+                    ),
+            )
+            .child(
+                Button::new("send-voice")
+                    .icon(Icon::Send)
+                    .size(ButtonSize::Large)
+                    .round()
+                    .tooltip(cx.tr("Send"))
+                    .on_click(cx.listener(|this, _, _, cx| this.send_voice(cx))),
+            )
+    }
+}
+
+/// A voice note recorded and waiting for Send: its sound, listened to
+/// first, and the chat it belongs to — the one open when the recording
+/// started, which need not be the one open now (fix353a).
+#[derive(Debug)]
+pub(super) struct PendingVoice {
+    /// The chat the note goes to.
+    chat: ChatId,
+    /// What the microphone heard.
+    heard: Heard,
+    /// How long it plays.
+    length: Duration,
+    /// Its peaks, oldest first, as the bar draws them.
+    peaks: Vec<f32>,
+    /// The preview playing, while it is; dropping it stops it.
+    playing: Option<Clip>,
 }
 
 /// How tall a waveform bar for peak `level`, as a share of full

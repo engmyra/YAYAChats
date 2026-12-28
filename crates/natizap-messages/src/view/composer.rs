@@ -477,14 +477,18 @@ impl ConversationView {
             .when(self.recording(), |composer| {
                 composer.child(rise_in("recording-in", self.recording_bar(cx), 8.0))
             })
+            .when(self.pending_voice(), |composer| {
+                composer.child(rise_in("voice-in", self.voice_preview_bar(cx), 8.0))
+            })
             .when(self.noting(), |composer| {
                 composer.child(rise_in("noting-in", self.note_bar(cx), 8.0))
             })
             .children(self.smart_chips(cx))
             .children(self.suggestion_strip(cx))
-            .when(!self.recording() && !self.noting(), |composer| {
-                composer.child(self.writing_bar(window, cx))
-            })
+            .when(
+                !self.recording() && !self.pending_voice() && !self.noting(),
+                |composer| composer.child(self.writing_bar(window, cx)),
+            )
     }
 
     /// Attach, emoji, dictation, the text field, and send or record.

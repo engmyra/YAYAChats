@@ -169,9 +169,24 @@ impl MessageLog {
         reply: Option<Reply>,
         cx: &mut Context<Self>,
     ) {
-        let Some((chat, local_id, sent_at)) = self.next_outgoing(pane) else {
+        let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
             return;
         };
+        self.send_voice_to(chat, heard, reply, cx);
+    }
+
+    /// Sends what the microphone heard as a voice note to `chat` — the chat
+    /// the recording was started in, which need not be the one open at Send
+    /// — replying to `reply`. It is encoded off the UI thread.
+    pub fn send_voice_to(
+        &mut self,
+        chat: ChatId,
+        heard: Heard,
+        reply: Option<Reply>,
+        cx: &mut Context<Self>,
+    ) {
+        let local_id = self.next_local_id();
+        let sent_at = chrono::Local::now().timestamp();
         let media_dir = self.media_dir.clone();
         let id = local_id.clone();
         // The recording itself lands in the chat's Sent folder,

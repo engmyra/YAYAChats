@@ -269,6 +269,11 @@ pub struct ConversationView {
     thumbnail_generation: u64,
     /// A voice note being recorded.
     recorder: Option<Recorder>,
+    /// The chat the recording under way is for: the note lands there, not
+    /// in the chat open when it is sent (fix353a).
+    recording_for: Option<ChatId>,
+    /// A voice note recorded and waiting to be listened to and sent.
+    pending_voice: Option<recorder::PendingVoice>,
     /// Why the microphone would not record, shown for a while.
     mic_problem: Option<SharedString>,
     /// A bubble's text was just copied, shown for a while.
@@ -600,6 +605,8 @@ impl ConversationView {
             pending_thumbnail: None,
             thumbnail_generation: 0,
             recorder: None,
+            recording_for: None,
+            pending_voice: None,
             mic_problem: None,
             copied: false,
             media_notice: None,
