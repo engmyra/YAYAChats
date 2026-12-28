@@ -115,7 +115,11 @@ pub(crate) async fn send(
         answer.message(label.clone(), context.unwrap_or_default())
     })
     .await?;
-    Ok(Sent { id, secret: None })
+    Ok(Sent {
+        id,
+        secret: None,
+        note: None,
+    })
 }
 
 #[cfg(test)]

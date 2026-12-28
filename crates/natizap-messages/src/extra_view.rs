@@ -13,6 +13,7 @@ use natizap_ui::{Icon, Tr as _, avatar, separator};
 
 use crate::bubble::Attachments;
 use crate::map::map_card;
+use crate::message::Delivery;
 use crate::poll::PollState;
 use crate::poll_view::poll_view;
 
@@ -25,6 +26,7 @@ pub(crate) fn render_extra(
     id: &str,
     extra: &Extra,
     poll: Option<&PollState>,
+    delivery: Delivery,
     shown: &Attachments,
     view: &WeakEntity<ConversationView>,
     cx: &App,
@@ -46,7 +48,9 @@ pub(crate) fn render_extra(
         Extra::Poll(question) => {
             poll_view(id, question, poll, &shown.faces, view, theme, cx).into_any_element()
         }
-        Extra::ScheduledCall(call) => scheduled_card(id, call, view, theme, cx).into_any_element(),
+        Extra::ScheduledCall(call) => {
+            scheduled_card(id, call, delivery, view, theme, cx).into_any_element()
+        }
         // Buttons sit under the text, and a call's bubble draws it whole.
         Extra::Buttons(_) | Extra::Call(_) => return None,
     })
@@ -223,6 +227,7 @@ fn contact(
 fn scheduled_card(
     id: &str,
     call: &ScheduledCall,
+    delivery: Delivery,
     view: &WeakEntity<ConversationView>,
     theme: Theme,
     cx: &App,
@@ -298,6 +303,72 @@ fn scheduled_card(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme.alert))
                 .child(cx.tr("Canceled")),
+        );
+    }
+    // The card reads its own send state (fix394): a rejected
+    // invitation used to keep its Join and Add to calendar
+    // rows and look sent, with only the bubble's small
+    // "Not sent" in the corner saying otherwise -- while the
+    // invited phone had nothing. Failed says so on the card
+    // and offers Send again there; sending says so too,
+    // instead of offering Join on an invitation WhatsApp has
+    // not accepted yet.
+    if delivery == Delivery::Failed {
+        let (view, message_id, again) = (
+            view.clone(),
+            id.to_owned(),
+            Extra::ScheduledCall(call.clone()),
+        );
+        return card
+            .child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.alert))
+                    .child(
+                        svg()
+                            .path(Icon::Alert.path())
+                            .size(px(15.0))
+                            .flex_none()
+                            .text_color(rgb(theme.alert)),
+                    )
+                    .child(cx.tr("Not sent")),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-send-again")))
+                    .w_full()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.link))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.hover))
+                    .on_click(move |_, _, cx| {
+                        let again = again.clone();
+                        let _ = view.update(cx, |view, cx| {
+                            view.send_scheduled_again(&message_id, again, cx);
+                        });
+                    })
+                    .child(cx.tr("Send again")),
+            );
+    }
+    if delivery == Delivery::Sending {
+        return card.child(
+            div()
+                .pt_1()
+                .text_size(px(13.0))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Sending")),
         );
     }
     let row = |label: &'static str, theme: Theme| {

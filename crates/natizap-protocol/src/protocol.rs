@@ -338,7 +338,11 @@ impl Protocol {
         };
         self.connection.run(cx, move |client| async move {
             let id = outgoing::forward(client, to, forward, file).await?;
-            Ok(Sent { id, secret: None })
+            Ok(Sent {
+                id,
+                secret: None,
+                note: None,
+            })
         })
     }
 

@@ -8,6 +8,7 @@ use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::download::MediaType;
 
 use crate::actions::{ActionError, Reply, send_quoted, send_stanza};
+use crate::content::Extra;
 use crate::{ContentKind, Media};
 
 /// A file to send, with what the other side shows before downloading it.
@@ -62,6 +63,11 @@ pub struct Forward {
     pub text: Option<String>,
     /// Its file, already on WhatsApp's servers; `None` for text.
     pub media: Option<Media>,
+    /// A scheduled-call invitation being forwarded as itself
+    /// (fix394): the copy goes out as the invitation message
+    /// again, never as its title in a plain text. `None` for
+    /// everything else, which forwards by kind/text/media.
+    pub extra: Option<Extra>,
 }
 
 /// Sends `forward` to `to`, marked as forwarded. A file goes up

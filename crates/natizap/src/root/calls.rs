@@ -203,27 +203,79 @@ impl Root {
                         let made = root.protocol.read(cx).create_call_link(call.video, cx);
                         let (messages, calls) = (root.messages.clone(), root.calls.clone());
                         cx.spawn(async move |_, cx| {
-                            let link = match made.await {
-                                Ok(link) => link,
-                                Err(error) => {
-                                    tracing::warn!(%error, "no call link for the scheduled call");
-                                    return;
-                                }
-                            };
+                            // Failing to make the join link here
+                            // must not eat the invitations
+                            // (fix394: it used to return here,
+                            // silently -- picker closed, nothing
+                            // sent, no bubble, no error anywhere
+                            // Boss could see). The send makes its
+                            // own link when the invitation carries
+                            // none, and if that fails too the
+                            // card itself shows Not sent with
+                            // Send again.
                             let mut call = call;
-                            call.join_link = Some(link.clone());
-                            let _ = messages.update(cx, |log, cx| {
-                                for chat in &chats {
-                                    log.send_extra_to(
-                                        chat.clone(),
-                                        Extra::ScheduledCall(call.clone()),
-                                        cx,
-                                    );
-                                }
+                            match made.await {
+                                Ok(link) => call.join_link = Some(link),
+                                Err(error) => tracing::warn!(
+                                    %error,
+                                    "no call link for the scheduled call; inviting without one"
+                                ),
+                            }
+                            let link = call.join_link.clone().unwrap_or_default();
+                            // Every invitee's send, waited on:
+                            // WhatsApp's ack and id per invitee
+                            // are the delivery proof, and the
+                            // Upcoming row below is only filed
+                            // once an invitation was actually
+                            // accepted -- never on the local echo
+                            // alone, which is how this looked sent
+                            // while the invited phone got nothing.
+                            let sending = messages.update(cx, |log, cx| {
+                                chats
+                                    .iter()
+                                    .map(|chat| {
+                                        (
+                                            chat.clone(),
+                                            log.send_extra_to(
+                                                chat.clone(),
+                                                Extra::ScheduledCall(call.clone()),
+                                                cx,
+                                            ),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
                             });
-                            // Its own Upcoming row at once; the phone's
-                            // record, when it syncs, is the same call and
-                            // the list shows it once.
+                            let Ok(sending) = sending else {
+                                return;
+                            };
+                            let mut accepted = 0usize;
+                            for (chat, sent) in sending {
+                                match sent.await {
+                                    Ok(id) => {
+                                        accepted += 1;
+                                        tracing::info!(
+                                            chat = chat.as_str(),
+                                            id,
+                                            "scheduled-call invitation delivered to WhatsApp for this invitee"
+                                        );
+                                    }
+                                    Err(error) => tracing::warn!(
+                                        chat = chat.as_str(),
+                                        %error,
+                                        "scheduled-call invitation not sent to this invitee; its bubble shows Not sent with Send again"
+                                    ),
+                                }
+                            }
+                            if accepted == 0 {
+                                tracing::warn!(
+                                    "no scheduled-call invitation was accepted; no Upcoming row filed"
+                                );
+                                return;
+                            }
+                            // Its own Upcoming row, once WhatsApp
+                            // has an invitation; the phone's
+                            // record, when it syncs, is the same
+                            // call and the list shows it once.
                             let _ = calls.update(cx, |log, _| {
                                 log.import(vec![CallRecord {
                                     id: format!("scheduled-{}-{link}", call.start),

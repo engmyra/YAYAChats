@@ -9,7 +9,7 @@ use whatsapp_rust::wacore_binary::JidExt as _;
 use whatsapp_rust::{Freshness, Jid, MessageId, MessageRef, PinDuration, SendOptions, SendRequest};
 
 use crate::ChatId;
-use crate::content::{Card, ContentKind, Extra};
+use crate::content::{Card, ContentKind, Extra, ScheduledCall};
 
 /// The client of the current connection, while there is one.
 #[derive(Clone, Default)]
@@ -120,6 +120,12 @@ pub struct Sent {
     pub id: String,
     /// The secret votes on a poll are sealed with; only polls have one.
     pub secret: Option<Vec<u8>>,
+    /// One decisive line for `yayachats.log` about what was sent
+    /// (fix394, scheduled-call invitations): the message layer
+    /// notes it beside the accepted line, because `tracing`
+    /// here goes to stderr and a Windows window has no console
+    /// to keep it. `None` for ordinary sends.
+    pub note: Option<String>,
 }
 
 /// An incoming message to acknowledge as read.
@@ -209,6 +215,7 @@ pub(crate) async fn send_text(
     Ok(Sent {
         id: sent?,
         secret: None,
+        note: None,
     })
 }
 
@@ -256,6 +263,7 @@ pub(crate) async fn send_extra(
             return Ok(Sent {
                 id: sent.message_id.into_string(),
                 secret: Some(secret.into_bytes().to_vec()),
+                note: None,
             });
         }
         // A scheduled call (fix382): a call link to join by, made
@@ -283,6 +291,11 @@ pub(crate) async fn send_extra(
                 let segment = if call.video { "/video/" } else { "/voice/" };
                 link.contains("call.whatsapp.com") && link.contains(segment)
             });
+            let link_owner = if kept.is_some() {
+                "carried-on-card"
+            } else {
+                "fresh-this-send"
+            };
             let join_link = match kept {
                 Some(link) => link,
                 None => {
@@ -292,42 +305,90 @@ pub(crate) async fn send_extra(
                     } else {
                         CallLinkMedia::Audio
                     };
-                    client
-                        .voip()
-                        .create_call_link(media)
-                        .await
-                        .map_err(|error| rejected(&error))?
-                        .url()
+                    match client.voip().create_call_link(media).await {
+                        Ok(link) => link.url(),
+                        Err(error) => {
+                            // Decisive in the log (fix394): the
+                            // invitation died at the join link,
+                            // before any event went out. The
+                            // bubble shows Not sent with Send
+                            // again on the card itself.
+                            tracing::warn!(
+                                chat = %to,
+                                stage = "rejected",
+                                step = "create_call_link",
+                                %error,
+                                "scheduled-call invitation not sent"
+                            );
+                            return Err(rejected(&error));
+                        }
+                    }
                 }
             };
-            let mut params = whatsapp_rust::EventCreationParams::builder()
-                .name(call.title.clone())
-                .build();
-            params.description = call.description.clone();
-            params.start_time = Some(call.start);
-            // An end at or before the start is no end at all; the
-            // phone shows such an invitation without its card.
-            params.end_time = call.end.filter(|end| *end > call.start);
-            params.join_link = Some(join_link);
-            params.is_scheduled_call = Some(true);
-            // Named, as the phone names it: guests may not bring
-            // extra guests to a scheduled call.
-            params.extra_guests_allowed = Some(false);
+            // The exact fields going out, for the one log line
+            // Boss sends back after the next build (fix394).
+            // `context_info` is absent because the pinned
+            // library's event params have no such field to set:
+            // its builder writes name, description, start, end,
+            // join link, is_schedule_call and
+            // extra_guests_allowed, and the create adds the
+            // message secret under message_context_info. If
+            // this line shows every field right and the invited
+            // phone still drops the card, the next suspect is
+            // the library's create_call_link link itself.
+            let fields = format!(
+                "scheduled_event context_info=absent message_context_info=secret \
+                 is_schedule_call=true join_link_kind={} join_link_owner={link_owner} \
+                 start={} end={} extra_guests_allowed=false \
+                 description_present={} name_len={}",
+                if call.video { "video" } else { "voice" },
+                call.start,
+                call.end
+                    .filter(|end| *end > call.start)
+                    .map_or_else(|| "none".to_owned(), |end| end.to_string()),
+                call.description.is_some(),
+                call.title.chars().count(),
+            );
+            let params = scheduled_event_params(&call, join_link);
             tracing::info!(
                 chat = %to,
+                group = to.is_group(),
+                lid = to.is_lid(),
                 video = call.video,
                 start = call.start,
+                stage = "sending",
+                shape = "eventMessage+isScheduleCall",
                 "sending a scheduled-call invitation"
             );
-            let (sent, _, secret) = client
-                .events()
-                .create(to, params)
-                .await
-                .map_err(|error| rejected(&error))?
+            let created = client.events().create(to.clone(), params).await;
+            match &created {
+                // Delivery proof per invitee (fix394):
+                // WhatsApp's ack and the id it gave the event,
+                // beside the sending line. No ack is no
+                // success, however the local card looks.
+                Ok(created) => tracing::info!(
+                    chat = %to,
+                    stage = "accepted",
+                    id = created.send_result().message_id.as_str(),
+                    "scheduled-call invitation accepted by WhatsApp"
+                ),
+                Err(error) => tracing::warn!(
+                    chat = %to,
+                    stage = "rejected",
+                    step = "events_create",
+                    %error,
+                    "scheduled-call invitation not sent"
+                ),
+            }
+            let (sent, _, secret) = created
+                .map_err(|error| {
+                    ActionError::Rejected(format!("events_create: {error} [{fields}]"))
+                })?
                 .into_parts();
             return Ok(Sent {
                 id: sent.message_id.into_string(),
                 secret: Some(secret.into_bytes().to_vec()),
+                note: Some(fields),
             });
         }
         Extra::Cards(cards) => {
@@ -351,7 +412,36 @@ pub(crate) async fn send_extra(
         }
     };
     let id = send_stanza(&client, to, || message.clone()).await?;
-    Ok(Sent { id, secret: None })
+    Ok(Sent {
+        id,
+        secret: None,
+        note: None,
+    })
+}
+
+/// The event a scheduled call goes out as (fix382, verified
+/// fix394): WhatsApp's `eventMessage` with `isScheduleCall`,
+/// the join link, start and end -- the shape the phone shows
+/// as the invitation card and files under Calls Upcoming, in
+/// a one-to-one chat as in a group.
+fn scheduled_event_params(
+    call: &ScheduledCall,
+    join_link: String,
+) -> whatsapp_rust::EventCreationParams {
+    let mut params = whatsapp_rust::EventCreationParams::builder()
+        .name(call.title.clone())
+        .build();
+    params.description = call.description.clone();
+    params.start_time = Some(call.start);
+    // An end at or before the start is no end at all; the
+    // phone shows such an invitation without its card.
+    params.end_time = call.end.filter(|end| *end > call.start);
+    params.join_link = Some(join_link);
+    params.is_scheduled_call = Some(true);
+    // Named, as the phone names it: guests may not bring
+    // extra guests to a scheduled call.
+    params.extra_guests_allowed = Some(false);
+    params
 }
 
 /// The vCard WhatsApp sends for a contact: its name and number, with the
@@ -1107,6 +1197,33 @@ mod tests {
         ));
         assert!(!bad_request(&"code=429, text=rate-overlimit"));
         assert!(!bad_request(&"connection closed"));
+    }
+
+    #[test]
+    fn a_scheduled_call_goes_as_a_scheduled_event() {
+        // fix394: the event shape itself, field by field, so a
+        // refactor cannot quietly drop the flag or the link
+        // the invited phone needs for its card and Upcoming.
+        let call = ScheduledCall {
+            title: "Planning".into(),
+            description: Some("agenda".into()),
+            start: 1_800_000_000,
+            end: Some(1_800_001_800),
+            video: true,
+            join_link: None,
+            canceled: false,
+        };
+        let params = scheduled_event_params(&call, "https://call.whatsapp.com/video/abc".into());
+        assert_eq!(params.name, "Planning");
+        assert_eq!(params.description.as_deref(), Some("agenda"));
+        assert_eq!(params.start_time, Some(1_800_000_000));
+        assert_eq!(params.end_time, Some(1_800_001_800));
+        assert_eq!(
+            params.join_link.as_deref(),
+            Some("https://call.whatsapp.com/video/abc")
+        );
+        assert_eq!(params.is_scheduled_call, Some(true));
+        assert_eq!(params.extra_guests_allowed, Some(false));
     }
 
     #[test]

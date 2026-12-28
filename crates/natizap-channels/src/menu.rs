@@ -103,6 +103,7 @@ impl ChannelFeed {
             kind: post.kind.unwrap_or(ContentKind::Text),
             text: post.text.clone(),
             media: post.media.clone(),
+            extra: None,
         };
         let file = self
             .book

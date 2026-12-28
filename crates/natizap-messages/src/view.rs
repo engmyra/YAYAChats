@@ -10,7 +10,7 @@ use gpui::{
 };
 use natizap_playback::Recorder;
 use natizap_profiles::ProfilePictures;
-use natizap_protocol::{ChatId, ContentKind, Reply, ScheduledCall};
+use natizap_protocol::{ChatId, ContentKind, Extra, Reply, ScheduledCall};
 use natizap_spelling::Spelling;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
@@ -1386,6 +1386,22 @@ impl ConversationView {
             peer: chat,
             link,
             video: call.video,
+        });
+    }
+
+    /// Sends a failed scheduled-call invitation again as itself,
+    /// as its card's Send again row does (fix394) -- the same
+    /// path the message menu's Send again takes (fix389), never
+    /// the call's title as a plain text.
+    pub(crate) fn send_scheduled_again(
+        &mut self,
+        message_id: &str,
+        extra: Extra,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.pane;
+        self.log.update(cx, |log, cx| {
+            log.send_extra_again(pane, message_id.to_owned(), extra, cx);
         });
     }
 

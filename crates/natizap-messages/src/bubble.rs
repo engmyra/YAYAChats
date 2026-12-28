@@ -676,7 +676,15 @@ fn body(
             .flex_col()
             .gap_0p5()
             .children(extra.as_ref().and_then(|extra| {
-                render_extra(&bubble.id, extra, bubble.poll.as_ref(), shown, view, cx)
+                render_extra(
+                    &bubble.id,
+                    extra,
+                    bubble.poll.as_ref(),
+                    bubble.delivery,
+                    shown,
+                    view,
+                    cx,
+                )
             }))
             .children(media.map(|media| {
                 div()

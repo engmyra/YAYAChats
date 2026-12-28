@@ -188,6 +188,26 @@ pub(crate) struct Text {
 impl Bubble {
     /// What forwarding it sends again.
     pub(crate) fn forwarded(&self) -> Forwarded {
+        // A scheduled-call invitation forwards as the invitation
+        // (fix394), not as its title: dropping the extra here is
+        // what put the call's name alone, as plain text, in the
+        // chat it was forwarded to.
+        let extra = match &self.body {
+            Body::Content {
+                extra: Some(Extra::ScheduledCall(call)),
+                ..
+            } => {
+                // WhatsApp does not forward an event into
+                // another chat, so the copy is a rebuilt
+                // invitation -- and rebuilt means a fresh join
+                // link for the new chat, made when it sends,
+                // not this card's link carried over.
+                let mut call = call.clone();
+                call.join_link = None;
+                Some(Extra::ScheduledCall(call))
+            }
+            _ => None,
+        };
         Forwarded {
             forward: Forward {
                 kind: self
@@ -196,6 +216,7 @@ impl Bubble {
                     .map_or(ContentKind::Text, |media| media.fetch.kind),
                 text: self.source_text.clone(),
                 media: self.media.as_ref().map(|media| media.fetch.media.clone()),
+                extra,
             },
             file: self.media.as_ref().and_then(|media| media.file.clone()),
             view_once: self

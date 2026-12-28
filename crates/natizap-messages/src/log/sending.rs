@@ -176,13 +176,18 @@ impl MessageLog {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
             return;
         };
-        self.send_extra_to(chat, extra, cx);
+        self.send_extra_to(chat, extra, cx).detach();
     }
 
     /// Sends `extra` to `chat`, whether it is on screen or not: a
     /// scheduled call created in the Calls place invites each chat
     /// picked this way (fix382).
-    pub fn send_extra_to(&mut self, chat: ChatId, extra: Extra, cx: &mut Context<Self>) {
+    pub fn send_extra_to(
+        &mut self,
+        chat: ChatId,
+        extra: Extra,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, ActionError>> {
         let (local_id, sent_at) = (self.next_local_id(), Local::now().timestamp());
         let mut message = outgoing_message(&chat, &local_id, sent_at, None);
         message.kind = match extra {
@@ -217,7 +222,13 @@ impl MessageLog {
         );
         self.file_sending(message, cx);
         let sending = self.protocol.read(cx).send_extra(&chat, extra, cx);
-        self.settle(chat, local_id, kind, sending, cx).detach();
+        // Handed back, not detached here (fix394): a caller that
+        // created the thing being sent -- a scheduled call from
+        // the Calls place -- waits for WhatsApp's answer per
+        // invitee before calling it sent. The bubble settles
+        // the same either way; the open chat detaches it, as
+        // before, and a dropped task would cancel the settling.
+        self.settle(chat, local_id, kind, sending, cx)
     }
 
     /// Files what becomes of the message sent as `local_id` once WhatsApp
@@ -242,12 +253,24 @@ impl MessageLog {
                 let _ = this.update(cx, |_, cx| cx.emit(accepted));
             }
             match &sent {
-                Ok(sent) => send_note(
-                    "accepted",
-                    &chat,
-                    kind,
-                    &format!("local_id={local_id} id={}", sent.id),
-                ),
+                Ok(sent) => {
+                    send_note(
+                        "accepted",
+                        &chat,
+                        kind,
+                        &format!("local_id={local_id} id={}", sent.id),
+                    );
+                    // The decisive fields line (fix394), in
+                    // yayachats.log where Boss can send it back:
+                    // tracing from the protocol crate goes to
+                    // stderr, which a Windows window drops.
+                    if let Some(note) = &sent.note {
+                        natizap_ui::log_note(&format!(
+                            "send: stage=accepted id={} {note}",
+                            sent.id
+                        ));
+                    }
+                }
                 Err(error) => send_note(
                     "rejected",
                     &chat,
@@ -386,6 +409,7 @@ impl MessageLog {
                         kind: ContentKind::Text,
                         text: Some(note.clone()),
                         media: None,
+                        extra: None,
                     },
                     file: None,
                     view_once: false,
@@ -401,6 +425,10 @@ impl MessageLog {
                 message.kind = forwarded.forward.kind;
                 message.text.clone_from(&forwarded.forward.text);
                 message.media.clone_from(&forwarded.forward.media);
+                // A forwarded scheduled-call invitation shows as
+                // the card in its new chat too (fix394), not as
+                // a text bubble carrying only the call's name.
+                message.extra.clone_from(&forwarded.forward.extra);
                 message.media_file.clone_from(&forwarded.file);
                 // The copy wears the forwarded sign from the moment it
                 // shows, as WhatsApp marks it; the added note is the
@@ -465,6 +493,16 @@ impl MessageLog {
                                 false,
                                 cx,
                             )
+                        } else if let Some(extra @ Extra::ScheduledCall(_)) = &forward.extra {
+                            // Forwarded as a rebuilt invitation
+                            // (fix394): WhatsApp does not forward
+                            // an event into another chat, so this
+                            // sends the event again -- with a
+                            // fresh join link, cleared when the
+                            // copy was made -- and the other chat
+                            // gets the card and its Upcoming row,
+                            // never the title as plain text.
+                            log.protocol.read(cx).send_extra(&chat, extra.clone(), cx)
                         } else {
                             log.protocol.read(cx).forward(&chat, forward, file, cx)
                         }
@@ -564,12 +602,20 @@ impl MessageLog {
                         cx.background_spawn(async move { sent_copy.keep() }).await;
                     }
                     match &accepted {
-                        Ok(sent) => send_note(
-                            "accepted",
-                            &chat,
-                            forward_kind,
-                            &format!("local_id={local_id} id={} forward=true", sent.id),
-                        ),
+                        Ok(sent) => {
+                            send_note(
+                                "accepted",
+                                &chat,
+                                forward_kind,
+                                &format!("local_id={local_id} id={} forward=true", sent.id),
+                            );
+                            if let Some(note) = &sent.note {
+                                natizap_ui::log_note(&format!(
+                                    "send: stage=accepted id={} forward=true {note}",
+                                    sent.id
+                                ));
+                            }
+                        }
                         Err(error) => send_note(
                             "rejected",
                             &chat,

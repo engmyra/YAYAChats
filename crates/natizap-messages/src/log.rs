@@ -1563,6 +1563,7 @@ mod forward_tests {
                     kind,
                     text: text.map(str::to_owned),
                     media: Some(Media::default()),
+                    extra: None,
                 },
                 file: None,
                 view_once: false,

@@ -149,6 +149,7 @@ impl Protocol {
             Ok(Sent {
                 id: sent.message_id.into_string(),
                 secret: None,
+                note: None,
             })
         })
     }

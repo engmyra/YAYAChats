@@ -166,6 +166,7 @@ impl ConversationView {
                     kind: media.fetch.kind,
                     text: None,
                     media: Some(media.fetch.media.clone()),
+                    extra: None,
                 },
                 file: media.file.clone(),
                 view_once: media.fetch.view_once,

@@ -108,7 +108,7 @@ impl MessageLog {
             chat: chat.clone(),
             id: message_id,
         }));
-        self.send_extra_to(chat, extra, cx);
+        self.send_extra_to(chat, extra, cx).detach();
     }
 
     /// Sends a failed file again from its kept copy in the Sent
