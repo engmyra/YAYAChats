@@ -2,10 +2,11 @@
 //! screen: a chat's history page by page, and the messages holding a text.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
+use natizap_chats::{lid_ask_now, lid_asks_due, lid_asks_record};
 use natizap_protocol::{ChatId, ContentKind, PersonName, Protocol};
 use natizap_ui::theme::Theme;
 
@@ -203,18 +204,34 @@ fn unresolved_mention_lids(
 /// nowhere else — the chat list asks only for chats and saved
 /// contacts — so without this an export or an agent read left them
 /// a raw `@lid` even where WhatsApp would disclose the number.
-/// Undisclosed stays undisclosed: no pair comes back.
+/// Undisclosed stays undisclosed: no pair comes back. The
+/// persisted cap in the chat cache at `chats_db` is shared with
+/// the chat list, roster and bubble asks: a sender already asked
+/// undisclosed the cap of times in total is not asked again on
+/// every read or export, only after the retry horizon, and an
+/// answered ask here counts toward that cap.
 async fn ask_pairs(
     protocol: &Entity<Protocol>,
+    chats_db: &Path,
     lids: &[ChatId],
     cx: &mut AsyncApp,
 ) -> (HashMap<ChatId, ChatId>, Vec<(ChatId, String)>) {
+    let due_path = chats_db.to_path_buf();
+    let wanted: Vec<ChatId> = lids.to_vec();
+    let wanted_count = wanted.len();
+    let lids = cx
+        .background_executor()
+        .spawn(async move { lid_asks_due(&due_path, &wanted, lid_ask_now()) })
+        .await;
+    let capped = wanted_count - lids.len();
     let mut phones = HashMap::new();
     let mut usernames = Vec::new();
+    let mut answered: Vec<ChatId> = Vec::new();
     for batch in lids.chunks(50) {
         let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
         match asking.await {
             Ok(found) => {
+                answered.extend(batch.iter().cloned());
                 phones.extend(found.pairs);
                 usernames.extend(found.usernames);
             }
@@ -226,9 +243,21 @@ async fn ask_pairs(
             }
         }
     }
-    if !lids.is_empty() {
+    // Count the answered ask toward the persisted cap; a
+    // refused batch counts nothing.
+    let record_path = chats_db.to_path_buf();
+    let disclosed: Vec<(ChatId, ChatId)> = phones
+        .iter()
+        .map(|(lid, phone)| (lid.clone(), phone.clone()))
+        .collect();
+    cx.background_executor()
+        .spawn(async move {
+            lid_asks_record(&record_path, &answered, &disclosed, lid_ask_now());
+        })
+        .await;
+    if !lids.is_empty() || capped > 0 {
         natizap_ui::log_note(&format!(
-            "lid pairing: senders asked {}, disclosed {}",
+            "lid pairing: senders asked {}, capped {capped}, disclosed {}",
             lids.len(),
             phones.len()
         ));
@@ -283,6 +312,7 @@ impl MessageLog {
     ) -> Task<Vec<MessageRecord>> {
         let path = self.store_path.clone();
         let protocol = self.protocol.clone();
+        let chats_db = self.store_path.with_file_name("chats.db");
         let reading = cx.background_spawn(async move {
             MessageStore::open_reading(&path)
                 .and_then(|store| {
@@ -323,7 +353,7 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &chats_db, &lids, cx).await;
             let records = paired(records, &asked);
             phones.extend(asked);
             named_mentions(records, &with_usernames(&names, &usernames), &phones)
@@ -343,6 +373,7 @@ impl MessageLog {
     ) -> Task<Vec<MessageRecord>> {
         let path = self.store_path.clone();
         let protocol = self.protocol.clone();
+        let chats_db = self.store_path.with_file_name("chats.db");
         let reading = cx.background_spawn(async move {
             MessageStore::open_reading(&path)
                 .and_then(|store| {
@@ -385,7 +416,7 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &chats_db, &lids, cx).await;
             let records = paired(records, &asked);
             phones.extend(asked);
             named_mentions(records, &with_usernames(&names, &usernames), &phones)
@@ -404,6 +435,7 @@ impl MessageLog {
         let searching = self.search(chats, query, Case::Insensitive, Kind::Any, limit, cx);
         let path = self.store_path.clone();
         let protocol = self.protocol.clone();
+        let chats_db = self.store_path.with_file_name("chats.db");
         let reading = cx.background_spawn(async move {
             let phones: HashMap<_, _> = MessageStore::open_reading(&path)
                 .and_then(|store| store.sender_phones())
@@ -436,7 +468,7 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &chats_db, &lids, cx).await;
             let records = paired(records, &asked);
             phones.extend(asked);
             named_mentions(records, &with_usernames(&names, &usernames), &phones)
@@ -471,6 +503,7 @@ impl MessageLog {
             options,
         };
         let protocol = self.protocol.clone();
+        let chats_db = self.store_path.with_file_name("chats.db");
         let group = chat.id.is_group().then(|| chat.id.clone());
         let reading = cx.background_spawn(async move {
             // SQLite reads its limit as a signed number.
@@ -532,7 +565,7 @@ impl MessageLog {
                     lids.push(lid);
                 }
             }
-            let (asked, usernames) = ask_pairs(&protocol, &lids, cx).await;
+            let (asked, usernames) = ask_pairs(&protocol, &chats_db, &lids, cx).await;
             for (lid, phone) in asked {
                 export.phones.entry(lid).or_insert(phone);
             }

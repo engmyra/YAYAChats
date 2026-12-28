@@ -90,12 +90,21 @@ const MIGRATIONS: &[&str] = &[
     // unread badge. Apart from read_until, which a phone
     // mark-read also sets.
     "ALTER TABLE chats ADD COLUMN read_here_until INTEGER;",
+    // How many times WhatsApp was asked for an address's
+    // LID/phone pairing and answered without disclosing it, and
+    // when last: the count that stops an undisclosed address
+    // being asked again on every start (see `lid_asks`).
+    "CREATE TABLE IF NOT EXISTS lid_asks (
+        address TEXT PRIMARY KEY,
+        asks INTEGER NOT NULL,
+        asked_at INTEGER NOT NULL
+    );",
 ];
 
 /// Every table holding one account's chats: what a different
 /// account's pairing clears and what counts as non-empty. The
 /// `owner`/`owner_blocked` tables are not account data.
-const ACCOUNT_TABLES: &[&str] = &["chats", "aliases", "people"];
+const ACCOUNT_TABLES: &[&str] = &["chats", "aliases", "people", "lid_asks"];
 
 /// How claiming the cache for a paired account went.
 #[derive(Debug)]
@@ -157,6 +166,11 @@ impl ChatStore {
              CREATE TABLE IF NOT EXISTS aliases (
                  alias TEXT PRIMARY KEY,
                  chat TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS lid_asks (
+                 address TEXT PRIMARY KEY,
+                 asks INTEGER NOT NULL,
+                 asked_at INTEGER NOT NULL
              );
              DELETE FROM aliases WHERE alias = chat;",
         )?;

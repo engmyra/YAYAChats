@@ -567,7 +567,8 @@ pub struct MessageLog {
     /// run, and when a refused ask may be tried again: a sender
     /// the roster does not carry (left the group, or metadata
     /// never resolved them) is asked from their bubble once, not
-    /// on every reading of the chat.
+    /// on every reading of the chat. Across runs the persisted
+    /// cap in the chat cache (`lid_asks`) stops the asking.
     sender_asked: HashMap<ChatId, Option<std::time::Instant>>,
     _tasks: Vec<Task<()>>,
 }

@@ -15,6 +15,7 @@ use natizap_ui::{Tr as _, fill, is_right_to_left};
 
 use crate::book::{Chat, ChatBook, ChatChange, Mute, Preview, PreviewDelivery};
 use crate::crm::CrmBook;
+use crate::lid_asks::{LID_ASK_CAP, lid_ask_now, lid_asks_due, lid_asks_record};
 use crate::store::{ChatStore, OwnerClaim};
 use crate::sync::{CHAT_EVENTS, changes};
 
@@ -22,17 +23,13 @@ use crate::sync::{CHAT_EVENTS, changes};
 /// the contacts service's rate limit.
 const BUSINESS_LOOKUP_GAP: Duration = Duration::from_secs(5);
 
-/// How many times one address is asked for its LID/phone pairing in
-/// a run when WhatsApp answers without disclosing it. Asking once
-/// and never again left saved people raw and split for the whole
-/// session whenever the first answer came back empty (the pairing
-/// is often disclosed only after the connection settles); asking
-/// without a cap would spin against the contacts rate limit.
-const LID_ASK_CAP: u8 = 5;
-
 /// How long an undisclosed address waits before its next pairing
-/// ask, by asks already made: a minute, then backing off.
-fn lid_retry_gap(asks: u8) -> Duration {
+/// ask this run, by asks already made this run: a minute, then
+/// backing off. The cap itself is persisted across runs and
+/// shared by every ask path (see `lid_asks`); this map only
+/// paces this run and stops a disclosed address being asked
+/// again before the next start.
+fn lid_retry_gap(asks: i64) -> Duration {
     match asks {
         0 | 1 => Duration::from_secs(60),
         2 => Duration::from_secs(5 * 60),
@@ -45,7 +42,7 @@ fn lid_retry_gap(asks: u8) -> Duration {
 /// next may go out.
 #[derive(Debug, Clone, Copy)]
 struct LidAsk {
-    asks: u8,
+    asks: i64,
     retry_at: Instant,
 }
 
@@ -337,11 +334,15 @@ pub struct ChatList {
     pub(crate) group_names_at: Option<std::time::Instant>,
     /// Whether a question is in flight.
     asking: bool,
-    /// Addresses already asked for their LID/phone pairing, with
-    /// their retry pacing: an address WhatsApp answered for
-    /// without disclosing its pair is asked again later, up to
-    /// [`LID_ASK_CAP`] times a run, never in a spin.
+    /// Addresses already asked for their LID/phone pairing this
+    /// run, with their retry pacing: an address WhatsApp answered
+    /// for without disclosing its pair is asked again later,
+    /// never in a spin, and never past the persisted cap of
+    /// [`LID_ASK_CAP`] undisclosed asks in total.
     lid_asked: HashMap<ChatId, LidAsk>,
+    /// The chat cache holding the persisted pairing ask counts
+    /// (`lid_asks`): this list's own cache file.
+    lid_asks_path: PathBuf,
     /// Whether a pairing question is in flight.
     lid_asking: bool,
     /// The chat on screen, even one with no row in the list
@@ -429,6 +430,7 @@ impl ChatList {
             })
             .detach();
         }
+        let lid_asks_path = cache_path.clone();
         let labels_path = cache_path.with_file_name("labels.conf");
         let crm_path = cache_path.with_file_name("crm.conf");
         let crm = RefCell::new(CrmBook::load(&crm_path));
@@ -518,6 +520,7 @@ impl ChatList {
             group_names_at: None,
             asking: false,
             lid_asked: HashMap::new(),
+            lid_asks_path,
             lid_asking: false,
             opened: RefCell::new(None),
             read_receipts: RefCell::new(Vec::new()),
@@ -974,9 +977,10 @@ impl ChatList {
         snapshot
     }
 
-    /// Whether `address` may be asked for its pairing now: never
-    /// asked, or undisclosed before, its backoff over, and under
-    /// the run's cap.
+    /// Whether `address` may be asked for its pairing now, as
+    /// far as this run's pacing says: never asked, or undisclosed
+    /// before, its backoff over, and under the cap. The persisted
+    /// count is checked on the whole batch in `resolve_lids`.
     fn lid_due(&self, address: &ChatId) -> bool {
         self.lid_asked
             .get(address)
@@ -986,7 +990,8 @@ impl ChatList {
     /// The connection came up: undisclosed addresses may be asked
     /// again now rather than after their backoff, the pairing
     /// often being disclosed only once the connection settles.
-    /// The cap still holds, so a flapping connection cannot spin.
+    /// Both caps still hold — this run's pacing and the persisted
+    /// total — so a flapping connection cannot spin.
     pub(crate) fn lid_retry_now(&mut self, cx: &mut Context<Self>) {
         for ask in self.lid_asked.values_mut() {
             ask.retry_at = Instant::now();
@@ -1063,6 +1068,12 @@ impl ChatList {
                 batch.push(address.clone());
             }
         }
+        // The persisted cap, shared with the roster, bubble and
+        // sender asks: an address already asked undisclosed
+        // `LID_ASK_CAP` times in total — in earlier runs, or by
+        // another path this run — is not asked again until the
+        // retry horizon, however often the list rebuilds.
+        let mut batch = lid_asks_due(&self.lid_asks_path, &batch, lid_ask_now());
         batch.truncate(50);
         if batch.is_empty() {
             return;
@@ -1081,16 +1092,31 @@ impl ChatList {
         }
         let asking = self.protocol.read(cx).lid_pairs(&batch, cx);
         self.lid_asking = true;
+        let lid_asks_path = self.lid_asks_path.clone();
         cx.spawn(async move |this, cx| {
             let answer = asking.await;
             let retry = answer.is_err();
+            // Count the answered ask in the cache, off the UI
+            // thread: undisclosed addresses one nearer the cap,
+            // disclosed pairs cleared. A refused ask counts
+            // nothing, as it never reached WhatsApp.
+            if let Ok(found) = &answer {
+                let answered = batch.clone();
+                let disclosed = found.pairs.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        lid_asks_record(&lid_asks_path, &answered, &disclosed, lid_ask_now());
+                    })
+                    .await;
+            }
             let _ = this.update(cx, |list, _cx| {
                 list.lid_asking = false;
                 match answer {
                     Ok(found) => {
                         let pairs = found.pairs;
                         // Disclosed addresses are done for the
-                        // run: their name and chat meet through
+                        // run (their persisted count is cleared
+                        // above): their name and chat meet through
                         // SameChat below, and the pairing itself
                         // is learned, so asking again can only
                         // repeat the same answer. They stay in
@@ -1126,7 +1152,7 @@ impl ChatList {
                         }
                         if undisclosed > 0 {
                             natizap_ui::log_note(&format!(
-                                "lid pairing: {} disclosed, {undisclosed} undisclosed, retrying later (cap {LID_ASK_CAP} asks a run)",
+                                "lid pairing: {} disclosed, {undisclosed} undisclosed, counted toward the cap of {LID_ASK_CAP} asks in total, then left 30 days",
                                 pairs.len()
                             ));
                         }

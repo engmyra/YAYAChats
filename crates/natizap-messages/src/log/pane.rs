@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use chrono::Local;
 use gpui::{App, AppContext as _, Context};
+use natizap_chats::{lid_ask_now, lid_asks_due, lid_asks_record};
 use natizap_protocol::{
     ChatId, GroupInfo, GroupNotice, Member, NoticeKind as GroupNoticeKind, PersonName, Role,
 };
@@ -538,6 +539,9 @@ impl MessageLog {
     fn load_group_attempt(&mut self, chat: ChatId, attempt: u8, cx: &mut Context<Self>) {
         let loading = self.protocol.read(cx).group_info(&chat, cx);
         let protocol = self.protocol.clone();
+        // The chat cache beside the message store holds the
+        // persisted pairing ask counts every ask path shares.
+        let chats_db = self.store_path.with_file_name("chats.db");
         cx.spawn(async move |this, cx| {
             // A group just made (here or on the phone) may not
             // answer metadata at once; asking again a few times
@@ -601,7 +605,20 @@ impl MessageLog {
                     unresolved.push(member.address.clone());
                 }
             }
+            // The persisted cap: a member already asked
+            // undisclosed the cap of times in total — earlier
+            // runs, or by the chat list, a bubble or a sender
+            // ask — is not asked again on every group load, only
+            // after the retry horizon.
+            let unresolved_count = unresolved.len();
+            let due_path = chats_db.clone();
+            let unresolved = cx
+                .background_executor()
+                .spawn(async move { lid_asks_due(&due_path, &unresolved, lid_ask_now()) })
+                .await;
             let mut disclosed = 0usize;
+            let mut answered: Vec<ChatId> = Vec::new();
+            let mut disclosed_pairs: Vec<(ChatId, ChatId)> = Vec::new();
             // Plan B first: the roster itself carries a username
             // for members whose number WhatsApp will not disclose,
             // so their bubbles read `@username` even when every
@@ -613,6 +630,8 @@ impl MessageLog {
                 match asking.await {
                     Ok(found) => {
                         disclosed += found.pairs.len();
+                        answered.extend(batch.iter().cloned());
+                        disclosed_pairs.extend(found.pairs.iter().cloned());
                         usernames.extend(found.usernames);
                         for (lid, phone) in found.pairs {
                             if !group.phones.contains(&(lid.clone(), phone.clone())) {
@@ -636,10 +655,18 @@ impl MessageLog {
             // absence of this line once hid whether the group
             // load had run at all, while a sender the roster
             // does not carry stayed raw `@lid`.
+            // Count the answered ask toward the persisted cap;
+            // a refused batch counts nothing.
+            cx.background_executor()
+                .spawn(async move {
+                    lid_asks_record(&chats_db, &answered, &disclosed_pairs, lid_ask_now());
+                })
+                .await;
             natizap_ui::log_note(&format!(
-                "lid pairing: group load members {}, roster asked {}, disclosed {disclosed}, roster usernames {roster_usernames}",
+                "lid pairing: group load members {}, roster asked {}, capped {}, disclosed {disclosed}, roster usernames {roster_usernames}",
                 group.members.len(),
-                unresolved.len()
+                unresolved.len(),
+                unresolved_count - unresolved.len()
             ));
             let _ = this.update(cx, |log, cx| {
                 let members = Members {
@@ -678,8 +705,9 @@ impl MessageLog {
     /// and stayed raw while their profile press resolved a name
     /// and number live. Learned pairs merge into the group's
     /// phones and reach the worker seat, so the bubbles rename
-    /// in place. Each sender is asked once a run; a refused ask
-    /// may be tried again after a minute.
+    /// in place. Each sender is asked once a run, and never past
+    /// the persisted cap of undisclosed asks in total; a refused
+    /// ask may be tried again after a minute.
     pub(super) fn ask_bubble_senders(
         &mut self,
         chat: &ChatId,
@@ -728,7 +756,20 @@ impl MessageLog {
         }
         let protocol = self.protocol.clone();
         let chat = chat.clone();
+        let chats_db = self.store_path.with_file_name("chats.db");
         cx.spawn(async move |this, cx| {
+            // The persisted cap, shared with every other ask
+            // path: a sender at the cap is not asked again this
+            // run either, only after the retry horizon.
+            let due_path = chats_db.clone();
+            let lids = cx
+                .background_executor()
+                .spawn(async move { lid_asks_due(&due_path, &lids, lid_ask_now()) })
+                .await;
+            if lids.is_empty() {
+                return;
+            }
+            let mut answered: Vec<ChatId> = Vec::new();
             let mut pairs: Vec<(ChatId, ChatId)> = Vec::new();
             let mut usernames: Vec<(ChatId, String)> = Vec::new();
             let mut refused = false;
@@ -736,6 +777,7 @@ impl MessageLog {
                 let asking = protocol.read_with(cx, |protocol, cx| protocol.lid_pairs(batch, cx));
                 match asking.await {
                     Ok(found) => {
+                        answered.extend(batch.iter().cloned());
                         pairs.extend(found.pairs);
                         usernames.extend(found.usernames);
                     }
@@ -747,6 +789,14 @@ impl MessageLog {
                     }
                 }
             }
+            // Count the answered ask toward the persisted cap;
+            // a refused batch counts nothing.
+            let disclosed_pairs = pairs.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    lid_asks_record(&chats_db, &answered, &disclosed_pairs, lid_ask_now());
+                })
+                .await;
             natizap_ui::log_note(&format!(
                 "lid pairing: bubble senders asked {}, disclosed {}",
                 lids.len(),
