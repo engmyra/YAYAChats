@@ -85,6 +85,11 @@ const MIGRATIONS: &[&str] = &[
     // Their Meta username, shown beside the number for people
     // not in the address book.
     "ALTER TABLE people ADD COLUMN username TEXT;",
+    // Latest message time read in this app itself: a history
+    // snapshot older than that reading must not resurrect the
+    // unread badge. Apart from read_until, which a phone
+    // mark-read also sets.
+    "ALTER TABLE chats ADD COLUMN read_here_until INTEGER;",
 ];
 
 /// Every table holding one account's chats: what a different
@@ -165,6 +170,14 @@ impl ChatStore {
         )?;
         if !has_read_until {
             connection.execute_batch("ALTER TABLE chats ADD COLUMN read_until INTEGER;")?;
+        }
+        let has_read_here_until: bool = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('chats') WHERE name = 'read_here_until')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_read_here_until {
+            connection.execute_batch("ALTER TABLE chats ADD COLUMN read_here_until INTEGER;")?;
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { connection })
@@ -387,8 +400,8 @@ impl ChatStore {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO chats (id, subject, preview_text, preview_sent_at,
                  preview_from_me, preview_author, active_at, unread, marked_unread, pinned_at,
-                 muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id, preview_delivery, read_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                 muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id, preview_delivery, read_until, read_here_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             )?;
             let mut delete = tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?;
             for id in &dirty.chats {
@@ -421,6 +434,7 @@ impl ChatStore {
                             preview.and_then(|p| p.id.as_ref()),
                             preview.and_then(|p| p.delivery).map(PreviewDelivery::name),
                             chat.read_until,
+                            chat.read_here_until,
                         ])?;
                     }
                     None => {
@@ -551,6 +565,7 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
         snoozed_until: row.get("snoozed_until")?,
         blurred: row.get("blurred")?,
         read_until: row.get("read_until")?,
+        read_here_until: row.get("read_here_until")?,
     })
 }
 

@@ -94,6 +94,14 @@ pub(crate) struct Chat {
     /// app, whose opening sends a receipt but may leave the
     /// phone's mark-read action covering only older messages.
     pub(crate) read_until: Option<i64>,
+    /// Latest message time read in this app itself: opened,
+    /// marked read here, or replied to. A history snapshot
+    /// whose evidence ends at or before it predates that
+    /// reading, so its unread count must not resurrect the
+    /// badge. Kept apart from `read_until`, which a phone
+    /// mark-read also sets: the phone's own history count
+    /// still recovers a counter its replay zeroed.
+    pub(crate) read_here_until: Option<i64>,
     /// When the chat was pinned, in Unix seconds.
     pub(crate) pinned_at: Option<i64>,
     /// Whether, and until when, notifications are silenced.
@@ -128,6 +136,7 @@ impl Chat {
             unread: 0,
             marked_unread: false,
             read_until: None,
+            read_here_until: None,
             pinned_at: None,
             mute: None,
             archived: false,
@@ -163,6 +172,15 @@ impl Chat {
         }
     }
 
+    /// Notes messages up to `at` as read in this app itself,
+    /// never moving backwards.
+    fn read_here_up_to(&mut self, at: i64) {
+        self.read_up_to(at);
+        if at > 0 {
+            self.read_here_until = self.read_here_until.max(Some(at));
+        }
+    }
+
     fn show(&mut self, mut preview: Preview) {
         self.active_at = self.active_at.max(preview.sent_at);
         if self
@@ -189,6 +207,16 @@ impl Chat {
         // Whether the absorbed row ever held a message, read before its
         // preview is taken below.
         let held_a_message = other.preview.is_some() || other.active_at != 0;
+        // A count collected under one address for messages the
+        // other address's row was already read past here is
+        // stale: adding it resurrects a badge read away before
+        // the two addresses were linked.
+        let other_at = other.preview.as_ref().map(|preview| preview.sent_at);
+        let self_at = self.preview.as_ref().map(|preview| preview.sent_at);
+        let other_read_here =
+            other_at.is_some_and(|at| self.read_here_until.is_some_and(|until| until >= at));
+        let self_read_here =
+            self_at.is_some_and(|at| other.read_here_until.is_some_and(|until| until >= at));
         self.subject = self.subject.take().or(other.subject);
         if let Some(preview) = other.preview {
             self.show(preview);
@@ -199,9 +227,11 @@ impl Chat {
         // holds both counts; the larger alone left split chats
         // showing fewer unread than they hold, or none worth
         // the name beside a preview that is plainly new.
-        self.unread = self.unread.saturating_add(other.unread);
+        self.unread = (if self_read_here { 0 } else { self.unread })
+            .saturating_add(if other_read_here { 0 } else { other.unread });
         self.marked_unread |= other.marked_unread;
         self.read_until = self.read_until.max(other.read_until);
+        self.read_here_until = self.read_here_until.max(other.read_here_until);
         self.pinned_at = self.pinned_at.max(other.pinned_at);
         self.mute = self.mute.or(other.mute);
         self.favorite |= other.favorite;
@@ -703,13 +733,41 @@ impl ChatBook {
                     // never clears on that evidence alone.
                     let current_by_activity = known_at
                         .is_some_and(|known| history.active_at >= known && snapshot_at < known_at);
+                    // Read here past everything this snapshot
+                    // evidences: its count was taken before that
+                    // reading (the phone may never have been told,
+                    // or its snapshot is the older half of the
+                    // sync), so raising from it brings back a
+                    // badge the user already saw disappear, with
+                    // no new message. A snapshot evidencing a
+                    // message after the reading still counts.
+                    let evidence_at = if current_by_activity {
+                        history.active_at
+                    } else {
+                        snapshot_at.unwrap_or(history.active_at)
+                    };
+                    let read_here = known_at.is_some()
+                        && chat
+                            .read_here_until
+                            .is_some_and(|until| until >= evidence_at);
+                    if read_here
+                        && (current_by_activity || snapshot_at.is_none() || snapshot_at >= known_at)
+                        && (history.unread.is_some_and(|unread| unread > 0)
+                            || history.marked_unread == Some(true))
+                    {
+                        natizap_ui::log_note(
+                            "history unread ignored: chat was read here after that snapshot",
+                        );
+                    }
                     match (snapshot_at, known_at) {
                         (Some(_), Some(_)) if current_by_activity => {
-                            if let Some(unread) = history.unread {
-                                chat.unread = chat.unread.max(unread);
-                            }
-                            if let Some(marked) = history.marked_unread {
-                                chat.marked_unread |= marked;
+                            if !read_here {
+                                if let Some(unread) = history.unread {
+                                    chat.unread = chat.unread.max(unread);
+                                }
+                                if let Some(marked) = history.marked_unread {
+                                    chat.marked_unread |= marked;
+                                }
                             }
                         }
                         (Some(snapshot), Some(known)) if snapshot < known => {}
@@ -719,7 +777,9 @@ impl ChatBook {
                             // actually sent. A stub that carries none is
                             // silence, and silence keeps the counter the
                             // chat already holds.
-                            if let Some(unread) = history.unread {
+                            if let Some(unread) = history.unread
+                                && (!read_here || unread == 0)
+                            {
                                 chat.unread = unread;
                                 if unread == 0
                                     && let Some(snapshot) = snapshot_at
@@ -727,7 +787,9 @@ impl ChatBook {
                                     chat.read_up_to(snapshot);
                                 }
                             }
-                            if let Some(marked) = history.marked_unread {
+                            if let Some(marked) = history.marked_unread
+                                && (!read_here || !marked)
+                            {
                                 chat.marked_unread = marked;
                             }
                         }
@@ -737,11 +799,13 @@ impl ChatBook {
                             // `Option`'s ordering, where `None` sorts below
                             // every `Some`: `max` would work and read as a
                             // bug.
-                            if let Some(unread) = history.unread {
-                                chat.unread = chat.unread.max(unread);
-                            }
-                            if let Some(marked) = history.marked_unread {
-                                chat.marked_unread |= marked;
+                            if !read_here {
+                                if let Some(unread) = history.unread {
+                                    chat.unread = chat.unread.max(unread);
+                                }
+                                if let Some(marked) = history.marked_unread {
+                                    chat.marked_unread |= marked;
+                                }
                             }
                         }
                     }
@@ -823,13 +887,26 @@ impl ChatBook {
                         .preview
                         .as_ref()
                         .is_none_or(|current| preview.sent_at >= current.sent_at);
+                    // The same message delivered again (an offline
+                    // queue replayed at reconnect, say), or one at
+                    // or before the time already read to, is not
+                    // new: counting it brings the badge back with
+                    // no new message behind it.
+                    let same_message = preview.id.is_some()
+                        && chat
+                            .preview
+                            .as_ref()
+                            .is_some_and(|current| current.id == preview.id);
+                    let already_read = chat
+                        .read_until
+                        .is_some_and(|until| preview.sent_at <= until);
                     if latest && (preview.from_me || on_screen) {
                         // Replying from any device, or reading as it arrives,
                         // reads the chat, as on mobile.
                         chat.unread = 0;
                         chat.marked_unread = false;
-                        chat.read_up_to(preview.sent_at);
-                    } else if !preview.from_me && !on_screen {
+                        chat.read_here_up_to(preview.sent_at);
+                    } else if !preview.from_me && !on_screen && !same_message && !already_read {
                         chat.unread = chat.unread.saturating_add(1);
                     }
                     chat.show(preview);
@@ -886,7 +963,7 @@ impl ChatBook {
                             chat.unread = chat.unread.saturating_add(1);
                         }
                         if on_screen {
-                            chat.read_up_to(preview.sent_at);
+                            chat.read_here_up_to(preview.sent_at);
                         }
                     }
                     chat.show(preview);
@@ -1021,7 +1098,16 @@ impl ChatBook {
                     let covered = covered_until
                         .or_else(|| chat.preview.as_ref().map(|preview| preview.sent_at));
                     if let Some(at) = covered {
-                        chat.read_up_to(at);
+                        // No covered bound is a deliberate reading
+                        // here (opened, marked read, mark all):
+                        // later history must not undo it. A bound
+                        // is the phone's action replayed, whose
+                        // own history count may still recover.
+                        if covered_until.is_none() {
+                            chat.read_here_up_to(at);
+                        } else {
+                            chat.read_up_to(at);
+                        }
                     }
                 }
                 chat.marked_unread = !read;
@@ -2307,6 +2393,81 @@ mod tests {
             },
         ));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(3));
+    }
+
+    #[test]
+    fn history_does_not_resurrect_a_chat_read_here() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("live", 50, false),
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // Read here: opened or marked read in this app.
+        book.apply(ChatChange::Read(chat.clone(), true, None));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // A later snapshot of the same latest message, taken
+        // before that reading, still counts 3 unread and marked.
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("live", 50, false)),
+                active_at: 50,
+                unread: Some(3),
+                marked_unread: Some(true),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
+        // The truncated-tail shape likewise: included messages
+        // end at 10, activity at the read message's time.
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("history", 10, false)),
+                active_at: 50,
+                unread: Some(3),
+                marked_unread: Some(true),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
+        // A snapshot evidencing a newer message still counts:
+        // that message arrived after the reading.
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("newer", 60, false)),
+                active_at: 60,
+                unread: Some(2),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
+    }
+
+    #[test]
+    fn a_replayed_seen_message_does_not_count_again() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        let mut seen = message("hi", 50, false);
+        seen.id = Some("M1".into());
+        book.apply(ChatChange::Message(chat.clone(), seen.clone()));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // Delivered again before being read: still one message.
+        book.apply(ChatChange::Message(chat.clone(), seen.clone()));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        book.apply(ChatChange::Read(chat.clone(), true, None));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // Delivered again after being read: no badge returns.
+        book.apply(ChatChange::Message(chat.clone(), seen));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // A genuinely newer message still counts.
+        book.apply(ChatChange::Message(chat.clone(), message("new", 60, false)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
     }
 
     #[test]
