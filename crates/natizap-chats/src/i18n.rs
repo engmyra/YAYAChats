@@ -230,6 +230,7 @@ pub const PT_BR: Catalog = &[
     ("to open", "para abrir"),
     ("to close", "para fechar"),
     ("New chat", "Nova conversa"),
+    ("New group", "Novo grupo"),
     // Follow-ups.
     ("Follow-ups", "Acompanhamentos"),
     (

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{Action, AnyElement, App, Context, Div, Focusable as _, KeyDownEvent, Window};
 use natizap_chats::{
-    ChatAt, ChatSelected, ChatStep, ChatSwitcher, NewChat, NextChat, NextUnreadChat, PersonChosen,
-    PickerDismissed, PreviousChat, SwitchChat,
+    ChatAt, ChatSelected, ChatStep, ChatSwitcher, NewChat, NewGroupRequested, NextChat,
+    NextUnreadChat, PersonChosen, PickerDismissed, PreviousChat, SwitchChat,
 };
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{CommandChosen, CommandPalette, PaletteDismissed, dialog, shortcuts_sheet};
@@ -207,6 +207,18 @@ impl Root {
                 root.place = Place::Chats;
                 root.chat_with(&person.address, person.title.clone(), cx);
                 root.restore_focus(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &switcher,
+            window,
+            |root, _, _: &NewGroupRequested, window, cx| {
+                root.switcher = None;
+                root.close_own_profile(cx);
+                root.place = Place::Chats;
+                root.start_group(window, cx);
                 cx.notify();
             },
         )

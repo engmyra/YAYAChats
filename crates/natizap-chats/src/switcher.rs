@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use gpui::prelude::*;
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    ScrollStrategy, SharedString, UniformListScrollHandle, Window, actions, div, px, rgb,
+    ScrollStrategy, SharedString, UniformListScrollHandle, Window, actions, div, px, rgb, svg,
     uniform_list,
 };
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{ChatId, PersonName};
 use natizap_ui::text_input::{Down, Submit, Up};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{BadgeTone, TextInput, Tr as _, avatar, badge, count_label, dialog};
+use natizap_ui::{BadgeTone, Icon, TextInput, Tr as _, avatar, badge, count_label, dialog};
 
 use crate::list::{ChatList, ChatRow};
 use crate::picker::PickerDismissed;
@@ -39,6 +39,10 @@ pub struct PersonChosen {
     pub title: SharedString,
 }
 
+/// The user chose to make a new group, from the row over the matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewGroupRequested;
+
 /// How many contacts without a chat show at most: enough to find one by
 /// name, few enough to stay quick.
 const MOST_PEOPLE: usize = 50;
@@ -46,6 +50,7 @@ const MOST_PEOPLE: usize = 50;
 /// What the switcher offers: a chat, or someone to start one with.
 #[derive(Debug, Clone)]
 enum Choice {
+    NewGroup,
     Chat(ChatRow),
     Person(PersonChosen),
 }
@@ -67,6 +72,7 @@ pub struct ChatSwitcher {
 
 impl EventEmitter<ChatSelected> for ChatSwitcher {}
 impl EventEmitter<PersonChosen> for ChatSwitcher {}
+impl EventEmitter<NewGroupRequested> for ChatSwitcher {}
 impl EventEmitter<PickerDismissed> for ChatSwitcher {}
 
 impl Focusable for ChatSwitcher {
@@ -115,10 +121,14 @@ impl ChatSwitcher {
                 .chain(list.locked().iter())
         };
         let known: HashSet<&ChatId> = chats().flat_map(|row| row.addresses.iter()).collect();
-        let mut choices: Vec<Choice> = ranked(chats(), query)
-            .into_iter()
-            .map(Choice::Chat)
-            .collect();
+        // Making a group stands over the matches, as on the phone: with
+        // nothing typed, and while what is typed still names it.
+        let typed = query.trim().to_lowercase();
+        let mut choices: Vec<Choice> = Vec::new();
+        if typed.is_empty() || "new group".contains(&typed) {
+            choices.push(Choice::NewGroup);
+        }
+        choices.extend(ranked(chats(), query).into_iter().map(Choice::Chat));
         choices.extend(
             people(list.names(), &known, query)
                 .into_iter()
@@ -154,6 +164,7 @@ impl ChatSwitcher {
 
     fn open(&mut self, index: usize, cx: &mut Context<Self>) {
         match self.matches(cx).into_iter().nth(index) {
+            Some(Choice::NewGroup) => cx.emit(NewGroupRequested),
             Some(Choice::Chat(row)) => cx.emit(ChatSelected(row)),
             Some(Choice::Person(person)) => cx.emit(person),
             None => {}
@@ -204,7 +215,47 @@ impl ChatSwitcher {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = *cx.theme();
+        if matches!(choice, Choice::NewGroup) {
+            return div()
+                .id("switch-new-group")
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_lg()
+                .cursor_pointer()
+                .when(lit, |row| row.bg(rgb(theme.raised)))
+                .hover(|row| row.bg(theme.hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.open(index, cx)))
+                .child(
+                    div()
+                        .size(px(36.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(theme.accent))
+                        .child(
+                            svg()
+                                .path(Icon::Community.path())
+                                .size(px(20.0))
+                                .text_color(rgb(theme.accent_ink)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.text))
+                        .child(cx.tr("New group")),
+                );
+        }
         let (id, title, unread, new) = match choice {
+            Choice::NewGroup => unreachable!("the new group row is drawn above"),
             Choice::Chat(row) => (row.id.clone(), row.title.clone(), row.unread, false),
             Choice::Person(person) => (person.address.clone(), person.title.clone(), 0, true),
         };

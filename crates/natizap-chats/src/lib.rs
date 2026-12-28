@@ -28,7 +28,7 @@ pub use keys::{GO_TO_CHAT, NEW_CHAT, hotkeys};
 pub use label_settings::LabelSettings;
 pub use list::{ChatList, ChatRow};
 pub use picker::{ChatPicker, ChatsPicked, PickerDismissed};
-pub use switcher::{ChatSwitcher, NewChat, PersonChosen, SwitchChat};
+pub use switcher::{ChatSwitcher, NewChat, NewGroupRequested, PersonChosen, SwitchChat};
 pub use view::{
     AllMediaRequested, BubbleChatToggled, ChatAt, ChatForgotten, ChatHit, ChatHovered,
     ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, ChatSelected, ChatStep,
