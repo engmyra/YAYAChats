@@ -170,20 +170,33 @@ impl MessageLog {
             .detach();
     }
 
-    /// Sends shared contacts or a poll to the open chat.
+    /// Sends shared contacts, a poll or a scheduled-call invitation
+    /// to the open chat.
     pub fn send_extra(&mut self, pane: Pane, extra: Extra, cx: &mut Context<Self>) {
-        let Some((chat, local_id, sent_at)) = self.next_outgoing(pane) else {
+        let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
             return;
         };
+        self.send_extra_to(chat, extra, cx);
+    }
+
+    /// Sends `extra` to `chat`, whether it is on screen or not: a
+    /// scheduled call created in the Calls place invites each chat
+    /// picked this way (fix382).
+    pub fn send_extra_to(&mut self, chat: ChatId, extra: Extra, cx: &mut Context<Self>) {
+        let (local_id, sent_at) = (self.next_local_id(), Local::now().timestamp());
         let mut message = outgoing_message(&chat, &local_id, sent_at, None);
         message.kind = match extra {
             Extra::Cards(_) => ContentKind::Contact,
             Extra::Poll(_) => ContentKind::Poll,
             Extra::Buttons(_) => ContentKind::Text,
+            Extra::ScheduledCall(_) => ContentKind::Text,
             Extra::Place(_) => ContentKind::Location,
             // Never sent: a call in a chat is natizap's record of it.
             Extra::Call(_) => ContentKind::VoiceCall,
         };
+        if let Extra::ScheduledCall(call) = &extra {
+            message.text = Some(call.title.clone()).filter(|title| !title.is_empty());
+        }
         message.extra = Some(extra.clone());
         cx.emit(MessageSent {
             chat: chat.clone(),

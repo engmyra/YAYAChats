@@ -111,6 +111,7 @@ mod tests {
             outcome: CallOutcome::Answered,
             at: 1_700_000_000,
             seconds: Some(31),
+            scheduled: None,
         }
     }
 

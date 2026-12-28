@@ -295,6 +295,64 @@ impl Protocol {
         follow(started, signals, opus, false, cx)
     }
 
+    /// Makes a call link to join by, for a scheduled call being
+    /// created (fix382): its address, `call.whatsapp.com/video/…`
+    /// or `…/voice/…`.
+    pub fn create_call_link(&self, video: bool, cx: &App) -> Task<Result<String, ActionError>> {
+        self.connection.run(cx, move |client| async move {
+            use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
+            let media = if video {
+                CallLinkMedia::Video
+            } else {
+                CallLinkMedia::Audio
+            };
+            client
+                .voip()
+                .create_call_link(media)
+                .await
+                .map(|link| link.url())
+                .map_err(|error| ActionError::refused(&error))
+        })
+    }
+
+    /// Joins the call at `link`, a scheduled call's join link
+    /// (fix382), with `voice` as its sound and, for a video call,
+    /// `video` as its pictures. A video link needs video ends, as
+    /// the library insists; an audio link takes none.
+    pub fn join_call_link(
+        &self,
+        link: &str,
+        voice: Voice,
+        video: Option<Video>,
+        cx: &App,
+    ) -> Task<Result<LiveCall, ActionError>> {
+        let signals = self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]);
+        let opus = voice.opus.clone();
+        let video_ends = video.map(|video| video.endpoints(cx));
+        let link = link.to_owned();
+        let started = self.connection.run(cx, move |client| async move {
+            use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
+            let media = if video_ends.is_some() {
+                CallLinkMedia::Video
+            } else {
+                CallLinkMedia::Audio
+            };
+            let voip = client.voip();
+            let call = voip
+                .call_link(&link, media)
+                .audio(voice.microphone, voice.speaker);
+            let call = match video_ends {
+                Some((camera, screen)) => call.video(camera, screen),
+                None => call,
+            };
+            let handle = Box::pin(call.start())
+                .await
+                .map_err(|error| ActionError::refused(&error))?;
+            Ok((handle, client.acquire_raw_node_forwarding()))
+        });
+        follow(started, signals, opus, false, cx)
+    }
+
     /// Answers `ring`, with `voice` as the call's sound and, when the
     /// caller turned their camera on, `video` as its pictures.
     pub fn answer_call(

@@ -108,6 +108,7 @@ fn line(details: CallDetails) -> Cow<'static, str> {
         (CallOutcome::Missed, true, _) => Cow::Borrowed("Missed"),
         (CallOutcome::Missed, false, _) => Cow::Borrowed("No answer"),
         (CallOutcome::Declined, ..) => Cow::Borrowed("Declined"),
+        (CallOutcome::Upcoming, ..) => Cow::Borrowed("Scheduled"),
     }
 }
 

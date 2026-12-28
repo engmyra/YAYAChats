@@ -149,6 +149,87 @@ pub enum Extra {
     Call(CallDetails),
     /// A location, fixed or live.
     Place(Place),
+    /// A scheduled-call invitation (fix382).
+    ScheduledCall(ScheduledCall),
+}
+
+/// A scheduled call someone invited this account to, or this account
+/// invited others to: WhatsApp's event message with `isScheduleCall`,
+/// the older scheduled-call creation message, or a sharable event
+/// invite, read into one shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledCall {
+    /// What the call is called; empty when WhatsApp did not say.
+    pub title: String,
+    /// What it is about, when the invitation says.
+    pub description: Option<String>,
+    /// When it starts, in Unix seconds.
+    pub start: i64,
+    /// When it ends, in Unix seconds, when the invitation says.
+    pub end: Option<i64>,
+    /// With the camera on.
+    pub video: bool,
+    /// The call link joining it, when the invitation carries one.
+    /// The older creation message carries none: joining that one is
+    /// the phone's, and no Join is offered for it here.
+    pub join_link: Option<String>,
+    /// The organiser called it off.
+    pub canceled: bool,
+}
+
+impl ScheduledCall {
+    /// Reads a scheduled-call invitation out of `message`, in any of
+    /// the shapes WhatsApp sends one.
+    fn of(message: &wa::Message) -> Option<Self> {
+        if let Some(event) = message.event_message.as_option()
+            && event.is_schedule_call == Some(true)
+        {
+            let join_link = event.join_link.clone().filter(|link| !link.is_empty());
+            return Some(Self {
+                title: event.name.clone().unwrap_or_default(),
+                description: event.description.clone().filter(|text| !text.is_empty()),
+                start: event.start_time?,
+                end: event.end_time,
+                video: join_link
+                    .as_deref()
+                    .is_some_and(|link| link.contains("/video/")),
+                join_link,
+                canceled: event.is_canceled == Some(true),
+            });
+        }
+        if let Some(invite) = message.event_invite_message.as_option()
+            && invite
+                .call_link
+                .as_deref()
+                .is_some_and(|link| !link.is_empty())
+        {
+            let join_link = invite.call_link.clone();
+            return Some(Self {
+                title: invite.event_title.clone().unwrap_or_default(),
+                description: invite.caption.clone().filter(|text| !text.is_empty()),
+                start: invite.start_time?,
+                end: invite.end_time,
+                video: join_link
+                    .as_deref()
+                    .is_some_and(|link| link.contains("/video/")),
+                join_link,
+                canceled: invite.is_canceled == Some(true),
+            });
+        }
+        let creation = message.scheduled_call_creation_message.as_option()?;
+        Some(Self {
+            title: creation.title.clone().unwrap_or_default(),
+            description: None,
+            start: creation.scheduled_timestamp_ms? / 1000,
+            end: None,
+            video: matches!(
+                creation.call_type,
+                Some(wa::message::scheduled_call_creation_message::CallType::VIDEO)
+            ),
+            join_link: None,
+            canceled: false,
+        })
+    }
 }
 
 /// How a call went, as its chat shows it.
@@ -253,6 +334,9 @@ impl Extra {
                 contacts.contacts.iter().map(Card::of).collect(),
             ));
         }
+        if let Some(scheduled) = ScheduledCall::of(message) {
+            return Some(Self::ScheduledCall(scheduled));
+        }
         let poll = [
             &message.poll_creation_message,
             &message.poll_creation_message_v2,
@@ -327,6 +411,11 @@ pub(crate) fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
             .live_location_message
             .as_option()
             .map(|m| &m.context_info),
+        message.event_message.as_option().map(|m| &m.context_info),
+        message
+            .event_invite_message
+            .as_option()
+            .map(|m| &m.context_info),
         message
             .poll_creation_message
             .as_option()
@@ -373,10 +462,17 @@ impl Content {
     pub fn of(message: &wa::Message) -> Option<Self> {
         let outer = message;
         let message = unwrapped(message);
-        let text = message
-            .text_content()
-            .or_else(|| message.get_caption())
-            .map(str::to_owned)
+        let scheduled = ScheduledCall::of(message);
+        let text = scheduled
+            .as_ref()
+            .map(|call| call.title.clone())
+            .filter(|title| !title.is_empty())
+            .or_else(|| {
+                message
+                    .text_content()
+                    .or_else(|| message.get_caption())
+                    .map(str::to_owned)
+            })
             .or_else(|| buttons::of(message).and_then(|(text, _)| text))
             .or_else(|| buttons::reply_text(message))
             .or_else(|| Place::of(message).and_then(|(_, caption)| caption));
@@ -408,7 +504,7 @@ impl Content {
             || attached.poll_creation_message_v3.is_set()
         {
             ContentKind::Poll
-        } else if text.is_some() {
+        } else if text.is_some() || scheduled.is_some() {
             ContentKind::Text
         } else {
             return None;
@@ -439,6 +535,18 @@ impl Content {
     /// One line describing the content: its text, or what kind it is.
     #[must_use]
     pub fn summary(&self) -> String {
+        if let Some(Extra::ScheduledCall(call)) = &self.extra {
+            let kind = if call.video {
+                "Scheduled video call"
+            } else {
+                "Scheduled voice call"
+            };
+            return if call.title.is_empty() {
+                kind.to_owned()
+            } else {
+                format!("{kind}: {}", call.title)
+            };
+        }
         match (&self.text, self.kind) {
             (Some(text), ContentKind::Text) => text.clone(),
             (Some(caption), kind) => format!("{}: {caption}", kind.label()),
@@ -677,6 +785,43 @@ mod tests {
             Content::of(&photo).map(|content| content.view_once),
             Some(false)
         );
+    }
+
+    #[test]
+    fn reads_a_scheduled_call_invitation() {
+        let mut event = wa::message::EventMessage::default();
+        event.name = Some("Ya's call".into());
+        event.start_time = Some(1_767_000_000);
+        event.end_time = Some(1_767_001_800);
+        event.join_link = Some("https://call.whatsapp.com/video/abc".into());
+        event.is_schedule_call = Some(true);
+        let mut message = wa::Message::default();
+        message.event_message = MessageField::some(event);
+        let content = Content::of(&message).expect("the invitation shows");
+        assert_eq!(content.text.as_deref(), Some("Ya's call"));
+        assert_eq!(content.summary(), "Scheduled video call: Ya's call");
+        assert!(matches!(
+            content.extra,
+            Some(Extra::ScheduledCall(call))
+                if call.video && call.end == Some(1_767_001_800)
+                    && call.join_link.as_deref()
+                        == Some("https://call.whatsapp.com/video/abc")
+        ));
+
+        // The older creation message: no end, no link to join by.
+        let mut creation = wa::message::ScheduledCallCreationMessage::default();
+        creation.title = Some("Standup".into());
+        creation.scheduled_timestamp_ms = Some(1_767_000_000_000);
+        creation.call_type = Some(wa::message::scheduled_call_creation_message::CallType::VOICE);
+        let mut message = wa::Message::default();
+        message.scheduled_call_creation_message = MessageField::some(creation);
+        let content = Content::of(&message).expect("the invitation shows");
+        assert!(matches!(
+            content.extra,
+            Some(Extra::ScheduledCall(call))
+                if !call.video && call.start == 1_767_000_000
+                    && call.end.is_none() && call.join_link.is_none()
+        ));
     }
 
     #[test]

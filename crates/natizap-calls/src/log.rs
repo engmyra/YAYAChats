@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Entity, SharedString, Task};
 use natizap_protocol::whatsapp_rust::prelude::Event;
-use natizap_protocol::{CallFollower, CallRecord, ChatId, Protocol};
+use natizap_protocol::{CallFollower, CallOutcome, CallRecord, ChatId, Protocol};
 
 use crate::group::{CallGroup, collapse};
 use crate::store::CallStore;
@@ -84,7 +84,17 @@ impl CallLog {
             loop {
                 match store.recent() {
                     Ok(calls) => {
-                        let filed = filed.take().unwrap_or_else(|| calls.clone());
+                        // Upcoming scheduled calls are not filed into
+                        // their chats as calls that happened (fix382).
+                        let filed = filed
+                            .take()
+                            .unwrap_or_else(|| {
+                                calls
+                                    .iter()
+                                    .filter(|call| call.outcome != CallOutcome::Upcoming)
+                                    .cloned()
+                                    .collect()
+                            });
                         if lists_tx.send((calls, filed, notice.clone())).await.is_err() {
                             return;
                         }
@@ -107,7 +117,10 @@ impl CallLog {
                     }
                 };
                 filed = Some(match kept {
-                    Ok(()) => calls,
+                    Ok(()) => calls
+                        .into_iter()
+                        .filter(|call| call.outcome != CallOutcome::Upcoming)
+                        .collect(),
                     Err(error) => {
                         tracing::error!(%error, "could not keep calls");
                         Vec::new()
@@ -157,9 +170,78 @@ impl CallLog {
     }
 
     /// The calls as rows, newest first, back-to-back ones together.
+    /// Upcoming scheduled calls are not history; see
+    /// [`CallLog::upcoming`].
     #[must_use]
     pub fn groups(&self) -> Vec<CallGroup> {
-        collapse(&self.calls)
+        let history: Vec<CallRecord> = self
+            .calls
+            .iter()
+            .filter(|call| call.outcome != CallOutcome::Upcoming)
+            .cloned()
+            .collect();
+        collapse(&history)
+    }
+
+    /// Scheduled calls still to come, soonest first (fix382): the
+    /// phone's Upcoming records and invitation messages alike, one
+    /// row per call however many sources named it, and none once it
+    /// is over.
+    #[must_use]
+    pub fn upcoming(&self) -> Vec<CallRecord> {
+        let now = chrono::Local::now().timestamp();
+        let mut seen: Vec<(i64, String)> = Vec::new();
+        let mut upcoming: Vec<CallRecord> = Vec::new();
+        // Soonest first; a titled invitation beats a bare record for
+        // the same call, so titled ones are taken first.
+        let mut candidates: Vec<&CallRecord> = self
+            .calls
+            .iter()
+            .filter(|call| call.outcome == CallOutcome::Upcoming)
+            .filter(|call| {
+                let end = call
+                    .scheduled
+                    .as_ref()
+                    .and_then(|scheduled| scheduled.end)
+                    .unwrap_or(call.at + 3600);
+                end > now
+                    && !call
+                        .scheduled
+                        .as_ref()
+                        .is_some_and(|scheduled| scheduled.canceled)
+            })
+            .collect();
+        candidates.sort_by_key(|call| {
+            (
+                call.at,
+                call.scheduled
+                    .as_ref()
+                    .is_none_or(|scheduled| scheduled.title.is_empty()),
+            )
+        });
+        for call in candidates {
+            let key = (
+                call.at,
+                call.scheduled
+                    .as_ref()
+                    .and_then(|scheduled| scheduled.join_link.clone())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{}:{}",
+                            call.peer.as_str(),
+                            call.scheduled
+                                .as_ref()
+                                .map_or("", |scheduled| scheduled.title.as_str())
+                        )
+                    }),
+            );
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            upcoming.push(call.clone());
+        }
+        upcoming
     }
 
     /// What `chat` is called.

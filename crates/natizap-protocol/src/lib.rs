@@ -54,7 +54,9 @@ pub use channels::{Channel, ChannelPost, channel_invite};
 pub use chat::{ChatId, PersonName};
 pub use chat_actions::ChatAction;
 pub use communities::{Community, CommunityGroup};
-pub use content::{CallDetails, Card, Content, ContentKind, Extra, Forwarding, Poll, Quote};
+pub use content::{
+    CallDetails, Card, Content, ContentKind, Extra, Forwarding, Poll, Quote, ScheduledCall,
+};
 pub use edit::EDITABLE_FOR_SECONDS;
 pub use encryption::SecurityCode;
 pub use fanout::ON_DEMAND_HISTORY_SYNC;

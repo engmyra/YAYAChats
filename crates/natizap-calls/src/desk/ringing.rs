@@ -167,6 +167,7 @@ impl CallDesk {
             outcome: CallOutcome::Missed,
             at: ring.at,
             seconds: None,
+            scheduled: None,
         }]);
     }
 

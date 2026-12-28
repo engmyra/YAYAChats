@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use natizap_protocol::{CallOutcome, CallRecord, ChatId};
+use natizap_protocol::{CallOutcome, CallRecord, ChatId, ScheduledCall};
 use rusqlite::{Connection, params};
 
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
@@ -26,6 +26,9 @@ const MIGRATIONS: &[&str] = &[
     // (its longest run under two), so those are the ones made right.
     "UPDATE calls SET seconds = (seconds + 500) / 1000
         WHERE incoming = 1 AND seconds > 10800;",
+    // fix382: a scheduled call's title, end and join link, tab-split
+    // in one column; its start and camera are `at` and `video`.
+    "ALTER TABLE calls ADD COLUMN scheduled TEXT;",
 ];
 
 /// How many calls the history shows.
@@ -62,7 +65,7 @@ impl CallStore {
         let tx = self.connection.transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR REPLACE INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR REPLACE INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for call in calls {
                 insert.execute(params![
@@ -74,6 +77,7 @@ impl CallStore {
                     call.outcome.key(),
                     call.at,
                     call.seconds,
+                    call.scheduled.as_ref().map(encode_scheduled),
                 ])?;
             }
         }
@@ -86,7 +90,7 @@ impl CallStore {
         let tx = self.connection.transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR IGNORE INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for call in calls {
                 insert.execute(params![
@@ -98,6 +102,7 @@ impl CallStore {
                     call.outcome.key(),
                     call.at,
                     call.seconds,
+                    call.scheduled.as_ref().map(encode_scheduled),
                 ])?;
             }
         }
@@ -121,10 +126,47 @@ impl CallStore {
                         .unwrap_or(CallOutcome::Missed),
                     at: row.get("at")?,
                     seconds: row.get("seconds")?,
+                    scheduled: row
+                        .get::<_, Option<String>>("scheduled")?
+                        .as_deref()
+                        .and_then(|stored| {
+                            decode_scheduled(stored, row.get("at").ok()?, row.get("video").ok()?)
+                        }),
                 })
             })?
             .collect()
     }
+}
+
+/// A scheduled call as kept: title, description, end, join link and
+/// canceled, tab-split, the free text cleaned of tabs and newlines.
+fn encode_scheduled(call: &ScheduledCall) -> String {
+    let clean = |field: &str| field.replace(['\t', '\n', '\r'], " ");
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        clean(&call.title),
+        clean(call.description.as_deref().unwrap_or_default()),
+        call.end.map_or_else(String::new, |end| end.to_string()),
+        clean(call.join_link.as_deref().unwrap_or_default()),
+        u8::from(call.canceled),
+    )
+}
+
+fn decode_scheduled(stored: &str, start: i64, video: bool) -> Option<ScheduledCall> {
+    let fields: Vec<&str> = stored.split('\t').collect();
+    let [title, description, end, join_link, canceled] = fields.as_slice() else {
+        return None;
+    };
+    let filled = |field: &str| Some((*field).to_owned()).filter(|field| !field.is_empty());
+    Some(ScheduledCall {
+        title: (*title).to_owned(),
+        description: filled(description),
+        start,
+        end: end.parse().ok(),
+        video,
+        join_link: filled(join_link),
+        canceled: *canceled == "1",
+    })
 }
 
 #[cfg(test)]
@@ -153,6 +195,7 @@ mod tests {
             outcome,
             at,
             seconds: Some(12),
+            scheduled: None,
         }
     }
 
@@ -175,6 +218,36 @@ mod tests {
             [("b", CallOutcome::Answered), ("a", CallOutcome::Answered)]
         );
         assert_eq!(kept[0].seconds, Some(12));
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_a_scheduled_call_upcoming() -> rusqlite::Result<()> {
+        let mut store = CallStore::in_memory()?;
+        let mut upcoming = call("soon", 1_900_000_000, CallOutcome::Upcoming);
+        upcoming.scheduled = Some(ScheduledCall {
+            title: "Ya's call".into(),
+            description: None,
+            start: 1_900_000_000,
+            end: Some(1_900_001_800),
+            video: true,
+            join_link: Some("https://call.whatsapp.com/video/tok".into()),
+            canceled: false,
+        });
+        store.keep(&[upcoming])?;
+        let kept = store.recent()?;
+        assert_eq!(kept[0].outcome, CallOutcome::Upcoming);
+        assert_eq!(
+            kept[0].scheduled.as_ref().map(|call| call.title.as_str()),
+            Some("Ya's call")
+        );
+        assert_eq!(
+            kept[0]
+                .scheduled
+                .as_ref()
+                .and_then(|call| call.join_link.as_deref()),
+            Some("https://call.whatsapp.com/video/tok")
+        );
         Ok(())
     }
 

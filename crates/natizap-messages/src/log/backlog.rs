@@ -282,6 +282,7 @@ impl MessageLog {
                         outcome: CallOutcome::Missed,
                         at: message.sent_at,
                         seconds: None,
+                        scheduled: None,
                     }
                 })
                 .collect()

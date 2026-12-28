@@ -8,6 +8,7 @@ use whatsapp_rust::wacore::types::call::{CallAction, ElsewhereOutcome};
 use whatsapp_rust::wacore::types::events::CallLogSync;
 
 use crate::ChatId;
+use crate::content::{Content, Extra, ScheduledCall};
 use crate::live_call::AnsweredHere;
 
 /// How a call ended.
@@ -23,6 +24,9 @@ pub enum CallOutcome {
     Missed,
     /// It was turned down.
     Declined,
+    /// It is scheduled and has not happened yet (fix382): not a
+    /// history entry, an Upcoming one.
+    Upcoming,
 }
 
 impl CallOutcome {
@@ -34,6 +38,7 @@ impl CallOutcome {
             Self::AnsweredElsewhere => "answered_elsewhere",
             Self::Missed => "missed",
             Self::Declined => "declined",
+            Self::Upcoming => "upcoming",
         }
     }
 
@@ -45,6 +50,7 @@ impl CallOutcome {
             Self::AnsweredElsewhere,
             Self::Missed,
             Self::Declined,
+            Self::Upcoming,
         ]
         .into_iter()
         .find(|outcome| outcome.key() == key)
@@ -68,6 +74,10 @@ pub struct CallRecord {
     pub at: i64,
     /// How long it lasted, when answered.
     pub seconds: Option<u32>,
+    /// The scheduled call it is, when it is one (fix382): its title,
+    /// end and join link, as far as WhatsApp said them. `at` is its
+    /// start and `video` its camera.
+    pub scheduled: Option<ScheduledCall>,
 }
 
 /// A call still ringing.
@@ -114,6 +124,9 @@ impl CallFollower {
         // Calls placed or taken on the phone put no signalling on
         // this socket; the phone syncs them through app state.
         EventKind::CallLogSync,
+        // A scheduled-call invitation in a chat is an Upcoming call
+        // too, whether or not the phone syncs its record (fix382).
+        EventKind::Messages,
     ];
 
     /// The calls `event` finished telling about.
@@ -153,6 +166,7 @@ impl CallFollower {
                 outcome: CallOutcome::Missed,
                 at: missed.timestamp.as_secs(),
                 seconds: None,
+                scheduled: None,
             })],
             // A call the phone made or took, synced after it ended:
             // without this it never showed here at all. The synced
@@ -173,6 +187,7 @@ impl CallFollower {
                         && matches!(record.outcome, CallOutcome::Missed | CallOutcome::Declined);
                     if downgrade
                         || (kept.outcome == record.outcome
+                            && kept.scheduled == record.scheduled
                             && (record.seconds.is_none() || kept.seconds == record.seconds))
                     {
                         return Vec::new();
@@ -186,6 +201,42 @@ impl CallFollower {
                 );
                 vec![self.remember(record)]
             }
+            Event::Messages(_) => event
+                .messages()
+                .iter()
+                .filter_map(|inbound| {
+                    let content = Content::of(&inbound.message)?;
+                    let Some(Extra::ScheduledCall(call)) = content.extra else {
+                        return None;
+                    };
+                    if call.canceled {
+                        return None;
+                    }
+                    let source = &inbound.info.source;
+                    let chat = ChatId::new(&source.chat.to_string());
+                    let group = chat.is_group().then(|| chat.clone());
+                    let peer = if source.is_from_me {
+                        chat
+                    } else {
+                        ChatId::new(&source.sender.to_string())
+                    };
+                    Some(
+                        self.remember(CallRecord {
+                            id: format!("scheduled-{}", inbound.info.id),
+                            peer,
+                            group,
+                            incoming: !source.is_from_me,
+                            video: call.video,
+                            outcome: CallOutcome::Upcoming,
+                            at: call.start,
+                            seconds: call
+                                .end
+                                .and_then(|end| u32::try_from(end - call.start).ok()),
+                            scheduled: Some(call),
+                        }),
+                    )
+                })
+                .collect(),
             Event::HistorySync(history) => history.get().map_or_else(Vec::new, |history| {
                 history
                     .call_log_records
@@ -335,6 +386,7 @@ impl CallFollower {
                                     CallOutcome::Answered | CallOutcome::AnsweredElsewhere
                                 )
                             }),
+                        scheduled: None,
                     }),
                 )
             }
@@ -350,12 +402,13 @@ fn outcome_of(record: &wa::CallLogRecord) -> Option<CallOutcome> {
         CallResult::CONNECTED => CallOutcome::Answered,
         CallResult::ACCEPTEDELSEWHERE => CallOutcome::AnsweredElsewhere,
         CallResult::REJECTED => CallOutcome::Declined,
+        CallResult::UPCOMING => CallOutcome::Upcoming,
         CallResult::MISSED
         | CallResult::CANCELLED
         | CallResult::UNAVAILABLE
         | CallResult::ABANDONED
         | CallResult::FAILED => CallOutcome::Missed,
-        // Not over yet, or a result added later: nothing to file.
+        // Ongoing, or a result added later: nothing to file yet.
         _ => return None,
     })
 }
@@ -381,20 +434,60 @@ fn seconds_of(record: &wa::CallLogRecord) -> Option<u32> {
         .filter(|seconds| *seconds > 0)
 }
 
+/// The scheduled call a phone-kept record is, when it is one: an
+/// Upcoming record, or one WhatsApp types a scheduled call. Its
+/// title is not in the record; the invitation message carries it.
+fn scheduled_of(record: &wa::CallLogRecord, outcome: CallOutcome) -> Option<ScheduledCall> {
+    use wa::call_log_record::CallType;
+    if outcome != CallOutcome::Upcoming && record.call_type != Some(CallType::SCHEDULED_CALL) {
+        return None;
+    }
+    let start = record.start_time?;
+    let video = record.is_video.unwrap_or(false);
+    Some(ScheduledCall {
+        title: String::new(),
+        description: None,
+        start,
+        end: record
+            .duration
+            .filter(|duration| *duration > 0)
+            .map(|duration| start + duration),
+        video,
+        join_link: record
+            .call_link_token
+            .clone()
+            .filter(|token| !token.is_empty())
+            .map(|token| {
+                format!(
+                    "https://call.whatsapp.com/{}/{token}",
+                    if video { "video" } else { "voice" }
+                )
+            }),
+        canceled: false,
+    })
+}
+
 /// A call from the history the phone sends right after linking.
 fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
     let incoming = record.is_incoming.unwrap_or(false);
     let group = record.group_jid.as_deref().map(ChatId::new);
-    let peer = peer_of(record, incoming).or_else(|| group.clone())?;
+    let peer = peer_of(record, incoming)
+        .or_else(|| record.call_creator_jid.as_deref().map(ChatId::new))
+        .or_else(|| group.clone())?;
+    let outcome = outcome_of(record)?;
     Some(CallRecord {
-        id: record.call_id.clone()?,
+        id: record
+            .call_id
+            .clone()
+            .or_else(|| record.scheduled_call_id.clone())?,
         peer,
         group,
         incoming,
         video: record.is_video.unwrap_or(false),
-        outcome: outcome_of(record)?,
+        outcome,
         at: record.start_time?,
         seconds: seconds_of(record),
+        scheduled: scheduled_of(record, outcome),
     })
 }
 
@@ -415,15 +508,17 @@ fn from_synced(sync: &CallLogSync) -> Option<CallRecord> {
             incoming.then(|| ChatId::new(&sync.call_creator_jid.to_non_ad().to_string()))
         })
         .or_else(|| group.clone())?;
+    let outcome = outcome_of(record)?;
     Some(CallRecord {
         id: sync.call_id.clone(),
         peer,
         group,
         incoming,
         video: record.is_video.unwrap_or(false),
-        outcome: outcome_of(record)?,
+        outcome,
         at: record.start_time?,
         seconds: seconds_of(record),
+        scheduled: scheduled_of(record, outcome),
     })
 }
 
@@ -672,11 +767,34 @@ mod tests {
     }
 
     #[test]
+    fn an_upcoming_scheduled_call_is_filed_upcoming() {
+        use wa::call_log_record::{CallResult, CallType};
+        let mut record = phone_record(CallResult::UPCOMING);
+        record.call_type = Some(CallType::SCHEDULED_CALL);
+        record.is_video = Some(true);
+        record.duration = Some(1_800);
+        record.call_link_token = Some("tok".into());
+        let mut follower = CallFollower::new(AnsweredHere::default());
+        let filed = follower.hear(&synced(false, record));
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].outcome, CallOutcome::Upcoming);
+        assert_eq!(filed[0].at, 1_700_000_000);
+        let scheduled = filed[0].scheduled.as_ref().expect("it is scheduled");
+        assert!(scheduled.video);
+        assert_eq!(scheduled.end, Some(1_700_001_800));
+        assert_eq!(
+            scheduled.join_link.as_deref(),
+            Some("https://call.whatsapp.com/video/tok")
+        );
+    }
+
+    #[test]
     fn spells_outcomes_both_ways() {
         for outcome in [
             CallOutcome::Answered,
             CallOutcome::Missed,
             CallOutcome::Declined,
+            CallOutcome::Upcoming,
         ] {
             assert_eq!(CallOutcome::from_key(outcome.key()), Some(outcome));
         }

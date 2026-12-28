@@ -4,11 +4,13 @@
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, Window};
+use natizap_calendar::{NewEvent, When};
 use natizap_chats::{ChatList, ChatListView, ChatPicker, ChatRow, ChatsPicked, PickerDismissed};
 use natizap_messages::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView,
     DocumentTabClosed, DocumentTabRequested, MaximizeToggled, MediaBrowserChanged, MessageLog,
     MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken, PlayRequested,
+    ScheduledCallCalendarRequested, ScheduledCallJoinRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
@@ -185,6 +187,58 @@ impl Root {
             |root, _, CallRequested { peer, video }, cx| {
                 root.desk
                     .update(cx, |desk, cx| desk.place(peer.clone(), *video, cx));
+            },
+        )
+        .detach();
+        // Join call on a scheduled-call invitation card (fix382).
+        cx.subscribe(
+            conversation,
+            |root, _, ScheduledCallJoinRequested { peer, link, video }, cx| {
+                root.desk.update(cx, |desk, cx| {
+                    desk.join_link(peer.clone(), link.clone(), *video, cx);
+                });
+            },
+        )
+        .detach();
+        // Add to calendar on the same card: the app's own calendar,
+        // once per invitation however often it is pressed.
+        cx.subscribe(
+            conversation,
+            |root,
+             _,
+             ScheduledCallCalendarRequested {
+                 chat,
+                 message_id,
+                 call,
+             },
+             cx| {
+                use chrono::{Local, TimeZone as _};
+                let Some(start) = Local.timestamp_opt(call.start, 0).single() else {
+                    return;
+                };
+                let when = When {
+                    date: start.date_naive(),
+                    time: Some(start.time()),
+                };
+                let calendar = root.calendar.read(cx);
+                let already = calendar.events().iter().any(|event| {
+                    event.title == call.title
+                        && event.when == when
+                        && event.chat.as_ref() == Some(chat)
+                });
+                if !already {
+                    calendar.add(NewEvent {
+                        title: if call.title.is_empty() {
+                            "Scheduled call".to_owned()
+                        } else {
+                            call.title.clone()
+                        },
+                        when,
+                        chat: Some(chat.clone()),
+                        people: vec![chat.clone()],
+                        proposal: Some(message_id.clone()),
+                    });
+                }
             },
         )
         .detach();

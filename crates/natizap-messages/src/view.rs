@@ -10,7 +10,7 @@ use gpui::{
 };
 use natizap_playback::Recorder;
 use natizap_profiles::ProfilePictures;
-use natizap_protocol::{ChatId, ContentKind, Reply};
+use natizap_protocol::{ChatId, ContentKind, Reply, ScheduledCall};
 use natizap_spelling::Spelling;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
@@ -400,6 +400,34 @@ pub struct CallRequested {
 }
 
 impl EventEmitter<CallRequested> for ConversationView {}
+
+/// The user pressed Join call on a scheduled-call invitation
+/// (fix382): join its call link, filed under the open chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledCallJoinRequested {
+    /// The chat the invitation is in.
+    pub peer: ChatId,
+    /// The call link to join.
+    pub link: String,
+    /// With the camera on.
+    pub video: bool,
+}
+
+impl EventEmitter<ScheduledCallJoinRequested> for ConversationView {}
+
+/// The user pressed Add to calendar on a scheduled-call invitation
+/// (fix382).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledCallCalendarRequested {
+    /// The chat the invitation is in.
+    pub chat: ChatId,
+    /// The invitation message's id, so adding twice adds once.
+    pub message_id: String,
+    /// The scheduled call to put on the calendar.
+    pub call: ScheduledCall,
+}
+
+impl EventEmitter<ScheduledCallCalendarRequested> for ConversationView {}
 
 /// The user clicked a phone number in a message, to chat with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1340,5 +1368,47 @@ impl ConversationView {
             return;
         };
         cx.emit(CallRequested { peer: chat, video });
+    }
+
+    /// Joins `call` by its link, as its invitation card's Join call
+    /// button does (fix382); no link, no join to ask for.
+    pub(crate) fn join_scheduled(&mut self, call: &ScheduledCall, cx: &mut Context<Self>) {
+        let (Some(link), Some(chat)) = (
+            call.join_link.clone(),
+            self.log
+                .read(cx)
+                .open_chat(self.pane)
+                .map(|chat| chat.id.clone()),
+        ) else {
+            return;
+        };
+        cx.emit(ScheduledCallJoinRequested {
+            peer: chat,
+            link,
+            video: call.video,
+        });
+    }
+
+    /// Puts `call` on the calendar, as its invitation card's Add to
+    /// calendar button does (fix382).
+    pub(crate) fn calendar_scheduled(
+        &mut self,
+        message_id: &str,
+        call: &ScheduledCall,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self
+            .log
+            .read(cx)
+            .open_chat(self.pane)
+            .map(|chat| chat.id.clone())
+        else {
+            return;
+        };
+        cx.emit(ScheduledCallCalendarRequested {
+            chat,
+            message_id: message_id.to_owned(),
+            call: call.clone(),
+        });
     }
 }

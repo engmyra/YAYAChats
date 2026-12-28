@@ -91,5 +91,6 @@ pub use view::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView, DocumentMedia,
     DocumentTabClosed, DocumentTabRequested, DraftsChanged, DraggedPane, HeaderNotes, HeaderTag,
     MaximizeToggled, MediaBrowserChanged, MuteRequested, PlanDismissed, PlanOffer, PlanTaken,
-    PlayRequested, ProfileRequested, StickerFavoriteToggled, Tiling, VoiceBar,
+    PlayRequested, ProfileRequested, ScheduledCallCalendarRequested, ScheduledCallJoinRequested,
+    StickerFavoriteToggled, Tiling, VoiceBar,
 };

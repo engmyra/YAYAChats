@@ -98,6 +98,14 @@ pub(super) fn row_content(bubble: &Bubble, media_detail: Option<SharedString>) -
                         .first()
                         .map(|card| SharedString::from(card.name.clone())),
                 ),
+                Some(Extra::ScheduledCall(call)) => (
+                    Some(if call.video {
+                        ContentKind::VideoCall
+                    } else {
+                        ContentKind::VoiceCall
+                    }),
+                    Some(SharedString::from(call.title.clone())),
+                ),
                 Some(Extra::Place(place)) => (
                     Some(ContentKind::Location),
                     place

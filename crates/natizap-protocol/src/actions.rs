@@ -258,6 +258,48 @@ pub(crate) async fn send_extra(
                 secret: Some(secret.into_bytes().to_vec()),
             });
         }
+        // A scheduled call (fix382): a call link to join by, made
+        // here when the invitation does not carry one yet, inside
+        // WhatsApp's event message with `isScheduleCall`, which is
+        // what the phone shows as the invitation card and in its
+        // Calls Upcoming list.
+        Extra::ScheduledCall(call) => {
+            let join_link = match call.join_link.clone() {
+                Some(link) => link,
+                None => {
+                    use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
+                    let media = if call.video {
+                        CallLinkMedia::Video
+                    } else {
+                        CallLinkMedia::Audio
+                    };
+                    client
+                        .voip()
+                        .create_call_link(media)
+                        .await
+                        .map_err(|error| rejected(&error))?
+                        .url()
+                }
+            };
+            let mut params = whatsapp_rust::EventCreationParams::builder()
+                .name(call.title.clone())
+                .build();
+            params.description = call.description.clone();
+            params.start_time = Some(call.start);
+            params.end_time = call.end;
+            params.join_link = Some(join_link);
+            params.is_scheduled_call = Some(true);
+            let (sent, _, secret) = client
+                .events()
+                .create(to, params)
+                .await
+                .map_err(|error| rejected(&error))?
+                .into_parts();
+            return Ok(Sent {
+                id: sent.message_id.into_string(),
+                secret: Some(secret.into_bytes().to_vec()),
+            });
+        }
         Extra::Cards(cards) => {
             let contact = |card: &Card| {
                 let mut contact = wa::message::ContactMessage::default();

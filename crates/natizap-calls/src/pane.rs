@@ -11,10 +11,11 @@ use gpui::{
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{CallOutcome, CallRecord, ChatId};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT};
-use natizap_ui::{Button, ButtonVariant, Icon, Tr as _, avatar, call_length};
+use natizap_ui::{Button, ButtonVariant, Icon, Tr as _, avatar, call_length, dialog};
 
 use crate::group::CallGroup;
 use crate::log::CallLog;
+use crate::schedule_composer::{ScheduleComposer, ScheduleDropped, ScheduleWritten};
 
 const AVATAR: f32 = 44.0;
 
@@ -37,6 +38,8 @@ pub struct CallsPane {
     pictures: Entity<ProfilePictures>,
     /// Rows opened to show each call, by their newest call's id.
     open: HashSet<String>,
+    /// The scheduled call being written, while the dialog shows.
+    scheduling: Option<Entity<ScheduleComposer>>,
 }
 
 impl std::fmt::Debug for CallsPane {
@@ -47,6 +50,19 @@ impl std::fmt::Debug for CallsPane {
 
 impl EventEmitter<CallChatRequested> for CallsPane {}
 impl EventEmitter<CallBackRequested> for CallsPane {}
+impl EventEmitter<ScheduleWritten> for CallsPane {}
+impl EventEmitter<ScheduledJoinRequested> for CallsPane {}
+
+/// The user pressed Join on an Upcoming scheduled call (fix382).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledJoinRequested {
+    /// Who the call is with, as its row names them.
+    pub peer: ChatId,
+    /// The call link to join.
+    pub link: String,
+    /// With the camera on.
+    pub video: bool,
+}
 
 impl CallsPane {
     /// Shows `log`'s calls.
@@ -61,7 +77,99 @@ impl CallsPane {
             log,
             pictures,
             open: HashSet::new(),
+            scheduling: None,
         }
+    }
+
+    /// One Upcoming scheduled call (fix382): its title, who it is
+    /// with and when, and Join while it carries a link to join by.
+    fn upcoming_row(&self, call: &CallRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = *cx.theme();
+        let chat = call.group.clone().unwrap_or_else(|| call.peer.clone());
+        let organizer = self.log.read(cx).title(&chat);
+        let picture = self
+            .pictures
+            .update(cx, |pictures, cx| pictures.picture(&chat, cx));
+        let scheduled = call.scheduled.clone();
+        let title = scheduled
+            .as_ref()
+            .map(|scheduled| scheduled.title.clone())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| format!("{organizer}'s call"));
+        let opening = chat.clone();
+        let join = scheduled
+            .as_ref()
+            .and_then(|scheduled| scheduled.join_link.clone())
+            .filter(|_| !scheduled.as_ref().is_some_and(|s| s.canceled))
+            .map(|link| {
+                let (peer, video) = (chat.clone(), call.video);
+                Button::new(SharedString::from(format!("join-{}", call.id)))
+                    .label(cx.tr("Join"))
+                    .icon(if video { Icon::Video } else { Icon::Call })
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ScheduledJoinRequested {
+                            peer: peer.clone(),
+                            link: link.clone(),
+                            video,
+                        });
+                    }))
+            });
+        div()
+            .id(SharedString::from(format!("upcoming-{}", call.id)))
+            .mx_2()
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded_lg()
+            .cursor_pointer()
+            .hover(|row| row.bg(theme.hover))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(CallChatRequested(opening.clone()));
+            }))
+            .child(avatar(chat.as_str(), &organizer, picture, px(AVATAR)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(format!("{organizer} \u{b7} {}", upcoming_when(call, cx))),
+                    ),
+            )
+            .children(join)
+    }
+
+    /// The schedule dialog, while it shows.
+    fn schedule_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let theme = *cx.theme();
+        let composer = self.scheduling.clone()?;
+        let view = cx.weak_entity();
+        Some(dialog(
+            window,
+            composer,
+            move |_, cx| {
+                let _ = view.update(cx, |pane, cx| {
+                    pane.scheduling = None;
+                    cx.notify();
+                });
+            },
+            theme,
+        ))
     }
 
     fn row(&self, group: &CallGroup, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -181,14 +289,22 @@ fn call_back(call: &CallRecord, cx: &mut Context<CallsPane>) -> Option<Button> {
 }
 
 impl Render for CallsPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        let upcoming: Vec<_> = self
+            .log
+            .read(cx)
+            .upcoming()
+            .iter()
+            .map(|call| self.upcoming_row(call, cx).into_any_element())
+            .collect();
         let groups = self.log.read(cx).groups();
         let rows: Vec<_> = groups
             .iter()
             .map(|group| self.row(group, cx).into_any_element())
             .collect();
-        let empty = rows.is_empty();
+        let empty = rows.is_empty() && upcoming.is_empty();
+        let dialog = self.schedule_dialog(window, cx);
         div()
             .size_full()
             .flex()
@@ -199,10 +315,41 @@ impl Render for CallsPane {
                     .px_5()
                     .pt_4()
                     .pb_2()
-                    .font_family(DISPLAY_FONT)
-                    .text_size(px(24.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child(cx.tr("Calls")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(DISPLAY_FONT)
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(cx.tr("Calls")),
+                    )
+                    .child(
+                        Button::new("schedule-call")
+                            .label(cx.tr("Schedule"))
+                            .icon(Icon::Calendar)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                let composer = cx.new(|cx| ScheduleComposer::new(window, cx));
+                                cx.subscribe(
+                                    &composer,
+                                    |pane, _, written: &ScheduleWritten, cx| {
+                                        pane.scheduling = None;
+                                        cx.emit(written.clone());
+                                        cx.notify();
+                                    },
+                                )
+                                .detach();
+                                cx.subscribe(&composer, |pane, _, _: &ScheduleDropped, cx| {
+                                    pane.scheduling = None;
+                                    cx.notify();
+                                })
+                                .detach();
+                                pane.scheduling = Some(composer);
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -211,6 +358,29 @@ impl Render for CallsPane {
                     .min_h_0()
                     .overflow_y_scroll()
                     .pb_3()
+                    .when(!upcoming.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .px_5()
+                                .pt_2()
+                                .pb_1()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr("Upcoming")),
+                        )
+                        .children(upcoming)
+                        .child(
+                            div()
+                                .px_5()
+                                .pt_3()
+                                .pb_1()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr("Recent")),
+                        )
+                    })
                     .children(rows)
                     .when(empty, |list| {
                         list.child(
@@ -223,6 +393,36 @@ impl Render for CallsPane {
                         )
                     }),
             )
+            .children(dialog)
+    }
+}
+
+/// When an Upcoming call is: "Today \u{b7} 8:30 - 9:00 PM", the day
+/// named when it is not today (fix382).
+fn upcoming_when(call: &CallRecord, cx: &App) -> String {
+    let Some(start) = Local.timestamp_opt(call.at, 0).single() else {
+        return String::new();
+    };
+    let today = Local::now().date_naive();
+    let day = if start.date_naive() == today {
+        cx.tr("Today").to_owned()
+    } else if start.date_naive() == today + chrono::Duration::days(1) {
+        cx.tr("Tomorrow").to_owned()
+    } else {
+        start.format("%a, %b %-d").to_string()
+    };
+    match call
+        .scheduled
+        .as_ref()
+        .and_then(|scheduled| scheduled.end)
+        .and_then(|end| Local.timestamp_opt(end, 0).single())
+    {
+        Some(end) if end.date_naive() == start.date_naive() => format!(
+            "{day} \u{b7} {} - {}",
+            start.format("%-I:%M"),
+            end.format("%-I:%M %p")
+        ),
+        _ => format!("{day} \u{b7} {}", start.format("%-I:%M %p")),
     }
 }
 
@@ -238,6 +438,7 @@ fn summary(call: &CallRecord, cx: &App) -> impl IntoElement + use<> {
         (false, CallOutcome::Missed) => (Icon::Call, "Not answered"),
         (false, CallOutcome::Declined) => (Icon::Call, "Declined"),
         (false, CallOutcome::Answered | CallOutcome::AnsweredElsewhere) => (Icon::Call, "Outgoing"),
+        (_, CallOutcome::Upcoming) => (Icon::Calendar, "Scheduled"),
     };
     let kind = cx.tr(if call.video { "Video" } else { "Voice" });
     let word = cx.tr(word);

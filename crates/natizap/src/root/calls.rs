@@ -6,10 +6,13 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Window, div, px, rgb, size};
 use natizap_calls::{
     CallBackRequested, CallBar, CallChatRequested, CallDesk, CallLog, CallPoppedOut, CallStage,
-    CallWindow, CallsPane, RingCard, SharePicker, VideoPanel,
+    CallWindow, CallsPane, RingCard, ScheduleWritten, ScheduledJoinRequested, SharePicker,
+    VideoPanel,
 };
-use natizap_chats::ChatList;
+use natizap_chats::{ChatList, ChatPicker, ChatsPicked, PickerDismissed};
 use natizap_profiles::ProfilePictures;
+use natizap_protocol::{CallOutcome, CallRecord, Extra};
+use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
 
 use super::{Place, Root};
@@ -161,6 +164,94 @@ impl Root {
                 root.desk
                     .update(cx, |desk, cx| desk.place(peer.clone(), *video, cx));
             })
+            .detach();
+            // Join on an Upcoming scheduled call (fix382).
+            cx.subscribe(
+                &pane,
+                |root, _, ScheduledJoinRequested { peer, link, video }, cx| {
+                    root.desk.update(cx, |desk, cx| {
+                        desk.join_link(peer.clone(), link.clone(), *video, cx);
+                    });
+                },
+            )
+            .detach();
+            // A scheduled call written in the Calls place: pick who
+            // is invited, make one call link for all of them, and
+            // send each picked chat the invitation card (fix382).
+            cx.subscribe_in(
+                &pane,
+                window,
+                |root, _, ScheduleWritten(call), window, cx| {
+                    let call = call.clone();
+                    let picker = cx.new(|cx| {
+                        ChatPicker::new(
+                            cx.tr("Invite to scheduled call"),
+                            root.chats.clone(),
+                            root.pictures.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    cx.subscribe(&picker, move |root, _, picked: &ChatsPicked, cx| {
+                        let chats = picked.chats.clone();
+                        root.picker = None;
+                        cx.notify();
+                        if chats.is_empty() {
+                            return;
+                        }
+                        let call = call.clone();
+                        let made = root.protocol.read(cx).create_call_link(call.video, cx);
+                        let (messages, calls) = (root.messages.clone(), root.calls.clone());
+                        cx.spawn(async move |_, cx| {
+                            let link = match made.await {
+                                Ok(link) => link,
+                                Err(error) => {
+                                    tracing::warn!(%error, "no call link for the scheduled call");
+                                    return;
+                                }
+                            };
+                            let mut call = call;
+                            call.join_link = Some(link.clone());
+                            let _ = messages.update(cx, |log, cx| {
+                                for chat in &chats {
+                                    log.send_extra_to(
+                                        chat.clone(),
+                                        Extra::ScheduledCall(call.clone()),
+                                        cx,
+                                    );
+                                }
+                            });
+                            // Its own Upcoming row at once; the phone's
+                            // record, when it syncs, is the same call and
+                            // the list shows it once.
+                            let _ = calls.update(cx, |log, _| {
+                                log.import(vec![CallRecord {
+                                    id: format!("scheduled-{}-{link}", call.start),
+                                    peer: chats[0].clone(),
+                                    group: chats[0].is_group().then(|| chats[0].clone()),
+                                    incoming: false,
+                                    video: call.video,
+                                    outcome: CallOutcome::Upcoming,
+                                    at: call.start,
+                                    seconds: call
+                                        .end
+                                        .and_then(|end| u32::try_from(end - call.start).ok()),
+                                    scheduled: Some(call),
+                                }]);
+                            });
+                        })
+                        .detach();
+                    })
+                    .detach();
+                    cx.subscribe(&picker, |root, _, _: &PickerDismissed, cx| {
+                        root.picker = None;
+                        cx.notify();
+                    })
+                    .detach();
+                    root.picker = Some(picker);
+                    cx.notify();
+                },
+            )
             .detach();
             self.places.calls = Some(pane);
         }

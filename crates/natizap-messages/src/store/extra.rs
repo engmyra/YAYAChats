@@ -5,6 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use natizap_protocol::{
     Answer, Button, ButtonAction, Buttons, CallDetails, CallOutcome, Card, Extra, Place, Poll,
+    ScheduledCall,
 };
 
 pub(super) fn encode(extra: &Extra) -> String {
@@ -56,6 +57,16 @@ pub(super) fn encode(extra: &Extra) -> String {
         )
         .collect::<Vec<_>>()
         .join("\n"),
+        Extra::ScheduledCall(call) => format!(
+            "scheduled\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            clean(&call.title),
+            clean(call.description.as_deref().unwrap_or_default()),
+            call.start,
+            call.end.map_or_else(String::new, |end| end.to_string()),
+            u8::from(call.video),
+            clean(call.join_link.as_deref().unwrap_or_default()),
+            u8::from(call.canceled),
+        ),
         Extra::Buttons(buttons) => std::iter::once(format!(
             "buttons\t{}",
             clean(buttons.footer.as_deref().unwrap_or_default())
@@ -123,6 +134,24 @@ pub(super) fn decode(stored: &str) -> Option<Extra> {
                     _ => None,
                 })
                 .collect(),
+        })),
+        [
+            "scheduled",
+            title,
+            description,
+            start,
+            end,
+            video,
+            join_link,
+            canceled,
+        ] => Some(Extra::ScheduledCall(ScheduledCall {
+            title: (*title).to_owned(),
+            description: filled(description),
+            start: start.parse().ok()?,
+            end: end.parse().ok(),
+            video: *video == "1",
+            join_link: filled(join_link),
+            canceled: *canceled == "1",
         })),
         ["buttons", footer] => Some(Extra::Buttons(Buttons {
             footer: Some((*footer).to_owned()).filter(|footer| !footer.is_empty()),
@@ -246,6 +275,20 @@ mod tests {
         assert_eq!(read.latitude_e7, -235_614_140);
         assert!(read.live);
         assert_eq!(read.url, None);
+    }
+
+    #[test]
+    fn keeps_a_scheduled_call_invitation() {
+        let call = Extra::ScheduledCall(ScheduledCall {
+            title: "Ya's call".into(),
+            description: None,
+            start: 1_767_000_000,
+            end: Some(1_767_001_800),
+            video: true,
+            join_link: Some("https://call.whatsapp.com/video/tok".into()),
+            canceled: false,
+        });
+        assert_eq!(decode(&encode(&call)), Some(call));
     }
 
     #[test]

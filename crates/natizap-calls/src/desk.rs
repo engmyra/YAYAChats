@@ -539,6 +539,29 @@ impl CallDesk {
         self.start(call, cx);
     }
 
+    /// Joins the scheduled call at `link` (fix382), shown and filed
+    /// under `peer`, the chat its invitation is in, with the camera
+    /// on for a `video` call, unless a call is under way already.
+    pub fn join_link(&mut self, peer: ChatId, link: String, video: bool, cx: &mut Context<Self>) {
+        if self.call.is_some() {
+            return;
+        }
+        let at = now();
+        let (video, ends) = if video {
+            Self::video_for_call(cx).unzip()
+        } else {
+            (None, None)
+        };
+        let call = NewCall {
+            peer,
+            at,
+            video,
+            begin: Begin::JoinLink(link, ends),
+            message: None,
+        };
+        self.start(call, cx);
+    }
+
     /// Answers the call ringing longest. A call under way ends first.
     pub fn answer(&mut self, cx: &mut Context<Self>) {
         let Some(ring) = self.rings.first().cloned() else {

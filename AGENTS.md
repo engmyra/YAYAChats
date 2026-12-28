@@ -646,7 +646,17 @@ poster's chat.
 The binary tells the `StatusBook` who people are and who the account's
 contacts are, and the chat list who has a status
 (`ChatListView::set_status_rings`). Its Calls button shows the calls'
-`CallsPane`, whose `CallChatRequested` opens that chat. The call history
+`CallsPane`, whose `CallChatRequested` opens that chat. Scheduled
+calls (fix382) show there under Upcoming and as an invitation card
+in their chat (title, when, WhatsApp video/voice call, Join call,
+Add to calendar): WhatsApp's event message with `isScheduleCall`
+and a call link, the older scheduled-call creation message (no
+link, so no Join), a sharable event invite with a call link, and
+the phone's Upcoming call-log records are all read; Join joins the
+link through the library's call-link call, Add to calendar puts it
+on the app's calendar once, and the pane's Schedule button writes
+one (title, when, duration, video or voice), picks who is invited,
+makes one call link and sends each picked chat the invitation. The call history
 (`CallLog`) emits `CallsFiled` for the calls it files, which the binary
 hands to `MessageLog::file_calls` so each shows in its chat; calls the
 phone made or took, which put no signalling on this socket, file from

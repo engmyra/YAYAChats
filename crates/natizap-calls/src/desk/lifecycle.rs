@@ -37,6 +37,9 @@ pub(super) enum Begin {
     Place(Option<Video>),
     /// Answering a call that rings.
     Answer(Ring, Option<Video>),
+    /// Joining a scheduled call by its link (fix382), with video's
+    /// ends for a video call.
+    JoinLink(String, Option<Video>),
 }
 
 impl Begin {
@@ -55,6 +58,7 @@ impl Begin {
         match self {
             Self::Place(video) => protocol.place_call(peer, voice, video, cx),
             Self::Answer(ring, video) => protocol.answer_call(&ring, voice, video, cx),
+            Self::JoinLink(link, video) => protocol.join_call_link(&link, voice, video, cx),
         }
     }
 }
@@ -373,6 +377,7 @@ impl CallDesk {
                 },
                 at: call.at,
                 seconds,
+                scheduled: None,
             };
             log.read(cx).import(vec![record]);
         }

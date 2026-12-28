@@ -426,10 +426,16 @@ fn bubble(
                     && message.media.is_none()
                     && message.extra.is_none())
                 .then(|| message.kind.label()),
-                text: message
-                    .text
-                    .as_deref()
-                    .map(|text| Text::parse(text, senders)),
+                // A scheduled call's card carries its title; the
+                // text kept for previews would repeat it (fix382).
+                text: (!matches!(message.extra, Some(Extra::ScheduledCall(_))))
+                    .then(|| {
+                        message
+                            .text
+                            .as_deref()
+                            .map(|text| Text::parse(text, senders))
+                    })
+                    .flatten(),
                 extra: message.extra.clone(),
                 edited: message.edited,
             }

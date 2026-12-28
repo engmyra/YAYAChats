@@ -62,6 +62,7 @@ mod tests {
             outcome,
             at,
             seconds: None,
+            scheduled: None,
         }
     }
 

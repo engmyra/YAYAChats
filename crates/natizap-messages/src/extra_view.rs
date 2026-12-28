@@ -1,12 +1,13 @@
 //! Shared contacts, places, polls and a business's buttons inside a
 //! bubble.
 
+use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, FontWeight, SharedString, WeakEntity, div, px,
     rgb, svg,
 };
-use natizap_protocol::{ButtonAction, Buttons, Card, ChatId, Extra, Reply};
+use natizap_protocol::{ButtonAction, Buttons, Card, ChatId, Extra, Reply, ScheduledCall};
 use natizap_ui::theme::Theme;
 use natizap_ui::{Icon, Tr as _, avatar, separator};
 
@@ -45,6 +46,7 @@ pub(crate) fn render_extra(
         Extra::Poll(question) => {
             poll_view(id, question, poll, &shown.faces, view, theme, cx).into_any_element()
         }
+        Extra::ScheduledCall(call) => scheduled_card(id, call, view, theme, cx).into_any_element(),
         // Buttons sit under the text, and a call's bubble draws it whole.
         Extra::Buttons(_) | Extra::Call(_) => return None,
     })
@@ -211,4 +213,173 @@ fn contact(
                     .child(cx.tr("Message")),
             )
         }))
+}
+
+/// A scheduled-call invitation as the phone draws it (fix382):
+/// calendar mark, title, when, WhatsApp video/voice call, and
+/// full-width Join call and Add to calendar rows. Join shows only
+/// with a link to join by; without one the card says so plainly
+/// instead of offering a button that does nothing.
+fn scheduled_card(
+    id: &str,
+    call: &ScheduledCall,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> Div {
+    let title = if call.title.is_empty() {
+        cx.tr("Scheduled call").to_owned()
+    } else {
+        call.title.clone()
+    };
+    let kind = cx.tr(if call.video {
+        "WhatsApp video call"
+    } else {
+        "WhatsApp voice call"
+    });
+    let mut card = div()
+        .min_w(px(260.0))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    svg()
+                        .path(Icon::Calendar.path())
+                        .size(px(20.0))
+                        .flex_none()
+                        .text_color(rgb(theme.accent)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(theme.muted))
+                .child(scheduled_when(call, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(px(13.0))
+                .text_color(rgb(theme.muted))
+                .child(
+                    svg()
+                        .path(if call.video {
+                            Icon::Video.path()
+                        } else {
+                            Icon::Call.path()
+                        })
+                        .size(px(15.0))
+                        .flex_none()
+                        .text_color(rgb(theme.muted)),
+                )
+                .child(kind),
+        );
+    if let Some(description) = &call.description {
+        card = card.child(div().text_size(px(13.0)).child(description.clone()));
+    }
+    if call.canceled {
+        return card.child(
+            div()
+                .pt_1()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.alert))
+                .child(cx.tr("Canceled")),
+        );
+    }
+    let row = |label: &'static str, theme: Theme| {
+        div()
+            .w_full()
+            .py_2()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .text_size(px(14.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme.link))
+            .cursor_pointer()
+            .hover(|row| row.bg(theme.hover))
+            .on_mouse_down(gpui::MouseButton::Left, |event, _, cx| {
+                if event.click_count >= 2 {
+                    cx.stop_propagation();
+                }
+            })
+            .child(label)
+    };
+    if call.join_link.is_some() {
+        let (view, joined) = (view.clone(), call.clone());
+        card = card.child(
+            row(cx.tr("Join call"), theme)
+                .id(SharedString::from(format!("{id}-join-call")))
+                .on_click(move |_, _, cx| {
+                    let joined = joined.clone();
+                    let _ = view.update(cx, |view, cx| view.join_scheduled(&joined, cx));
+                }),
+        );
+    } else {
+        card = card.child(
+            div()
+                .pt_1()
+                .text_size(px(12.5))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr(
+                    "This invitation carries no join link, so it can only be joined from the phone.",
+                )),
+        );
+    }
+    let (view, message_id, added) = (view.clone(), id.to_owned(), call.clone());
+    card.child(
+        row(cx.tr("Add to calendar"), theme)
+            .id(SharedString::from(format!("{id}-add-calendar")))
+            .on_click(move |_, _, cx| {
+                let added = added.clone();
+                let _ = view.update(cx, |view, cx| {
+                    view.calendar_scheduled(&message_id, &added, cx);
+                });
+            }),
+    )
+}
+
+/// When a scheduled call is, as the phone writes it: "Today, Dec 28
+/// \u{b7} 8:30 - 9:00 PM", the day named when it is not today.
+fn scheduled_when(call: &ScheduledCall, cx: &App) -> String {
+    let Some(start) = Local.timestamp_opt(call.start, 0).single() else {
+        return String::new();
+    };
+    let today = Local::now().date_naive();
+    let day = if start.date_naive() == today {
+        format!("{}, {}", cx.tr("Today"), start.format("%b %-d"))
+    } else if start.date_naive() == today + chrono::Duration::days(1) {
+        format!("{}, {}", cx.tr("Tomorrow"), start.format("%b %-d"))
+    } else {
+        start.format("%a, %b %-d").to_string()
+    };
+    let from = start.format("%-I:%M %p").to_string();
+    match call
+        .end
+        .and_then(|end| Local.timestamp_opt(end, 0).single())
+    {
+        Some(end) if end.date_naive() == start.date_naive() => {
+            // One meridiem for the range, as the phone writes it.
+            let from = start.format("%-I:%M").to_string();
+            format!("{day} \u{b7} {from} - {}", end.format("%-I:%M %p"))
+        }
+        Some(end) => format!("{day} \u{b7} {from} - {}", end.format("%b %-d, %-I:%M %p")),
+        None => format!("{day} \u{b7} {from}"),
+    }
 }
