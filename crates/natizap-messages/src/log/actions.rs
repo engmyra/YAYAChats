@@ -15,11 +15,15 @@ use crate::poll::Ballot;
 use crate::send_preview::SendAs;
 
 impl MessageLog {
-    /// Deletes this account's own message in the open chat for everyone.
+    /// Deletes a message in the open chat for everyone: this account's
+    /// own, or another member's where this account is a group admin
+    /// (fix353b).
     pub(crate) fn delete_for_everyone(
         &mut self,
         pane: Pane,
         message_id: String,
+        from_me: bool,
+        sender: Option<&ChatId>,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
@@ -36,7 +40,7 @@ impl MessageLog {
         let deleting = self
             .protocol
             .read(cx)
-            .delete_for_everyone(&chat, message_id.clone(), cx);
+            .delete_for_everyone(&chat, message_id.clone(), from_me, sender, cx);
         self.send_input(Input::from(MessageChange::Deleted {
             chat,
             id: message_id,

@@ -218,11 +218,18 @@ impl ConversationView {
     /// for the rest either way.
     fn delete_marked(&mut self, for_everyone: bool, cx: &mut Context<Self>) {
         let marked = self.marked(cx);
+        let admin = self.own_admin(cx);
         self.log.update(cx, |log, cx| {
             for bubble in marked {
                 let id = bubble.id.to_string();
-                if for_everyone && can_delete_for_everyone(&bubble) {
-                    log.delete_for_everyone(self.pane, id, cx);
+                if for_everyone && can_delete_for_everyone(&bubble, admin) {
+                    log.delete_for_everyone(
+                        self.pane,
+                        id,
+                        bubble.from_me,
+                        bubble.participant.as_ref(),
+                        cx,
+                    );
                 } else {
                     log.delete_for_me(
                         self.pane,
@@ -406,6 +413,7 @@ impl ConversationView {
             return None;
         }
         let marked = self.marked(cx);
+        let admin = self.own_admin(cx);
         let view = cx.weak_entity();
         let close = {
             let view = view.clone();
@@ -418,8 +426,13 @@ impl ConversationView {
                 });
             }
         };
-        let all_mine = !marked.is_empty() && marked.iter().all(can_delete_for_everyone);
-        let any_mine = marked.iter().any(can_delete_for_everyone);
+        let all_mine = !marked.is_empty()
+            && marked
+                .iter()
+                .all(|bubble| can_delete_for_everyone(bubble, admin));
+        let any_mine = marked
+            .iter()
+            .any(|bubble| can_delete_for_everyone(bubble, admin));
         let title = match marked.len() {
             1 => cx.tr("Delete message?").to_owned(),
             count => fill(
@@ -480,8 +493,23 @@ fn check(marked: bool, theme: Theme) -> Div {
         })
 }
 
-/// Whether `bubble` may be deleted for everyone: this account's own,
-/// not deleted already, and WhatsApp took it.
-fn can_delete_for_everyone(bubble: &Bubble) -> bool {
-    bubble.from_me && !matches!(bubble.body, Body::Deleted) && bubble.delivery != Delivery::Failed
+/// Whether `bubble` may be deleted for everyone: this account's own, or
+/// another member's where this account is a group admin (fix353b), not
+/// deleted already, and WhatsApp took it.
+fn can_delete_for_everyone(bubble: &Bubble, admin: bool) -> bool {
+    (bubble.from_me || admin)
+        && !matches!(bubble.body, Body::Deleted)
+        && bubble.delivery != Delivery::Failed
+}
+
+impl ConversationView {
+    /// Whether this account is an admin of the open chat, where it is a
+    /// group: what lets it delete another member's message for everyone
+    /// (fix353b).
+    pub(super) fn own_admin(&self, cx: &Context<Self>) -> bool {
+        self.log
+            .read(cx)
+            .group(self.pane)
+            .is_some_and(|group| group.own_admin)
+    }
 }

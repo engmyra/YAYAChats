@@ -245,19 +245,24 @@ impl Protocol {
         })
     }
 
-    /// Deletes this account's own message in `chat` for everyone.
+    /// Deletes a message in `chat` for everyone: this account's own, or
+    /// another member's where this account is a group admin (fix353b).
+    /// `from_me` says this account wrote it; `sender` wrote it otherwise,
+    /// in groups (`None` in one-to-one chats).
     pub fn delete_for_everyone(
         &self,
         chat: &ChatId,
         message_id: String,
+        from_me: bool,
+        sender: Option<&ChatId>,
         cx: &App,
     ) -> Task<Result<(), ActionError>> {
-        let chat = match actions::jid(chat) {
-            Ok(chat) => chat,
-            Err(error) => return Task::ready(Err(error)),
+        let (chat, sender) = match (actions::jid(chat), sender.map(actions::jid).transpose()) {
+            (Ok(chat), Ok(sender)) => (chat, sender),
+            (Err(error), _) | (_, Err(error)) => return Task::ready(Err(error)),
         };
         self.connection.run(cx, move |client| {
-            actions::delete_for_everyone(client, chat, message_id)
+            actions::delete_for_everyone(client, chat, message_id, sender, from_me)
         })
     }
 

@@ -7,7 +7,7 @@ use whatsapp_rust::prelude::{Client, MessageBuilderExt as _, MessageExt as _, Me
 use whatsapp_rust::wacore::iq::groups::ParticipantType;
 use whatsapp_rust::wacore_binary::JidExt as _;
 use whatsapp_rust::{
-    Freshness, Jid, MessageId, MessageRef, PinDuration, RevokeType, SendOptions, SendRequest,
+    Freshness, Jid, MessageId, MessageRef, PinDuration, SendOptions, SendRequest,
 };
 
 use crate::ChatId;
@@ -294,14 +294,20 @@ fn vcard(card: &Card) -> String {
     format!("BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\n{phone}END:VCARD")
 }
 
-/// Deletes this account's own message for everyone in the chat.
+/// Deletes a message for everyone in the chat: this account's own, or
+/// another member's where this account is a group admin (fix353b). The
+/// library picks the revoke scope from the reference, and the server is
+/// what enforces admin rights.
 pub(crate) async fn delete_for_everyone(
     client: Arc<Client>,
     chat: Jid,
     message_id: String,
+    sender: Option<Jid>,
+    from_me: bool,
 ) -> Result<(), ActionError> {
+    let target = message_ref(&chat, &message_id, sender.as_ref(), from_me)?;
     client
-        .revoke_message_raw(chat, message_id, RevokeType::Sender)
+        .revoke_message(&target)
         .await
         .map(drop)
         .map_err(|error| ActionError::Rejected(error.to_string()))

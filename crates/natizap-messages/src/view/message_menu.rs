@@ -100,7 +100,8 @@ impl ConversationView {
             }
             MessagePopup::Deleting(id) => {
                 let bubble = self.bubble(id, cx)?;
-                Some(Self::delete_dialog(&bubble, cx).into_any_element())
+                let admin = self.own_admin(cx);
+                Some(Self::delete_dialog(&bubble, admin, cx).into_any_element())
             }
             MessagePopup::Pinning(id) => {
                 let bubble = self.bubble(id, cx)?;
@@ -333,9 +334,10 @@ impl ConversationView {
         })
     }
 
-    /// Delete for everyone, offered for this account's own messages only,
-    /// or for this account's devices.
-    fn delete_dialog(bubble: &Bubble, cx: &mut Context<Self>) -> AlertDialog {
+    /// Delete for everyone — this account's own messages, and another
+    /// member's where this account is a group admin (fix353b) — or for
+    /// this account's devices.
+    fn delete_dialog(bubble: &Bubble, admin: bool, cx: &mut Context<Self>) -> AlertDialog {
         let view = cx.weak_entity();
         let close = {
             let view = view.clone();
@@ -343,15 +345,19 @@ impl ConversationView {
                 let _ = view.update(cx, ConversationView::close_message_popup);
             }
         };
-        let mine = bubble.from_me
+        // Another member's message may go for everyone too, where this
+        // account is a group admin (fix353b).
+        let for_everyone = (bubble.from_me || admin)
             && !matches!(bubble.body, Body::Deleted)
             && bubble.delivery != Delivery::Failed;
         let mut dialog =
-            AlertDialog::new(cx.tr("Delete message?"), close.clone()).description(cx.tr(if mine {
-                "Delete it for everyone in this chat, or only from your devices."
-            } else {
-                "It is deleted from your devices; others still see it."
-            }));
+            AlertDialog::new(cx.tr("Delete message?"), close.clone()).description(cx.tr(
+                if for_everyone {
+                    "Delete it for everyone in this chat, or only from your devices."
+                } else {
+                    "It is deleted from your devices; others still see it."
+                },
+            ));
         dialog = dialog.action(cx.tr("Cancel"), ButtonVariant::Ghost, close);
         let (id, from_me, sender) = (
             bubble.id.to_string(),
@@ -374,7 +380,7 @@ impl ConversationView {
                 },
             );
         }
-        if mine {
+        if for_everyone {
             dialog = dialog.action(
                 cx.tr("Delete for everyone"),
                 ButtonVariant::Danger,
@@ -382,8 +388,9 @@ impl ConversationView {
                     let _ = view.update(cx, |view, cx| {
                         view.close_message_popup(cx);
                         let pane = view.pane;
-                        view.log
-                            .update(cx, |log, cx| log.delete_for_everyone(pane, id.clone(), cx));
+                        view.log.update(cx, |log, cx| {
+                            log.delete_for_everyone(pane, id.clone(), from_me, sender.as_ref(), cx)
+                        });
                     });
                 },
             );
