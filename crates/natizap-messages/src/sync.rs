@@ -227,7 +227,15 @@ fn scheduled_shape(base: &wa::Message) -> Option<String> {
 
 fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
     let source = &inbound.info.source;
-    let chat = ChatId::new(&source.chat.to_string());
+    // A broadcast-list message (a scheduled invitation is one,
+    // fix398) belongs in the sender's own chat, as the phone
+    // files it, not under the list's timestamp JID.
+    let chat = ChatId::of_message(
+        &ChatId::new(&source.chat.to_string()),
+        &ChatId::new(&source.sender.to_string()),
+        source.is_from_me,
+    );
+    let broadcast = chat.as_str() != source.chat.to_string();
     let base = inbound.message.get_base_message();
 
     if let Some(reaction) = base.reaction_message.as_option() {
@@ -307,12 +315,22 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
         };
         natizap_ui::log_note(&format!(
             "scheduled invite received: shape={shape} mapped_kind={kind} \
-             mapped_scheduled={scheduled} from_me={} group={}",
-            source.is_from_me, source.is_group
+             mapped_scheduled={scheduled} from_me={} group={} chat_kind={}",
+            source.is_from_me,
+            source.is_group,
+            if broadcast {
+                "broadcast"
+            } else if chat.is_group() {
+                "group"
+            } else {
+                "direct"
+            }
         ));
     }
     let content = content?;
-    let in_group = source.is_group && !source.is_from_me;
+    // Remapped from a broadcast list, it is a direct message
+    // from the organiser: no group sender label in their chat.
+    let in_group = source.is_group && !source.is_from_me && !broadcast;
     Some(MessageChange::Received(Message {
         chat,
         id: inbound.info.id.to_string(),
@@ -372,9 +390,15 @@ fn kept_on_phone(unavailable: &UndecryptableMessage) -> Option<MessageChange> {
         Some(EncMediaType::Ptt | EncMediaType::Audio) => ContentKind::VoiceMessage,
         _ => ContentKind::Photo,
     };
-    let in_group = source.is_group && !source.is_from_me;
+    let chat = ChatId::of_message(
+        &ChatId::new(&source.chat.to_string()),
+        &ChatId::new(&source.sender.to_string()),
+        source.is_from_me,
+    );
+    let in_group =
+        source.is_group && !source.is_from_me && chat.as_str() == source.chat.to_string();
     Some(MessageChange::Received(Message {
-        chat: ChatId::new(&source.chat.to_string()),
+        chat,
         id: info.id.to_string(),
         from_me: source.is_from_me,
         sender: in_group.then(|| ChatId::new(&source.sender.to_string())),

@@ -69,8 +69,14 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
         .chain(source.sender_alt.as_ref())
         .map(|jid| id(jid))
         .collect();
-    let chat = if source.is_group {
+    // A broadcast-list arrival notifies as its sender's direct
+    // chat (fix398), so quiet/mute matching and the click land
+    // on the organiser, not the phantom list chat.
+    let broadcast = id(&source.chat).is_broadcast_list() && !source.is_from_me;
+    let chat = if source.is_group && !broadcast {
         vec![id(&source.chat)]
+    } else if broadcast {
+        author.clone()
     } else {
         std::iter::once(id(&source.chat))
             .chain(author.iter().cloned())
@@ -81,7 +87,7 @@ fn arrival(inbound: &InboundMessage) -> Option<Arrival> {
         from_me: source.is_from_me,
         sent_at: i64::try_from(inbound.info.timestamp.as_secs()).unwrap_or(0),
         chat,
-        group: source.is_group,
+        group: source.is_group && !broadcast,
         author,
         push_name: inbound.info.push_name.to_string(),
         summary: content.summary(),

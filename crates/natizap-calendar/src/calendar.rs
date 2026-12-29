@@ -169,8 +169,12 @@ impl Calendar {
     #[must_use]
     pub fn name(&self, address: &ChatId) -> SharedString {
         self.names.get(address).cloned().unwrap_or_else(|| {
-            let number = address.as_str().split('@').next().unwrap_or_default();
-            SharedString::from(format!("+{number}"))
+            // Only a phone-number address is a number: a LID or a
+            // broadcast list's timestamp dressed as `+<digits>`
+            // invented a person who does not exist (fix398).
+            address
+                .phone_number()
+                .map_or_else(|| SharedString::from("Unknown contact"), SharedString::from)
         })
     }
 
@@ -443,7 +447,11 @@ fn heard(inbound: &InboundMessage) -> Option<Heard> {
     let text = Content::of(&inbound.message)?.text?;
     let sent_at = local(inbound.info.timestamp.as_secs())?;
     Some(Heard {
-        chat: ChatId::new(&source.chat.to_string()),
+        chat: ChatId::of_message(
+            &ChatId::new(&source.chat.to_string()),
+            &ChatId::new(&source.sender.to_string()),
+            source.is_from_me,
+        ),
         id: inbound.info.id.to_string(),
         author: if source.is_from_me {
             Author::Me

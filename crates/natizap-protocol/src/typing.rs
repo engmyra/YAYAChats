@@ -38,8 +38,12 @@ impl Typing {
             let mut sent = false;
             for message in batch.messages.iter() {
                 let source = &message.info.source;
-                let chat = ChatId::new(&source.chat.to_non_ad().to_string());
                 let who = ChatId::new(&source.sender.to_non_ad().to_string());
+                let chat = ChatId::of_message(
+                    &ChatId::new(&source.chat.to_non_ad().to_string()),
+                    &who,
+                    source.is_from_me,
+                );
                 if let Some(typers) = self.0.get_mut(&chat) {
                     let before = typers.len();
                     typers.retain(|(typer, _, _)| *typer != who);
@@ -51,9 +55,13 @@ impl Typing {
         let Event::ChatPresence(update) = event else {
             return false;
         };
-        let chat = ChatId::new(&update.source.chat.to_non_ad().to_string());
         // In a group the one typing is the sender; alone, the chat.
         let who = ChatId::new(&update.source.sender.to_non_ad().to_string());
+        let chat = ChatId::of_message(
+            &ChatId::new(&update.source.chat.to_non_ad().to_string()),
+            &who,
+            update.source.is_from_me,
+        );
         let activity = match update.state {
             ChatActivity::RecordingAudio => Some(Activity::Recording),
             ChatActivity::Typing => Some(Activity::Typing),

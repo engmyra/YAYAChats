@@ -61,6 +61,31 @@ impl ChatId {
     pub fn is_conversation(&self) -> bool {
         !(self.0.ends_with("@broadcast") || self.0.ends_with("@newsletter"))
     }
+
+    /// Whether this is a broadcast list (`<created>@broadcast`),
+    /// not the status broadcast. WhatsApp delivers a scheduled
+    /// call invitation to its invitees through such a list, with
+    /// the organiser as the participant (fix398).
+    #[must_use]
+    pub fn is_broadcast_list(&self) -> bool {
+        self.0.ends_with("@broadcast") && self.0.as_ref() != "status@broadcast"
+    }
+
+    /// The conversation a message belongs to: a broadcast-list
+    /// message from someone else belongs in that person's own
+    /// chat, as the phone files it, never under the list's
+    /// timestamp JID, which named nobody ("Unknown contact",
+    /// a raw `@broadcast` calling pill, `+<timestamp>` on the
+    /// calendar). The account's own broadcast echo stays under
+    /// the list: its participant is the account itself.
+    #[must_use]
+    pub fn of_message(chat: &Self, sender: &Self, from_me: bool) -> Self {
+        if chat.is_broadcast_list() && !from_me {
+            sender.clone()
+        } else {
+            chat.clone()
+        }
+    }
 }
 
 /// What someone is called: the name saved in the phone's address book,
@@ -154,5 +179,23 @@ mod tests {
         );
         assert_eq!(phone("5511999@s.whatsapp.net").as_deref(), Some("+5511999"));
         assert_eq!(phone("211862499156117@lid"), None);
+    }
+
+    #[test]
+    fn a_broadcast_invite_belongs_to_the_organisers_chat() {
+        let list = ChatId::new("1798545162@broadcast");
+        let organiser = ChatId::new("201120488885@s.whatsapp.net");
+        assert!(list.is_broadcast_list());
+        assert_eq!(ChatId::of_message(&list, &organiser, false), organiser);
+        // The account's own broadcast echo stays under the list.
+        assert_eq!(ChatId::of_message(&list, &organiser, true), list);
+        // Status is not a broadcast list and is never remapped.
+        let status = ChatId::new("status@broadcast");
+        assert!(!status.is_broadcast_list());
+        assert_eq!(ChatId::of_message(&status, &organiser, false), status);
+        // Groups and direct chats pass through.
+        let group = ChatId::new("120363@g.us");
+        assert_eq!(ChatId::of_message(&group, &organiser, false), group);
+        assert_eq!(ChatId::of_message(&organiser, &organiser, false), organiser);
     }
 }

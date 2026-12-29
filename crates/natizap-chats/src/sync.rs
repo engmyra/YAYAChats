@@ -234,7 +234,17 @@ fn mute_from(end: i64) -> Mute {
 
 fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
     let source = &inbound.info.source;
-    let chat = ChatId::new(&source.chat.to_string());
+    // Broadcast-list messages file under the sender (fix398):
+    // the list JID named nobody and made an "Unknown contact"
+    // chat for every scheduled invitation received.
+    let chat = ChatId::of_message(
+        &ChatId::new(&source.chat.to_string()),
+        &ChatId::new(&source.sender.to_string()),
+        source.is_from_me,
+    );
+    let broadcast = chat.as_str() != source.chat.to_string();
+    // Participant-bearing on the wire, direct once remapped.
+    let is_group = source.is_group && !broadcast;
     let mut changes = Vec::new();
 
     let setting = inbound
@@ -257,7 +267,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
     // could never be created and the saved contact stayed out
     // of the left panel. The sender branch below links the
     // poster to their alternate, as a group's does.
-    if !source.is_group && chat.is_conversation() {
+    if !is_group && chat.is_conversation() {
         let alternate = if source.is_from_me {
             &source.recipient_alt
         } else {
@@ -319,7 +329,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
     // a poster known only from their status — or a member known
     // only from a group — stayed "Unknown contact" although
     // every message they sent carried their name.
-    if !source.is_from_me && (source.is_group || chat.as_str() == "status@broadcast") {
+    if !source.is_from_me && (is_group || chat.as_str() == "status@broadcast") {
         let sender = ChatId::new(&source.sender.to_string());
         let alternate = source
             .sender_alt
@@ -363,7 +373,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
     }
 
     if let Some((kind, text)) = Content::of(&inbound.message).map(|content| preview_of(&content)) {
-        let author = (source.is_group && !source.is_from_me)
+        let author = (is_group && !source.is_from_me)
             .then(|| inbound.info.push_name.to_string())
             .filter(|name| !name.is_empty());
         changes.push(ChatChange::Message(
