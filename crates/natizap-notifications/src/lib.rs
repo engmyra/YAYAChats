@@ -71,6 +71,16 @@ pub struct NotificationMarkedRead {
     pub chat: ChatId,
 }
 
+/// A button pressed on a "user joined" scheduled-call
+/// notification (fix435), posted by the call desk, not a
+/// notifier: every account hears it and only the desk
+/// holding that notice acts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinedNoticeAction {
+    pub user: ChatId,
+    pub action: Option<String>,
+}
+
 /// The user clicked a system notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationOpened {
@@ -173,6 +183,7 @@ fn every_address(chat: &ChatId, addresses: &[ChatId]) -> Vec<ChatId> {
 }
 
 impl EventEmitter<NotificationOpened> for Notifier {}
+impl EventEmitter<JoinedNoticeAction> for Notifier {}
 impl EventEmitter<NotificationMarkedRead> for Notifier {}
 impl EventEmitter<ReplyRequested> for Notifier {}
 impl EventEmitter<BubbleCardRequested> for Notifier {}

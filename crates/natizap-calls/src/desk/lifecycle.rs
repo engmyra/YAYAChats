@@ -698,7 +698,22 @@ impl CallDesk {
                     natizap_ui::log_note(
                         "scheduled call: participant joined organiser_joined=true",
                     );
-                    self.notify_joined(&user, &peer, None, cx);
+                    // fix435: same controls in the calling
+                    // place; Join now just clears it, the
+                    // organiser is already in.
+                    self.joined_notice(
+                        super::JoinedNotice {
+                            user,
+                            title: "Scheduled call".to_owned(),
+                            peer: peer.clone(),
+                            link: None,
+                            link_token: None,
+                            video: true,
+                            at: Instant::now(),
+                            snoozed_until: None,
+                        },
+                        cx,
+                    );
                 }
                 return cx.notify();
             }

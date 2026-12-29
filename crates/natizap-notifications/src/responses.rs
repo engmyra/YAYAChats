@@ -7,7 +7,7 @@ use gpui::{App, Global, SharedString, SystemNotification, WeakEntity};
 use natizap_protocol::ChatId;
 
 use crate::popup::{AWAY_TAG, HIDDEN_TAG, MARK_READ, REPLY};
-use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
+use crate::{JoinedNoticeAction, NotificationMarkedRead, NotificationOpened, Notifier};
 
 /// Every notifier, by its number.
 #[derive(Default)]
@@ -21,6 +21,21 @@ pub(crate) fn register(notifier: WeakEntity<Notifier>, cx: &mut App) -> usize {
     if !cx.has_global::<Responders>() {
         cx.set_global(Responders::default());
         cx.on_system_notification_response(|response, cx| {
+            // fix435: joined-meeting notices are posted by a
+            // call desk with a bare `joined:<user>` tag; offer
+            // the press to every account, only the desk
+            // holding that notice acts on it.
+            if let Some(user) = response.tag.strip_prefix("joined:") {
+                let action = JoinedNoticeAction {
+                    user: ChatId::new(user),
+                    action: response.action_id.as_ref().map(|id| id.to_string()),
+                };
+                for notifier in cx.global::<Responders>().0.clone() {
+                    let action = action.clone();
+                    let _ = notifier.update(cx, |_, cx| cx.emit(action));
+                }
+                return;
+            }
             let Some((number, tag)) = untagged(&response.tag) else {
                 return;
             };

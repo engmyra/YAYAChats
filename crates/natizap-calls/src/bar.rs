@@ -64,11 +64,19 @@ impl Render for CallBar {
             // An approval request before joining (fix410): the
             // prompt shows in the bar's place, since no call bar
             // exists yet to carry it.
-            return match self.desk.read(cx).pending_approval(cx) {
-                Some((user, name, title, more, answer)) => {
-                    pending_approval_prompt(&self.desk, user, &name, &title, more, answer, cx)
-                        .into_any_element()
-                }
+            if let Some((user, name, title, more, answer)) =
+                self.desk.read(cx).pending_approval(cx)
+            {
+                return pending_approval_prompt(
+                    &self.desk, user, &name, &title, more, answer, cx,
+                )
+                .into_any_element();
+            }
+            // fix435: somebody joined an approval-off
+            // meeting; Join now / Snooze / Cancel in the
+            // calling place, like Approve/Decline.
+            return match joined_notice_prompt(&self.desk, cx) {
+                Some(prompt) => prompt.into_any_element(),
                 None => div().into_any_element(),
             };
         };
@@ -174,6 +182,7 @@ impl CallBar {
             .items_center()
             .gap_1p5()
             .children(join_request_prompt(&call, &self.desk, cx))
+            .children(joined_notice_prompt(&self.desk, cx))
             .when(call.video_requested, |controls| {
                 controls.child(video_request(cx))
             })
@@ -581,6 +590,94 @@ pub(crate) fn join_request_prompt(
                         }),
                 )
             }),
+    )
+}
+
+/// Somebody joined an approval-off meeting (fix435):
+/// "<name> joined <title>", Join now, Snooze 5 min and
+/// Cancel, in the calling place like Approve/Decline.
+pub(crate) fn joined_notice_prompt(
+    desk: &Entity<CallDesk>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let theme = *cx.theme();
+    let (user, name, title, more) = desk.read(cx).joined_prompt(cx)?;
+    let (join_desk, join_user) = (desk.clone(), user.clone());
+    let (snooze_desk, snooze_user) = (desk.clone(), user.clone());
+    let (cancel_desk, cancel_user) = (desk.clone(), user);
+    Some(
+        div()
+            .id("joined-notice")
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .mr_1()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .py_1()
+            .rounded_full()
+            .bg(rgb(theme.raised))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(if more > 0 {
+                        fill(
+                            cx.tr("{name} joined {title} (+{more} more)"),
+                            &[
+                                ("name", name.as_ref()),
+                                ("title", &title),
+                                ("more", &more.to_string()),
+                            ],
+                        )
+                    } else {
+                        fill(
+                            cx.tr("{name} joined {title}"),
+                            &[("name", name.as_ref()), ("title", &title)],
+                        )
+                    }),
+            )
+            .child(
+                Button::new("joined-notice-join")
+                    .label(cx.tr("Join now"))
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        let (desk, user) = (join_desk.clone(), join_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.join_joined_notice(&user, cx));
+                        });
+                    }),
+            )
+            .child(
+                Button::new("joined-notice-snooze")
+                    .label(cx.tr("Snooze 5 min"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        let (desk, user) = (snooze_desk.clone(), snooze_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.snooze_joined_notice(&user, cx));
+                        });
+                    }),
+            )
+            .child(
+                Button::new("joined-notice-cancel")
+                    .label(cx.tr("Cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        let (desk, user) = (cancel_desk.clone(), cancel_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.cancel_joined_notice(&user, cx));
+                        });
+                    }),
+            ),
     )
 }
 

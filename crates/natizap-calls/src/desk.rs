@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, RenderImage, SharedString, SystemNotification,
-    Task,
+    SystemNotificationAction, Task,
 };
 use natizap_playback::{CallAudio, CallDevices, CallFormat, CallPorts};
 use natizap_protocol::{
@@ -240,6 +240,23 @@ pub(super) struct PendingApproval {
     pub(super) notified_at: Instant,
 }
 
+/// Somebody joined an approval-off scheduled call
+/// (fix435): the notice carries Join now / Snooze 5 min /
+/// Cancel in the system notification and in the calling
+/// place, like Approve/Decline -- before, the banner had
+/// no controls at all (Boss live).
+#[derive(Debug, Clone)]
+pub(super) struct JoinedNotice {
+    pub(super) user: ChatId,
+    pub(super) title: String,
+    pub(super) peer: ChatId,
+    pub(super) link: Option<String>,
+    pub(super) link_token: Option<String>,
+    pub(super) video: bool,
+    pub(super) at: Instant,
+    pub(super) snoozed_until: Option<Instant>,
+}
+
 /// The one call natizap is in, from placing or answering it until shortly
 /// after it ends.
 struct Call {
@@ -361,6 +378,9 @@ pub struct CallDesk {
     /// Approval requests heard before joining (fix410), oldest
     /// first, shown in the call bar with Approve/Decline.
     pending_approvals: Vec<PendingApproval>,
+    /// Joined-meeting notices awaiting Join/Snooze/Cancel
+    /// (fix435), oldest first.
+    joined_notices: Vec<JoinedNotice>,
     /// Answers chosen before joining (fix410): applied the
     /// moment the join's own snapshot names that user, since
     /// admitting needs the live call's generation.
@@ -519,6 +539,7 @@ impl CallDesk {
             farewell: None,
             approval_chime: None,
             pending_approvals: Vec::new(),
+            joined_notices: Vec::new(),
             auto_answers: Vec::new(),
             polled_waiting: HashMap::new(),
             arrangement: Arrangement::default(),
@@ -922,6 +943,42 @@ impl CallDesk {
     /// notification, and the invitee waited unheard. A
     /// pressed answer is not re-told; it is being sent.
     fn renotify_waiting(&mut self, cx: &mut Context<Self>) {
+        // fix435: a snoozed joined notice tells again after
+        // five minutes, only if that user is still in the
+        // meeting -- still named by the poll, or connected
+        // in the call under way. Gone, it drops silently.
+        let now = Instant::now();
+        let mut again: Vec<JoinedNotice> = Vec::new();
+        self.joined_notices.retain_mut(|notice| {
+            let Some(until) = notice.snoozed_until else {
+                return true;
+            };
+            if until > now {
+                return true;
+            }
+            let present = match &notice.link_token {
+                Some(token) => self
+                    .polled_waiting
+                    .get(token)
+                    .is_some_and(|users| users.contains(&notice.user)),
+                None => self.call.as_ref().is_some_and(|call| {
+                    call.roster_connected.contains(&notice.user)
+                }),
+            };
+            if present {
+                notice.snoozed_until = None;
+                again.push(notice.clone());
+                true
+            } else {
+                false
+            }
+        });
+        for notice in again {
+            natizap_ui::log_note(
+                "scheduled call: joined notice snooze over, still present; telling again",
+            );
+            self.notify_joined(&notice.user, &notice.peer, Some(&notice.title), cx);
+        }
         let due = Duration::from_secs(60);
         let mut tell: Vec<(ChatId, ChatId, Option<String>)> = Vec::new();
         // fix429: a pressed answer WhatsApp accepted on the
@@ -1066,11 +1123,135 @@ impl CallDesk {
         cx.show_system_notification(SystemNotification {
             tag: format!("joined:{}", user.as_str()).into(),
             title: heading.into(),
-            body: cx.tr("Open YAYAChats to join").into(),
-            actions: Vec::new(),
+            body: cx.tr("Join now, snooze 5 min, or cancel").into(),
+            // fix435: controls on the notification itself,
+            // not only in the app.
+            actions: vec![
+                SystemNotificationAction {
+                    id: "join-now".into(),
+                    label: cx.tr("Join now").into(),
+                },
+                SystemNotificationAction {
+                    id: "snooze-5".into(),
+                    label: cx.tr("Snooze 5 min").into(),
+                },
+                SystemNotificationAction {
+                    id: "cancel".into(),
+                    label: cx.tr("Cancel").into(),
+                },
+            ],
         });
         self.approval_chime = Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
         cx.notify();
+    }
+
+    /// Files a joined-meeting notice (fix435) and tells the
+    /// organiser: banner with controls, plus the prompt in
+    /// the calling place until Join/Snooze/Cancel.
+    pub(super) fn joined_notice(&mut self, notice: JoinedNotice, cx: &mut Context<Self>) {
+        self.joined_notices
+            .retain(|old| old.at.elapsed() < Duration::from_secs(3600));
+        if self
+            .joined_notices
+            .iter()
+            .any(|old| old.user == notice.user && old.link == notice.link)
+        {
+            return;
+        }
+        let (user, peer, title) = (
+            notice.user.clone(),
+            notice.peer.clone(),
+            notice.title.clone(),
+        );
+        self.joined_notices.push(notice);
+        self.notify_joined(&user, &peer, Some(&title), cx);
+        cx.notify();
+    }
+
+    /// The oldest joined notice not snoozed (fix435), for
+    /// the calling place prompt.
+    #[must_use]
+    pub fn joined_prompt(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(ChatId, SharedString, String, usize)> {
+        let now = Instant::now();
+        let shown: Vec<&JoinedNotice> = self
+            .joined_notices
+            .iter()
+            .filter(|notice| notice.snoozed_until.is_none_or(|until| until <= now))
+            .collect();
+        let first = shown.first()?;
+        Some((
+            first.user.clone(),
+            self.title(&first.user, cx),
+            first.title.clone(),
+            shown.len() - 1,
+        ))
+    }
+
+    /// Join now pressed (fix435): joins the meeting; already
+    /// in it, just clears the notice.
+    pub fn join_joined_notice(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        let Some(at) = self
+            .joined_notices
+            .iter()
+            .position(|notice| &notice.user == user)
+        else {
+            return;
+        };
+        let notice = self.joined_notices.remove(at);
+        drop(cx.dismiss_system_notification(&format!("joined:{}", user.as_str())));
+        natizap_ui::log_note("scheduled call: joined notice Join now pressed");
+        if self.call.is_none()
+            && let Some(link) = notice.link
+        {
+            self.join_link(notice.peer, link, notice.video, false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Snooze 5 min pressed (fix435): prompt and banner go
+    /// quiet; renotify_waiting tells again in five minutes
+    /// if the user is still in the meeting.
+    pub fn snooze_joined_notice(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        if let Some(notice) = self
+            .joined_notices
+            .iter_mut()
+            .find(|notice| &notice.user == user)
+        {
+            notice.snoozed_until = Some(Instant::now() + Duration::from_secs(300));
+            drop(cx.dismiss_system_notification(&format!("joined:{}", user.as_str())));
+            natizap_ui::log_note("scheduled call: joined notice snoozed 5 min");
+            cx.notify();
+        }
+    }
+
+    /// Cancel pressed (fix435): dismiss only, nobody is
+    /// removed from the meeting.
+    pub fn cancel_joined_notice(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        let before = self.joined_notices.len();
+        self.joined_notices.retain(|notice| &notice.user != user);
+        if self.joined_notices.len() != before {
+            drop(cx.dismiss_system_notification(&format!("joined:{}", user.as_str())));
+            natizap_ui::log_note("scheduled call: joined notice cancelled");
+            cx.notify();
+        }
+    }
+
+    /// A control pressed on the system notification
+    /// (fix435); pressing the body joins now.
+    pub fn joined_notice_action(
+        &mut self,
+        user: &ChatId,
+        action: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            Some("snooze-5") => self.snooze_joined_notice(user, cx),
+            Some("cancel") => self.cancel_joined_notice(user, cx),
+            _ => self.join_joined_notice(user, cx),
+        }
     }
 
     /// A waiting poll's answer (fix417): new waiters go to
@@ -1115,7 +1296,7 @@ impl CallDesk {
                             .is_some_and(|link| link.contains(&poll.link_token))
                     })
                 });
-                let (title, peer) = match matched {
+                let (title, peer, link, video) = match matched {
                     Some(call) => (
                         call.scheduled
                             .as_ref()
@@ -1123,13 +1304,29 @@ impl CallDesk {
                             .filter(|title| !title.is_empty())
                             .unwrap_or_else(|| "Scheduled call".to_owned()),
                         call.group.clone().unwrap_or(call.peer.clone()),
+                        call.scheduled
+                            .as_ref()
+                            .and_then(|scheduled| scheduled.join_link.clone()),
+                        call.video,
                     ),
-                    None => ("Scheduled call".to_owned(), poll.creator.clone()),
+                    None => ("Scheduled call".to_owned(), poll.creator.clone(), None, true),
                 };
                 natizap_ui::log_note(
                     "scheduled call: participant joined approval=false organiser_joined=false",
                 );
-                self.notify_joined(&user, &peer, Some(&title), cx);
+                self.joined_notice(
+                    JoinedNotice {
+                        user,
+                        title,
+                        peer,
+                        link,
+                        link_token: Some(poll.link_token.clone()),
+                        video,
+                        at: Instant::now(),
+                        snoozed_until: None,
+                    },
+                    cx,
+                );
                 continue;
             }
             if self

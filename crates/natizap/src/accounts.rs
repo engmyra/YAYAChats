@@ -17,7 +17,7 @@ use natizap_layout::Layout;
 use natizap_lock::AppLock;
 use natizap_mcp::McpServer;
 use natizap_messages::{ArchivedHold, ReminderDue, TaskRequested};
-use natizap_notifications::{Focus, Notifier};
+use natizap_notifications::{Focus, JoinedNoticeAction, Notifier};
 use natizap_profiles::ProfilePictures;
 use natizap_session::SessionState;
 use natizap_spelling::Spelling;
@@ -175,6 +175,19 @@ impl Account {
             )
         });
         hush_while_focused(&shared.focus, &chats, &notifier, &desk, cx);
+        // fix435: Join now / Snooze / Cancel pressed on the
+        // system notification that somebody joined an
+        // approval-off meeting reaches this account's desk;
+        // other accounts' desks hold no such notice and
+        // ignore it.
+        let joined_desk = desk.clone();
+        cx.subscribe(&notifier, move |_, pressed: &JoinedNoticeAction, cx| {
+            let (user, action) = (pressed.user.clone(), pressed.action.clone());
+            joined_desk.update(cx, |desk, cx| {
+                desk.joined_notice_action(&user, action.as_deref(), cx);
+            });
+        })
+        .detach();
         // A recording that starts tells the other end in their chat,
         // when that choice is on: the desk announces, the messages
         // send it as an ordinary message from here. Subscribed once
