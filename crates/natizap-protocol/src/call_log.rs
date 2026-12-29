@@ -136,7 +136,10 @@ impl CallFollower {
                 let at = crate::calls::sent_at(call);
                 // `@call` pseudo-address: the creator is the peer
                 // (fix412); unnamed, the record files nowhere.
-                let peer = crate::calls::caller_of(call)?;
+                // `hear` returns a Vec, so no `?` here (fix414).
+                let Some(peer) = crate::calls::caller_of(call) else {
+                    return Vec::new();
+                };
                 self.action(&call.action, peer, at).into_iter().collect()
             }
             Event::CallEndedElsewhere(ended) => {
