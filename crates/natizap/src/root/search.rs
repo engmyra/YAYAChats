@@ -24,13 +24,29 @@ impl Root {
         });
 
         let typed = search.clone();
+        let typed_chats = chats.clone();
         cx.subscribe(chat_list, move |_, _, QueryChanged(query), cx| {
+            // Titles refresh once when searching starts, not on
+            // every incoming message (fix409).
+            if !query.trim().is_empty() {
+                let titles = typed_chats.read(cx).titles();
+                let hidden = typed_chats.read(cx).locked_addresses();
+                typed.update(cx, |search, cx| {
+                    search.set_titles(titles, cx);
+                    search.set_hidden(hidden, cx);
+                });
+            }
             typed.update(cx, |search, cx| search.set_query(query, cx));
         })
         .detach();
 
         let naming = search.clone();
         cx.observe(chats, move |_, chats, cx| {
+            // No search typed: incoming messages must not rebuild
+            // every title for a hidden search view (fix409).
+            if !naming.read(cx).has_query() {
+                return;
+            }
             let titles = chats.read(cx).titles();
             let hidden = chats.read(cx).locked_addresses();
             naming.update(cx, |search, cx| {

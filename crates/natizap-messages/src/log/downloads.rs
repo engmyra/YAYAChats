@@ -857,7 +857,15 @@ impl MessageLog {
                             .get(&message_id)
                             .map_or(0, |(attempts, _)| *attempts)
                             + u32::from(matches!(refusal, Refusal::Refused | Refusal::Timeout));
-                        let permanent = refusal == Refusal::Gone
+                        // A malformed file_sha256 can never
+                        // download as-is: retrying every open
+                        // only spammed the log and hung the
+                        // chat (fix409). Gone until the message
+                        // itself changes.
+                        let malformed = matches!(&refusal, Refusal::Other(said)
+                            if said.contains("file_sha256 must contain 32 bytes"));
+                        let permanent = malformed
+                            || refusal == Refusal::Gone
                             || (recovering && refusal == Refusal::Refused)
                             || (refusal == Refusal::Refused && attempts >= REFUSED_TRIES);
                         if permanent {
@@ -1218,6 +1226,7 @@ impl MessageLog {
         if roots.is_empty() {
             return;
         }
+        let index_started = std::time::Instant::now();
         let reading = cx.background_spawn(async move {
             let mut kept = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -1289,7 +1298,8 @@ impl MessageLog {
                     log.rebuild_indexed(chat);
                 }
                 natizap_ui::log_note(&format!(
-                    "media index: {count} files relinked to their messages, {skipped} skipped (missing or changed)"
+                    "media index: {count} files relinked to their messages, {skipped} skipped (missing or changed) ms={}",
+                    index_started.elapsed().as_millis()
                 ));
                 cx.notify();
             });

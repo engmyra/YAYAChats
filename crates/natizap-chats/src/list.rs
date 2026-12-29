@@ -111,6 +111,29 @@ pub struct ChatRow {
     pub blurred: bool,
 }
 
+/// A search query prepared once: lowered words and digits.
+pub(crate) struct PreparedQuery {
+    words: Vec<String>,
+    digits: String,
+    number: bool,
+}
+
+impl PreparedQuery {
+    pub(crate) fn new(query: &str) -> Self {
+        let query = query.trim().to_lowercase();
+        let digits: String = query.chars().filter(char::is_ascii_digit).collect();
+        let number = digits.len() >= 3
+            && query
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-()".contains(c));
+        Self {
+            words: query.split_whitespace().map(str::to_owned).collect(),
+            digits,
+            number,
+        }
+    }
+}
+
 impl ChatRow {
     /// Whether the chat answers a search for `query`: every word of it is
     /// in the name, ignoring case and in any order, or, for a number, its
@@ -119,26 +142,28 @@ impl ChatRow {
     /// "Li Zhengmao" found neither a name saved as "Li Zhengmao ZTE".
     #[must_use]
     pub fn matches(&self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        let digits: String = query.chars().filter(char::is_ascii_digit).collect();
-        let number = digits.len() >= 3
-            && query
-                .chars()
-                .all(|c| c.is_ascii_digit() || " +-()".contains(c));
-        let by_number = number
+        self.matches_prepared(&PreparedQuery::new(query))
+    }
+
+    /// [`Self::matches`] with the query prepared once for the
+    /// whole list (fix409): lowercasing/splitting per row on
+    /// every render while typing or receiving was the hang.
+    #[must_use]
+    pub(crate) fn matches_prepared(&self, query: &PreparedQuery) -> bool {
+        let by_number = query.number
             && self.addresses.iter().any(|address| {
                 address.phone_number().is_some()
                     && address
                         .as_str()
                         .split('@')
                         .next()
-                        .is_some_and(|user| user.contains(&digits))
+                        .is_some_and(|user| user.contains(&query.digits))
             });
-        if query.is_empty() || by_number {
+        if query.words.is_empty() || by_number {
             return true;
         }
         let title = self.title.to_lowercase();
-        query.split_whitespace().all(|word| title.contains(word))
+        query.words.iter().all(|word| title.contains(word.as_str()))
     }
 
     fn new(

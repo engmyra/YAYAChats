@@ -191,8 +191,15 @@ impl ChatListView {
         if self.hit_query != self.query {
             return merged;
         }
+        // Every address already shown, once (fix409): a scan of
+        // the merged rows per hit rebuilt quadratically on each
+        // incoming message while searching.
+        let mut shown: HashSet<ChatId> = merged
+            .iter()
+            .flat_map(|shown| shown.row.addresses.iter().chain([&shown.row.id]).cloned())
+            .collect();
         for (row, hit) in self.hit_rows(cx) {
-            if merged.iter().any(|shown| same_chat(&shown.row, &hit.chat)) {
+            if !shown.insert(hit.chat.clone()) {
                 continue;
             }
             merged.push(ListRow {
@@ -244,11 +251,6 @@ impl ChatListView {
             .filter_map(|hit| places.get(&hit.chat).map(|row| (row.clone(), hit.clone())))
             .collect()
     }
-}
-
-/// Whether `row` is the chat going by `chat`, by any address it goes by.
-fn same_chat(row: &ChatRow, chat: &ChatId) -> bool {
-    row.id == *chat || row.addresses.contains(chat)
 }
 
 /// The row that asks for the chats past the few showing.

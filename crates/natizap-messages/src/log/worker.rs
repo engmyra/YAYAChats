@@ -1011,10 +1011,10 @@ const ACKNOWLEDGED: u32 = 50;
 const PHONE_PAGE: u8 = 50;
 
 /// Pages the automatic recovery on opening chains through:
-/// 4 x 50, deep enough for a same-day gap in a busy chat
-/// without paging a quiet chat's whole history every launch.
-/// A manual recovery asks deeper.
-const AUTO_RECOVERY_PAGES: u8 = 4;
+/// one page (fix409). Four chained pages on every open/search
+/// result made the app hang while messages arrived; deeper
+/// recovery stays manual/scroll-driven.
+const AUTO_RECOVERY_PAGES: u8 = 1;
 
 /// The recent page of `seat`'s chat, asked of the phone to
 /// recover any message this computer lost: counting back from

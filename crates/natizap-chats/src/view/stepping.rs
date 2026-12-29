@@ -107,10 +107,10 @@ impl ChatListView {
         // A search also answers to the notes kept about a contact:
         // their notes, tags and company find the chat.
         if !query.trim().is_empty() {
+            // Set lookup, not a scan per row (fix409 O(n^2)).
+            let shown: HashSet<ChatId> = rows.iter().map(|row| row.id.clone()).collect();
             for row in &source {
-                if !rows.iter().any(|shown| shown.id == row.id)
-                    && list.crm_matches(&row.addresses, query)
-                {
+                if !shown.contains(&row.id) && list.crm_matches(&row.addresses, query) {
                     rows.push(row.clone());
                 }
             }

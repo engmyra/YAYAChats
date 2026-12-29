@@ -21,9 +21,9 @@ use crate::message::Message;
 use crate::text_search::{Case, Kind, occurrences};
 
 /// How long typing rests before every chat is searched.
-const TYPING_REST: Duration = Duration::from_millis(150);
+const TYPING_REST: Duration = Duration::from_millis(250);
 /// The most messages shown.
-const MOST_HITS: usize = 200;
+const MOST_HITS: usize = 100;
 const ROW_HEIGHT: f32 = 64.0;
 /// Characters kept before the match in a hit's line, so it shows.
 const LEAD: usize = 24;
@@ -50,6 +50,10 @@ pub struct MessageSearch {
     /// The kind of message looked among.
     kind: Kind,
     hits: Vec<Message>,
+    /// Hit rows built once per result/titles change (fix409):
+    /// render must not re-parse snippets for every hit on every
+    /// incoming message while search is open.
+    rows: Vec<HitRow>,
     /// The chats holding a hit, in the order their first hit comes, for
     /// the chat list to merge into its Chats section.
     chat_hits: Vec<ChatHit>,
@@ -82,6 +86,7 @@ impl MessageSearch {
             case: Case::Insensitive,
             kind: Kind::Any,
             hits: Vec::new(),
+            rows: Vec::new(),
             chat_hits: Vec::new(),
             searched: false,
             searching: Task::ready(()),
@@ -91,8 +96,35 @@ impl MessageSearch {
 
     /// Names the chats the hits are in, by every address they go by.
     pub fn set_titles(&mut self, titles: HashMap<ChatId, SharedString>, cx: &mut Context<Self>) {
+        // Incoming messages notify the chat list constantly; titles
+        // usually stand unchanged, and an unchanged map must not
+        // re-render (and rebuild) the whole search (fix409).
+        if titles == self.titles {
+            return;
+        }
         self.titles = titles;
+        self.rebuild_rows(cx);
         cx.notify();
+    }
+
+    /// Whether a search is typed, so callers skip title work
+    /// while nobody is searching (fix409).
+    #[must_use]
+    pub fn has_query(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    /// Builds the shown hit rows once, from the hits, titles and
+    /// hidden set at hand.
+    fn rebuild_rows(&mut self, cx: &App) {
+        self.rows = self
+            .hits
+            .iter()
+            .filter(|message| !self.hidden.contains(&message.chat))
+            .map(|message| {
+                HitRow::of(message, &self.title(&message.chat), &self.query, self.case, cx)
+            })
+            .collect();
     }
 
     /// Keeps the chats going by `hidden` out of the hits: locked ones,
@@ -117,6 +149,7 @@ impl MessageSearch {
     /// Rebuilds the chats holding a hit from the hits at hand, and tells
     /// the chat list they changed.
     fn refresh_chat_hits(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_rows(cx);
         self.chat_hits = chat_hits(&self.hits, &self.hidden, &self.query, self.case, cx);
         cx.emit(HitChatsChanged {
             query: self.query.clone(),
@@ -139,6 +172,7 @@ impl MessageSearch {
         self.searched = false;
         if self.query.is_empty() {
             self.hits.clear();
+            self.rows.clear();
             self.chat_hits.clear();
             self.searching = Task::ready(());
             cx.emit(HitChatsChanged {
@@ -156,7 +190,13 @@ impl MessageSearch {
             }) else {
                 return;
             };
+            let started = std::time::Instant::now();
             let found = searching.await;
+            natizap_ui::log_note(&format!(
+                "search: hits={} ms={}",
+                found.len(),
+                started.elapsed().as_millis()
+            ));
             let _ = this.update(cx, |this, cx| {
                 this.hits = found;
                 this.searched = true;
@@ -208,12 +248,7 @@ impl MessageSearch {
 impl Render for MessageSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let shown: Vec<&Message> = self
-            .hits
-            .iter()
-            .filter(|message| !self.hidden.contains(&message.chat))
-            .collect();
-        let status = match (self.searched, shown.len()) {
+        let status = match (self.searched, self.rows.len()) {
             (false, _) => cx.tr("Searching…").to_owned(),
             (true, 0) => cx.tr("No messages").to_owned(),
             (true, count) if count >= MOST_HITS => {
@@ -221,18 +256,9 @@ impl Render for MessageSearch {
             }
             (true, count) => format!("{count}"),
         };
-        let rows: Vec<HitRow> = shown
-            .into_iter()
-            .map(|message| {
-                HitRow::of(
-                    message,
-                    &self.title(&message.chat),
-                    &self.query,
-                    self.case,
-                    cx,
-                )
-            })
-            .collect();
+        // Cached rows (fix409): cloning SharedStrings for the
+        // uniform list, no snippet parsing per render.
+        let rows: Vec<HitRow> = self.rows.clone();
         div()
             .size_full()
             .flex()

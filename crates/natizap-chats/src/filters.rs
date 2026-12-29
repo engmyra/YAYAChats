@@ -6,7 +6,7 @@ use gpui::{App, Context, Div, Entity, FontWeight, SharedString, Stateful, div, p
 use natizap_ui::theme::Theme;
 use natizap_ui::{Icon, TextInput, Tr as _};
 
-use crate::list::ChatRow;
+use crate::list::{ChatRow, PreparedQuery};
 
 /// Which chats the list shows, as the chips above it choose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,8 +54,9 @@ impl Filter {
 
 /// The rows of `rows` that `filter` keeps and that answer `query`.
 pub(crate) fn narrowed(rows: &[ChatRow], filter: Filter, query: &str) -> Vec<ChatRow> {
+    let prepared = PreparedQuery::new(query);
     rows.iter()
-        .filter(|row| filter.keeps(row) && row.matches(query))
+        .filter(|row| filter.keeps(row) && row.matches_prepared(&prepared))
         .cloned()
         .collect()
 }

@@ -58,10 +58,8 @@ pub(crate) fn changes(event: &Event) -> Vec<ChatChange> {
         }
         Event::PinUpdate(pin) => {
             let pinned = pin.action.pinned.unwrap_or(false);
-            natizap_ui::log_note(&format!(
-                "pin sync received from WhatsApp: pinned={pinned} full_sync={}",
-                pin.from_full_sync
-            ));
+            // Quiet (fix409): full-sync pin replays logged
+            // per chat at every connect; applied line remains.
             let action_at = pin
                 .action_timestamp
                 .unwrap_or(pin.timestamp)

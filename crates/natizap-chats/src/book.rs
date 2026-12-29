@@ -1203,9 +1203,8 @@ impl ChatBook {
                         .is_some_and(|preview| preview.sent_at > until)
                 });
                 if stale {
-                    natizap_ui::log_note(
-                        "mark-read replay ignored: a newer message stands after it",
-                    );
+                    // Quiet (fix409): full-sync replays logged
+                    // this per chat at every connect.
                     // Recovery: an older build let this replay
                     // zero the counter, and ignoring it now keeps
                     // that zero forever. The phone's latest
