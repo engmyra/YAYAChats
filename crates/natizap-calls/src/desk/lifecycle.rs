@@ -345,14 +345,23 @@ impl CallDesk {
                 // approval was set against the low-level join,
                 // and the facade join that follows is a second
                 // join of the same link.
+                // fix411: generation/waiting/participants, no raw
+                // ids. Empty call_id = single facade join; named
+                // call = approval pre-join plus facade re-join.
+                let generation = if call_id.is_empty() {
+                    "single"
+                } else {
+                    "prejoin+facade"
+                };
+                let participants = call.join_requests.len();
                 natizap_ui::log_note(&format!(
-                    "scheduled call link joined: call={call_id} creator={} \
-                     is_admin={is_admin} in_waiting_room={in_waiting_room} \
+                    "scheduled call link joined: generation={generation} \
+                     is_admin={is_admin} waiting={in_waiting_room} \
                      waiting_room_enabled={waiting_room_enabled} \
-                     approval_set={approval_set}; facade re-join follows, \
-                     approval surviving it is unproven",
-                    creator.as_str()
+                     approval_set={approval_set} \
+                     waiting_participants={participants}"
                 ));
+                let _ = creator;
                 // The handle may have landed before this step
                 // was read: then the call is live already, as
                 // `going` would have made it.

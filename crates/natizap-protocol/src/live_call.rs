@@ -619,7 +619,14 @@ impl Protocol {
                         .is_some_and(|preview| preview.is_admin);
                 gate.own = own.clone();
             }
-            let link_only = approval || guarded || ring.is_none();
+            // fix411: a scheduled Join always enters the link's
+            // room, approval or not. Ringing the invitee placed a
+            // different call: the invitee who tapped the link sat
+            // in the room "waiting for other" while the organiser
+            // was in the ringing call, and only a phone joining
+            // the room itself connected them. The started message
+            // below is how the chat is told, as WhatsApp does.
+            let link_only = true;
             let handle = if link_only {
                 // Nobody rings on this path, so the chat is told
                 // the call started, with the link to tap -- but
@@ -629,7 +636,9 @@ impl Protocol {
                 // announces nothing. A link WhatsApp would not
                 // preview is not announced; the join itself
                 // still runs and reports its failure.
-                if (approval || ring.is_none())
+                if (approval
+                    || ring.is_none()
+                    || preview.as_ref().is_some_and(|p| p.is_admin))
                     && preview.is_some()
                     && peer.is_conversation()
                     && let Ok(to) = actions::jid(&peer)
@@ -664,8 +673,34 @@ impl Protocol {
                 // join refused is not the end: the facade join
                 // still runs and its answer is the one shown.
                 let mut joined: Option<(String, Jid, bool)> = None;
-                match client.voip().join_call_link(&link, media).await {
-                    Ok(join) => {
+                // fix411: one join generation unless approval must
+                // be turned on. The low-level pre-join plus facade
+                // re-join left the invitee waiting under the first
+                // generation while media waited under the second;
+                // the organiser's admit named the first and the
+                // invitee never left "waiting for other". Without
+                // approval to set, the facade join is the only
+                // join, and the preview already said admin/guarded.
+                if !approval {
+                    let is_admin = preview.as_ref().is_some_and(|p| p.is_admin);
+                    let _ = told.try_send(CallProgress::LinkJoined {
+                        call_id: String::new(),
+                        creator: peer.clone(),
+                        is_admin,
+                        in_waiting_room: guarded && !is_admin,
+                        waiting_room_enabled: guarded,
+                        approval_set: false,
+                    });
+                    if guarded && !is_admin {
+                        let _ = told.try_send(CallProgress::WaitingApproval);
+                    }
+                }
+                match if approval {
+                    client.voip().join_call_link(&link, media).await.map(Some)
+                } else {
+                    Ok(None)
+                } {
+                    Ok(Some(join)) => {
                         joined = Some((
                             join.call_id.clone(),
                             join.call_creator.clone(),
@@ -724,6 +759,7 @@ impl Protocol {
                             }
                         }
                     }
+                    Ok(None) => {}
                     Err(error) => tracing::warn!(
                         %error,
                         "low-level scheduled call link join refused;                          joining by the facade alone, approval state unproven"
@@ -744,7 +780,6 @@ impl Protocol {
                     let (client, stop, told) =
                         (client.clone(), reassert_stop.clone(), told.clone());
                     tokio::spawn(async move {
-                        let mut told_ok = false;
                         while !stop.load(Ordering::Relaxed) {
                             tokio::time::sleep(Duration::from_secs(1)).await;
                             if stop.load(Ordering::Relaxed) {
@@ -755,12 +790,16 @@ impl Protocol {
                                 .set_approval_required(&call_id, &creator, true)
                                 .await
                             {
-                                Ok(()) if !told_ok => {
-                                    told_ok = true;
+                                Ok(()) => {
+                                    // fix411: once is enough. Toggling
+                                    // approval every second while the
+                                    // organiser waited alone kept
+                                    // resetting the waiting room the
+                                    // invitee was admitted from.
                                     let _ = told
                                         .try_send(CallProgress::ApprovalReasserted(true));
+                                    break;
                                 }
-                                Ok(()) => {}
                                 Err(error) => tracing::warn!(
                                     %error,
                                     "approval re-assert during scheduled call start refused"
