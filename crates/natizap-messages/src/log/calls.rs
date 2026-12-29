@@ -12,6 +12,12 @@ impl MessageLog {
     /// stays as it was.
     pub fn file_calls(&self, calls: &[CallRecord]) {
         for call in calls {
+            // A `@call` pseudo-peer/group files nowhere (fix412).
+            if call.peer.is_call_pseudo()
+                || call.group.as_ref().is_some_and(|group| group.is_call_pseudo())
+            {
+                continue;
+            }
             self.send_input(super::Input::from(MessageChange::Received(call_message(
                 call,
             ))));

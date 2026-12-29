@@ -954,7 +954,12 @@ fn show(
         // newest messages once, rather than leave the chat blank until
         // someone presses for older ones. `go_back` counts back from
         // just after the chat's latest message then.
-        if blank && seat.filter.is_none() && seat.older == Older::OnPhone && !seat.asked_recent {
+        if blank
+            && seat.filter.is_none()
+            && chat.id.is_conversation()
+            && seat.older == Older::OnPhone
+            && !seat.asked_recent
+        {
             seat.asked_recent = true;
             recovered.insert(chat.id.clone());
             shown.extend(go_back(seat));

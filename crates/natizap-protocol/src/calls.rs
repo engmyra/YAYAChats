@@ -33,6 +33,41 @@ pub(crate) fn sent_at(call: &IncomingCall) -> i64 {
     )
 }
 
+/// Who is calling, from a call stanza (fix412): normally its
+/// `from`, but a link/scheduled call's stanza comes from the
+/// call's own `<call-id>@call` pseudo-address, which named
+/// nobody and filed the missed call under "Unknown contact".
+/// Then the stanza's call creator names the caller, and the
+/// caller number behind a LID creator is preferred when given.
+/// `None` when nobody real is named: such a call files nowhere
+/// rather than under the pseudo-address; the phone's synced
+/// call record, naming the peer, files it when it arrives.
+#[must_use]
+pub(crate) fn caller_of(call: &IncomingCall) -> Option<ChatId> {
+    let from = ChatId::new(&call.from.to_non_ad().to_string());
+    if !from.is_call_pseudo() {
+        return Some(from);
+    }
+    let creator = match &call.action {
+        CallAction::Offer {
+            call_creator,
+            caller_pn,
+            ..
+        } => caller_pn
+            .as_ref()
+            .map(|pn| ChatId::new(&pn.to_non_ad().to_string()))
+            .or_else(|| Some(ChatId::new(&call_creator.to_non_ad().to_string()))),
+        CallAction::OfferNotice { call_creator, .. }
+        | CallAction::Accept { call_creator, .. }
+        | CallAction::Reject { call_creator, .. }
+        | CallAction::Terminate { call_creator, .. } => {
+            Some(ChatId::new(&call_creator.to_non_ad().to_string()))
+        }
+        _ => None,
+    };
+    creator.filter(|creator| !creator.is_call_pseudo())
+}
+
 /// What is known about a call still ringing.
 #[derive(Debug, Clone)]
 struct Ring {
@@ -65,7 +100,9 @@ impl Ringing {
     pub fn hear(&mut self, event: &Event) -> Option<MissedCall> {
         match event {
             Event::IncomingCall(call) => {
-                let caller = ChatId::new(&call.from.to_non_ad().to_string());
+                // No real caller named (a `@call` stanza without a
+                // creator): file nothing, never an Unknown chat.
+                let caller = caller_of(call)?;
                 match &call.action {
                     CallAction::Offer {
                         call_id,
@@ -130,13 +167,22 @@ impl Ringing {
             // A call that rang while natizap was offline, replayed on
             // connecting. The client reports it without its offer, so
             // whether it was a video call is lost: it reads as a voice call.
-            Event::MissedCall(missed) => Some(MissedCall {
-                id: missed.call_id.clone(),
-                chat: ChatId::new(&missed.from.to_non_ad().to_string()),
-                caller: None,
-                video: false,
-                at: missed.timestamp.as_secs(),
-            }),
+            Event::MissedCall(missed) => {
+                let chat = ChatId::new(&missed.from.to_non_ad().to_string());
+                // A `@call` pseudo-address names no caller; the
+                // synced call record files this call under the
+                // real peer instead of an Unknown contact.
+                if chat.is_call_pseudo() {
+                    return None;
+                }
+                Some(MissedCall {
+                    id: missed.call_id.clone(),
+                    chat,
+                    caller: None,
+                    video: false,
+                    at: missed.timestamp.as_secs(),
+                })
+            }
             _ => None,
         }
     }

@@ -114,7 +114,9 @@ impl Rings {
                     ..
                 } if !call.offline && call.media().is_some() => Some(RingChange::Rang(Ring {
                     id: call_id.clone(),
-                    caller: ChatId::new(&call.from.to_non_ad().to_string()),
+                    // `@call` stanza: creator is the caller (fix412).
+                    caller: crate::calls::caller_of(call)
+                        .unwrap_or_else(|| ChatId::new(&call.from.to_non_ad().to_string())),
                     group: group_jid
                         .as_ref()
                         .map(|group| ChatId::new(&group.to_string())),

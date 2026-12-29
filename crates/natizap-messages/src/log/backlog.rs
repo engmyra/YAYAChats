@@ -267,6 +267,16 @@ impl MessageLog {
         cx.background_spawn(async move {
             read(&path, MessageStore::missed_calls)
                 .into_iter()
+                // Missed calls an earlier run filed under a
+                // `@call` pseudo-chat (fix412) do not re-enter
+                // the history as an Unknown contact.
+                .filter(|message| {
+                    !message.chat.is_call_pseudo()
+                        && !message
+                            .sender
+                            .as_ref()
+                            .is_some_and(|sender| sender.is_call_pseudo())
+                })
                 .map(|message| {
                     // In a group the caller is the sender; else the chat.
                     let (peer, group) = match message.sender {

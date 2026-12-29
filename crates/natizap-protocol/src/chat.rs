@@ -59,7 +59,21 @@ impl ChatId {
     /// channels are not: they have their own screens.
     #[must_use]
     pub fn is_conversation(&self) -> bool {
-        !(self.0.ends_with("@broadcast") || self.0.ends_with("@newsletter"))
+        !(self.0.ends_with("@broadcast")
+            || self.0.ends_with("@newsletter")
+            || self.is_call_pseudo())
+    }
+
+    /// Whether this is a call's own pseudo-address
+    /// (`<call-id>@call`), which WhatsApp puts in a call stanza's
+    /// `from` for link/scheduled calls (fix412). It names the
+    /// call, never a person: filing a missed call under it made
+    /// an "Unknown contact" chat/tab/header and history recovery
+    /// asked the phone for its messages. The caller is the
+    /// stanza's call creator / caller number instead.
+    #[must_use]
+    pub fn is_call_pseudo(&self) -> bool {
+        self.0.ends_with("@call")
     }
 
     /// Whether this is a broadcast list (`<created>@broadcast`),
@@ -179,6 +193,14 @@ mod tests {
         );
         assert_eq!(phone("5511999@s.whatsapp.net").as_deref(), Some("+5511999"));
         assert_eq!(phone("211862499156117@lid"), None);
+    }
+
+    #[test]
+    fn a_call_pseudo_address_is_no_conversation() {
+        let call = ChatId::new("006FDA0123456789@call");
+        assert!(call.is_call_pseudo());
+        assert!(!call.is_conversation());
+        assert!(!ChatId::new("201120488885@s.whatsapp.net").is_call_pseudo());
     }
 
     #[test]

@@ -555,7 +555,22 @@ impl ChatBook {
         aliases: impl IntoIterator<Item = (ChatId, ChatId)>,
         people: impl IntoIterator<Item = (ChatId, Person)>,
     ) -> Self {
-        let chats: Vec<Chat> = chats.into_iter().collect();
+        // A `@call` pseudo-chat an earlier run filed a missed
+        // call under (fix412) heals away on restore: it named
+        // nobody ("Unknown contact" tab/list/header), and the
+        // call itself refiles under its real peer from the
+        // synced record. Marked dirty so persistence drops it.
+        let mut phantom: Vec<ChatId> = Vec::new();
+        let chats: Vec<Chat> = chats
+            .into_iter()
+            .filter(|chat| {
+                let keep = !chat.id.is_call_pseudo();
+                if !keep {
+                    phantom.push(chat.id.clone());
+                }
+                keep
+            })
+            .collect();
         // Until the phone's whole list next arrives, the
         // persisted favorite chats are the best list there is.
         let favorites = chats
@@ -589,7 +604,10 @@ impl ChatBook {
             archive_skip_logged: HashSet::new(),
             pin_counts: (0, 0, 0),
             favorites,
-            dirty: Dirty::default(),
+            dirty: Dirty {
+                chats: phantom.into_iter().collect(),
+                ..Dirty::default()
+            },
         }
     }
 

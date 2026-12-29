@@ -1453,6 +1453,15 @@ impl MessageLog {
                 before,
                 count,
             } => {
+                // History recovery never asks the phone for a
+                // `@call` pseudo-chat (fix412): it has no messages,
+                // and the ask only proved the phantom existed.
+                if chat.is_call_pseudo() {
+                    natizap_ui::log_note(
+                        "identity resolve: chat_kind=call_pseudo alias_found=false name_source=none history_ask=skipped",
+                    );
+                    return;
+                }
                 tracing::info!(
                     chat = chat.as_str(),
                     count,

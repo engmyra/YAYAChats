@@ -134,7 +134,9 @@ impl CallFollower {
         match event {
             Event::IncomingCall(call) => {
                 let at = crate::calls::sent_at(call);
-                let peer = ChatId::new(&call.from.to_non_ad().to_string());
+                // `@call` pseudo-address: the creator is the peer
+                // (fix412); unnamed, the record files nowhere.
+                let peer = crate::calls::caller_of(call)?;
                 self.action(&call.action, peer, at).into_iter().collect()
             }
             Event::CallEndedElsewhere(ended) => {
@@ -157,17 +159,23 @@ impl CallFollower {
             }
             // A call that rang while natizap was offline, replayed without
             // its offer: whether it was a video call is lost.
-            Event::MissedCall(missed) => vec![self.remember(CallRecord {
-                id: missed.call_id.clone(),
-                peer: ChatId::new(&missed.from.to_non_ad().to_string()),
-                group: None,
-                incoming: true,
-                video: false,
-                outcome: CallOutcome::Missed,
-                at: missed.timestamp.as_secs(),
-                seconds: None,
-                scheduled: None,
-            })],
+            Event::MissedCall(missed) => {
+                let peer = ChatId::new(&missed.from.to_non_ad().to_string());
+                if peer.is_call_pseudo() {
+                    return Vec::new();
+                }
+                vec![self.remember(CallRecord {
+                    id: missed.call_id.clone(),
+                    peer,
+                    group: None,
+                    incoming: true,
+                    video: false,
+                    outcome: CallOutcome::Missed,
+                    at: missed.timestamp.as_secs(),
+                    seconds: None,
+                    scheduled: None,
+                })]
+            }
             // A call the phone made or took, synced after it ended:
             // without this it never showed here at all. The synced
             // record is the phone's own word, so it corrects an
@@ -415,14 +423,28 @@ fn outcome_of(record: &wa::CallLogRecord) -> Option<CallOutcome> {
 /// Who a phone-kept record was with: the caller for a call that
 /// came in, the first person rung for one the account made.
 fn peer_of(record: &wa::CallLogRecord, incoming: bool) -> Option<ChatId> {
+    // A `@call` pseudo-address is never the peer (fix412): skip
+    // it and take the first real participant/creator instead.
+    let real = |jid: &str| {
+        let id = ChatId::new(jid);
+        (!id.is_call_pseudo()).then_some(id)
+    };
     if incoming {
-        record.call_creator_jid.as_deref().map(ChatId::new)
+        record
+            .call_creator_jid
+            .as_deref()
+            .and_then(real)
+            .or_else(|| {
+                record
+                    .participants
+                    .iter()
+                    .find_map(|participant| participant.user_jid.as_deref().and_then(real))
+            })
     } else {
         record
             .participants
             .iter()
-            .find_map(|participant| participant.user_jid.as_deref())
-            .map(ChatId::new)
+            .find_map(|participant| participant.user_jid.as_deref().and_then(real))
     }
 }
 
@@ -470,9 +492,19 @@ fn scheduled_of(record: &wa::CallLogRecord, outcome: CallOutcome) -> Option<Sche
 /// A call from the history the phone sends right after linking.
 fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
     let incoming = record.is_incoming.unwrap_or(false);
-    let group = record.group_jid.as_deref().map(ChatId::new);
+    let group = record
+        .group_jid
+        .as_deref()
+        .map(ChatId::new)
+        .filter(|group| !group.is_call_pseudo());
     let peer = peer_of(record, incoming)
-        .or_else(|| record.call_creator_jid.as_deref().map(ChatId::new))
+        .or_else(|| {
+            record
+                .call_creator_jid
+                .as_deref()
+                .map(ChatId::new)
+                .filter(|creator| !creator.is_call_pseudo())
+        })
         .or_else(|| group.clone())?;
     let outcome = outcome_of(record)?;
     Some(CallRecord {
@@ -499,13 +531,20 @@ fn from_history(record: &wa::CallLogRecord) -> Option<CallRecord> {
 fn from_synced(sync: &CallLogSync) -> Option<CallRecord> {
     let record = &sync.record;
     let incoming = !sync.from_me;
-    let group = record.group_jid.as_deref().map(ChatId::new);
+    let group = record
+        .group_jid
+        .as_deref()
+        .map(ChatId::new)
+        .filter(|group| !group.is_call_pseudo());
     let peer = peer_of(record, incoming)
         .or_else(|| {
             // The record left the creator out: the index has it.
             // For a call the account made that is the account
-            // itself, so only an incoming call can use it.
-            incoming.then(|| ChatId::new(&sync.call_creator_jid.to_non_ad().to_string()))
+            // itself, so only an incoming call can use it. A
+            // `@call` index creator names nobody (fix412).
+            incoming
+                .then(|| ChatId::new(&sync.call_creator_jid.to_non_ad().to_string()))
+                .filter(|creator| !creator.is_call_pseudo())
         })
         .or_else(|| group.clone())?;
     let outcome = outcome_of(record)?;

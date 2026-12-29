@@ -954,6 +954,11 @@ impl ChatList {
                 (false, false) => ContentKind::VoiceCall,
             };
             let chat = call.group.clone().unwrap_or_else(|| call.peer.clone());
+            // Never preview a call under its `@call` pseudo-chat
+            // (fix412): that row read "Unknown contact".
+            if chat.is_call_pseudo() {
+                continue;
+            }
             let preview = Preview {
                 kind,
                 text: String::new(),
