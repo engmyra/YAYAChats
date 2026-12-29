@@ -646,8 +646,11 @@ impl Protocol {
                     && let Ok(to) = actions::jid(&peer)
                 {
                     let (client, link) = (client.clone(), link.clone());
+                    // fix413: group is read before the spawn so
+                    // `peer` itself is not moved into it; the join
+                    // below still names `peer` as creator.
+                    let group = peer.is_group();
                     tokio::spawn(async move {
-                        let group = peer.is_group();
                         let text = call_started_text(&link, video_call, group);
                         match actions::send_text(client, to, text, None, Vec::new(), group)
                             .await
