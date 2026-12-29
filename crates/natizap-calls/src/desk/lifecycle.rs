@@ -241,17 +241,6 @@ impl CallDesk {
     /// Looks again at how call `serial` goes, a second after the last look:
     /// its connection's quality and whether the other end speaks.
     fn sample(&mut self, serial: u64, cx: &mut Context<Self>) {
-        // Answered before joining (fix410), taken before the
-        // call is borrowed: Approve/Decline on the pending
-        // prompt queued this answer for the join's snapshot.
-        let auto_admit = match &step {
-            CallProgress::JoinRequested { user, .. } => self
-                .auto_answers
-                .iter()
-                .position(|(waiting, _)| waiting == user)
-                .map(|at| self.auto_answers.remove(at).1),
-            _ => None,
-        };
         let Some(call) = self.current(serial) else {
             return;
         };
@@ -315,6 +304,17 @@ impl CallDesk {
     }
 
     fn step(&mut self, serial: u64, step: CallProgress, cx: &mut Context<Self>) {
+        // Answered before joining (fix410), taken before the
+        // call is borrowed: Approve/Decline on the pending
+        // prompt queued this answer for the join's snapshot.
+        let auto_admit = match &step {
+            CallProgress::JoinRequested { user, .. } => self
+                .auto_answers
+                .iter()
+                .position(|(waiting, _)| *waiting == *user)
+                .map(|at| self.auto_answers.remove(at).1),
+            _ => None,
+        };
         let was_live = self
             .call
             .as_ref()
