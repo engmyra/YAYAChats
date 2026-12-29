@@ -2,6 +2,7 @@
 //! in an Ogg file, which is what WhatsApp sends voice notes as.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,7 +47,67 @@ pub struct Recorder {
     samples: Arc<Mutex<Vec<f32>>>,
     channels: usize,
     rate: u32,
-    started: Instant,
+    /// While true the microphone callback throws samples away
+    /// (fix428): pausing keeps the stream open, so resuming
+    /// appends to the same note with no gap of silence in it.
+    paused: Arc<AtomicBool>,
+    /// Recording time, paused stretches excluded (fix428).
+    clock: Mutex<Clock>,
+}
+
+/// A recording's clock: time banked before the current stretch,
+/// and when that stretch began — `None` while paused, so paused
+/// time never counts (fix428).
+struct Clock {
+    banked: Duration,
+    since: Option<Instant>,
+}
+
+impl Clock {
+    fn new(now: Instant) -> Self {
+        Self {
+            banked: Duration::ZERO,
+            since: Some(now),
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.banked
+            + self
+                .since
+                .map_or(Duration::ZERO, |since| now.duration_since(since))
+    }
+
+    fn paused(&self) -> bool {
+        self.since.is_none()
+    }
+
+    /// Banks the current stretch; pausing twice changes nothing.
+    fn pause(&mut self, now: Instant) {
+        if let Some(since) = self.since.take() {
+            self.banked += now.duration_since(since);
+        }
+    }
+
+    /// Starts a new stretch; resuming while running changes
+    /// nothing.
+    fn resume(&mut self, now: Instant) {
+        if self.since.is_none() {
+            self.since = Some(now);
+        }
+    }
+}
+
+/// Appends `input` to `samples` unless paused, when the
+/// microphone's samples are thrown away (fix428).
+fn append_unless_paused(samples: &Mutex<Vec<f32>>, paused: &AtomicBool, input: &[f32]) {
+    if paused.load(Ordering::SeqCst) {
+        return;
+    }
+    samples
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend_from_slice(input);
 }
 
 impl std::fmt::Debug for Recorder {
@@ -76,13 +137,14 @@ impl Recorder {
         let device = crate::devices::microphone(None).ok_or(RecordError::NoMicrophone)?;
         let samples: Arc<Mutex<Vec<f32>>> = Arc::default();
         let heard = Arc::clone(&samples);
+        let paused = Arc::new(AtomicBool::new(false));
+        let callback_paused = Arc::clone(&paused);
         let (stream, config) = open_microphone(
             &device,
             PERIOD,
             |_| {
                 move |input: &[f32]| {
-                    let mut heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
-                    heard.extend_from_slice(input);
+                    append_unless_paused(&heard, &callback_paused, input);
                 }
             },
             |error| tracing::warn!(%error, "microphone failed"),
@@ -96,14 +158,50 @@ impl Recorder {
             samples,
             channels: usize::from(config.channels).max(1),
             rate: config.sample_rate,
-            started: Instant::now(),
+            paused,
+            clock: Mutex::new(Clock::new(Instant::now())),
         })
     }
 
-    /// How long it has been recording.
+    /// How long it has been recording, paused stretches
+    /// excluded (fix428).
     #[must_use]
     pub fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+        self.clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed(Instant::now())
+    }
+
+    /// Pauses (fix428): the microphone stays open but its
+    /// samples are thrown away and the clock stops, so
+    /// [`resume`](Self::resume) appends to the same note.
+    /// Pausing while paused changes nothing.
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+        self.clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pause(Instant::now());
+    }
+
+    /// Resumes a paused recording, appending to the same note
+    /// (fix428). Resuming while recording changes nothing.
+    pub fn resume(&self) {
+        self.clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .resume(Instant::now());
+        self.paused.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the recording is paused (fix428).
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .paused()
     }
 
     /// The microphone's recent peaks, oldest first, one bar per
@@ -363,6 +461,43 @@ fn write_packets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_excludes_paused_stretches() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut clock = Clock::new(start);
+        assert_eq!(clock.elapsed(at(5)), Duration::from_secs(5));
+        clock.pause(at(5));
+        assert!(clock.paused());
+        // A minute paused counts for nothing, and pausing
+        // again does not bank it either.
+        clock.pause(at(65));
+        assert_eq!(clock.elapsed(at(65)), Duration::from_secs(5));
+        clock.resume(at(65));
+        assert!(!clock.paused());
+        // Resuming while running does not restart the stretch.
+        clock.resume(at(66));
+        assert_eq!(clock.elapsed(at(68)), Duration::from_secs(8));
+        clock.pause(at(68));
+        clock.resume(at(100));
+        assert_eq!(clock.elapsed(at(101)), Duration::from_secs(9));
+    }
+
+    #[test]
+    fn paused_samples_are_thrown_away_and_resume_appends() {
+        let samples: Mutex<Vec<f32>> = Mutex::default();
+        let paused = AtomicBool::new(false);
+        append_unless_paused(&samples, &paused, &[0.1, 0.2]);
+        paused.store(true, Ordering::SeqCst);
+        append_unless_paused(&samples, &paused, &[0.9, 0.9]);
+        paused.store(false, Ordering::SeqCst);
+        append_unless_paused(&samples, &paused, &[0.3]);
+        assert_eq!(
+            *samples.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![0.1, 0.2, 0.3]
+        );
+    }
 
     #[test]
     fn hands_what_was_heard_at_the_rate_asked() {

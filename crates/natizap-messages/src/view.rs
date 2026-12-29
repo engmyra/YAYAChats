@@ -274,6 +274,11 @@ pub struct ConversationView {
     recording_for: Option<ChatId>,
     /// A voice note recorded and waiting to be listened to and sent.
     pending_voice: Option<recorder::PendingVoice>,
+    /// The paused recording playing back so far (fix428);
+    /// dropping it stops it. Its round tells a finished
+    /// playback's timer from a later one.
+    paused_listen: Option<natizap_playback::Clip>,
+    paused_listen_round: u64,
     /// The chat a recording was left behind in, while the
     /// keep-or-discard question stands over the chat moved to
     /// (fix419): Keep stops it into that chat's voice draft,
@@ -661,6 +666,8 @@ impl ConversationView {
             recorder: None,
             recording_for: None,
             pending_voice: None,
+            paused_listen: None,
+            paused_listen_round: 0,
             recording_prompt: None,
             shown_open: None,
             mic_problem: None,

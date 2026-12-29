@@ -205,7 +205,71 @@ impl ConversationView {
         )
     }
 
+    /// Pauses the recording (fix428): the clock stops and
+    /// nothing more is heard until it resumes, appending to
+    /// the same note.
+    fn pause_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(recorder) = self.recorder.as_ref() {
+            recorder.pause();
+        }
+        cx.notify();
+    }
+
+    /// Resumes a paused recording (fix428), stopping any
+    /// listen-so-far first so it does not talk over the note.
+    fn resume_recording(&mut self, cx: &mut Context<Self>) {
+        self.paused_listen = None;
+        if let Some(recorder) = self.recorder.as_ref() {
+            recorder.resume();
+        }
+        cx.notify();
+    }
+
+    /// Plays what a paused recording has heard so far, or
+    /// stops it while it plays (fix428). The recording itself
+    /// stays paused and untouched.
+    fn listen_paused(&mut self, cx: &mut Context<Self>) {
+        if self.paused_listen.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(samples) = self
+            .recorder
+            .as_ref()
+            .filter(|recorder| recorder.paused())
+            .map(|recorder| recorder.heard().samples_at(PLAYBACK_RATE))
+        else {
+            return;
+        };
+        match Clip::play(&samples, PLAYBACK_RATE) {
+            Ok(clip) => {
+                let length = clip.length();
+                self.paused_listen = Some(clip);
+                self.paused_listen_round += 1;
+                let round = self.paused_listen_round;
+                // The button goes back to Play when the sound
+                // ends, unless a later listen replaced it.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(length).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.paused_listen_round == round {
+                            this.paused_listen = None;
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not play the paused recording back");
+                self.show_problem(cx.tr("The recording could not be played.").into(), cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn finish_recording(&mut self, send: bool, cx: &mut Context<Self>) {
+        self.paused_listen = None;
         let Some(recorder) = self.recorder.take() else {
             return;
         };
@@ -357,9 +421,16 @@ impl ConversationView {
     /// The composer while recording: throw it away, the red dot
     /// and clock, the voice walking as a voice note's bars — the
     /// sign the microphone really hears it, resting as dots in
-    /// silence — and send.
+    /// silence — pause, and send. While paused (fix428) the dot
+    /// rests grey and the clock stands still: listen to what
+    /// was heard so far, resume appending to the same note, or
+    /// send it to the preview as it stands.
     pub(super) fn recording_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
+        let paused = self
+            .recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.paused());
         let seconds = self
             .recorder
             .as_ref()
@@ -368,6 +439,7 @@ impl ConversationView {
             .recorder
             .as_ref()
             .map_or_else(|| vec![0.0; WAVE_BARS], |recorder| recorder.wave(WAVE_BARS));
+        let listening = self.paused_listen.is_some();
         div()
             .flex()
             .items_center()
@@ -381,13 +453,28 @@ impl ConversationView {
                     .tooltip(cx.tr("Discard"))
                     .on_click(cx.listener(|this, _, _, cx| this.finish_recording(false, cx))),
             )
+            .when(paused, |bar| {
+                bar.child(
+                    Button::new("listen-paused")
+                        .icon(if listening { Icon::Pause } else { Icon::Play })
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Large)
+                        .round()
+                        .tooltip(cx.tr("Listen so far"))
+                        .on_click(cx.listener(|this, _, _, cx| this.listen_paused(cx))),
+                )
+            })
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().size(px(10.0)).rounded_full().bg(rgb(theme.alert)))
+                    .child(div().size(px(10.0)).rounded_full().bg(rgb(if paused {
+                        theme.muted
+                    } else {
+                        theme.alert
+                    })))
                     .child(div().text_color(rgb(theme.text)).child(format!(
                         "{}:{:02}",
                         seconds / 60,
@@ -412,6 +499,23 @@ impl ConversationView {
                             })),
                     ),
             )
+            .child(if paused {
+                Button::new("resume-recording")
+                    .icon(Icon::Mic)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Large)
+                    .round()
+                    .tooltip(cx.tr("Resume recording"))
+                    .on_click(cx.listener(|this, _, _, cx| this.resume_recording(cx)))
+            } else {
+                Button::new("pause-recording")
+                    .icon(Icon::Pause)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Large)
+                    .round()
+                    .tooltip(cx.tr("Pause"))
+                    .on_click(cx.listener(|this, _, _, cx| this.pause_recording(cx)))
+            })
             .child(
                 Button::new("send-recording")
                     .icon(Icon::Send)
