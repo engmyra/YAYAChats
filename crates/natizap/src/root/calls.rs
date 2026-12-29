@@ -11,7 +11,7 @@ use natizap_calls::{
 };
 use natizap_chats::{ChatList, ChatPicker, ChatsPicked, PickerDismissed};
 use natizap_profiles::ProfilePictures;
-use natizap_protocol::{CallOutcome, CallRecord, Extra};
+use natizap_protocol::{CallOutcome, CallRecord, ChatId, Extra};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
 
@@ -193,10 +193,48 @@ impl Root {
                         )
                     });
                     cx.subscribe(&picker, move |root, _, picked: &ChatsPicked, cx| {
-                        let chats = picked.chats.clone();
+                        // Who can actually be invited (fix399):
+                        // never the account itself, a channel, a
+                        // broadcast list or a bot, and an
+                        // individual by their phone-number
+                        // address when the row knows it -- an
+                        // event addressed to a bare @lid acked
+                        // here and never showed on their phone.
+                        // Groups stay groups.
+                        let rows = root.chats.read(cx).rows().clone();
+                        let protocol = root.protocol.read(cx);
+                        let mut chats: Vec<ChatId> = Vec::new();
+                        for chat in &picked.chats {
+                            if !chat.is_conversation() || chat.is_bot() {
+                                continue;
+                            }
+                            let row = rows.iter().find(|row| &row.id == chat);
+                            let addresses: &[ChatId] =
+                                row.map_or(&[], |row| row.addresses.as_ref());
+                            if protocol.is_own(chat)
+                                || addresses.iter().any(|address| protocol.is_own(address))
+                            {
+                                continue;
+                            }
+                            let chat = if chat.is_group() {
+                                chat.clone()
+                            } else {
+                                addresses
+                                    .iter()
+                                    .find(|address| address.phone_number().is_some())
+                                    .cloned()
+                                    .unwrap_or_else(|| chat.clone())
+                            };
+                            if !chats.contains(&chat) {
+                                chats.push(chat);
+                            }
+                        }
                         root.picker = None;
                         cx.notify();
                         if chats.is_empty() {
+                            natizap_ui::log_note(
+                                "scheduled invite: nobody invitable was picked; nothing sent",
+                            );
                             return;
                         }
                         let call = call.clone();
@@ -230,45 +268,45 @@ impl Root {
                             // accepted -- never on the local echo
                             // alone, which is how this looked sent
                             // while the invited phone got nothing.
-                            let sending = messages.update(cx, |log, cx| {
-                                chats
-                                    .iter()
-                                    .map(|chat| {
-                                        (
-                                            chat.clone(),
-                                            log.send_extra_to(
-                                                chat.clone(),
-                                                Extra::ScheduledCall(call.clone()),
-                                                cx,
-                                            ),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            });
-                            let mut accepted = 0usize;
-                            for (chat, sent) in sending {
+                            // One invitee at a time (fix399), each
+                            // answer named in yayachats.log --
+                            // tracing goes to a console Windows
+                            // drops, so a rejected invitee was
+                            // invisible. The Upcoming peer is the
+                            // first invitee WhatsApp accepted,
+                            // never a rejected chats[0] Join then
+                            // rings although they got nothing.
+                            let mut accepted: Option<ChatId> = None;
+                            for chat in &chats {
+                                let sent = messages.update(cx, |log, cx| {
+                                    log.send_extra_to(
+                                        chat.clone(),
+                                        Extra::ScheduledCall(call.clone()),
+                                        cx,
+                                    )
+                                });
+                                let kind = if chat.is_group() { "group" } else { "direct" };
+                                let lid = chat.as_str().ends_with("@lid");
                                 match sent.await {
                                     Ok(id) => {
-                                        accepted += 1;
-                                        tracing::info!(
-                                            chat = chat.as_str(),
-                                            id,
-                                            "scheduled-call invitation delivered to WhatsApp for this invitee"
-                                        );
+                                        natizap_ui::log_note(&format!(
+                                            "scheduled invite: stage=accepted chat_kind={kind} lid={lid} id={id}"
+                                        ));
+                                        if accepted.is_none() {
+                                            accepted = Some(chat.clone());
+                                        }
                                     }
-                                    Err(error) => tracing::warn!(
-                                        chat = chat.as_str(),
-                                        %error,
-                                        "scheduled-call invitation not sent to this invitee; its bubble shows Not sent with Send again"
-                                    ),
+                                    Err(error) => natizap_ui::log_note(&format!(
+                                        "scheduled invite: stage=rejected chat_kind={kind} lid={lid} error={error}"
+                                    )),
                                 }
                             }
-                            if accepted == 0 {
-                                tracing::warn!(
-                                    "no scheduled-call invitation was accepted; no Upcoming row filed"
+                            let Some(peer) = accepted else {
+                                natizap_ui::log_note(
+                                    "scheduled invite: none accepted; no Upcoming row filed",
                                 );
                                 return;
-                            }
+                            };
                             // Its own Upcoming row, once WhatsApp
                             // has an invitation; the phone's
                             // record, when it syncs, is the same
@@ -276,8 +314,8 @@ impl Root {
                             let _ = calls.update(cx, |log, _| {
                                 log.import(vec![CallRecord {
                                     id: format!("scheduled-{}-{link}", call.start),
-                                    peer: chats[0].clone(),
-                                    group: chats[0].is_group().then(|| chats[0].clone()),
+                                    peer: peer.clone(),
+                                    group: peer.is_group().then(|| peer.clone()),
                                     incoming: false,
                                     video: call.video,
                                     outcome: CallOutcome::Upcoming,

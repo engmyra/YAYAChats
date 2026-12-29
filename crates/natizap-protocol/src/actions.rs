@@ -349,6 +349,29 @@ pub(crate) async fn send_extra(
                 call.description.is_some(),
                 call.title.chars().count(),
             );
+            // A group invitation goes through `send_stanza`
+            // (fix399), the recovery every group text uses:
+            // `events().create` bypassed it, so a group with
+            // stale cached routing acked here and members got
+            // nothing. The event is built by hand with the
+            // per-message secret WA Web requires, and only an
+            // explicit group 400 is resent, so no duplicate.
+            if to.is_group() {
+                let mut secret = vec![0u8; 32];
+                getrandom::fill(&mut secret)
+                    .map_err(|error| ActionError::Rejected(format!("event secret: {error}")))?;
+                let message = scheduled_event_message(&call, &join_link, &secret);
+                let id = send_stanza(&client, to.clone(), || message.clone())
+                    .await
+                    .map_err(|error| {
+                        ActionError::Rejected(format!("group event: {error} [{fields}]"))
+                    })?;
+                return Ok(Sent {
+                    id,
+                    secret: Some(secret),
+                    note: Some(fields),
+                });
+            }
             let params = scheduled_event_params(&call, join_link);
             tracing::info!(
                 chat = %to,
@@ -442,6 +465,26 @@ fn scheduled_event_params(
     // extra guests to a scheduled call.
     params.extra_guests_allowed = Some(false);
     params
+}
+
+/// The event message a group scheduled call goes out as
+/// (fix399): the same fields `events().create` writes, plus
+/// the 32-byte message secret under `message_context_info`.
+fn scheduled_event_message(call: &ScheduledCall, join_link: &str, secret: &[u8]) -> wa::Message {
+    let mut event = wa::message::EventMessage::default();
+    event.name = Some(call.title.clone());
+    event.description = call.description.clone();
+    event.join_link = Some(join_link.to_owned());
+    event.start_time = Some(call.start);
+    event.end_time = call.end.filter(|end| *end > call.start);
+    event.extra_guests_allowed = Some(false);
+    event.is_schedule_call = Some(true);
+    let mut message = wa::Message::default();
+    message.event_message = MessageField::some(event);
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(secret.to_vec());
+    message.message_context_info = MessageField::some(context);
+    message
 }
 
 /// The vCard WhatsApp sends for a contact: its name and number, with the
