@@ -296,9 +296,11 @@ impl CallDesk {
         if link_live {
             call.ticking = Some(tick(serial, cx));
         }
-        if call.video.is_some() {
-            self.open_camera(cx);
-        }
+        // Taken before the camera opens (fix423): `call`
+        // borrows `self`, and `open_camera` needs `self`
+        // mutably too -- reading `queued_answers` after it
+        // held the first borrow across the second (E0499).
+        let open_camera = call.video.is_some();
         // Answers pressed before this handle landed (fix418)
         // go out now, on its generation: pressed against the
         // poll/pre-join generation they drew a nack 404 @call
@@ -308,6 +310,9 @@ impl CallDesk {
         // terminated/connected in the same seconds is that
         // generation churn, not the press.
         let queued = std::mem::take(&mut call.queued_answers);
+        if open_camera {
+            self.open_camera(cx);
+        }
         for (request, admit) in queued {
             natizap_ui::log_note(
                 "scheduled call waiting room: queued answer sent on the live generation",
