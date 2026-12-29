@@ -63,7 +63,7 @@ impl Root {
             .map(|plan| PlanOffer {
                 key: SharedString::from(plan.proposal.clone()),
                 chat: plan.chat.clone(),
-                title: SharedString::from(plan.title.clone()),
+                title: SharedString::from(self.calendar.read(cx).named_title(&plan.title)),
                 when: when_label(&plan.when, cx).into(),
             })
             .collect();
@@ -84,7 +84,7 @@ impl Root {
             .read(cx)
             .with(&addresses)
             .map(|event| Upcoming {
-                title: SharedString::from(event.title.clone()),
+                title: SharedString::from(self.calendar.read(cx).named_title(&event.title)),
                 when: when_label(&event.when, cx).into(),
             })
             .collect();

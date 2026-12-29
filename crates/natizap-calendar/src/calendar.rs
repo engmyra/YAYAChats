@@ -10,7 +10,7 @@ use chrono::{Local, NaiveDateTime, TimeZone as _};
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 use natizap_protocol::whatsapp_rust::types::events::InboundMessage;
-use natizap_protocol::{ChatId, Content, Protocol};
+use natizap_protocol::{ChatId, Content, Marked, Protocol};
 
 use crate::detect::{Author, Detector, Said, Suggestion};
 use crate::store::{Event as Planned, NewEvent, Store};
@@ -186,7 +186,9 @@ impl Calendar {
                         if event.snooze_until.is_some_and(|until| until > now) {
                             continue;
                         }
-                        let Some(start) = event_start(event) else { continue };
+                        let Some(start) = event_start(event) else {
+                            continue;
+                        };
                         let end = call.end.filter(|end| *end > start).unwrap_or(start + 1800);
                         if start <= now && now < end {
                             calendar.prompted.insert(event.id);
@@ -262,6 +264,70 @@ impl Calendar {
                 .phone_number()
                 .map_or_else(|| SharedString::from("Unknown contact"), SharedString::from)
         })
+    }
+
+    /// `title` with its mentions named (fix422): a plan's title is
+    /// the proposal's own words, and WhatsApp writes a mention as
+    /// `@` and the person's LID or number digits -- the calendar
+    /// showed that raw code (`T3048 @7559585359...`) while the
+    /// people line under it named everyone. A literal site code
+    /// (`T3048`) is not a mention and stays. A title stored before
+    /// this, cut at 60 chars through a mention, keeps only a
+    /// prefix of the digits and an ellipsis: a unique known
+    /// address starting with those digits heals it.
+    #[must_use]
+    pub fn named_title(&self, title: &str) -> String {
+        if !title.contains('@') {
+            return title.to_owned();
+        }
+        let lookup = |digits: &str| -> Option<String> {
+            let exact = [
+                ChatId::new(&format!("{digits}@lid")),
+                ChatId::new(&format!("{digits}@s.whatsapp.net")),
+            ]
+            .into_iter()
+            .find_map(|address| self.names.get(&address))
+            .filter(|name| name.as_ref() != "Unknown contact");
+            if let Some(name) = exact {
+                return Some(name.trim_start_matches('@').to_owned());
+            }
+            if digits.len() < 7 {
+                return None;
+            }
+            let mut found: Option<&SharedString> = None;
+            for (address, name) in &self.names {
+                let user = address.as_str().split('@').next().unwrap_or_default();
+                if user.len() > digits.len()
+                    && user.starts_with(digits)
+                    && name.as_ref() != "Unknown contact"
+                {
+                    match found {
+                        None => found = Some(name),
+                        Some(kept) if kept != name => return None,
+                        _ => {}
+                    }
+                }
+            }
+            found.map(|name| name.trim_start_matches('@').to_owned())
+        };
+        // A stored title cut through a mention ends in a prefix of
+        // the digits and an ellipsis: name that prefix first, or
+        // the mention parser reads the short digits as a whole
+        // person.
+        let healed = ["...", "\u{2026}"].into_iter().find_map(|tail| {
+            let body = title.strip_suffix(tail)?;
+            let at = body.rfind('@')?;
+            let digits = &body[at + 1..];
+            (digits.len() >= 7 && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| lookup(digits).map(|name| format!("{}@{name}", &body[..at])))
+                .flatten()
+        });
+        if let Some(healed) = healed {
+            return healed;
+        }
+        let mut marked = Marked::parse(title);
+        marked.name_mentions(lookup);
+        marked.text
     }
 
     /// The events from today on, soonest first.

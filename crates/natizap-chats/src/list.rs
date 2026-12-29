@@ -292,6 +292,7 @@ fn named_preview(text: &str, names: &HashMap<ChatId, PersonName>) -> String {
                     .clone()
                     .or_else(|| name.business.clone())
                     .or_else(|| name.chosen.clone())
+                    .or_else(|| name.username.clone())
             })
     });
     marked.text

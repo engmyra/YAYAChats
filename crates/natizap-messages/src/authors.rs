@@ -192,26 +192,44 @@ impl Senders<'_> {
     /// Who a mention's `digits` name.
     pub(crate) fn mentioned(&self, digits: &str) -> Mentioned {
         let lid = ChatId::new(&format!("{digits}@lid"));
-        let named = [
-            lid.clone(),
-            ChatId::new(&format!("{digits}@s.whatsapp.net")),
-        ]
-        .into_iter()
-        .find_map(|person| {
-            let phone = self.phone_address(&person);
-            let known = PersonName::among(&self.members.names, [&person, &phone]);
-            let name = known
-                .saved
-                .or(known.business)
-                .or_else(|| self.names.get(&person).map(|&chosen| chosen.to_owned()))
-                .or(known.chosen)
-                .or_else(|| known.username.map(|name| format!("@{name}")))
-                // Only a number its country's plan knows comes back
-                // spaced out: unknown digits may be a LID, and stay
-                // digits.
-                .or_else(|| phone.phone_number().filter(|shown| shown.contains(' ')))?;
-            Some((phone.clone(), name))
-        });
+        let numbered = ChatId::new(&format!("{digits}@s.whatsapp.net"));
+        // The mention may carry either address's digits while the
+        // pairing is known only the other way round (fix422): a
+        // sender filed under their LID, mentioned by their number,
+        // or named under their number, mentioned by their LID.
+        // Sweep both pairings backwards too, as the export namer
+        // already does, or the bubble keeps the raw code.
+        let reverse: Vec<ChatId> = self
+            .members
+            .phones
+            .iter()
+            .chain(self.phones.iter())
+            .filter(|(_, phone)| **phone == numbered || **phone == lid)
+            .map(|(other, _)| other.clone())
+            .collect();
+        let named = [lid.clone(), numbered]
+            .into_iter()
+            .chain(reverse)
+            .find_map(|person| {
+                let phone = self.phone_address(&person);
+                let known = PersonName::among(&self.members.names, [&person, &phone]);
+                let name = known
+                    .saved
+                    .or(known.business)
+                    .or_else(|| {
+                        self.names
+                            .get(&person)
+                            .or_else(|| self.names.get(&phone))
+                            .map(|&chosen| chosen.to_owned())
+                    })
+                    .or(known.chosen)
+                    .or(known.username)
+                    // Only a number its country's plan knows comes back
+                    // spaced out: unknown digits may be a LID, and stay
+                    // digits.
+                    .or_else(|| phone.phone_number().filter(|shown| shown.contains(' ')))?;
+                Some((phone.clone(), name))
+            });
         match named {
             Some((profile, name)) => Mentioned {
                 profile,
@@ -423,7 +441,7 @@ impl MentionNamer {
             (Some(saved), _, _, _) => saved.to_owned(),
             (None, Some(business), _, _) => business.to_owned(),
             (None, None, Some(chosen), _) => format!("~ {chosen}"),
-            (None, None, None, Some(username)) => format!("@{username}"),
+            (None, None, None, Some(username)) => username.to_owned(),
             (None, None, None, None) => {
                 // The number alone, only where it is truly theirs: a
                 // pairing says so, or the digits are a number their
@@ -434,7 +452,7 @@ impl MentionNamer {
             }
         };
         match (username, phone) {
-            (Some(username), Some(phone)) if name != format!("@{username}") => {
+            (Some(username), Some(phone)) if name != username => {
                 Some(format!("{name}  @{username}  {phone}"))
             }
             (_, Some(phone)) if name != phone => Some(format!("{name}  {phone}")),

@@ -274,7 +274,7 @@ impl CalendarPane {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(suggestion.title.clone()),
+                    .child(calendar.named_title(&suggestion.title)),
             )
             .child(
                 div()
@@ -367,7 +367,12 @@ impl CalendarPane {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().truncate().child(event.title.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(calendar.named_title(&event.title)),
+                            )
                             .when(expired, |row| {
                                 row.child(
                                     div()
@@ -388,7 +393,6 @@ impl CalendarPane {
                     )
                     .children(people.map(|people| {
                         div()
-                            .truncate()
                             .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
                             .child(fill(cx.tr("with {people}"), &[("people", &people)]))
@@ -470,7 +474,7 @@ impl Render for CalendarPane {
                 .filter(|suggestion| {
                     matches(
                         &query,
-                        &suggestion.title,
+                        &calendar.named_title(&suggestion.title),
                         names(&suggestion.people, calendar, cx).as_deref(),
                         &suggestion.when,
                         cx,
@@ -486,7 +490,7 @@ impl Render for CalendarPane {
                 .filter(|event| {
                     matches(
                         &query,
-                        &event.title,
+                        &calendar.named_title(&event.title),
                         names(&event.people, calendar, cx).as_deref(),
                         &event.when,
                         cx,

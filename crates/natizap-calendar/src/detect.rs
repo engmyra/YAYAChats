@@ -272,6 +272,17 @@ fn title(text: &str, words: &[String]) -> String {
     let text = text.trim().trim_end_matches(['?', '!', '.']).trim();
     let mut title: String = text.chars().take(TITLE_LENGTH).collect();
     if text.chars().count() > TITLE_LENGTH {
+        // Never cut through a mention (fix422): `@<digits>` cut at
+        // the limit stored a prefix no resolver could name, and
+        // the calendar showed the raw code. Finish the mention.
+        let rest: String = text.chars().skip(TITLE_LENGTH).collect();
+        if title
+            .rsplit('@')
+            .next()
+            .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        {
+            title.extend(rest.chars().take_while(char::is_ascii_digit));
+        }
         title.push('…');
     }
     title
@@ -363,6 +374,15 @@ mod tests {
 
     fn date(text: &str) -> Option<NaiveDate> {
         text.parse().ok()
+    }
+
+    #[test]
+    fn a_title_never_cuts_through_a_mention() {
+        // fix422: the 60-char cut landed inside the mention and
+        // stored a prefix no resolver could name.
+        let text = "Tomorrow's plan for the rollout team at the site T3048 @75595853598825 please";
+        let words = words(text);
+        assert!(title(text, &words).contains("@75595853598825"));
     }
 
     #[test]
