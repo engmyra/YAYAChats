@@ -5672,6 +5672,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "chrono",
  "futures",
  "getrandom 0.4.3",
  "gpui",

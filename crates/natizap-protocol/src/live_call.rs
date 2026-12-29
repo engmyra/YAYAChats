@@ -1,7 +1,7 @@
 //! Calls natizap itself takes part in: placing one, answering or declining
 //! one that rings here, hanging up, and following each until it ends.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,6 +18,7 @@ use crate::call_log::CallFollower;
 use crate::call_video::{Video, VideoRequest};
 use crate::call_watch::{Watch, waiting_progress, waiting_room_raw};
 use crate::calls::Ringing;
+use crate::content::ScheduledCall;
 use crate::{ChatId, Protocol};
 
 /// Samples a second in a call's sound, which is mono.
@@ -895,19 +896,46 @@ impl Protocol {
                     // `peer` itself is not moved into it; the join
                     // below still names `peer` as creator.
                     let group = peer.is_group();
-                    tokio::spawn(async move {
-                        let text = call_started_text(&link, video_call, group);
-                        match actions::send_text(client, to, text, None, Vec::new(), group)
-                            .await
-                        {
-                            Ok(_) => {
-                                tracing::info!(group, "scheduled call started message sent");
+                    // fix424: once per link and chat. Every
+                    // join/rejoin used to announce again; the
+                    // invitee's phone filled with started
+                    // messages for one call.
+                    if claim_started(&link, &peer) {
+                        let peer = peer.clone();
+                        tokio::spawn(async move {
+                            let invite = remembered_invite(&link);
+                            let text = call_started_text(
+                                &link,
+                                video_call,
+                                group,
+                                approval,
+                                invite.as_ref(),
+                            );
+                            match actions::send_text(client, to, text, None, Vec::new(), group)
+                                .await
+                            {
+                                Ok(_) => {
+                                    tracing::info!(
+                                        group,
+                                        "scheduled call started message sent"
+                                    );
+                                }
+                                Err(error) => {
+                                    // Nobody was told: the next
+                                    // join may announce again.
+                                    release_started(&link, &peer);
+                                    tracing::warn!(
+                                        %error,
+                                        "scheduled call started message failed"
+                                    );
+                                }
                             }
-                            Err(error) => {
-                                tracing::warn!(%error, "scheduled call started message failed");
-                            }
-                        }
-                    });
+                        });
+                    } else {
+                        tracing::info!(
+                            "scheduled call started message already sent for this link and chat; not repeating it on rejoin"
+                        );
+                    }
                 }
                 // Join once at the low level before the facade
                 // start (fix400): it is the only word on which
@@ -1278,15 +1306,116 @@ const GROUP_CALL_MAX_REMOTE: usize = 31;
 /// shows, the join link to tap, and `@all` in a group so it
 /// notifies even in a muted group. A bare link token is written
 /// out as the address a phone opens.
-fn call_started_text(link: &str, video: bool, group: bool) -> String {
-    let link = if link.contains("call.whatsapp.com") {
+/// What invitations sent from here said, by link token
+/// (fix424), so the call-started message can carry the same
+/// title and details the invitation text did. In memory only:
+/// after a restart, or for a call scheduled on the phone, the
+/// started text falls back to its plain form. Bounded by the
+/// invitations one session sends; a token is one call.
+static INVITES: Mutex<Option<HashMap<String, ScheduledCall>>> = Mutex::new(None);
+
+/// Remembers an invitation this account just sent (fix424).
+pub(crate) fn remember_invite(link: &str, call: &ScheduledCall) {
+    let mut invites = INVITES.lock().unwrap_or_else(PoisonError::into_inner);
+    invites
+        .get_or_insert_with(HashMap::new)
+        .insert(link_token(link).to_owned(), call.clone());
+}
+
+fn remembered_invite(link: &str) -> Option<ScheduledCall> {
+    INVITES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|invites| invites.get(link_token(link)).cloned())
+}
+
+/// A call link's token: its last segment, the same whether
+/// the link arrived whole or as the bare token.
+fn link_token(link: &str) -> &str {
+    link.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(link)
+}
+
+/// Chats already told a scheduled call started, by link token
+/// and chat (fix424): every join and rejoin spawned the
+/// started message again -- Boss's invitee got it at 10:12,
+/// 10:14, 10:14, 10:15, 10:43 and 10:45 for one call. Once
+/// per link and chat is the announcement; rejoining is not
+/// news. In memory only, so a restart can announce once more
+/// -- the protocol layer has no store of its own to persist
+/// the marker in, and plumbing one through every join for
+/// this alone was not worth the churn.
+static STARTED_TOLD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Claims the one started announcement for `link` in `peer`:
+/// `true` for the first claim, `false` for every rejoin
+/// after it. A failed send releases the claim, so the next
+/// join can still announce a call nobody was told about.
+fn claim_started(link: &str, peer: &ChatId) -> bool {
+    let mut told = STARTED_TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    told.get_or_insert_with(HashSet::new)
+        .insert(started_key(link, peer))
+}
+
+fn release_started(link: &str, peer: &ChatId) {
+    let mut told = STARTED_TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(told) = told.as_mut() {
+        told.remove(&started_key(link, peer));
+    }
+}
+
+fn started_key(link: &str, peer: &ChatId) -> String {
+    format!("{}|{}", link_token(link), peer.as_str())
+}
+
+/// The call-started message (fix424): the invitation's own
+/// title and detail lines when this account sent that
+/// invitation, approval named when the join knows it, and
+/// the plain started line otherwise -- never a bare link
+/// when the details are known here.
+fn call_started_text(
+    link: &str,
+    video: bool,
+    group: bool,
+    approval: bool,
+    invite: Option<&ScheduledCall>,
+) -> String {
+    let full_link = if link.contains("call.whatsapp.com") {
         link.to_owned()
     } else {
         let kind = if video { "video" } else { "voice" };
         format!("https://call.whatsapp.com/{kind}/{link}")
     };
     let mention = if group { "@all " } else { "" };
-    format!("{mention}\u{1f4de} Scheduled call started. Join here: {link}")
+    let Some(invite) = invite else {
+        let approval = if approval {
+            "\n\u{1f512} Need approval to join"
+        } else {
+            ""
+        };
+        return format!(
+            "{mention}\u{1f4de} Scheduled call started.{approval}\nJoin here: {full_link}"
+        );
+    };
+    let title = if invite.title.trim().is_empty() {
+        "Scheduled call"
+    } else {
+        invite.title.trim()
+    };
+    let mut text = format!("{mention}\u{1f4de} Scheduled call started: {title}");
+    // The remembered copy may predate the approval choice
+    // being turned on for this join; either word names it.
+    let mut details = invite.clone();
+    details.approval_required |= approval;
+    for line in actions::scheduled_detail_lines(&details, None) {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    text.push_str(&format!("\nJoin here: {full_link}"));
+    text
 }
 
 /// Places a call bound to `group`, ringing its members as they are now.
@@ -1618,13 +1747,70 @@ mod tests {
     #[test]
     fn a_started_scheduled_call_announces_its_join_link() {
         assert_eq!(
-            call_started_text("https://call.whatsapp.com/video/abc", true, true),
-            "@all \u{1f4de} Scheduled call started. Join here: https://call.whatsapp.com/video/abc"
+            call_started_text(
+                "https://call.whatsapp.com/video/abc",
+                true,
+                true,
+                false,
+                None
+            ),
+            "@all \u{1f4de} Scheduled call started.\nJoin here: https://call.whatsapp.com/video/abc"
         );
         assert_eq!(
-            call_started_text("tok", false, false),
-            "\u{1f4de} Scheduled call started. Join here: https://call.whatsapp.com/voice/tok"
+            call_started_text("tok", false, false, true, None),
+            "\u{1f4de} Scheduled call started.\n\u{1f512} Need approval to join\nJoin here: https://call.whatsapp.com/voice/tok"
         );
+        // fix424: an invitation sent from here lends the
+        // started message its title and details.
+        let invite = ScheduledCall {
+            title: "hello".into(),
+            description: None,
+            start: 1_800_000_000,
+            end: Some(1_800_001_800),
+            video: true,
+            join_link: None,
+            canceled: false,
+            approval_required: false,
+        };
+        let text = call_started_text(
+            "https://call.whatsapp.com/video/abc",
+            true,
+            false,
+            true,
+            Some(&invite),
+        );
+        assert!(
+            text.starts_with("\u{1f4de} Scheduled call started: hello\n"),
+            "{text}"
+        );
+        assert!(text.contains("(30 min)"), "{text}");
+        assert!(text.contains("\u{1f512} Need approval to join"), "{text}");
+        assert!(
+            text.ends_with("Join here: https://call.whatsapp.com/video/abc"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_started_call_is_announced_once_per_link_and_chat() {
+        // fix424: rejoins do not re-announce; another chat,
+        // or the same link in its other form, is told apart
+        // only by chat -- the token is the call either way.
+        let peer = ChatId::new("5511911111111@s.whatsapp.net");
+        let other = ChatId::new("5511922222222@s.whatsapp.net");
+        assert!(claim_started(
+            "https://call.whatsapp.com/video/tok424",
+            &peer
+        ));
+        assert!(!claim_started(
+            "https://call.whatsapp.com/video/tok424",
+            &peer
+        ));
+        assert!(!claim_started("tok424", &peer));
+        assert!(claim_started("tok424", &other));
+        // A failed send releases the claim for the next join.
+        release_started("tok424", &peer);
+        assert!(claim_started("tok424", &peer));
     }
 
     #[test]

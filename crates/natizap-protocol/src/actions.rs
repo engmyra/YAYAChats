@@ -325,6 +325,12 @@ pub(crate) async fn send_extra(
                     }
                 }
             };
+            // fix424: remember what this invitation says, by
+            // link, so the call-started message can carry the
+            // same details instead of a bare link. In memory
+            // only: an invitation made before a restart starts
+            // with the plain started text again.
+            crate::live_call::remember_invite(&join_link, &call);
             // fix416: approval guard armed BEFORE the
             // invitation goes out. It only ever turned on when
             // the organiser joined, so an invitee joining first
@@ -464,7 +470,8 @@ pub(crate) async fn send_extra(
             // goes that way at create/forward time, before any
             // Join: title and join link as a text the phone
             // certainly shows, beside the native invite above.
-            let announcement = scheduled_invite_text(&call, &join_link);
+            let organiser = organiser_line(&client);
+            let announcement = scheduled_invite_text(&call, &join_link, organiser.as_deref());
             send_text(
                 client.clone(),
                 to.clone(),
@@ -567,16 +574,133 @@ fn numeric_event_id(secret: &[u8]) -> String {
 /// The invitation as the text that certainly arrives (fix407):
 /// the Join-started message's own mechanism, sent at
 /// create/forward time instead of only when Join is pressed.
-fn scheduled_invite_text(call: &ScheduledCall, join_link: &str) -> String {
-    let mut text = format!(
-        "\u{1f4de} Scheduled call invitation: {}\nJoin here: {join_link}",
-        call.title
-    );
-    if let Some(description) = call.description.as_deref().filter(|text| !text.is_empty()) {
+/// It carries the whole card (fix424) -- title, when, video or
+/// voice, approval, organiser, description -- because on the
+/// invited phone this text is what shows: the native invite
+/// beside it rendered nothing there, so a title and a link left
+/// the invitee not knowing when, how long, or that approval is
+/// needed (Boss screenshots, Dec 29).
+fn scheduled_invite_text(call: &ScheduledCall, join_link: &str, organiser: Option<&str>) -> String {
+    let title = if call.title.trim().is_empty() {
+        "Scheduled call"
+    } else {
+        call.title.trim()
+    };
+    let mut text = format!("\u{1f4de} Scheduled call invitation: {title}");
+    for line in scheduled_detail_lines(call, organiser) {
         text.push('\n');
-        text.push_str(description);
+        text.push_str(&line);
     }
+    text.push_str(&format!("\nJoin here: {join_link}"));
     text
+}
+
+/// The card's detail lines as plain text (fix424), shared by
+/// the invitation text and the call-started text so the other
+/// side reads the same details either way: when (with how
+/// long), WhatsApp video/voice call, approval when it is
+/// needed, the organiser when known, and the description.
+/// Local time, as the organiser's card shows it.
+pub(crate) fn scheduled_detail_lines(call: &ScheduledCall, organiser: Option<&str>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(when) = scheduled_when_text(call) {
+        lines.push(format!("\u{1f5d3} {when}"));
+    }
+    lines.push(
+        if call.video {
+            "\u{1f3a5} WhatsApp video call"
+        } else {
+            "\u{1f4de} WhatsApp voice call"
+        }
+        .to_owned(),
+    );
+    if call.approval_required {
+        lines.push("\u{1f512} Need approval to join".to_owned());
+    }
+    if let Some(organiser) = organiser.filter(|name| !name.trim().is_empty()) {
+        lines.push(format!("\u{1f464} Organiser: {}", organiser.trim()));
+    }
+    if let Some(description) = call
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        lines.push(format!("\u{1f4dd} {description}"));
+    }
+    lines
+}
+
+/// When a scheduled call is, as its card writes it (fix424):
+/// "Today, Dec 29 \u{b7} 11:15 - 11:45 PM (30 min)", tomorrow and
+/// other days named the same way. `None` with no start to name.
+fn scheduled_when_text(call: &ScheduledCall) -> Option<String> {
+    use chrono::TimeZone as _;
+    if call.start <= 0 {
+        return None;
+    }
+    let start = chrono::Local.timestamp_opt(call.start, 0).single()?;
+    let today = chrono::Local::now().date_naive();
+    let day = if start.date_naive() == today {
+        format!("Today, {}", start.format("%b %-d"))
+    } else if start.date_naive() == today + chrono::Duration::days(1) {
+        format!("Tomorrow, {}", start.format("%b %-d"))
+    } else {
+        start.format("%a, %b %-d").to_string()
+    };
+    let end = call
+        .end
+        .filter(|end| *end > call.start)
+        .and_then(|end| chrono::Local.timestamp_opt(end, 0).single());
+    Some(match end {
+        Some(end) if end.date_naive() == start.date_naive() => format!(
+            "{day} \u{b7} {} - {} ({})",
+            start.format("%-I:%M"),
+            end.format("%-I:%M %p"),
+            duration_text(end.timestamp() - call.start),
+        ),
+        Some(end) => format!(
+            "{day} \u{b7} {} - {} ({})",
+            start.format("%-I:%M %p"),
+            end.format("%b %-d, %-I:%M %p"),
+            duration_text(end.timestamp() - call.start),
+        ),
+        None => format!("{day} \u{b7} {}", start.format("%-I:%M %p")),
+    })
+}
+
+/// How long a scheduled call runs, short (fix424): "30 min",
+/// "1 h", "1 h 30 min".
+fn duration_text(seconds: i64) -> String {
+    let minutes = (seconds / 60).max(1);
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// Who organised a scheduled call, for its invitation text
+/// (fix424): this account's name and number, either alone, or
+/// nothing when neither is known yet.
+fn organiser_line(client: &Client) -> Option<String> {
+    let name = Some(client.push_name()).filter(|name| !name.trim().is_empty());
+    let number = client.pn().map(|jid| {
+        jid.to_non_ad()
+            .to_string()
+            .split('@')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    match (name, number) {
+        (Some(name), Some(number)) if !number.is_empty() => {
+            Some(format!("{} (+{number})", name.trim()))
+        }
+        (Some(name), _) => Some(name.trim().to_owned()),
+        (None, Some(number)) if !number.is_empty() => Some(format!("+{number}")),
+        _ => None,
+    }
 }
 
 /// The event message a group scheduled call goes out as
@@ -1422,10 +1546,49 @@ mod tests {
             canceled: false,
             approval_required: false,
         };
-        assert_eq!(
-            scheduled_invite_text(&call, "https://call.whatsapp.com/video/abc"),
-            "\u{1f4de} Scheduled call invitation: Planning\nJoin here: https://call.whatsapp.com/video/abc"
+        // fix424: the text carries the card, not only the
+        // title and link the invited phone used to get.
+        let text = scheduled_invite_text(
+            &call,
+            "https://call.whatsapp.com/video/abc",
+            Some("Boss (+260000000000)"),
         );
+        assert!(text.starts_with("\u{1f4de} Scheduled call invitation: Planning\n"));
+        assert!(text.contains("\u{1f3a5} WhatsApp video call\n"), "{text}");
+        assert!(
+            text.contains("\u{1f464} Organiser: Boss (+260000000000)\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("Join here: https://call.whatsapp.com/video/abc"),
+            "{text}"
+        );
+        assert!(!text.contains("Need approval"), "{text}");
+    }
+
+    #[test]
+    fn an_invitation_text_names_approval_voice_and_duration() {
+        // fix424: every line the organiser's card shows, in
+        // the text the other side actually receives.
+        let call = ScheduledCall {
+            title: "hello".into(),
+            description: Some("bring notes".into()),
+            start: 1_800_000_000,
+            end: Some(1_800_001_800),
+            video: false,
+            join_link: None,
+            canceled: false,
+            approval_required: true,
+        };
+        let text = scheduled_invite_text(&call, "https://call.whatsapp.com/voice/abc", None);
+        assert!(text.contains("(30 min)"), "{text}");
+        assert!(text.contains("\u{1f4de} WhatsApp voice call"), "{text}");
+        assert!(text.contains("\u{1f512} Need approval to join"), "{text}");
+        assert!(text.contains("\u{1f4dd} bring notes"), "{text}");
+        assert!(!text.contains("Organiser:"), "{text}");
+        assert_eq!(duration_text(1800), "30 min");
+        assert_eq!(duration_text(3600), "1 h");
+        assert_eq!(duration_text(5400), "1 h 30 min");
     }
 
     #[test]
