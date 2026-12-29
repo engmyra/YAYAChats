@@ -71,7 +71,7 @@ pub use labels::PhoneLabel;
 pub use link::LinkPreview;
 pub use live_call::{
     ApprovalRequest, CallEnd, CallProgress, LiveCall, MediaCounts, Ring, RingChange, Rings,
-    VOICE_FRAME, VOICE_RATE, Voice,
+    VOICE_FRAME, VOICE_RATE, Voice, WaitingPoll,
 };
 pub use markup::{LinkKind, Mark, Marked};
 pub use media::{HdThumbnail, Media, MediaOrigin, Received};

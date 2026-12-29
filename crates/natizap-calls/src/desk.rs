@@ -2,7 +2,7 @@
 //! declining and hanging up, the call's sound, its ringing, and its place
 //! in the history once it ends.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -12,7 +12,7 @@ use gpui::{
 use natizap_playback::{CallAudio, CallDevices, CallFormat, CallPorts};
 use natizap_protocol::{
     ApprovalRequest, CallEnd, ChatId, LiveCall, Protocol, Ring, Rings, VOICE_FRAME, VOICE_RATE,
-    VideoRequest, Voice,
+    VideoRequest, Voice, WaitingPoll,
 };
 
 use std::path::{Path, PathBuf};
@@ -321,6 +321,10 @@ pub struct CallDesk {
     /// moment the join's own snapshot names that user, since
     /// admitting needs the live call's generation.
     auto_answers: Vec<(ChatId, bool)>,
+    /// Who the last waiting poll named, per scheduled call
+    /// (fix417), so a request is told once and its going is
+    /// told too. Keyed by link token, never logged.
+    polled_waiting: HashMap<String, HashSet<ChatId>>,
     /// How the call shows in the main window.
     arrangement: Arrangement,
     /// Keeps a loudness the user set, once it rests.
@@ -344,7 +348,7 @@ pub struct CallDesk {
     /// Where downloads go and the account's number, as the binary
     /// tells it, for recordings to land beside them.
     download_home: Option<(PathBuf, String)>,
-    _tasks: [Task<()>; 3],
+    _tasks: [Task<()>; 4],
 }
 
 impl std::fmt::Debug for CallDesk {
@@ -402,6 +406,32 @@ impl CallDesk {
                 }
             }
         });
+        // Approval requests before joining, polled (fix417):
+        // WhatsApp pushes no waiting snapshot to an organiser
+        // who has not joined -- fix416's guard stood and the
+        // phone notified, but the app heard nothing until the
+        // organiser joined. So while an approval call's window
+        // is near and no call is under way, ask who waits
+        // every ten seconds and feed the same prompt.
+        let polling = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                let Ok(targets) = this.update(cx, |desk, cx| desk.poll_targets(cx)) else {
+                    break;
+                };
+                for task in targets {
+                    if let Ok(Some(poll)) = task.await
+                        && this
+                            .update(cx, |desk, cx| desk.approval_polled(poll, cx))
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        });
         let reading = settings.clone();
         let loading = cx.spawn(async move |this, cx| {
             let choices = cx
@@ -429,6 +459,7 @@ impl CallDesk {
             approval_chime: None,
             pending_approvals: Vec::new(),
             auto_answers: Vec::new(),
+            polled_waiting: HashMap::new(),
             arrangement: Arrangement::default(),
             keeping: None,
             speech: SpeechModel::in_dir(models),
@@ -438,7 +469,7 @@ impl CallDesk {
             record_error: None,
             announcement: cx.new(|cx| natizap_ui::TextInput::new(announcement_words, cx)),
             download_home: None,
-            _tasks: [hearing, loading, approving],
+            _tasks: [hearing, loading, approving, polling],
         }
     }
 
@@ -759,6 +790,79 @@ impl CallDesk {
             logged(told, "could not tell the other end of the microphone", cx);
         }
         cx.notify();
+    }
+
+    /// Scheduled approval calls to poll for waiting joiners
+    /// (fix417): own Upcoming rows with approval on and a
+    /// link, from an hour before start until end,
+    /// only while no call is under way -- joined, the call's
+    /// own pump prompts and polling would double it.
+    fn poll_targets(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<Result<Option<WaitingPoll>, natizap_protocol::ActionError>>> {
+        if self.call.is_some() {
+            return Vec::new();
+        }
+        let now = chrono::Local::now().timestamp();
+        self.log
+            .read(cx)
+            .upcoming()
+            .into_iter()
+            .filter(|call| call.at - 3600 <= now)
+            .filter_map(|call| {
+                let scheduled = call.scheduled.as_ref()?;
+                if !scheduled.approval_required {
+                    return None;
+                }
+                let link = scheduled.join_link.clone()?;
+                Some(self.protocol.read(cx).poll_waiting(link, call.video, cx))
+            })
+            .take(3)
+            .collect()
+    }
+
+    /// A waiting poll's answer (fix417): new waiters go to
+    /// the same banner/prompt a pushed request would, gone
+    /// waiters clear it, and nobody already answered before
+    /// joining is asked about twice. No auto-admit: Approve
+    /// and Decline stay presses.
+    fn approval_polled(&mut self, poll: WaitingPoll, cx: &mut Context<Self>) {
+        let now: HashSet<ChatId> = poll.users.iter().cloned().collect();
+        let before = self
+            .polled_waiting
+            .entry(poll.link_token.clone())
+            .or_default();
+        if *before != now {
+            natizap_ui::log_note(&format!(
+                "scheduled call waiting room: poll waiting={} organiser_joined=false",
+                now.len()
+            ));
+        }
+        let fresh: Vec<ChatId> = now.difference(before).cloned().collect();
+        let gone: Vec<ChatId> = before.difference(&now).cloned().collect();
+        *before = now;
+        for user in fresh {
+            if self
+                .auto_answers
+                .iter()
+                .any(|(answered, _)| answered == &user)
+            {
+                continue;
+            }
+            self.approval_heard(
+                ApprovalRequest::Requested {
+                    call_id: poll.call_id.clone(),
+                    creator: poll.creator.clone(),
+                    user,
+                    link_token: poll.link_token.clone(),
+                },
+                cx,
+            );
+        }
+        for user in gone {
+            self.approval_heard(ApprovalRequest::Gone { user }, cx);
+        }
     }
 
     /// An approval request heard outside a joined call

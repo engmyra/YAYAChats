@@ -165,6 +165,18 @@ pub enum ApprovalRequest {
     },
 }
 
+/// Who waits in a scheduled call's waiting room, read by
+/// polling before the organiser joins (fix417).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingPoll {
+    pub call_id: String,
+    pub creator: ChatId,
+    pub users: Vec<ChatId>,
+    /// Which scheduled call it is, to match its Upcoming row;
+    /// never log it.
+    pub link_token: String,
+}
+
 /// A call's sound, at [`VOICE_RATE`] in frames of [`VOICE_FRAME`]
 /// samples.
 #[derive(Debug, Clone)]
@@ -514,6 +526,68 @@ impl Protocol {
         })
         .detach();
         requests
+    }
+
+    /// Who waits to join the scheduled call at `link`, asked
+    /// before the organiser joins (fix417). WhatsApp pushes no
+    /// waiting snapshot to an unjoined organiser -- the phone
+    /// notifies, the app heard nothing until the organiser
+    /// joined (Boss log fix416: guard armed, snapshot users=0
+    /// at create, then silence). The preview carries no
+    /// waiting users, only enabled/admin, so polling is the
+    /// same low-level link join guard-arming already makes
+    /// (no media): its ack names who waits. `None` when this
+    /// account is not the room's admin or the ask was refused.
+    pub fn poll_waiting(
+        &self,
+        link: String,
+        video: bool,
+        cx: &App,
+    ) -> Task<Result<Option<WaitingPoll>, ActionError>> {
+        self.connection.run(cx, move |client| async move {
+            use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
+            let media = if video {
+                CallLinkMedia::Video
+            } else {
+                CallLinkMedia::Audio
+            };
+            let Ok(join) = client.voip().join_call_link(&link, media).await else {
+                return Ok(None);
+            };
+            if !join.is_admin {
+                return Ok(None);
+            }
+            if !join.waiting_room_enabled {
+                // Guard fell off since arming: put it back
+                // before anyone else can walk in unasked.
+                let _ = client
+                    .voip()
+                    .set_approval_required(&join.call_id, &join.call_creator, true)
+                    .await;
+            }
+            let own: Vec<Jid> = [client.pn(), client.lid()]
+                .into_iter()
+                .flatten()
+                .map(|jid| jid.to_non_ad())
+                .collect();
+            let room = join.waiting_room.as_ref();
+            let users = room.map_or_else(Vec::new, |room| {
+                room.users
+                    .iter()
+                    .filter(|user| !own.contains(&user.jid.to_non_ad()))
+                    .map(|user| ChatId::new(&user.jid.to_non_ad().to_string()))
+                    .collect()
+            });
+            Ok(Some(WaitingPoll {
+                call_id: join.call_id.clone(),
+                creator: ChatId::new(&join.call_creator.to_non_ad().to_string()),
+                users,
+                link_token: room.map_or_else(
+                    || link.rsplit('/').next().unwrap_or_default().to_owned(),
+                    |room| room.link_token.clone(),
+                ),
+            }))
+        })
     }
 
     /// Follows calls into missed ones, knowing which this device answered.
