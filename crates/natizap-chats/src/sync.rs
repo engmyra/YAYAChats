@@ -493,6 +493,16 @@ fn preview_of(content: &Content) -> (ContentKind, String) {
     let text = content
         .text
         .clone()
+        .filter(|text| !text.is_empty())
+        // A scheduled invitation previews as itself even with
+        // no title (fix397).
+        .or_else(|| {
+            matches!(
+                content.extra,
+                Some(natizap_protocol::Extra::ScheduledCall(_))
+            )
+            .then(|| content.summary())
+        })
         .or_else(|| {
             content
                 .media

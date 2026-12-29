@@ -208,7 +208,7 @@ impl CallFollower {
                     let Some(Extra::ScheduledCall(call)) = content.extra else {
                         return None;
                     };
-                    if call.canceled {
+                    if call.canceled || call.start <= 0 {
                         return None;
                     }
                     let source = &inbound.info.source;

@@ -429,6 +429,9 @@ fn scheduled_card(
 /// When a scheduled call is, as the phone writes it: "Today, Dec 28
 /// \u{b7} 8:30 - 9:00 PM", the day named when it is not today.
 fn scheduled_when(call: &ScheduledCall, cx: &App) -> String {
+    if call.start <= 0 {
+        return String::new();
+    }
     let Some(start) = Local.timestamp_opt(call.start, 0).single() else {
         return String::new();
     };

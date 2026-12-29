@@ -655,9 +655,14 @@ contacts are, and the chat list who has a status
 calls (fix382) show there under Upcoming and as an invitation card
 in their chat (title, when, WhatsApp video/voice call, Join call,
 Add to calendar): WhatsApp's event message with `isScheduleCall`
-and a call link, the older scheduled-call creation message (no
-link, so no Join), a sharable event invite with a call link, and
-the phone's Upcoming call-log records are all read; Join joins the
+or a call link (a phone-made one may omit the flag, write its
+start in milliseconds, or both; fix397), the older
+scheduled-call creation message (no link, so no Join), a
+sharable event invite with or without a call link, and
+the phone's Upcoming call-log records are all read, each
+receipt noting its shape and mapping in `yayachats.log`; a
+plain event shows its name as text rather than vanishing.
+Join joins the
 link through the library's call-link call, Add to calendar puts it
 on the app's calendar once, and the pane's Schedule button writes
 one (title, when, duration, video or voice), picks who is invited,

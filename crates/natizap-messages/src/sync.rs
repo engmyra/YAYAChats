@@ -170,6 +170,61 @@ fn changes(event: &Event) -> Vec<MessageChange> {
     }
 }
 
+/// Which scheduled-call shape a received message carries, with
+/// the fields that decide its mapping (fix397), or `None` for
+/// an ordinary message.
+fn scheduled_shape(base: &wa::Message) -> Option<String> {
+    if let Some(event) = base.event_message.as_option() {
+        return Some(format!(
+            "event_message is_schedule_call={:?} join_link={} start={:?} name_len={}",
+            event.is_schedule_call,
+            event
+                .join_link
+                .as_deref()
+                .map_or("absent", |link| if link.contains("/video/") {
+                    "video"
+                } else if link.contains("/voice/") {
+                    "voice"
+                } else if link.is_empty() {
+                    "empty"
+                } else {
+                    "other"
+                }),
+            event.start_time,
+            event.name.as_deref().map_or(0, str::len),
+        ));
+    }
+    if let Some(invite) = base.event_invite_message.as_option() {
+        return Some(format!(
+            "event_invite_message call_link={} start={:?} title_len={} status={:?}",
+            invite
+                .call_link
+                .as_deref()
+                .map_or("absent", |link| if link.contains("/video/") {
+                    "video"
+                } else if link.contains("/voice/") {
+                    "voice"
+                } else if link.is_empty() {
+                    "empty"
+                } else {
+                    "other"
+                }),
+            invite.start_time,
+            invite.event_title.as_deref().map_or(0, str::len),
+            invite.status,
+        ));
+    }
+    base.scheduled_call_creation_message
+        .as_option()
+        .map(|creation| {
+            format!(
+                "scheduled_call_creation_message start_ms={:?} title_len={}",
+                creation.scheduled_timestamp_ms,
+                creation.title.as_deref().map_or(0, str::len),
+            )
+        })
+}
+
 fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
     let source = &inbound.info.source;
     let chat = ChatId::new(&source.chat.to_string());
@@ -237,7 +292,26 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
         };
     }
 
-    let content = Content::of(&inbound.message)?;
+    let content = Content::of(&inbound.message);
+    // fix397: one receipt line for any scheduled-call shape, so
+    // a missing card separates "never arrived" (no line) from
+    // "arrived, mapped or not" (this line names the shape, the
+    // fields it carried and what it mapped to).
+    if let Some(shape) = scheduled_shape(base) {
+        let (kind, scheduled) = match &content {
+            Some(content) => (
+                content.kind.label(),
+                matches!(content.extra, Some(Extra::ScheduledCall(_))),
+            ),
+            None => ("none", false),
+        };
+        natizap_ui::log_note(&format!(
+            "scheduled invite received: shape={shape} mapped_kind={kind} \
+             mapped_scheduled={scheduled} from_me={} group={}",
+            source.is_from_me, source.is_group
+        ));
+    }
+    let content = content?;
     let in_group = source.is_group && !source.is_from_me;
     Some(MessageChange::Received(Message {
         chat,

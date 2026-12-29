@@ -177,50 +177,73 @@ pub struct ScheduledCall {
     pub canceled: bool,
 }
 
+/// A start/end as Unix seconds, whether the sender wrote
+/// seconds, milliseconds or microseconds.
+fn seconds(at: i64) -> i64 {
+    if at > 100_000_000_000_000 {
+        at / 1_000_000
+    } else if at > 100_000_000_000 {
+        at / 1_000
+    } else {
+        at
+    }
+}
+
 impl ScheduledCall {
     /// Reads a scheduled-call invitation out of `message`, in any of
     /// the shapes WhatsApp sends one.
     fn of(message: &wa::Message) -> Option<Self> {
-        if let Some(event) = message.event_message.as_option()
-            && event.is_schedule_call == Some(true)
-        {
+        // A phone-made invitation does not always carry every
+        // field our own sends set (fix397): `is_schedule_call`
+        // may be absent while the call link is there, an event
+        // invite may carry no call link, and a start time may
+        // be missing or in milliseconds. Gating on any one of
+        // them dropped the whole message -- Content::of found
+        // no text either, so the chat showed nothing at all.
+        // Any of the shapes, with whatever fields it carries,
+        // is an invitation card; Join shows only with a link.
+        if let Some(event) = message.event_message.as_option() {
             let join_link = event.join_link.clone().filter(|link| !link.is_empty());
-            return Some(Self {
-                title: event.name.clone().unwrap_or_default(),
-                description: event.description.clone().filter(|text| !text.is_empty()),
-                start: event.start_time?,
-                end: event.end_time,
-                video: join_link
-                    .as_deref()
-                    .is_some_and(|link| link.contains("/video/")),
-                join_link,
-                canceled: event.is_canceled == Some(true),
+            let call_link = join_link.as_deref().is_some_and(|link| {
+                link.contains("call.whatsapp.com")
+                    || link.contains("/video/")
+                    || link.contains("/voice/")
             });
+            if event.is_schedule_call == Some(true) || call_link {
+                return Some(Self {
+                    title: event.name.clone().unwrap_or_default(),
+                    description: event.description.clone().filter(|text| !text.is_empty()),
+                    start: event.start_time.map_or(0, seconds),
+                    end: event.end_time.map(seconds),
+                    video: join_link
+                        .as_deref()
+                        .is_some_and(|link| link.contains("/video/")),
+                    join_link,
+                    canceled: event.is_canceled == Some(true),
+                });
+            }
         }
-        if let Some(invite) = message.event_invite_message.as_option()
-            && invite
-                .call_link
-                .as_deref()
-                .is_some_and(|link| !link.is_empty())
-        {
-            let join_link = invite.call_link.clone();
+        if let Some(invite) = message.event_invite_message.as_option() {
+            let join_link = invite.call_link.clone().filter(|link| !link.is_empty());
             return Some(Self {
                 title: invite.event_title.clone().unwrap_or_default(),
                 description: invite.caption.clone().filter(|text| !text.is_empty()),
-                start: invite.start_time?,
-                end: invite.end_time,
+                start: invite.start_time.map_or(0, seconds),
+                end: invite.end_time.map(seconds),
                 video: join_link
                     .as_deref()
                     .is_some_and(|link| link.contains("/video/")),
                 join_link,
-                canceled: invite.is_canceled == Some(true),
+                canceled: invite.is_canceled == Some(true)
+                    || invite.status
+                        == Some(wa::message::event_invite_message::EventStatus::CANCELED),
             });
         }
         let creation = message.scheduled_call_creation_message.as_option()?;
         Some(Self {
             title: creation.title.clone().unwrap_or_default(),
             description: None,
-            start: creation.scheduled_timestamp_ms? / 1000,
+            start: creation.scheduled_timestamp_ms.map_or(0, seconds),
             end: None,
             video: matches!(
                 creation.call_type,
@@ -472,6 +495,15 @@ impl Content {
                     .text_content()
                     .or_else(|| message.get_caption())
                     .map(str::to_owned)
+            })
+            // A plain event (not a scheduled call) still shows
+            // its name rather than vanishing (fix397).
+            .or_else(|| {
+                message
+                    .event_message
+                    .as_option()
+                    .and_then(|event| event.name.clone())
+                    .filter(|name| !name.is_empty())
             })
             .or_else(|| buttons::of(message).and_then(|(text, _)| text))
             .or_else(|| buttons::reply_text(message))
@@ -822,6 +854,47 @@ mod tests {
                 if !call.video && call.start == 1_767_000_000
                     && call.end.is_none() && call.join_link.is_none()
         ));
+    }
+
+    #[test]
+    fn reads_phone_scheduled_invitations_without_our_fields() {
+        // fix397: a phone-made event may omit is_schedule_call
+        // while carrying the call link, and write start in ms.
+        let mut event = wa::message::EventMessage::default();
+        event.name = Some("Phone call".into());
+        event.start_time = Some(1_767_000_000_000);
+        event.join_link = Some("https://call.whatsapp.com/voice/abc".into());
+        let mut message = wa::Message::default();
+        message.event_message = MessageField::some(event);
+        let content = Content::of(&message).expect("the invitation shows");
+        assert!(matches!(
+            content.extra,
+            Some(Extra::ScheduledCall(call))
+                if !call.video && call.start == 1_767_000_000 && call.join_link.is_some()
+        ));
+
+        // An event invite with no call link still cards.
+        let mut invite = wa::message::EventInviteMessage::default();
+        invite.event_title = Some("Invite call".into());
+        invite.start_time = Some(1_767_000_000);
+        let mut message = wa::Message::default();
+        message.event_invite_message = MessageField::some(invite);
+        let content = Content::of(&message).expect("the invitation shows");
+        assert!(matches!(
+            content.extra,
+            Some(Extra::ScheduledCall(call))
+                if call.title == "Invite call" && call.join_link.is_none()
+        ));
+
+        // A plain event shows its name as text, never nothing.
+        let mut event = wa::message::EventMessage::default();
+        event.name = Some("Picnic".into());
+        event.start_time = Some(1_767_000_000);
+        let mut message = wa::Message::default();
+        message.event_message = MessageField::some(event);
+        let content = Content::of(&message).expect("the event shows");
+        assert_eq!(content.text.as_deref(), Some("Picnic"));
+        assert!(content.extra.is_none());
     }
 
     #[test]
