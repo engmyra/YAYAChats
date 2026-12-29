@@ -85,6 +85,30 @@ impl PictureSize {
             Self::Page => 24 * MB,
         }
     }
+
+    /// Pictures of this size decoding at once (fix420): the
+    /// viewer's current photo decodes alone, so neighbours and
+    /// the strip never share its CPU or hold their full-size
+    /// pixels beside it; the next photo follows once it lands.
+    fn decoding_at_once(self) -> usize {
+        match self {
+            Self::Full | Self::Page => 1,
+            _ => DECODING_AT_ONCE,
+        }
+    }
+
+    /// Decoded pictures kept at most, whatever the byte budget
+    /// says (fix420): the viewer's current, next and previous,
+    /// so stepping back and forth is instant but a long walk
+    /// through a chat does not accumulate full-size photos
+    /// behind the budget trim's on-screen exemption.
+    fn kept_at_most(self) -> Option<usize> {
+        match self {
+            Self::Full => Some(3),
+            Self::Page => Some(2),
+            _ => None,
+        }
+    }
 }
 
 /// Draws the `img` elements inside it through the cache for pictures of
@@ -477,21 +501,53 @@ impl Pictures {
             .filter_map(|(key, held)| held.preloaded.map(|seq| (seq, *key)))
             .collect();
         for key in preloaded_evictions(entries, PRELOADED_KEPT) {
-            self.queued.retain(|queued| *queued != key);
-            if let Some(held) = self.held.remove(&key) {
-                match held.state {
-                    State::Done(Ok(image)) => {
-                        self.bytes = self.bytes.saturating_sub(bytes_of(&image));
-                        cx.drop_image(image, None);
-                    }
-                    // Dropping the task cancels it, so `finish`
-                    // never runs to free the slot.
-                    State::Decoding { .. } => {
-                        self.decoding = self.decoding.saturating_sub(1);
-                    }
-                    State::Queued { .. } | State::Done(Err(_)) => {}
+            self.remove_held(key, cx);
+        }
+    }
+
+    /// Lets go of one held picture, whatever state it is in:
+    /// queued entries leave the queue, a decoding task drops
+    /// (cancelling it, so `finish` never runs to free the
+    /// slot), and decoded pixels leave the byte count and GPU.
+    fn remove_held(&mut self, key: u64, cx: &mut App) {
+        self.queued.retain(|queued| *queued != key);
+        if let Some(held) = self.held.remove(&key) {
+            match held.state {
+                State::Done(Ok(image)) => {
+                    self.bytes = self.bytes.saturating_sub(bytes_of(&image));
+                    cx.drop_image(image, None);
                 }
+                State::Decoding { .. } => {
+                    self.decoding = self.decoding.saturating_sub(1);
+                }
+                State::Queued { .. } | State::Done(Err(_)) => {}
             }
+        }
+    }
+
+    /// Cancels queued decodes a newer frame of the same window
+    /// no longer draws (fix420): stepping quickly through the
+    /// viewer queued every photo passed, and the one landed on
+    /// waited behind all of them. What is decoding already
+    /// finishes (it is the previous photo, kept for stepping
+    /// back); what only queued and is already stale goes.
+    fn cancel_stale_queued(&mut self, window: WindowId, number: u64, keep: u64, cx: &mut App) {
+        let stale: Vec<u64> = self
+            .queued
+            .iter()
+            .copied()
+            .filter(|key| *key != keep)
+            .filter(|key| {
+                self.held.get(key).is_some_and(|held| {
+                    !held.drawn.is_empty()
+                        && held.drawn.iter().all(|(drawn_window, drawn_number)| {
+                            *drawn_window != window || *drawn_number < number
+                        })
+                })
+            })
+            .collect();
+        for key in stale {
+            self.remove_held(key, cx);
         }
     }
 
@@ -499,7 +555,7 @@ impl Pictures {
     /// A queued picture let go meanwhile (preload eviction,
     /// release) is skipped.
     fn start_queued(&mut self, cx: &mut App) {
-        while self.decoding < DECODING_AT_ONCE {
+        while self.decoding < self.size.decoding_at_once() {
             let Some(key) = self.queued.pop_front() else {
                 break;
             };
@@ -576,6 +632,29 @@ impl Pictures {
     /// the cache holds more than its budget.
     fn trim(&mut self, drawn: &HashMap<WindowId, Drawing>, window: &mut Window, cx: &mut App) {
         let _ = self.trim_idle(drawn, cx);
+        // The count cap (fix420): oldest decoded go past it,
+        // on screen or not — what shows was used this frame, so
+        // it is never among the oldest.
+        if let Some(kept) = self.size.kept_at_most() {
+            let mut done: Vec<(u64, Instant)> = self
+                .held
+                .iter()
+                .filter(|(_, held)| matches!(held.state, State::Done(Ok(_))))
+                .map(|(key, held)| (*key, held.used))
+                .collect();
+            done.sort_by_key(|(_, used)| *used);
+            let excess = done.len().saturating_sub(kept);
+            for (key, _) in done.into_iter().take(excess) {
+                if let Some(Held {
+                    state: State::Done(Ok(image)),
+                    ..
+                }) = self.held.remove(&key)
+                {
+                    self.bytes = self.bytes.saturating_sub(bytes_of(&image));
+                    cx.drop_image(image, Some(window));
+                }
+            }
+        }
         if self.bytes <= self.size.budget() {
             return;
         }
@@ -583,7 +662,13 @@ impl Pictures {
             .held
             .iter()
             .filter(|(_, held)| {
-                matches!(held.state, State::Done(_)) && !Self::on_screen(held, drawn)
+                // A preloaded next photo is not budget fodder
+                // (fix420): evicting it for the current photo's
+                // bytes made every step decode again. The count
+                // cap above bounds the total instead.
+                matches!(held.state, State::Done(_))
+                    && held.preloaded.is_none()
+                    && !Self::on_screen(held, drawn)
             })
             .map(|(key, held)| (*key, held.used))
             .collect();
@@ -675,6 +760,16 @@ impl ImageCache for Pictures {
         let key = hash(resource);
         let now = Instant::now();
         let (id, number) = self.frames.update(cx, |frames, _| frames.frame(window));
+        // What a frame draws now outranks every preload queued
+        // before it, and queued pictures this frame no longer
+        // draws are stale (fix420).
+        if matches!(self.size, PictureSize::Full | PictureSize::Page) {
+            self.cancel_stale_queued(id, number, key, cx);
+        }
+        if let Some(position) = self.queued.iter().position(|queued| *queued == key) {
+            self.queued.remove(position);
+            self.queued.push_front(key);
+        }
         if let Some(held) = self.held.get_mut(&key) {
             held.used = now;
             let first_draw = held.drawn.is_empty();
@@ -712,7 +807,7 @@ impl ImageCache for Pictures {
                 drawn: smallvec![(id, number)],
             },
         );
-        self.queued.push_back(key);
+        self.queued.push_front(key);
         self.start_queued(cx);
         None
     }
