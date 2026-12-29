@@ -245,9 +245,6 @@ impl Root {
                                     })
                                     .collect::<Vec<_>>()
                             });
-                            let Ok(sending) = sending else {
-                                return;
-                            };
                             let mut accepted = 0usize;
                             for (chat, sent) in sending {
                                 match sent.await {
