@@ -325,22 +325,23 @@ pub(crate) async fn send_extra(
                     }
                 }
             };
-            // The exact fields going out, for the one log line
-            // Boss sends back after the next build (fix394).
-            // `context_info` is absent because the pinned
-            // library's event params have no such field to set:
-            // its builder writes name, description, start, end,
-            // join link, is_schedule_call and
-            // extra_guests_allowed, and the create adds the
-            // message secret under message_context_info. If
-            // this line shows every field right and the invited
-            // phone still drops the card, the next suspect is
-            // the library's create_call_link link itself.
+            // The exact shape and fields going out, for the
+            // one log line Boss sends back after the next
+            // build (fix394, shape named fix402): a group
+            // event message with its message secret, or a
+            // direct event invite with its context info.
             let fields = format!(
-                "scheduled_event context_info=absent message_context_info=secret \
+                "scheduled_event shape={} context_info={} message_context_info={} \
                  is_schedule_call=true join_link_kind={} join_link_owner={link_owner} \
                  start={} end={} extra_guests_allowed=false \
                  description_present={} name_len={}",
+                if to.is_group() {
+                    "event_message"
+                } else {
+                    "event_invite_message"
+                },
+                if to.is_group() { "absent" } else { "present" },
+                if to.is_group() { "secret" } else { "absent" },
                 if call.video { "video" } else { "voice" },
                 call.start,
                 call.end
@@ -350,12 +351,10 @@ pub(crate) async fn send_extra(
                 call.title.chars().count(),
             );
             // A group invitation goes through `send_stanza`
-            // (fix399), the recovery every group text uses:
-            // `events().create` bypassed it, so a group with
-            // stale cached routing acked here and members got
-            // nothing. The event is built by hand with the
-            // per-message secret WA Web requires, and only an
-            // explicit group 400 is resent, so no duplicate.
+            // (fix399), the recovery every group text uses.
+            // The event is built by hand with the per-message
+            // secret WA Web requires, and only an explicit
+            // group 400 is resent, so no duplicate.
             if to.is_group() {
                 let mut secret = vec![0u8; 32];
                 getrandom::fill(&mut secret)
@@ -372,45 +371,26 @@ pub(crate) async fn send_extra(
                     note: Some(fields),
                 });
             }
-            let params = scheduled_event_params(&call, join_link);
-            tracing::info!(
-                chat = %to,
-                group = to.is_group(),
-                lid = to.is_lid(),
-                video = call.video,
-                start = call.start,
-                stage = "sending",
-                shape = "eventMessage+isScheduleCall",
-                "sending a scheduled-call invitation"
-            );
-            let created = client.events().create(to.clone(), params).await;
-            match &created {
-                // Delivery proof per invitee (fix394):
-                // WhatsApp's ack and the id it gave the event,
-                // beside the sending line. No ack is no
-                // success, however the local card looks.
-                Ok(created) => tracing::info!(
-                    chat = %to,
-                    stage = "accepted",
-                    id = created.send_result().message_id.as_str(),
-                    "scheduled-call invitation accepted by WhatsApp"
-                ),
-                Err(error) => tracing::warn!(
-                    chat = %to,
-                    stage = "rejected",
-                    step = "events_create",
-                    %error,
-                    "scheduled-call invitation not sent"
-                ),
-            }
-            let (sent, _, secret) = created
+            // A direct invitation goes as the phone's own
+            // invitation shape (fix402): `eventInviteMessage`
+            // with the call link, ACTIVE status and an event
+            // id, through the ordinary send stanza every text
+            // uses. The `eventMessage` creation shape acked
+            // here (stage=accepted, direct PN) and the invited
+            // phone showed neither card nor Upcoming -- it is
+            // the group-event/RSVP shape, while a phone-made
+            // scheduled-call invitation arriving here is an
+            // event invite (fix397 receipt log). Groups keep
+            // the event message above, their RSVP shape.
+            let message = scheduled_invite_message(&call, &join_link);
+            let id = send_stanza(&client, to.clone(), || message.clone())
+                .await
                 .map_err(|error| {
-                    ActionError::Rejected(format!("events_create: {error} [{fields}]"))
-                })?
-                .into_parts();
+                    ActionError::Rejected(format!("event invite: {error} [{fields}]"))
+                })?;
             return Ok(Sent {
-                id: sent.message_id.into_string(),
-                secret: Some(secret.into_bytes().to_vec()),
+                id,
+                secret: None,
                 note: Some(fields),
             });
         }
@@ -442,33 +422,51 @@ pub(crate) async fn send_extra(
     })
 }
 
-/// The event a scheduled call goes out as (fix382, verified
-/// fix394): WhatsApp's `eventMessage` with `isScheduleCall`,
-/// the join link, start and end -- the shape the phone shows
-/// as the invitation card and files under Calls Upcoming, in
-/// a one-to-one chat as in a group.
-fn scheduled_event_params(
-    call: &ScheduledCall,
-    join_link: String,
-) -> whatsapp_rust::EventCreationParams {
-    let mut params = whatsapp_rust::EventCreationParams::builder()
-        .name(call.title.clone())
-        .build();
-    params.description = call.description.clone();
-    params.start_time = Some(call.start);
-    // An end at or before the start is no end at all; the
-    // phone shows such an invitation without its card.
-    params.end_time = call.end.filter(|end| *end > call.start);
-    params.join_link = Some(join_link);
-    params.is_scheduled_call = Some(true);
-    // Named, as the phone names it: guests may not bring
-    // extra guests to a scheduled call.
-    params.extra_guests_allowed = Some(false);
-    params
+/// The invitation a direct scheduled call goes out as
+/// (fix402): WhatsApp's `eventInviteMessage`, the shape a
+/// phone-made invitation arrives in -- title, start and end,
+/// the call link, ACTIVE status and the update stamp, under
+/// an event id stable for this invitation (derived from its
+/// join link, so every invitee and a forward name the same
+/// event). The description rides as the caption, where the
+/// phone puts the sender's words on an invite.
+fn scheduled_invite_message(call: &ScheduledCall, join_link: &str) -> wa::Message {
+    let mut invite = wa::message::EventInviteMessage::default();
+    invite.context_info = MessageField::some(wa::ContextInfo::default());
+    invite.event_id = Some(scheduled_event_id(join_link));
+    invite.event_title = Some(call.title.clone());
+    invite.start_time = Some(call.start);
+    invite.caption = call.description.clone();
+    invite.is_canceled = Some(false);
+    invite.end_time = call.end.filter(|end| *end > call.start);
+    invite.call_link = Some(join_link.to_owned());
+    invite.last_updated_ts_usec = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(call.start.saturating_mul(1_000_000), |since| {
+                i64::try_from(since.as_micros()).unwrap_or(i64::MAX)
+            }),
+    );
+    invite.status = Some(wa::message::event_invite_message::EventStatus::ACTIVE);
+    let mut message = wa::Message::default();
+    message.event_invite_message = MessageField::some(invite);
+    message
+}
+
+/// A numeric event id for one invitation, stable across its
+/// invitees and forwards: a hash of the join link, which is
+/// made once per scheduled call.
+fn scheduled_event_id(join_link: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in join_link.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash.to_string()
 }
 
 /// The event message a group scheduled call goes out as
-/// (fix399): the same fields `events().create` writes, plus
+/// (fix399): the group event fields, plus
 /// the 32-byte message secret under `message_context_info`.
 fn scheduled_event_message(call: &ScheduledCall, join_link: &str, secret: &[u8]) -> wa::Message {
     let mut event = wa::message::EventMessage::default();
@@ -1243,10 +1241,10 @@ mod tests {
     }
 
     #[test]
-    fn a_scheduled_call_goes_as_a_scheduled_event() {
-        // fix394: the event shape itself, field by field, so a
-        // refactor cannot quietly drop the flag or the link
-        // the invited phone needs for its card and Upcoming.
+    fn a_direct_scheduled_call_goes_as_an_event_invite() {
+        // fix402: the phone's invitation shape, field by
+        // field, so a refactor cannot quietly return to the
+        // event-creation shape the invited phone dropped.
         let call = ScheduledCall {
             title: "Planning".into(),
             description: Some("agenda".into()),
@@ -1257,17 +1255,31 @@ mod tests {
             canceled: false,
             approval_required: false,
         };
-        let params = scheduled_event_params(&call, "https://call.whatsapp.com/video/abc".into());
-        assert_eq!(params.name, "Planning");
-        assert_eq!(params.description.as_deref(), Some("agenda"));
-        assert_eq!(params.start_time, Some(1_800_000_000));
-        assert_eq!(params.end_time, Some(1_800_001_800));
+        let message =
+            scheduled_invite_message(&call, "https://call.whatsapp.com/video/abc");
+        let invite = message.event_invite_message.as_option().unwrap();
+        assert!(invite.context_info.as_option().is_some());
         assert_eq!(
-            params.join_link.as_deref(),
+            invite.event_id.as_deref(),
+            Some(scheduled_event_id("https://call.whatsapp.com/video/abc").as_str())
+        );
+        assert!(invite.event_id.as_deref().unwrap().chars().all(|c| c.is_ascii_digit()));
+        assert_eq!(invite.event_title.as_deref(), Some("Planning"));
+        assert_eq!(invite.caption.as_deref(), Some("agenda"));
+        assert_eq!(invite.start_time, Some(1_800_000_000));
+        assert_eq!(invite.end_time, Some(1_800_001_800));
+        assert_eq!(
+            invite.call_link.as_deref(),
             Some("https://call.whatsapp.com/video/abc")
         );
-        assert_eq!(params.is_scheduled_call, Some(true));
-        assert_eq!(params.extra_guests_allowed, Some(false));
+        assert_eq!(invite.is_canceled, Some(false));
+        assert_eq!(
+            invite.status,
+            Some(wa::message::event_invite_message::EventStatus::ACTIVE)
+        );
+        assert!(invite.last_updated_ts_usec.is_some());
+        assert!(message.event_message.as_option().is_none());
+        assert!(message.message_context_info.as_option().is_none());
     }
 
     #[test]
