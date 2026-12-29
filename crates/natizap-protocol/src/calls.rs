@@ -45,7 +45,7 @@ pub(crate) fn sent_at(call: &IncomingCall) -> i64 {
 #[must_use]
 pub(crate) fn caller_of(call: &IncomingCall) -> Option<ChatId> {
     let from = ChatId::new(&call.from.to_non_ad().to_string());
-    if !from.is_call_pseudo() {
+    if from.is_conversation() {
         return Some(from);
     }
     let creator = match &call.action {
@@ -65,7 +65,7 @@ pub(crate) fn caller_of(call: &IncomingCall) -> Option<ChatId> {
         }
         _ => None,
     };
-    creator.filter(|creator| !creator.is_call_pseudo())
+    creator.filter(|creator| creator.is_conversation())
 }
 
 /// What is known about a call still ringing.

@@ -214,6 +214,13 @@ impl CallLog {
         candidates.sort_by_key(|call| {
             (
                 call.at,
+                // A stored broadcast-list row (fix421) never
+                // beats the same call filed under a real peer.
+                !call
+                    .group
+                    .clone()
+                    .unwrap_or_else(|| call.peer.clone())
+                    .is_conversation(),
                 call.scheduled
                     .as_ref()
                     .is_none_or(|scheduled| scheduled.title.is_empty()),
@@ -247,9 +254,14 @@ impl CallLog {
     /// What `chat` is called.
     #[must_use]
     pub fn title(&self, chat: &ChatId) -> SharedString {
+        // Never a raw JID (fix421): a broadcast list, `@call`
+        // pseudo-address, channel or unpaired LID with no name
+        // kept read as the calling pill's
+        // `<timestamp>@broadcast`. A phone number is a name;
+        // anything else unnamed is an unknown contact.
         self.titles.get(chat).cloned().unwrap_or_else(|| {
             chat.phone_number()
-                .unwrap_or_else(|| chat.as_str().to_owned())
+                .unwrap_or_else(|| "Unknown contact".to_owned())
                 .into()
         })
     }

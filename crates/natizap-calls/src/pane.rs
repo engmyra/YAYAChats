@@ -135,7 +135,9 @@ impl CallsPane {
             .cursor_pointer()
             .hover(|row| row.bg(theme.hover))
             .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(CallChatRequested(opening.clone()));
+                if opening.is_conversation() {
+                    cx.emit(CallChatRequested(opening.clone()));
+                }
             }))
             .child(avatar(chat.as_str(), &organizer, picture, px(AVATAR)))
             .child(
@@ -229,7 +231,9 @@ impl CallsPane {
                     .cursor_pointer()
                     .hover(|row| row.bg(theme.hover))
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(CallChatRequested(opening.clone()));
+                        if opening.is_conversation() {
+                            cx.emit(CallChatRequested(opening.clone()));
+                        }
                     }))
                     .child(avatar(chat.as_str(), &title, picture, px(AVATAR)))
                     .child(
@@ -290,7 +294,7 @@ impl CallsPane {
 /// The button that calls `call`'s person back, the way they called; none
 /// for a group call, which is answered on the phone for now.
 fn call_back(call: &CallRecord, cx: &mut Context<CallsPane>) -> Option<Button> {
-    if call.group.is_some() {
+    if call.group.is_some() || !call.peer.is_conversation() {
         return None;
     }
     let (peer, video) = (call.peer.clone(), call.video);

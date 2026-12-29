@@ -568,7 +568,16 @@ impl CallDesk {
         let call = self.call.as_ref()?;
         Some(CallShown {
             peer: call.peer.clone(),
-            title: self.log.read(cx).title(&call.peer),
+            // A stored broadcast/calendar peer (fix421) still
+            // joins by link, but the pill/stage/bar name the
+            // scheduled call, never the raw list address.
+            title: if call.peer.is_conversation() {
+                self.log.read(cx).title(&call.peer)
+            } else if call.link_joined {
+                "Scheduled call".to_owned().into()
+            } else {
+                "Unknown contact".to_owned().into()
+            },
             phase: call.phase.clone(),
             muted: call.muted,
             video: call.video.as_ref().map(|video| VideoShown {
