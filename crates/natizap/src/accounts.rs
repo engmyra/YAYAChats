@@ -8,6 +8,7 @@ use gpui::{App, AppContext as _, Entity};
 use natizap_accounts::{AccountBook, AccountCard, AccountDir, Known};
 use natizap_backup::Backups;
 use natizap_calls::{CallDesk, RecordingAnnounced};
+use natizap_calendar::ScheduledCallDue;
 use natizap_channels::ChannelBook;
 use natizap_chats::{ChatList, FollowUpDue};
 use natizap_contacts::GroupsInCommon;
@@ -119,6 +120,18 @@ impl Account {
         cx.subscribe(&tasks, move |_, due: &TaskDue, cx| {
             tasking.update(cx, |notifier, cx| {
                 notifier.remind_task(due.chat.as_ref(), &due.summary, cx);
+            });
+        })
+        .detach();
+        // A scheduled call on the calendar rings at its start
+        // (fix403), window closed or in the tray too; the Join
+        // prompt itself shows in the window.
+        let scheduled = notifier.clone();
+        cx.subscribe(&calendar, move |_, due: &ScheduledCallDue, cx| {
+            let summary = format!("Scheduled call: {}", due.title);
+            scheduled.update(cx, |notifier, cx| match &due.chat {
+                Some(chat) => notifier.remind_scheduled(chat, &summary, cx),
+                None => notifier.remind_task(None, &summary, cx),
             });
         })
         .detach();

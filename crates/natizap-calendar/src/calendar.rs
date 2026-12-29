@@ -2,12 +2,12 @@
 //! message heard goes through the [`Detector`], plans agreed become
 //! suggestions, and the events the user keeps are stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{Local, NaiveDateTime, TimeZone as _};
-use gpui::{AppContext as _, Context, Entity, SharedString, Task};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 use natizap_protocol::whatsapp_rust::types::events::InboundMessage;
 use natizap_protocol::{ChatId, Content, Protocol};
@@ -30,6 +30,26 @@ enum Input {
     /// Chats the startup repair moved off a LID address: the events
     /// that name one name its phone number from now on.
     Moved(Vec<(ChatId, ChatId)>),
+    /// Its Join prompt was answered (fix403).
+    PromptDone(i64),
+    /// Its Join prompt waits until this Unix time (fix403).
+    SnoozePrompt(i64, i64),
+}
+
+/// A scheduled call on the calendar reached its start (fix403):
+/// the binary rings the reminder and shows the Join prompt,
+/// window or tray. Emitted once per run per event, only while
+/// the call window still runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledCallDue {
+    pub event_id: i64,
+    pub title: String,
+    pub chat: Option<ChatId>,
+    pub start: i64,
+    pub end: Option<i64>,
+    pub link: String,
+    pub video: bool,
+    pub approval_required: bool,
 }
 
 /// What the calendar shows: its events and the plans waiting for an
@@ -50,7 +70,9 @@ pub struct Calendar {
     names: HashMap<ChatId, SharedString>,
     notice: Option<SharedString>,
     inputs: async_channel::Sender<Input>,
-    _tasks: [Task<()>; 3],
+    /// Events whose Join prompt already rang this run.
+    prompted: HashSet<i64>,
+    _tasks: [Task<()>; 4],
 }
 
 impl std::fmt::Debug for Calendar {
@@ -61,6 +83,8 @@ impl std::fmt::Debug for Calendar {
             .finish_non_exhaustive()
     }
 }
+
+impl EventEmitter<ScheduledCallDue> for Calendar {}
 
 impl Calendar {
     /// Keeps the calendar in the store at `path`, reading plans in the
@@ -141,13 +165,75 @@ impl Calendar {
                 }
             }
         });
+        // The Join-prompt clock (fix403), the task clock's
+        // shape: wakes at least every 30 seconds, first after
+        // a beat so subscribers are in place, and rings a
+        // scheduled call whose start was reached while its
+        // window still runs -- missed while the app was closed
+        // included, past its end never.
+        let clock = cx.spawn(async move |this, cx| {
+            let mut wait = std::time::Duration::from_secs(5);
+            loop {
+                cx.background_executor().timer(wait).await;
+                let next = this.update(cx, |calendar, cx| {
+                    let now = Local::now().timestamp();
+                    let mut due = Vec::new();
+                    for event in &calendar.events {
+                        let Some(call) = &event.call else { continue };
+                        if event.prompt_done || calendar.prompted.contains(&event.id) {
+                            continue;
+                        }
+                        if event.snooze_until.is_some_and(|until| until > now) {
+                            continue;
+                        }
+                        let Some(start) = event_start(event) else { continue };
+                        let end = call.end.filter(|end| *end > start).unwrap_or(start + 1800);
+                        if start <= now && now < end {
+                            calendar.prompted.insert(event.id);
+                            due.push(ScheduledCallDue {
+                                event_id: event.id,
+                                title: event.title.clone(),
+                                chat: event.chat.clone(),
+                                start,
+                                end: call.end,
+                                link: call.link.clone(),
+                                video: call.video,
+                                approval_required: call.approval_required,
+                            });
+                        }
+                    }
+                    for due in due {
+                        natizap_ui::log_note(&format!(
+                            "scheduled call due: event={} start={}",
+                            due.event_id, due.start
+                        ));
+                        cx.emit(due);
+                    }
+                    calendar
+                        .events
+                        .iter()
+                        .filter(|event| event.call.is_some() && !event.prompt_done)
+                        .filter_map(|event| {
+                            let start = event_start(event)?;
+                            let at = event.snooze_until.map_or(start, |until| until.max(start));
+                            (at > now).then_some(at - now)
+                        })
+                        .min()
+                });
+                let Ok(next) = next else { break };
+                wait = std::time::Duration::from_secs(
+                    next.map_or(30, |secs| u64::try_from(secs).unwrap_or(30).clamp(1, 30)),
+                );
+            }
+        });
         Self {
             events: Vec::new(),
             suggestions: Vec::new(),
             names: HashMap::new(),
             notice: None,
             inputs: inputs_tx,
-            _tasks: [forward, work, apply],
+            prompted: HashSet::new(),
+            _tasks: [forward, work, apply, clock],
         }
     }
 
@@ -236,6 +322,7 @@ impl Calendar {
             chat: Some(suggestion.chat.clone()),
             people: suggestion.people.clone(),
             proposal: Some(suggestion.proposal.clone()),
+            call: None,
         });
     }
 
@@ -247,6 +334,21 @@ impl Calendar {
     /// Takes event `id` off the calendar.
     pub fn remove(&self, id: i64) {
         self.send(Input::Remove(id));
+    }
+
+    /// The Join prompt was answered: never ring it again (fix403).
+    pub fn prompt_done(&self, event_id: i64) {
+        self.send(Input::PromptDone(event_id));
+    }
+
+    /// Holds the Join prompt for five minutes (fix403); the
+    /// clock may ring it again then, still inside the window.
+    pub fn snooze_prompt(&mut self, event_id: i64) {
+        self.prompted.remove(&event_id);
+        self.send(Input::SnoozePrompt(
+            event_id,
+            Local::now().timestamp() + 300,
+        ));
     }
 
     /// Points the events at the address each chat now lives at, after
@@ -264,6 +366,15 @@ impl Calendar {
             tracing::error!("the calendar's worker stopped");
         }
     }
+}
+
+/// An event's start as Unix seconds, when it has a time.
+fn event_start(event: &Planned) -> Option<i64> {
+    let time = event.when.time?;
+    Local
+        .from_local_datetime(&event.when.date.and_time(time))
+        .single()
+        .map(|at| at.timestamp())
 }
 
 /// Where `address` leads after `moves`, when it moved.
@@ -380,6 +491,18 @@ impl Worker {
             Input::Remove(id) => {
                 if let Err(error) = store.remove(id) {
                     tracing::error!(%error, "could not remove an event");
+                }
+                true
+            }
+            Input::PromptDone(id) => {
+                if let Err(error) = store.prompt_done(id) {
+                    tracing::error!(%error, "could not keep a Join prompt answered");
+                }
+                true
+            }
+            Input::SnoozePrompt(id, until) => {
+                if let Err(error) = store.snooze_prompt(id, until) {
+                    tracing::error!(%error, "could not snooze a Join prompt");
                 }
                 true
             }

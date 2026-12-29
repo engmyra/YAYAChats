@@ -664,7 +664,10 @@ receipt noting its shape and mapping in `yayachats.log`; a
 plain event shows its name as text rather than vanishing.
 Join joins the
 link through the library's call-link call, Add to calendar puts it
-on the app's calendar once, and the pane's Schedule button writes
+on the app's calendar once with its link and window, and at its
+start the calendar rings a reminder and a Join prompt (Join call /
+Snooze 5 min / Dismiss, once, missed-while-closed inside the
+window included, past its end never; fix403), and the pane's Schedule button writes
 one (title, when, duration, video or voice), picks who is invited,
 makes one call link and sends each picked chat the invitation
 (a direct chat as WhatsApp's event invite with the call link,

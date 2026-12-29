@@ -799,6 +799,38 @@ impl Notifier {
         }
     }
 
+    /// Rings a scheduled call at its start (fix403): the
+    /// reminder banner, locked chats and a locked app unnamed
+    /// as reminders are, but the chime respects mute, snooze,
+    /// sound-off and Do Not Disturb -- the Join prompt in the
+    /// window is the part that must not be missed.
+    pub fn remind_scheduled(&mut self, chat: &ChatId, summary: &str, cx: &mut Context<Self>) {
+        let popup = self
+            .directory
+            .reminder(chat, summary, &self.preferences, &|text| cx.tr(text));
+        self.deliver(popup, None, cx);
+        let hushed = self
+            .quiet
+            .hush
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(chat));
+        if hushed
+            || self.quiet.muted.contains(chat)
+            || self.quiet.snoozed.contains(chat)
+            || self.quiet.sound_off.contains(chat)
+        {
+            return;
+        }
+        let alert = if chat.is_group() {
+            self.preferences.groups
+        } else {
+            self.preferences.messages
+        };
+        if alert.sound {
+            self.play(alert.tone, self.preferences.custom_sound.clone());
+        }
+    }
+
     /// Rings a task that fell due: through its chat when it came from
     /// one (so a hidden or locked chat stays hidden), else as a plain
     /// YAYAChats reminder.

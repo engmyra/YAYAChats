@@ -72,6 +72,7 @@ impl CalendarPane {
             chat: None,
             people: Vec::new(),
             proposal: None,
+            call: None,
         });
         self.adding.update(cx, |input, cx| input.clear(window, cx));
     }
@@ -98,6 +99,7 @@ impl CalendarPane {
             chat: None,
             people: Vec::new(),
             proposal: None,
+            call: None,
         });
         self.adding.update(cx, |input, cx| input.clear(window, cx));
         self.picking = None;

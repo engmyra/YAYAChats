@@ -4,7 +4,7 @@
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, Window};
-use natizap_calendar::{NewEvent, When};
+use natizap_calendar::{CallInvite, NewEvent, When};
 use natizap_chats::{ChatList, ChatListView, ChatPicker, ChatRow, ChatsPicked, PickerDismissed};
 use natizap_messages::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView,
@@ -265,6 +265,14 @@ impl Root {
                         chat: Some(chat.clone()),
                         people: vec![chat.clone()],
                         proposal: Some(message_id.clone()),
+                        // fix403: the link and window ride along,
+                        // so the calendar can ring its Join prompt.
+                        call: call.join_link.clone().map(|link| CallInvite {
+                            link,
+                            end: call.end,
+                            video: call.video,
+                            approval_required: call.approval_required,
+                        }),
                     });
                     natizap_ui::log_note(&format!("scheduled call added to the calendar: {title}"));
                 }

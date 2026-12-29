@@ -8,7 +8,7 @@ use gpui::{
     WindowHandle, div, rgb,
 };
 use natizap_backup::BackupSettings;
-use natizap_calendar::Calendar;
+use natizap_calendar::{Calendar, ScheduledCallDue};
 use natizap_calls::{CallDesk, CallLog, CallWindow};
 use natizap_channels::ChannelBook;
 use natizap_chats::{
@@ -178,6 +178,8 @@ pub(crate) struct Root {
     place: Place,
     calls: Entity<CallLog>,
     calendar: Entity<Calendar>,
+    /// A scheduled call due now, its Join prompt showing (fix403).
+    scheduled_prompt: Option<ScheduledCallDue>,
     tasks: Entity<TaskBook>,
     channels: Entity<ChannelBook>,
     communities: Entity<CommunityBook>,
@@ -293,6 +295,7 @@ impl Root {
             status,
             calls,
             calendar,
+            scheduled_prompt: None,
             tasks,
             channels,
             communities,
@@ -1234,6 +1237,7 @@ impl Render for Root {
             .children(self.switcher.clone())
             .children(browsers)
             .children(self.locked_chats_layer())
+            .children(self.scheduled_prompt_dialog(cx))
             .children(self.close_warning(cx))
             .children(self.logout_restart_dialog(cx))
             .into_any_element()

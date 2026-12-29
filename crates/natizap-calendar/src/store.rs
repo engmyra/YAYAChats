@@ -32,7 +32,16 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE events (
         day TEXT NOT NULL,
         time TEXT,
         people TEXT NOT NULL
-    );"];
+    );",
+    // fix403: a scheduled call kept on the calendar carries its
+    // join link and window, and whether its Join prompt was
+    // answered or snoozed, so the prompt rings once.
+    "ALTER TABLE events ADD COLUMN call_link TEXT;
+     ALTER TABLE events ADD COLUMN call_end INTEGER;
+     ALTER TABLE events ADD COLUMN call_video INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE events ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE events ADD COLUMN prompt_done INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE events ADD COLUMN snooze_until INTEGER;"];
 
 const DAY: &str = "%Y-%m-%d";
 const TIME: &str = "%H:%M";
@@ -50,6 +59,22 @@ pub struct Event {
     pub chat: Option<ChatId>,
     /// The people it is with.
     pub people: Vec<ChatId>,
+    /// The scheduled call to join, when this event is one (fix403).
+    pub call: Option<CallInvite>,
+    /// Its Join prompt was answered (joined or dismissed).
+    pub prompt_done: bool,
+    /// Its Join prompt waits until this Unix time.
+    pub snooze_until: Option<i64>,
+}
+
+/// A scheduled call kept on the calendar (fix403).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallInvite {
+    pub link: String,
+    /// When it ends, Unix seconds; the prompt window closes then.
+    pub end: Option<i64>,
+    pub video: bool,
+    pub approval_required: bool,
 }
 
 /// An event before it is kept.
@@ -65,6 +90,8 @@ pub struct NewEvent {
     pub people: Vec<ChatId>,
     /// The id of the message proposing it, when it came from a chat.
     pub proposal: Option<String>,
+    /// The scheduled call to join, when this event is one (fix403).
+    pub call: Option<CallInvite>,
 }
 
 pub(crate) struct Store {
@@ -97,8 +124,9 @@ impl Store {
     pub(crate) fn add(&mut self, event: &NewEvent) -> rusqlite::Result<i64> {
         let tx = self.connection.transaction()?;
         tx.execute(
-            "INSERT INTO events (title, day, time, chat, people, proposal)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO events (title, day, time, chat, people, proposal,
+                    call_link, call_end, call_video, approval_required)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 event.title,
                 event.when.date.format(DAY).to_string(),
@@ -106,6 +134,13 @@ impl Store {
                 event.chat.as_ref().map(ChatId::as_str),
                 join(&event.people),
                 event.proposal,
+                event.call.as_ref().map(|call| call.link.as_str()),
+                event.call.as_ref().and_then(|call| call.end),
+                event.call.as_ref().is_some_and(|call| call.video),
+                event
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.approval_required),
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -207,11 +242,31 @@ impl Store {
             .is_some())
     }
 
+    /// Marks event `id`'s Join prompt answered for good (fix403).
+    pub(crate) fn prompt_done(&self, id: i64) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "UPDATE events SET prompt_done = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Holds event `id`'s Join prompt until `until` (fix403).
+    pub(crate) fn snooze_prompt(&self, id: i64, until: i64) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "UPDATE events SET snooze_until = ?2 WHERE id = ?1",
+            params![id, until],
+        )?;
+        Ok(())
+    }
+
     /// The events from `from` on, soonest first.
     pub(crate) fn from(&self, from: NaiveDate) -> rusqlite::Result<Vec<Event>> {
         self.connection
             .prepare(
-                "SELECT id, title, day, time, chat, people FROM events
+                "SELECT id, title, day, time, chat, people, call_link, call_end,
+                        call_video, approval_required, prompt_done, snooze_until
+                 FROM events
                     WHERE day >= ?1 ORDER BY day, time IS NOT NULL, time",
             )?
             .query_map(params![from.format(DAY).to_string()], |row| {
@@ -223,6 +278,14 @@ impl Store {
                         .get::<_, Option<String>>(4)?
                         .map(|chat| ChatId::new(&chat)),
                     people: split(&row.get::<_, String>(5)?),
+                    call: row.get::<_, Option<String>>(6)?.map(|link| CallInvite {
+                        link,
+                        end: row.get(7).unwrap_or_default(),
+                        video: row.get(8).unwrap_or_default(),
+                        approval_required: row.get(9).unwrap_or_default(),
+                    }),
+                    prompt_done: row.get(10).unwrap_or_default(),
+                    snooze_until: row.get(11).unwrap_or_default(),
                 })
             })?
             .collect()
@@ -287,6 +350,7 @@ mod tests {
             chat: Some(ChatId::new("group@g.us")),
             people: vec![ChatId::new("ana@lid"), ChatId::new("bia@lid")],
             proposal: proposal.map(str::to_owned),
+            call: None,
         }
     }
 

@@ -14,9 +14,9 @@ mod store;
 mod when;
 mod words;
 
-pub use calendar::Calendar;
+pub use calendar::{Calendar, ScheduledCallDue};
 pub use detect::Suggestion;
 pub use i18n::PT_BR;
 pub use pane::{CalendarChatRequested, CalendarPane};
-pub use store::{Event, NewEvent};
+pub use store::{CallInvite, Event, NewEvent};
 pub use when::When;
