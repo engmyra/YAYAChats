@@ -1457,6 +1457,21 @@ impl CallDesk {
         if !admit {
             call.declined_joiner = true;
         }
+        // fix434: declining the only waiting joiner while
+        // nobody else is connected ends this account's call
+        // at once, stage and pill included. fix432 waited
+        // for a roster snapshot with nobody present, but a
+        // refused deny (404) re-armed the request, so
+        // `join_requests` never emptied and the roster end
+        // never fired -- Calling sat until hang-up was
+        // pressed by hand (Boss live fix433). A live call
+        // with others connected is not ended: declining a
+        // joiner there leaves the call running.
+        let serial = call.serial;
+        let end_after_decline = !admit
+            && call.join_requests.len() == 1
+            && call.roster_connected.is_empty()
+            && !matches!(call.phase, Phase::Live { .. });
         call.join_requests[at].notified_at = Instant::now();
         let request = call.join_requests[at].clone();
         drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));
@@ -1480,6 +1495,51 @@ impl CallDesk {
             );
         }
         self.send_answer(request, admit, cx);
+        if end_after_decline {
+            // The deny is already on its way (detached);
+            // ending the room is itself the refusal the
+            // waiting side sees, and the stage/pill clear
+            // now instead of waiting on a roster that may
+            // never name the terminated joiner.
+            natizap_ui::log_note(
+                "scheduled call waiting room: declined the only waiting joiner; ending the call",
+            );
+            return self.hang_up(cx);
+        }
+        if !admit {
+            // fix434 fallback: the immediate end above was
+            // held back (others may be connected, or more
+            // than one person waits). If eight seconds on
+            // nobody is connected and every request left is
+            // a declined one -- answered, or refused and
+            // re-armed -- the call is the stuck Calling
+            // stage again, so end it without hang-up.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(8))
+                    .await;
+                let _ = this.update(cx, |desk, cx| {
+                    let stuck = desk.call.as_ref().is_some_and(|call| {
+                        call.serial == serial
+                            && call.declined_joiner
+                            && call.roster_connected.is_empty()
+                            && !matches!(call.phase, Phase::Live { .. })
+                            && call.join_requests.iter().all(|request| {
+                                request.answer == Some(false)
+                                    || (request.answer.is_none() && request.attempts > 0)
+                            })
+                    });
+                    if stuck {
+                        natizap_ui::log_note(
+                            "scheduled call waiting room: decline fallback timeout; \
+                             ending the stuck call",
+                        );
+                        desk.hang_up(cx);
+                    }
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 

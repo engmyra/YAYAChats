@@ -652,10 +652,24 @@ impl CallDesk {
                 // Alone from the start is waiting for the
                 // others, and somebody ringing/waiting is
                 // still to come -- neither ends here.
+                // fix434: a declined request still listed --
+                // answered, or refused (404) and re-armed --
+                // is not somebody still to come. fix432
+                // required `join_requests` empty, which a
+                // refused deny never let happen, so the
+                // terminated roster below never ended the
+                // stuck Calling stage (Boss live fix433).
+                let only_declined_waiting = call.join_requests.iter().all(|request| {
+                    request.answer == Some(false)
+                        || (request.answer.is_none() && request.attempts > 0)
+                });
                 let alone_after = self_connected
                     && connected.is_empty()
                     && !others_present
-                    && call.join_requests.is_empty()
+                    && (call.join_requests.is_empty()
+                        || (call.declined_joiner
+                            && !terminated.is_empty()
+                            && only_declined_waiting))
                     && (call.had_roster_other || call.declined_joiner);
                 if alone_after {
                     natizap_ui::log_note(
