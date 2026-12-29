@@ -223,6 +223,9 @@ impl CallDesk {
             join_requests: Vec::new(),
             queued_answers: Vec::new(),
             link_joined: false,
+            roster_connected: std::collections::HashSet::new(),
+            had_roster_other: false,
+            declined_joiner: false,
             audio: None,
             captions: None,
             recording: None,
@@ -607,6 +610,61 @@ impl CallDesk {
                 } else {
                     "scheduled call waiting room: approval re-assert refused on the live call"
                 });
+                return cx.notify();
+            }
+            CallProgress::Roster {
+                connected,
+                terminated,
+                others_present,
+                self_connected,
+            } => {
+                // fix432: the roster is the word on who is
+                // still in the call. Counts only in the log.
+                natizap_ui::log_note(&format!(
+                    "call roster: connected={} terminated={} \
+                     others_present={others_present} self_connected={self_connected}",
+                    connected.len(),
+                    terminated.len()
+                ));
+                if !connected.is_empty() {
+                    call.had_roster_other = true;
+                    call.reached.answered = true;
+                    call.reached.connected = true;
+                }
+                call.roster_connected = connected.iter().cloned().collect();
+                // Alone after somebody was connected, or
+                // after declining the only joiner: over.
+                // Alone from the start is waiting for the
+                // others, and somebody ringing/waiting is
+                // still to come -- neither ends here.
+                let alone_after = self_connected
+                    && connected.is_empty()
+                    && !others_present
+                    && call.join_requests.is_empty()
+                    && (call.had_roster_other || call.declined_joiner);
+                if alone_after {
+                    natizap_ui::log_note(
+                        "call roster: nobody else present after connected/declined; ending the stuck call",
+                    );
+                    call.reached.answered = true;
+                    return self.hang_up(cx);
+                }
+                // In the room is live, alone or not: never
+                // Calling once the roster has this account
+                // connected (the stuck pill Boss saw).
+                if self_connected
+                    && call.link_joined
+                    && matches!(
+                        call.phase,
+                        Phase::Starting | Phase::Calling | Phase::Connecting
+                    )
+                {
+                    call.reached.answered = true;
+                    call.phase = Phase::Live {
+                        since: Instant::now(),
+                    };
+                    call.ticking = Some(tick(serial, cx));
+                }
                 return cx.notify();
             }
             CallProgress::Ended(end) => return self.finish(serial, &end, cx),

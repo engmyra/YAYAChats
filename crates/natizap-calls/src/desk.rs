@@ -271,6 +271,17 @@ struct Call {
     /// This call joined by its link's room (fix400), so a handle
     /// landing means admitted with media up, not still ringing.
     link_joined: bool,
+    /// Who else the last roster snapshot had connected
+    /// (fix432), and whether anyone else was ever connected
+    /// in this call: the other end terminating leaves this
+    /// account alone in the room, and no call-end ever
+    /// comes for a room this account still sits in.
+    roster_connected: HashSet<ChatId>,
+    had_roster_other: bool,
+    /// Decline was pressed on a waiting joiner in this call
+    /// (fix432): once they terminate and nobody else is
+    /// present or waiting, the call is over, not Calling.
+    declined_joiner: bool,
     /// The microphone and speaker, open while the call is.
     audio: Option<CallAudio>,
     /// Live captions, while on.
@@ -1445,6 +1456,9 @@ impl CallDesk {
             return;
         }
         call.join_requests[at].answer = Some(admit);
+        if !admit {
+            call.declined_joiner = true;
+        }
         call.join_requests[at].notified_at = Instant::now();
         let request = call.join_requests[at].clone();
         drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));

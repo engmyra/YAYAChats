@@ -275,6 +275,19 @@ pub enum CallProgress {
     },
     /// `user` is no longer waiting: let in, turned away, or gone.
     JoinRequestGone { user: ChatId },
+    /// The call's authoritative roster (fix432): who else is
+    /// connected, who else terminated, whether anyone else is
+    /// present in any other state (ringing, waiting), and
+    /// whether this account is connected. A participant
+    /// terminating was only logged as a media event nobody
+    /// read, so after a decline the stage and pill sat on
+    /// Calling with the other end gone (Boss live).
+    Roster {
+        connected: Vec<ChatId>,
+        terminated: Vec<ChatId>,
+        others_present: bool,
+        self_connected: bool,
+    },
     /// Approval was re-asserted on the live call after the
     /// facade re-join (fix406), or refused: the organiser's log
     /// word on whether joiners really wait.
@@ -686,6 +699,21 @@ impl Protocol {
         CallFollower::new(self.answered.clone())
     }
 
+    /// This account's own addresses (fix432), so a call
+    /// roster can tell this account from the other people.
+    fn own_jids(&self) -> Vec<Jid> {
+        self.connection
+            .client()
+            .map(|client| {
+                [client.pn(), client.lid()]
+                    .into_iter()
+                    .flatten()
+                    .map(|jid| jid.to_non_ad())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Calls `peer`, a person or a group, with `voice` as the call's sound and, for a video
     /// call, `video` as its pictures.
     pub fn place_call(
@@ -721,7 +749,18 @@ impl Protocol {
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
         let (tell, progress) = async_channel::unbounded();
-        follow(started, signals, None, opus, false, tell, progress, cx).0
+        follow(
+            started,
+            signals,
+            None,
+            opus,
+            false,
+            self.own_jids(),
+            tell,
+            progress,
+            cx,
+        )
+        .0
     }
 
     /// Makes a call link to join by, for a scheduled call being
@@ -1224,6 +1263,7 @@ impl Protocol {
             Some(early),
             opus,
             false,
+            self.own_jids(),
             tell,
             progress,
             cx,
@@ -1318,7 +1358,18 @@ impl Protocol {
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
         let (tell, progress) = async_channel::unbounded();
-        follow(started, signals, None, opus, true, tell, progress, cx).0
+        follow(
+            started,
+            signals,
+            None,
+            opus,
+            true,
+            self.own_jids(),
+            tell,
+            progress,
+            cx,
+        )
+        .0
     }
 
     /// Turns `ring` down.
@@ -1638,6 +1689,7 @@ fn follow(
     waiting: Option<WaitingPump>,
     opus: async_channel::Sender<Vec<u8>>,
     answered: bool,
+    own: Vec<Jid>,
     tell: async_channel::Sender<CallProgress>,
     progress: async_channel::Receiver<CallProgress>,
     cx: &App,
@@ -1783,7 +1835,7 @@ fn follow(
                 return Err(error);
             }
         };
-        let watch = Watch::with_waiting_pumped(handle.call_id(), answered, pumped);
+        let watch = Watch::with_waiting_pumped(handle.call_id(), answered, pumped, own);
         let watching = watch.run(handle.clone(), signals, opus, tell);
         executor
             .spawn(async move {

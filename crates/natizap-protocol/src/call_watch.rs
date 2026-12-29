@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
+use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::Event;
 use whatsapp_rust::voip::{CallEvent, CallHandle, VideoState, depacketize_opus_from_mlow};
 use whatsapp_rust::wacore::types::call::CallAction;
@@ -36,20 +37,29 @@ pub(crate) struct Watch {
     /// the call's whole life (fix406), raw node and signal both;
     /// the watch must not tell them a second time, out of order.
     waiting_pumped: bool,
+    /// This account's own addresses (fix432), to tell self
+    /// from the other people in a roster snapshot.
+    own: Vec<Jid>,
 }
 
 impl Watch {
     pub(crate) fn new(id: &str, answered: bool) -> Self {
-        Self::with_waiting_pumped(id, answered, false)
+        Self::with_waiting_pumped(id, answered, false, Vec::new())
     }
 
-    pub(crate) fn with_waiting_pumped(id: &str, answered: bool, waiting_pumped: bool) -> Self {
+    pub(crate) fn with_waiting_pumped(
+        id: &str,
+        answered: bool,
+        waiting_pumped: bool,
+        own: Vec<Jid>,
+    ) -> Self {
         Self {
             id: id.to_owned(),
             answered,
             end: None,
             waiting: HashSet::new(),
             waiting_pumped,
+            own,
         }
     }
 
@@ -113,6 +123,29 @@ impl Watch {
                     waiting = room.users.len(),
                     "call waiting room updated"
                 ),
+                // fix432: counts only -- the whole snapshot
+                // carries participant addresses and relay
+                // endpoints, which never belong in a log
+                // Boss sends on.
+                Heard::Media(CallEvent::GroupUpdated(update)) => tracing::info!(
+                    participants = update.participants.len(),
+                    connected = update
+                        .participants
+                        .iter()
+                        .filter(|participant| participant.is_connected())
+                        .count(),
+                    terminated = update
+                        .participants
+                        .iter()
+                        .filter(|participant| {
+                            participant.state.as_deref() == Some("terminated")
+                        })
+                        .count(),
+                    "call roster updated"
+                ),
+                Heard::Media(CallEvent::PeerMuteChanged { muted, .. }) => {
+                    tracing::info!(muted, "call peer mute changed")
+                }
                 Heard::Media(event) => tracing::info!(call = %self.id, ?event, "call media event"),
             }
             for progress in self.hear(&heard) {
@@ -185,6 +218,42 @@ impl Watch {
                         }) =>
                     {
                         return vec![CallProgress::KeyframeWanted];
+                    }
+                    // The authoritative roster (fix432): who
+                    // else is connected or terminated. Ignored
+                    // before, so a declined/terminated other
+                    // end left the stage stuck on Calling --
+                    // the handle's own end never comes while
+                    // this account sits alone in the room.
+                    CallEvent::GroupUpdated(update) if update.call_id == self.id => {
+                        let mut connected = Vec::new();
+                        let mut terminated = Vec::new();
+                        let mut others_present = false;
+                        let mut self_connected = false;
+                        for participant in &update.participants {
+                            let address = participant.jid.to_non_ad();
+                            let pn = participant.pn.as_ref().map(|pn| pn.to_non_ad());
+                            let is_self = self.own.contains(&address)
+                                || pn.as_ref().is_some_and(|pn| self.own.contains(pn));
+                            if is_self {
+                                self_connected |= participant.is_connected();
+                                continue;
+                            }
+                            if participant.is_connected() {
+                                others_present = true;
+                                connected.push(ChatId::new(&address.to_string()));
+                            } else if participant.state.as_deref() == Some("terminated") {
+                                terminated.push(ChatId::new(&address.to_string()));
+                            } else {
+                                others_present = true;
+                            }
+                        }
+                        return vec![CallProgress::Roster {
+                            connected,
+                            terminated,
+                            others_present,
+                            self_connected,
+                        }];
                     }
                     // The waiting room's newer snapshot (fix400):
                     // who came asking and who went, for the
@@ -549,6 +618,44 @@ mod tests {
             watch.hear(&Heard::Ended).as_slice(),
             [CallProgress::Ended(CallEnd::Failed(_))]
         ));
+    }
+
+    #[test]
+    fn a_roster_names_others_connected_and_terminated_not_self() {
+        use whatsapp_rust::wacore::types::group_call::{GroupCallParticipant, GroupCallUpdate};
+        let own = Jid::lid("100000000000001");
+        let ana = Jid::lid("100000000000002");
+        let bob = Jid::lid("100000000000003");
+        let person = |jid: Jid, state: &str| {
+            let mut participant = GroupCallParticipant::new(jid, Vec::new());
+            participant.state = Some(state.to_owned());
+            participant
+        };
+        let update = GroupCallUpdate::builder()
+            .call_id("CALL1".into())
+            .call_creator(own.clone())
+            .transaction_id(1)
+            .media("video".into())
+            .connected_limit(32)
+            .joinable(true)
+            .av_upgradable(false)
+            .rekey_requested(false)
+            .participants(vec![
+                person(own.clone(), "connected"),
+                person(ana.clone(), "connected"),
+                person(bob.clone(), "terminated"),
+            ])
+            .build();
+        let mut watch = Watch::with_waiting_pumped("CALL1", true, false, vec![own]);
+        assert_eq!(
+            watch.hear(&Heard::Media(CallEvent::GroupUpdated(Box::new(update)))),
+            vec![CallProgress::Roster {
+                connected: vec![ChatId::new(&ana.to_string())],
+                terminated: vec![ChatId::new(&bob.to_string())],
+                others_present: true,
+                self_connected: true,
+            }]
+        );
     }
 
     #[test]
