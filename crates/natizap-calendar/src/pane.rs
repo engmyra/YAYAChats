@@ -2,7 +2,7 @@
 //! chats waiting for an answer on top, and a field to add an event the
 //! way it would be said ("Dentista sexta 14h").
 
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, NaiveDateTime};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FontWeight, SharedString, Window, div, px, rgb, svg,
@@ -29,6 +29,9 @@ pub struct CalendarChatRequested(pub ChatId);
 pub struct CalendarPane {
     calendar: Entity<Calendar>,
     adding: Entity<TextInput>,
+    /// Live search over title, people and date text (fix408),
+    /// expired items included.
+    searching: Entity<TextInput>,
     /// The calendar an event's day and time are picked on, while open.
     picking: Option<Entity<DateTimePicker>>,
 }
@@ -49,9 +52,12 @@ impl CalendarPane {
         // The day it would land on shows as it is typed.
         cx.observe(&adding, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&adding, window, Self::submit).detach();
+        let searching = cx.new(|cx| TextInput::new("Search calendar", cx));
+        cx.observe(&searching, |_, _, cx| cx.notify()).detach();
         Self {
             calendar,
             adding,
+            searching,
             picking: None,
         }
     }
@@ -185,6 +191,43 @@ impl CalendarPane {
             }))
     }
 
+    fn search_field(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let query = self.searching.read(cx).text().trim().to_owned();
+        div().px_3().child(
+            div()
+                .px_3()
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_full()
+                .bg(rgb(theme.raised))
+                .text_size(px(14.0))
+                .child(
+                    svg()
+                        .path(Icon::Search.path())
+                        .size(px(15.0))
+                        .flex_none()
+                        .text_color(rgb(theme.muted)),
+                )
+                .child(div().flex_1().min_w_0().child(self.searching.clone()))
+                .when(!query.is_empty(), |row| {
+                    row.child(
+                        Button::new("calendar-search-clear")
+                            .icon(Icon::Close)
+                            .variant(ButtonVariant::Ghost)
+                            .round()
+                            .tooltip(cx.tr("Clear search"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.searching
+                                    .update(cx, |input, cx| input.clear(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+
     fn suggestion(
         &self,
         suggestion: &Suggestion,
@@ -281,6 +324,7 @@ impl CalendarPane {
         let calendar = self.calendar.read(cx);
         let people = names(&event.people, calendar, cx);
         let chat = event.chat.clone().or_else(|| event.people.first().cloned());
+        let expired = expired(event, Local::now().naive_local(), unix_now());
         let gone = event.id;
         let id = SharedString::from(format!("event-{}", event.id));
         let row = div()
@@ -293,6 +337,7 @@ impl CalendarPane {
             .items_center()
             .gap_3()
             .rounded_lg()
+            .when(expired, |row| row.opacity(0.55))
             .hover(|row| row.bg(theme.hover))
             .when_some(chat, |row, chat| {
                 row.cursor_pointer().on_click(
@@ -305,7 +350,7 @@ impl CalendarPane {
                     .flex_none()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme.accent))
+                    .text_color(rgb(if expired { theme.muted } else { theme.accent }))
                     .child(event.when.time.map_or_else(
                         || cx.tr("All day").to_owned(),
                         |time| time.format("%H:%M").to_string(),
@@ -317,7 +362,30 @@ impl CalendarPane {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().child(event.title.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().truncate().child(event.title.clone()))
+                            .when(expired, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .px_1p5()
+                                        .rounded_full()
+                                        .bg(rgb(theme.raised))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.alert))
+                                        .child(cx.tr(if event.call.is_some() {
+                                            "Expired"
+                                        } else {
+                                            "Overdue"
+                                        })),
+                                )
+                            }),
+                    )
                     .children(people.map(|people| {
                         div()
                             .truncate()
@@ -393,9 +461,40 @@ impl Render for CalendarPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let today = Local::now().date_naive();
+        let query = self.searching.read(cx).text().trim().to_lowercase();
         let (suggestions, events) = {
             let calendar = self.calendar.read(cx);
-            (calendar.suggestions().to_vec(), calendar.events().to_vec())
+            let suggestions = calendar
+                .suggestions()
+                .iter()
+                .filter(|suggestion| {
+                    matches(
+                        &query,
+                        &suggestion.title,
+                        names(&suggestion.people, calendar, cx).as_deref(),
+                        &suggestion.when,
+                        cx,
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            // Filtering keeps the day order and includes
+            // expired items (fix408).
+            let events = calendar
+                .events()
+                .iter()
+                .filter(|event| {
+                    matches(
+                        &query,
+                        &event.title,
+                        names(&event.people, calendar, cx).as_deref(),
+                        &event.when,
+                        cx,
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            (suggestions, events)
         };
         let mut list = div()
             .id("calendar-list")
@@ -430,8 +529,19 @@ impl Render for CalendarPane {
                     .gap_1()
                     .text_size(px(13.5))
                     .text_color(rgb(theme.muted))
-                    .child(cx.tr("Nothing planned."))
-                    .child(cx.tr("Plans agreed in your chats show up here to add.")),
+                    .child(if query.is_empty() {
+                        cx.tr("Nothing planned.").to_owned()
+                    } else {
+                        fill(
+                            cx.tr("No results for \u{201c}{query}\u{201d}"),
+                            &[("query", &query)],
+                        )
+                    })
+                    .child(cx.tr(if query.is_empty() {
+                        "Plans agreed in your chats show up here to add."
+                    } else {
+                        "Try another title, person or date, or clear the search."
+                    })),
             );
         }
         div()
@@ -449,7 +559,94 @@ impl Render for CalendarPane {
                     .font_weight(FontWeight::BOLD)
                     .child(cx.tr("Calendar")),
             )
+            .child(self.search_field(theme, cx))
             .child(self.add_field(theme, cx))
             .child(list)
+    }
+}
+
+/// Whether `event` is over (fix408): a scheduled call by its
+/// end time when it has one, anything else once its start has
+/// passed -- an all-day event only once its day has.
+fn expired(event: &Event, now: NaiveDateTime, now_unix: i64) -> bool {
+    if let Some(end) = event.call.as_ref().and_then(|call| call.end) {
+        return end <= now_unix;
+    }
+    match event.when.time {
+        Some(_) => event.when.start() < now,
+        None => event.when.date < now.date(),
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Whether an item matches the live search (fix408): title,
+/// people, and date text -- the label as shown, the ISO day
+/// and the time -- every word of the query somewhere in it.
+fn matches(query: &str, title: &str, people: Option<&str>, when: &When, cx: &App) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let haystack = format!(
+        "{} {} {} {} {}",
+        title.to_lowercase(),
+        people.unwrap_or_default().to_lowercase(),
+        when_label(when, cx).to_lowercase(),
+        when.date.format("%Y-%m-%d"),
+        when.time
+            .map_or_else(String::new, |time| time.format("%H:%M").to_string()),
+    );
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveTime;
+
+    use super::*;
+    use crate::store::CallInvite;
+
+    fn event(time: Option<NaiveTime>, call_end: Option<i64>) -> Event {
+        Event {
+            id: 1,
+            title: "test meet 6".into(),
+            when: When {
+                date: NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
+                time,
+            },
+            chat: None,
+            people: Vec::new(),
+            call: call_end.map(|end| CallInvite {
+                link: "https://call.whatsapp.com/video/abc".into(),
+                end: Some(end),
+                video: true,
+                approval_required: false,
+            }),
+            prompt_done: false,
+            snooze_until: None,
+        }
+    }
+
+    #[test]
+    fn past_items_are_expired_and_future_ones_are_not() {
+        let now = NaiveDate::from_ymd_opt(2026, 12, 29)
+            .unwrap()
+            .and_hms_opt(17, 30, 0)
+            .unwrap();
+        let past = NaiveTime::from_hms_opt(16, 45, 0).unwrap();
+        let future = NaiveTime::from_hms_opt(18, 0, 0).unwrap();
+        // A scheduled call by its end, a general event by its
+        // start, an all-day event only after its day.
+        assert!(expired(&event(Some(past), Some(100)), now, 200));
+        assert!(!expired(&event(Some(past), Some(300)), now, 200));
+        assert!(expired(&event(Some(past), None), now, 200));
+        assert!(!expired(&event(Some(future), None), now, 200));
+        assert!(!expired(&event(None, None), now, 200));
     }
 }
