@@ -132,6 +132,25 @@ impl Rings {
     }
 }
 
+/// A waiting-room approval request heard outside any call this
+/// device joined (fix410): the organiser has not joined yet, so
+/// no join pump exists to hear it, but WhatsApp still tells the
+/// organiser's devices -- the phone notifies -- and the app must
+/// too. `link_token` names which scheduled call it is, to match
+/// its Upcoming row; never log it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalRequest {
+    Requested {
+        call_id: String,
+        creator: ChatId,
+        user: ChatId,
+        link_token: String,
+    },
+    Gone {
+        user: ChatId,
+    },
+}
+
 /// A call's sound, at [`VOICE_RATE`] in frames of [`VOICE_FRAME`]
 /// samples.
 #[derive(Debug, Clone)]
@@ -300,6 +319,69 @@ struct WaitingPump {
 }
 
 impl Protocol {
+    /// Approval requests for calls this account organises, heard
+    /// whether or not it joined the call yet (fix410): a global
+    /// waiting-snapshot pump over the raw signaling the client
+    /// always forwards. Only snapshots naming this account admin
+    /// or creator prompt; an invitee's snapshot prompts nobody,
+    /// and this account itself never asks itself.
+    pub fn approval_requests(&self, cx: &App) -> async_channel::Receiver<ApprovalRequest> {
+        let signals = self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]);
+        let connection = self.connection.clone();
+        let (tx, requests) = async_channel::unbounded();
+        cx.background_spawn(async move {
+            let mut waiting: std::collections::HashMap<String, HashSet<ChatId>> =
+                std::collections::HashMap::new();
+            while let Ok(event) = signals.recv().await {
+                let room = match event.as_ref() {
+                    Event::IncomingCall(call) => match &call.action {
+                        CallAction::WaitingRoomUpdate { room } => Some((**room).clone()),
+                        _ => None,
+                    },
+                    Event::RawNode(node) => waiting_room_raw(node.get()),
+                    _ => None,
+                };
+                let Some(room) = room else { continue };
+                let Ok(client) = connection.client() else {
+                    continue;
+                };
+                let own: Vec<Jid> = [client.pn(), client.lid()]
+                    .into_iter()
+                    .flatten()
+                    .map(|jid| jid.to_non_ad())
+                    .collect();
+                let organiser = room.is_admin || own.contains(&room.call_creator.to_non_ad());
+                if !organiser {
+                    continue;
+                }
+                let now: HashSet<ChatId> = room
+                    .users
+                    .iter()
+                    .filter(|user| !own.contains(&user.jid.to_non_ad()))
+                    .map(|user| ChatId::new(&user.jid.to_non_ad().to_string()))
+                    .collect();
+                let before = waiting.entry(room.call_id.clone()).or_default();
+                let creator = ChatId::new(&room.call_creator.to_non_ad().to_string());
+                for user in now.difference(before) {
+                    let _ = tx
+                        .send(ApprovalRequest::Requested {
+                            call_id: room.call_id.clone(),
+                            creator: creator.clone(),
+                            user: user.clone(),
+                            link_token: room.link_token.clone(),
+                        })
+                        .await;
+                }
+                for user in before.difference(&now) {
+                    let _ = tx.send(ApprovalRequest::Gone { user: user.clone() }).await;
+                }
+                *before = now;
+            }
+        })
+        .detach();
+        requests
+    }
+
     /// Follows calls into missed ones, knowing which this device answered.
     #[must_use]
     pub fn ringing(&self) -> Ringing {

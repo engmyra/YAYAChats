@@ -241,6 +241,17 @@ impl CallDesk {
     /// Looks again at how call `serial` goes, a second after the last look:
     /// its connection's quality and whether the other end speaks.
     fn sample(&mut self, serial: u64, cx: &mut Context<Self>) {
+        // Answered before joining (fix410), taken before the
+        // call is borrowed: Approve/Decline on the pending
+        // prompt queued this answer for the join's snapshot.
+        let auto_admit = match &step {
+            CallProgress::JoinRequested { user, .. } => self
+                .auto_answers
+                .iter()
+                .position(|(waiting, _)| waiting == user)
+                .map(|at| self.auto_answers.remove(at).1),
+            _ => None,
+        };
         let Some(call) = self.current(serial) else {
             return;
         };
@@ -369,6 +380,19 @@ impl CallDesk {
                 creator,
                 user,
             } => {
+                // Answered before joining (fix410): Approve or
+                // Decline was pressed on the pending prompt, the
+                // organiser joined to answer, and this snapshot
+                // naming the user is where the answer lands.
+                if let Some(admit) = auto_admit {
+                    call.join_requests.push(JoinRequest {
+                        call_id,
+                        creator,
+                        user: user.clone(),
+                    });
+                    self.answer_join(&user, admit, cx);
+                    return cx.notify();
+                }
                 // The same request can be told twice -- raw node
                 // and typed signal both -- and is one prompt,
                 // one banner and one chime either way (fix406).

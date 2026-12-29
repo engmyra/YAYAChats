@@ -70,8 +70,8 @@ pub use i18n::PT_BR;
 pub use labels::PhoneLabel;
 pub use link::LinkPreview;
 pub use live_call::{
-    CallEnd, CallProgress, LiveCall, MediaCounts, Ring, RingChange, Rings, VOICE_FRAME, VOICE_RATE,
-    Voice,
+    ApprovalRequest, CallEnd, CallProgress, LiveCall, MediaCounts, Ring, RingChange, Rings,
+    VOICE_FRAME, VOICE_RATE, Voice,
 };
 pub use markup::{LinkKind, Mark, Marked};
 pub use media::{HdThumbnail, Media, MediaOrigin, Received};

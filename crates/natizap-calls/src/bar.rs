@@ -61,7 +61,16 @@ impl Render for CallBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let Some(call) = self.desk.read(cx).call(cx) else {
-            return div().into_any_element();
+            // An approval request before joining (fix410): the
+            // prompt shows in the bar's place, since no call bar
+            // exists yet to carry it.
+            return match self.desk.read(cx).pending_approval(cx) {
+                Some((user, name, title, more)) => {
+                    pending_approval_prompt(&self.desk, user, &name, &title, more, cx)
+                        .into_any_element()
+                }
+                None => div().into_any_element(),
+            };
         };
         let picture = self
             .pictures
@@ -390,6 +399,76 @@ pub(crate) fn camera_button(
             _ => CAMERA.tip(cx.tr("Turn camera on")),
         })
         .on_click(on_click)
+}
+
+/// An approval request heard before the organiser joined
+/// (fix410), in the call bar's place: "<name> wants to join
+/// <title>", Approve (joins and admits) and Decline.
+fn pending_approval_prompt(
+    desk: &Entity<CallDesk>,
+    user: natizap_protocol::ChatId,
+    name: &gpui::SharedString,
+    title: &str,
+    more: usize,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = *cx.theme();
+    let (approve_desk, approve_user) = (desk.clone(), user.clone());
+    let (decline_desk, decline_user) = (desk.clone(), user);
+    div()
+        .id("pending-approval")
+        .h(px(36.0))
+        .max_w_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .rounded_full()
+        .bg(rgb(theme.raised))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(rgb(theme.muted))
+                .child(if more > 0 {
+                    fill(
+                        cx.tr("{name} wants to join {title} (+{more} waiting)"),
+                        &[
+                            ("name", name.as_ref()),
+                            ("title", title),
+                            ("more", &more.to_string()),
+                        ],
+                    )
+                } else {
+                    fill(
+                        cx.tr("{name} wants to join {title}"),
+                        &[("name", name.as_ref()), ("title", title)],
+                    )
+                }),
+        )
+        .child(
+            Button::new("pending-join-approve")
+                .label(cx.tr("Approve"))
+                .size(ButtonSize::Small)
+                .on_click(move |_, _, cx| {
+                    approve_desk.update(cx, |desk, cx| {
+                        desk.approve_pending(&approve_user, cx);
+                    });
+                }),
+        )
+        .child(
+            Button::new("pending-join-decline")
+                .label(cx.tr("Decline"))
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Small)
+                .on_click(move |_, _, cx| {
+                    decline_desk.update(cx, |desk, cx| {
+                        desk.decline_pending(&decline_user, cx);
+                    });
+                }),
+        )
 }
 
 /// Whoever waits longest to be let in (fix400), with the

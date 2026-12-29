@@ -5,10 +5,14 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, Entity, EventEmitter, RenderImage, SharedString, Task};
+use gpui::{
+    AppContext as _, Context, Entity, EventEmitter, RenderImage, SharedString, SystemNotification,
+    Task,
+};
 use natizap_playback::{CallAudio, CallDevices, CallFormat, CallPorts};
 use natizap_protocol::{
-    CallEnd, ChatId, LiveCall, Protocol, Ring, Rings, VOICE_FRAME, VOICE_RATE, VideoRequest, Voice,
+    ApprovalRequest, CallEnd, ChatId, LiveCall, Protocol, Ring, Rings, VOICE_FRAME, VOICE_RATE,
+    VideoRequest, Voice,
 };
 
 use std::path::{Path, PathBuf};
@@ -194,6 +198,20 @@ pub(super) struct JoinRequest {
     pub(super) user: ChatId,
 }
 
+/// An approval request heard before the organiser joined
+/// (fix410): who asks, which scheduled call (title, peer, link,
+/// video as its Upcoming row names them, when matched), and
+/// when it arrived, so a stale one can expire.
+#[derive(Debug, Clone)]
+pub(super) struct PendingApproval {
+    pub(super) request: JoinRequest,
+    pub(super) title: String,
+    pub(super) peer: ChatId,
+    pub(super) link: Option<String>,
+    pub(super) video: bool,
+    pub(super) at: Instant,
+}
+
 /// The one call natizap is in, from placing or answering it until shortly
 /// after it ends.
 struct Call {
@@ -296,6 +314,13 @@ pub struct CallDesk {
     /// The chime of the newest approval request (fix406),
     /// while it plays.
     approval_chime: Option<Task<()>>,
+    /// Approval requests heard before joining (fix410), oldest
+    /// first, shown in the call bar with Approve/Decline.
+    pending_approvals: Vec<PendingApproval>,
+    /// Answers chosen before joining (fix410): applied the
+    /// moment the join's own snapshot names that user, since
+    /// admitting needs the live call's generation.
+    auto_answers: Vec<(ChatId, bool)>,
     /// How the call shows in the main window.
     arrangement: Arrangement,
     /// Keeps a loudness the user set, once it rests.
@@ -319,7 +344,7 @@ pub struct CallDesk {
     /// Where downloads go and the account's number, as the binary
     /// tells it, for recordings to land beside them.
     download_home: Option<(PathBuf, String)>,
-    _tasks: [Task<()>; 2],
+    _tasks: [Task<()>; 3],
 }
 
 impl std::fmt::Debug for CallDesk {
@@ -362,6 +387,21 @@ impl CallDesk {
                 }
             }
         });
+        // Approval requests before joining (fix410): the phone
+        // notifies the organiser who has not joined yet; the app
+        // heard nothing, because its waiting pump only existed
+        // inside a join. This hears them always.
+        let approvals = protocol.read(cx).approval_requests(cx);
+        let approving = cx.spawn(async move |this, cx| {
+            while let Ok(request) = approvals.recv().await {
+                if this
+                    .update(cx, |desk, cx| desk.approval_heard(request, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let reading = settings.clone();
         let loading = cx.spawn(async move |this, cx| {
             let choices = cx
@@ -387,6 +427,8 @@ impl CallDesk {
             preview: None,
             farewell: None,
             approval_chime: None,
+            pending_approvals: Vec::new(),
+            auto_answers: Vec::new(),
             arrangement: Arrangement::default(),
             keeping: None,
             speech: SpeechModel::in_dir(models),
@@ -396,7 +438,7 @@ impl CallDesk {
             record_error: None,
             announcement: cx.new(|cx| natizap_ui::TextInput::new(announcement_words, cx)),
             download_home: None,
-            _tasks: [hearing, loading],
+            _tasks: [hearing, loading, approving],
         }
     }
 
@@ -715,6 +757,193 @@ impl CallDesk {
         if let Some(live) = call.going.live() {
             let told = live.set_muted(call.muted, cx);
             logged(told, "could not tell the other end of the microphone", cx);
+        }
+        cx.notify();
+    }
+
+    /// An approval request heard outside a joined call
+    /// (fix410). While a call is under way its own pump prompts
+    /// (fix406) and this stays silent, so one request is one
+    /// banner. Before joining: banner, chime and a pending
+    /// prompt in the call bar, matched to its Upcoming row by
+    /// the link token so Approve can join that call.
+    fn approval_heard(&mut self, heard: ApprovalRequest, cx: &mut Context<Self>) {
+        // Stale requests expire: nobody waits ten minutes.
+        self.pending_approvals
+            .retain(|pending| pending.at.elapsed() < Duration::from_secs(600));
+        match heard {
+            ApprovalRequest::Requested {
+                call_id,
+                creator,
+                user,
+                link_token,
+            } => {
+                if self.call.is_some()
+                    || self
+                        .pending_approvals
+                        .iter()
+                        .any(|pending| pending.request.user == user)
+                {
+                    return;
+                }
+                let matched = self.log.read(cx).upcoming().into_iter().find(|call| {
+                    call.scheduled.as_ref().is_some_and(|scheduled| {
+                        scheduled.approval_required
+                            && scheduled
+                                .join_link
+                                .as_ref()
+                                .is_some_and(|link| link.contains(&link_token))
+                    })
+                });
+                let (title, peer, link, video) = match matched {
+                    Some(call) => {
+                        let scheduled = call.scheduled.clone().expect("matched row is scheduled");
+                        (
+                            if scheduled.title.is_empty() {
+                                "Scheduled call".to_owned()
+                            } else {
+                                scheduled.title
+                            },
+                            call.group.clone().unwrap_or(call.peer.clone()),
+                            scheduled.join_link,
+                            call.video,
+                        )
+                    }
+                    None => ("Scheduled call".to_owned(), creator.clone(), None, true),
+                };
+                self.pending_approvals.push(PendingApproval {
+                    request: JoinRequest {
+                        call_id,
+                        creator,
+                        user: user.clone(),
+                    },
+                    title: title.clone(),
+                    peer: peer.clone(),
+                    link,
+                    video,
+                    at: Instant::now(),
+                });
+                let waiting = self.pending_approvals.len();
+                natizap_ui::log_note(&format!(
+                    "scheduled call waiting room: approval request received                      waiting={waiting} organiser_joined=false"
+                ));
+                let aloud = self
+                    .hush
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&user) || allowed.contains(&peer));
+                if aloud {
+                    use natizap_ui::Tr as _;
+                    let name = self.title(&user, cx);
+                    cx.show_system_notification(SystemNotification {
+                        tag: format!("join-request:{}", user.as_str()).into(),
+                        title: natizap_ui::fill(
+                            cx.tr("{name} wants to join {title}"),
+                            &[("name", &name), ("title", &title)],
+                        )
+                        .into(),
+                        body: cx.tr("Approve or decline in YAYAChats").into(),
+                        actions: Vec::new(),
+                    });
+                    self.approval_chime =
+                        Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
+                }
+                cx.notify();
+            }
+            ApprovalRequest::Gone { user } => {
+                self.pending_approvals
+                    .retain(|pending| pending.request.user != user);
+                drop(cx.dismiss_system_notification(&format!("join-request:{}", user.as_str())));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The oldest approval request waiting before joining
+    /// (fix410): who asks, their name, the call's title and how
+    /// many more wait, for the call bar's prompt.
+    #[must_use]
+    pub fn pending_approval(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(ChatId, SharedString, String, usize)> {
+        let first = self.pending_approvals.first()?;
+        Some((
+            first.request.user.clone(),
+            self.title(&first.request.user, cx),
+            first.title.clone(),
+            self.pending_approvals.len() - 1,
+        ))
+    }
+
+    /// Approves `user` before joining (fix410): joins the
+    /// scheduled call and admits them the moment its snapshot
+    /// names them -- admitting needs the live call, which is
+    /// why the organiser saw the request only after joining.
+    pub fn approve_pending(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        self.answer_pending(user, true, cx);
+    }
+
+    /// Declines `user` before joining (fix410), the same way.
+    pub fn decline_pending(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        self.answer_pending(user, false, cx);
+    }
+
+    fn answer_pending(&mut self, user: &ChatId, admit: bool, cx: &mut Context<Self>) {
+        let Some(at) = self
+            .pending_approvals
+            .iter()
+            .position(|pending| &pending.request.user == user)
+        else {
+            return;
+        };
+        let pending = self.pending_approvals.remove(at);
+        drop(cx.dismiss_system_notification(&format!(
+            "join-request:{}",
+            pending.request.user.as_str()
+        )));
+        natizap_ui::log_note(if admit {
+            "scheduled call waiting room: approval request approved before joining; joining to admit"
+        } else {
+            "scheduled call waiting room: approval request declined before joining; joining to decline"
+        });
+        match pending.link {
+            Some(link) => {
+                self.auto_answers
+                    .push((pending.request.user.clone(), admit));
+                self.join_link(pending.peer, link, pending.video, true, cx);
+            }
+            None => {
+                // No Upcoming row matched: answer directly and
+                // show the request again if WhatsApp refuses.
+                let protocol = self.protocol.read(cx);
+                let answered = if admit {
+                    protocol.admit_waiting_user(
+                        &pending.request.call_id,
+                        &pending.request.creator,
+                        &pending.request.user,
+                        cx,
+                    )
+                } else {
+                    protocol.deny_waiting_user(
+                        &pending.request.call_id,
+                        &pending.request.creator,
+                        &pending.request.user,
+                        cx,
+                    )
+                };
+                cx.spawn(async move |this, cx| {
+                    if let Err(error) = answered.await {
+                        natizap_ui::log_note(&format!(
+                            "scheduled call waiting room: answer before joining refused:                              {error}; the request is shown again"
+                        ));
+                        let _ = this.update(cx, |desk, cx| {
+                            desk.pending_approvals.push(pending);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
         }
         cx.notify();
     }
