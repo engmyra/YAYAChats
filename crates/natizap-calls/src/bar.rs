@@ -418,6 +418,12 @@ fn pending_approval_prompt(
     let (decline_desk, decline_user) = (desk.clone(), user);
     div()
         .id("pending-approval")
+        // fix431: the prompt floats over the Calls pane;
+        // without occluding, pressing Approve/Decline also
+        // pressed Clear all underneath it (Boss live).
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .h(px(36.0))
         .max_w_full()
         .flex()
@@ -512,6 +518,10 @@ pub(crate) fn join_request_prompt(
     let (decline_desk, decline_user) = (desk.clone(), user);
     Some(
         div()
+            // fix431: same click-through guard in bar/stage.
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .mr_1()
             .flex()
             .flex_none()
