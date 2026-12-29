@@ -29,6 +29,18 @@ const MIGRATIONS: &[&str] = &[
     // fix382: a scheduled call's title, end and join link, tab-split
     // in one column; its start and camera are `at` and `video`.
     "ALTER TABLE calls ADD COLUMN scheduled TEXT;",
+    // fix426: records the user removed from Calls. The phone syncs
+    // its history again and a backlog replays, so a removed record
+    // is remembered here and never kept again; an Upcoming call is
+    // also remembered by its dedup key, as its other source (the
+    // phone's record beside the invitation message, or the other
+    // way round) carries a different id and may arrive later.
+    "CREATE TABLE removed_calls (
+        id TEXT PRIMARY KEY,
+        upcoming_key TEXT,
+        removed_at INTEGER NOT NULL
+    );
+    CREATE INDEX removed_calls_by_key ON removed_calls (upcoming_key);",
 ];
 
 /// How many calls the history shows.
@@ -60,39 +72,48 @@ impl CallStore {
         Ok(Self { connection })
     }
 
-    /// Keeps `calls`; a call already kept takes the newer word on it.
-    pub(crate) fn keep(&mut self, calls: &[CallRecord]) -> rusqlite::Result<()> {
-        let tx = self.connection.transaction()?;
-        {
-            let mut insert = tx.prepare_cached(
-                "INSERT OR REPLACE INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            )?;
-            for call in calls {
-                insert.execute(params![
-                    call.id,
-                    call.peer.as_str(),
-                    call.group.as_ref().map(ChatId::as_str),
-                    call.incoming,
-                    call.video,
-                    call.outcome.key(),
-                    call.at,
-                    call.seconds,
-                    call.scheduled.as_ref().map(encode_scheduled),
-                ])?;
-            }
-        }
-        tx.commit()
+    /// Keeps `calls`; a call already kept takes the newer word on
+    /// it. Returns the calls kept, for their chats to show: a
+    /// removed call (fix426) is neither kept nor handed back, so a
+    /// history sync or backlog replay cannot resurrect it in Calls
+    /// or in its chat.
+    pub(crate) fn keep(&mut self, calls: &[CallRecord]) -> rusqlite::Result<Vec<CallRecord>> {
+        self.keep_inner(calls, true)
     }
 
-    /// Keeps `calls` that are not kept yet, leaving those already kept as
-    /// they are.
-    pub(crate) fn keep_new(&mut self, calls: &[CallRecord]) -> rusqlite::Result<()> {
+    /// Keeps `calls` that are not kept yet, leaving those already
+    /// kept as they are. Removed calls stay removed (fix426), as
+    /// in [`CallStore::keep`].
+    pub(crate) fn keep_new(&mut self, calls: &[CallRecord]) -> rusqlite::Result<Vec<CallRecord>> {
+        self.keep_inner(calls, false)
+    }
+
+    fn keep_inner(
+        &mut self,
+        calls: &[CallRecord],
+        replace: bool,
+    ) -> rusqlite::Result<Vec<CallRecord>> {
         let tx = self.connection.transaction()?;
+        let mut kept = Vec::new();
         {
-            let mut insert = tx.prepare_cached(
-                "INSERT OR IGNORE INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            let mut removed = tx.prepare_cached(
+                "SELECT 1 FROM removed_calls
+                 WHERE id = ?1 OR (?2 IS NOT NULL AND upcoming_key = ?2)
+                 LIMIT 1",
             )?;
+            let verb = if replace {
+                "INSERT OR REPLACE"
+            } else {
+                "INSERT OR IGNORE"
+            };
+            let mut insert = tx.prepare_cached(&format!(
+                "{verb} INTO calls VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+            ))?;
             for call in calls {
+                let key = upcoming_key(call);
+                if removed.exists(params![call.id, key])? {
+                    continue;
+                }
                 insert.execute(params![
                     call.id,
                     call.peer.as_str(),
@@ -104,38 +125,142 @@ impl CallStore {
                     call.seconds,
                     call.scheduled.as_ref().map(encode_scheduled),
                 ])?;
+                kept.push(call.clone());
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(kept)
+    }
+
+    /// Removes the calls `ids` name for good (fix426), remembering
+    /// them and their Upcoming dedup `keys` so no sync or replay
+    /// brings them back. Returns how many records were deleted.
+    pub(crate) fn remove(&mut self, ids: &[String], keys: &[String]) -> rusqlite::Result<usize> {
+        let now = removed_now();
+        let tx = self.connection.transaction()?;
+        let mut deleted = 0;
+        {
+            let mut remember =
+                tx.prepare_cached("INSERT OR IGNORE INTO removed_calls VALUES (?1, ?2, ?3)")?;
+            let mut delete = tx.prepare_cached("DELETE FROM calls WHERE id = ?1")?;
+            for id in ids {
+                remember.execute(params![id, Option::<String>::None, now])?;
+                deleted += delete.execute(params![id])?;
+            }
+            // A key alone remembers an Upcoming call whose other
+            // source has not arrived yet; its row, if one is kept
+            // under another id, goes too.
+            for key in keys {
+                remember.execute(params![format!("key:{key}"), key, now])?;
+            }
+            if !keys.is_empty() {
+                let rows: Vec<CallRecord> = tx
+                    .prepare("SELECT * FROM calls WHERE outcome = 'upcoming'")?
+                    .query_map([], read_call)?
+                    .collect::<rusqlite::Result<_>>()?;
+                for call in rows {
+                    if upcoming_key(&call).is_some_and(|key| keys.contains(&key)) {
+                        remember.execute(params![call.id, Option::<String>::None, now])?;
+                        deleted += delete.execute(params![call.id])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Removes every kept call for good (fix426), remembering each
+    /// one as [`CallStore::remove`] does, so the phone's next
+    /// history sync does not refill Calls. Calls that happen
+    /// afterwards carry new ids and show as usual. Returns how
+    /// many records were deleted.
+    pub(crate) fn clear(&mut self) -> rusqlite::Result<usize> {
+        let now = removed_now();
+        let tx = self.connection.transaction()?;
+        let upcoming: Vec<CallRecord> = tx
+            .prepare("SELECT * FROM calls WHERE outcome = 'upcoming'")?
+            .query_map([], read_call)?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO removed_calls (id, upcoming_key, removed_at)
+             SELECT id, NULL, ?1 FROM calls",
+            params![now],
+        )?;
+        {
+            let mut remember =
+                tx.prepare_cached("INSERT OR IGNORE INTO removed_calls VALUES (?1, ?2, ?3)")?;
+            for call in &upcoming {
+                if let Some(key) = upcoming_key(call) {
+                    remember.execute(params![format!("key:{key}"), key, now])?;
+                }
+            }
+        }
+        let deleted = tx.execute("DELETE FROM calls", [])?;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     /// The newest calls, newest first.
     pub(crate) fn recent(&self) -> rusqlite::Result<Vec<CallRecord>> {
         self.connection
             .prepare("SELECT * FROM calls ORDER BY at DESC LIMIT ?1")?
-            .query_map(params![SHOWN], |row| {
-                Ok(CallRecord {
-                    id: row.get("id")?,
-                    peer: ChatId::new(&row.get::<_, String>("peer")?),
-                    group: row
-                        .get::<_, Option<String>>("grp")?
-                        .map(|group| ChatId::new(&group)),
-                    incoming: row.get("incoming")?,
-                    video: row.get("video")?,
-                    outcome: CallOutcome::from_key(&row.get::<_, String>("outcome")?)
-                        .unwrap_or(CallOutcome::Missed),
-                    at: row.get("at")?,
-                    seconds: row.get("seconds")?,
-                    scheduled: row
-                        .get::<_, Option<String>>("scheduled")?
-                        .as_deref()
-                        .and_then(|stored| {
-                            decode_scheduled(stored, row.get("at").ok()?, row.get("video").ok()?)
-                        }),
-                })
-            })?
+            .query_map(params![SHOWN], read_call)?
             .collect()
     }
+}
+
+/// One kept row as a call.
+fn read_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
+    Ok(CallRecord {
+        id: row.get("id")?,
+        peer: ChatId::new(&row.get::<_, String>("peer")?),
+        group: row
+            .get::<_, Option<String>>("grp")?
+            .map(|group| ChatId::new(&group)),
+        incoming: row.get("incoming")?,
+        video: row.get("video")?,
+        outcome: CallOutcome::from_key(&row.get::<_, String>("outcome")?)
+            .unwrap_or(CallOutcome::Missed),
+        at: row.get("at")?,
+        seconds: row.get("seconds")?,
+        scheduled: row
+            .get::<_, Option<String>>("scheduled")?
+            .as_deref()
+            .and_then(|stored| {
+                decode_scheduled(stored, row.get("at").ok()?, row.get("video").ok()?)
+            }),
+    })
+}
+
+/// When a removal happened, in seconds; only kept for the record.
+fn removed_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+/// What makes two Upcoming rows the same scheduled call (fix426):
+/// its start and join link, or its start, peer and title when it
+/// carries no link. The Calls pane shows one row per key, and a
+/// removed key stays removed whichever source names it again.
+/// `None` for a call that is not Upcoming.
+pub(crate) fn upcoming_key(call: &CallRecord) -> Option<String> {
+    if call.outcome != CallOutcome::Upcoming {
+        return None;
+    }
+    let scheduled = call.scheduled.as_ref();
+    Some(
+        match scheduled.and_then(|scheduled| scheduled.join_link.clone()) {
+            Some(link) => format!("{}\t{link}", call.at),
+            None => format!(
+                "{}\t{}:{}",
+                call.at,
+                call.peer.as_str(),
+                scheduled.map_or("", |scheduled| scheduled.title.as_str())
+            ),
+        },
+    )
 }
 
 /// A scheduled call as kept: title, description, end, join link,
@@ -299,6 +424,83 @@ mod tests {
             lengths,
             [("rang".into(), Some(1798)), ("history".into(), Some(6943))]
         );
+        Ok(())
+    }
+    #[test]
+    fn a_removed_call_never_comes_back() -> rusqlite::Result<()> {
+        let mut store = CallStore::in_memory()?;
+        store.keep(&[
+            call("a", 10, CallOutcome::Missed),
+            call("b", 20, CallOutcome::Answered),
+        ])?;
+        assert_eq!(store.remove(&["a".into()], &[])?, 1);
+        assert_eq!(
+            store
+                .recent()?
+                .iter()
+                .map(|call| call.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+        // The phone syncs its history again, and an import replays:
+        // neither resurrects "a", and neither hands it back to file
+        // in its chat.
+        let replayed = [call("a", 10, CallOutcome::Missed)];
+        assert!(store.keep(&replayed)?.is_empty());
+        assert!(store.keep_new(&replayed)?.is_empty());
+        assert_eq!(store.recent()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_meeting_stays_removed_under_its_other_id() -> rusqlite::Result<()> {
+        let meeting = |id: &str| {
+            let mut call = call(id, 1_900_000_000, CallOutcome::Upcoming);
+            call.scheduled = Some(ScheduledCall {
+                title: "Ya's call".into(),
+                description: None,
+                start: 1_900_000_000,
+                end: Some(1_900_001_800),
+                video: true,
+                join_link: Some("https://call.whatsapp.com/video/tok".into()),
+                canceled: false,
+                approval_required: false,
+            });
+            call
+        };
+        let mut store = CallStore::in_memory()?;
+        // The invitation message's row; the phone's own record for
+        // the same meeting has not synced yet.
+        store.keep(&[meeting("scheduled-msg1")])?;
+        let key = upcoming_key(&meeting("scheduled-msg1")).expect("upcoming has a key");
+        assert_eq!(store.remove(&["scheduled-msg1".into()], &[key])?, 1);
+        // The phone's record arrives later under its own id: same
+        // start and link, so it stays removed.
+        assert!(store.keep(&[meeting("phone-record")])?.is_empty());
+        assert!(store.recent()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn clearing_remembers_everything_kept() -> rusqlite::Result<()> {
+        let mut store = CallStore::in_memory()?;
+        store.keep(&[
+            call("a", 10, CallOutcome::Missed),
+            call("b", 20, CallOutcome::Answered),
+        ])?;
+        assert_eq!(store.clear()?, 2);
+        assert!(store.recent()?.is_empty());
+        // A history sync does not refill Calls; a new call shows.
+        assert!(
+            store
+                .keep(&[call("a", 10, CallOutcome::Missed)])?
+                .is_empty()
+        );
+        assert_eq!(
+            store.keep(&[call("c", 30, CallOutcome::Answered)])?.len(),
+            1
+        );
+        assert_eq!(store.recent()?[0].id, "c");
         Ok(())
     }
 }

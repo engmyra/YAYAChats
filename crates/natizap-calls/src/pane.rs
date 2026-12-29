@@ -11,7 +11,9 @@ use gpui::{
 use natizap_profiles::ProfilePictures;
 use natizap_protocol::{CallOutcome, CallRecord, ChatId};
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT};
-use natizap_ui::{Button, ButtonVariant, Icon, Tr as _, avatar, call_length, dialog};
+use natizap_ui::{
+    AlertDialog, Button, ButtonVariant, Icon, Tr as _, avatar, call_length, dialog, fill,
+};
 
 use crate::group::CallGroup;
 use crate::log::CallLog;
@@ -40,6 +42,21 @@ pub struct CallsPane {
     open: HashSet<String>,
     /// The scheduled call being written, while the dialog shows.
     scheduling: Option<Entity<ScheduleComposer>>,
+    /// The removal being confirmed, while its dialog shows
+    /// (fix426).
+    confirming: Option<Removal>,
+}
+
+/// A removal from Calls awaiting its confirmation (fix426): what
+/// goes, and the words that name its scope before it happens.
+#[derive(Clone)]
+struct Removal {
+    /// Records to remove; empty when `clear` takes them all.
+    ids: Vec<String>,
+    clear: bool,
+    title: SharedString,
+    description: SharedString,
+    action: SharedString,
 }
 
 impl std::fmt::Debug for CallsPane {
@@ -81,7 +98,71 @@ impl CallsPane {
             pictures,
             open: HashSet::new(),
             scheduling: None,
+            confirming: None,
         }
+    }
+
+    /// The trash button on a row (fix426): asks first, naming
+    /// what removal does and does not do, in `removal`'s words.
+    fn remove_button(
+        &self,
+        id: String,
+        tooltip: SharedString,
+        removal: Removal,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new(SharedString::from(id))
+            .icon(Icon::Trash)
+            .variant(ButtonVariant::Ghost)
+            .round()
+            .tooltip(tooltip)
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                // The row behind opens the chat.
+                cx.stop_propagation();
+                pane.confirming = Some(removal.clone());
+                cx.notify();
+            }))
+    }
+
+    /// The removal confirmation, while it shows (fix426).
+    fn remove_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let removal = self.confirming.clone()?;
+        let view = cx.weak_entity();
+        let dismissing = view.clone();
+        let cancel = view.clone();
+        Some(
+            AlertDialog::new(removal.title.clone(), move |_, cx| {
+                let _ = dismissing.update(cx, |pane, cx| {
+                    pane.confirming = None;
+                    cx.notify();
+                });
+            })
+            .over()
+            .description(removal.description.clone())
+            .action(cx.tr("Cancel"), ButtonVariant::Ghost, move |_, cx| {
+                let _ = cancel.update(cx, |pane, cx| {
+                    pane.confirming = None;
+                    cx.notify();
+                });
+            })
+            .action(
+                removal.action.clone(),
+                ButtonVariant::Danger,
+                move |_, cx| {
+                    let _ = view.update(cx, |pane, cx| {
+                        pane.confirming = None;
+                        if removal.clear {
+                            pane.open.clear();
+                            pane.log.update(cx, |log, cx| log.clear(cx));
+                        } else {
+                            pane.log.update(cx, |log, cx| log.remove(&removal.ids, cx));
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+            .into_any_element(),
+        )
     }
 
     /// One Upcoming scheduled call (fix382): its title, who it is
@@ -123,6 +204,26 @@ impl CallsPane {
                         });
                     }))
             });
+        let trash = self.remove_button(
+            format!("upcoming-remove-{}", call.id),
+            cx.tr("Remove this meeting").into(),
+            Removal {
+                ids: vec![call.id.clone()],
+                clear: false,
+                title: cx.tr("Remove this meeting?").into(),
+                description: fill(
+                    cx.tr(
+                        "{name} is removed from Calls in this app only. The meeting \
+                         is not cancelled for anyone else and stays on your phone, \
+                         and this app stops watching for people waiting to join it.",
+                    ),
+                    &[("name", &title)],
+                )
+                .into(),
+                action: cx.tr("Remove").into(),
+            },
+            cx,
+        );
         div()
             .id(SharedString::from(format!("upcoming-{}", call.id)))
             .mx_2()
@@ -174,6 +275,7 @@ impl CallsPane {
                     ),
             )
             .children(join)
+            .child(trash)
     }
 
     /// The schedule dialog, while it shows.
@@ -215,6 +317,52 @@ impl CallsPane {
         };
         let (key, opening) = (call.id.clone(), chat.clone());
         let back = call_back(&call, cx);
+        // The row's trash takes every call the row gathers
+        // (fix426); opened, each call also has its own below.
+        let group_removal = Removal {
+            ids: group.calls.iter().map(|call| call.id.clone()).collect(),
+            clear: false,
+            title: if count > 1 {
+                fill(
+                    cx.tr("Remove {count} call records?"),
+                    &[("count", &count.to_string())],
+                )
+                .into()
+            } else {
+                cx.tr("Remove this call record?").into()
+            },
+            description: if count > 1 {
+                fill(
+                    cx.tr(
+                        "{count} calls with {name} are removed from Calls in this app \
+                         only. They stay on your phone and in the chat.",
+                    ),
+                    &[("count", &count.to_string()), ("name", &title)],
+                )
+                .into()
+            } else {
+                fill(
+                    cx.tr(
+                        "{name} is removed from Calls in this app only. It stays on \
+                         your phone and in the chat.",
+                    ),
+                    &[("name", &title)],
+                )
+                .into()
+            },
+            action: cx.tr("Remove").into(),
+        };
+        let group_trash = self.remove_button(
+            format!("call-group-remove-{}", call.id),
+            cx.tr(if count > 1 {
+                "Remove these calls"
+            } else {
+                "Remove"
+            })
+            .into(),
+            group_removal,
+            cx,
+        );
         div()
             .flex()
             .flex_col()
@@ -254,6 +402,7 @@ impl CallsPane {
                             .child(summary(&call, cx)),
                     )
                     .children(back)
+                    .child(group_trash)
                     .when(count > 1, |row| {
                         row.child(
                             Button::new(SharedString::from(format!("call-more-{}", call.id)))
@@ -281,11 +430,32 @@ impl CallsPane {
             )
             .when(opened, |row| {
                 row.children(group.calls.iter().map(|call| {
+                    let trash = self.remove_button(
+                        format!("call-remove-{}", call.id),
+                        cx.tr("Remove").into(),
+                        Removal {
+                            ids: vec![call.id.clone()],
+                            clear: false,
+                            title: cx.tr("Remove this call record?").into(),
+                            description: fill(
+                                cx.tr("{name} is removed from Calls in this app only. It \
+                                     stays on your phone and in the chat."),
+                                &[("name", &title)],
+                            )
+                            .into(),
+                            action: cx.tr("Remove").into(),
+                        },
+                        cx,
+                    );
                     div()
                         .pl(px(AVATAR + 40.0))
-                        .pr_5()
+                        .pr_2()
                         .pb_1()
-                        .child(summary(call, cx))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(summary(call, cx)))
+                        .child(trash)
                 }))
             })
     }
@@ -332,6 +502,7 @@ impl Render for CallsPane {
             .collect();
         let empty = rows.is_empty() && upcoming.is_empty();
         let dialog = self.schedule_dialog(window, cx);
+        let remove_dialog = self.remove_dialog(cx);
         div()
             .size_full()
             .flex()
@@ -353,29 +524,66 @@ impl Render for CallsPane {
                             .child(cx.tr("Calls")),
                     )
                     .child(
-                        Button::new("schedule-call")
-                            .label(cx.tr("Schedule"))
-                            .icon(Icon::Calendar)
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                let composer = cx.new(|cx| ScheduleComposer::new(window, cx));
-                                cx.subscribe(
-                                    &composer,
-                                    |pane, _, written: &ScheduleWritten, cx| {
-                                        pane.scheduling = None;
-                                        cx.emit(written.clone());
-                                        cx.notify();
-                                    },
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(!empty, |buttons| {
+                                buttons.child(
+                                    Button::new("clear-calls")
+                                        .label(cx.tr("Clear all"))
+                                        .icon(Icon::Trash)
+                                        .variant(ButtonVariant::Ghost)
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.confirming = Some(Removal {
+                                                ids: Vec::new(),
+                                                clear: true,
+                                                title: cx.tr("Clear all call records?").into(),
+                                                description: cx
+                                                    .tr("Every call and meeting record is \
+                                                         removed from Calls in this app \
+                                                         only. Nothing is cancelled for \
+                                                         anyone else, records stay on \
+                                                         your phone, and this app stops \
+                                                         watching for people waiting to \
+                                                         join meetings. New calls show \
+                                                         as usual.")
+                                                    .into(),
+                                                action: cx.tr("Clear all").into(),
+                                            });
+                                            cx.notify();
+                                        })),
                                 )
-                                .detach();
-                                cx.subscribe(&composer, |pane, _, _: &ScheduleDropped, cx| {
-                                    pane.scheduling = None;
-                                    cx.notify();
-                                })
-                                .detach();
-                                pane.scheduling = Some(composer);
-                                cx.notify();
-                            })),
+                            })
+                            .child(
+                                Button::new("schedule-call")
+                                    .label(cx.tr("Schedule"))
+                                    .icon(Icon::Calendar)
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        let composer =
+                                            cx.new(|cx| ScheduleComposer::new(window, cx));
+                                        cx.subscribe(
+                                            &composer,
+                                            |pane, _, written: &ScheduleWritten, cx| {
+                                                pane.scheduling = None;
+                                                cx.emit(written.clone());
+                                                cx.notify();
+                                            },
+                                        )
+                                        .detach();
+                                        cx.subscribe(
+                                            &composer,
+                                            |pane, _, _: &ScheduleDropped, cx| {
+                                                pane.scheduling = None;
+                                                cx.notify();
+                                            },
+                                        )
+                                        .detach();
+                                        pane.scheduling = Some(composer);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -421,6 +629,7 @@ impl Render for CallsPane {
                     }),
             )
             .children(dialog)
+            .children(remove_dialog)
     }
 }
 

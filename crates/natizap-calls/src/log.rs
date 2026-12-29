@@ -10,13 +10,18 @@ use natizap_protocol::whatsapp_rust::prelude::Event;
 use natizap_protocol::{CallFollower, CallOutcome, CallRecord, ChatId, Protocol};
 
 use crate::group::{CallGroup, collapse};
-use crate::store::CallStore;
+use crate::store::{CallStore, upcoming_key};
 
 /// What the history's worker hears.
 enum Input {
     Event(Arc<Event>),
     /// Calls kept elsewhere before the history had them.
     Import(Vec<CallRecord>),
+    /// Records the user removed from Calls (fix426): their ids,
+    /// and the dedup keys of any Upcoming meetings among them.
+    Remove(Vec<String>, Vec<String>),
+    /// Every record removed from Calls at once (fix426).
+    Clear,
 }
 
 /// Every call that rang on the account's devices or was made from its
@@ -101,8 +106,9 @@ impl CallLog {
                     }
                     Err(error) => tracing::error!(%error, "could not read the call history"),
                 }
-                // Waits for the next call that ended, or calls to import.
-                let (kept, calls) = loop {
+                // Waits for the next call that ended, calls to
+                // import, or records to remove.
+                let kept = loop {
                     let Ok(input) = inputs.recv().await else {
                         return;
                     };
@@ -110,14 +116,38 @@ impl CallLog {
                         Input::Event(event) => {
                             let ended = follower.hear(&event);
                             if !ended.is_empty() {
-                                break (store.keep(&ended), ended);
+                                break store.keep(&ended);
                             }
                         }
-                        Input::Import(calls) => break (store.keep_new(&calls), calls),
+                        Input::Import(calls) => break store.keep_new(&calls),
+                        // Removed records file nothing in their
+                        // chats; the loop above re-reads what is
+                        // left and the pane redraws without them.
+                        Input::Remove(ids, keys) => {
+                            break store.remove(&ids, &keys).map(|deleted| {
+                                natizap_ui::log_note(&format!(
+                                    "calls: removed {deleted} record(s) from Calls ({} id(s), {} meeting key(s)); local only, poll stops for them",
+                                    ids.len(),
+                                    keys.len()
+                                ));
+                                Vec::new()
+                            });
+                        }
+                        Input::Clear => {
+                            break store.clear().map(|deleted| {
+                                natizap_ui::log_note(&format!(
+                                    "calls: cleared all {deleted} record(s) from Calls; local only, poll stops for them"
+                                ));
+                                Vec::new()
+                            });
+                        }
                     }
                 };
+                // Only calls actually kept file in their chats: a
+                // removed call replayed by a sync files nowhere
+                // (fix426).
                 filed = Some(match kept {
-                    Ok(()) => calls
+                    Ok(calls) => calls
                         .into_iter()
                         .filter(|call| call.outcome != CallOutcome::Upcoming)
                         .collect(),
@@ -169,6 +199,47 @@ impl CallLog {
         }
     }
 
+    /// Removes the records `ids` name from Calls for good
+    /// (fix426), in this app only: nothing is cancelled for
+    /// anyone else and the phone keeps its own history. An
+    /// Upcoming meeting goes under every id its sources gave it
+    /// and by its dedup key, so neither source resurrects it, and
+    /// it leaves `upcoming()` at once -- the desk's waiting-room
+    /// poll and approval watch read that list each round, so they
+    /// stop for it without being told.
+    pub fn remove(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        let keys: Vec<String> = self
+            .calls
+            .iter()
+            .filter(|call| ids.contains(&call.id))
+            .filter_map(upcoming_key)
+            .collect();
+        let mut expanded: Vec<String> = ids.to_vec();
+        for call in &self.calls {
+            if upcoming_key(call).is_some_and(|key| keys.contains(&key))
+                && !expanded.contains(&call.id)
+            {
+                expanded.push(call.id.clone());
+            }
+        }
+        self.calls.retain(|call| !expanded.contains(&call.id));
+        if self.inputs.try_send(Input::Remove(expanded, keys)).is_err() {
+            tracing::error!("call history worker stopped");
+        }
+        cx.notify();
+    }
+
+    /// Removes every record from Calls for good (fix426), as
+    /// [`CallLog::remove`] does one row at a time. New calls
+    /// afterwards show as usual.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.calls.clear();
+        if self.inputs.try_send(Input::Clear).is_err() {
+            tracing::error!("call history worker stopped");
+        }
+        cx.notify();
+    }
+
     /// The calls as rows, newest first, back-to-back ones together.
     /// Upcoming scheduled calls are not history; see
     /// [`CallLog::upcoming`].
@@ -190,7 +261,7 @@ impl CallLog {
     #[must_use]
     pub fn upcoming(&self) -> Vec<CallRecord> {
         let now = chrono::Local::now().timestamp();
-        let mut seen: Vec<(i64, String)> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         let mut upcoming: Vec<CallRecord> = Vec::new();
         // Soonest first; a titled invitation beats a bare record for
         // the same call, so titled ones are taken first.
@@ -227,21 +298,11 @@ impl CallLog {
             )
         });
         for call in candidates {
-            let key = (
-                call.at,
-                call.scheduled
-                    .as_ref()
-                    .and_then(|scheduled| scheduled.join_link.clone())
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{}:{}",
-                            call.peer.as_str(),
-                            call.scheduled
-                                .as_ref()
-                                .map_or("", |scheduled| scheduled.title.as_str())
-                        )
-                    }),
-            );
+            // One row per scheduled call, by the same key a
+            // removal remembers it under (fix426).
+            let Some(key) = upcoming_key(call) else {
+                continue;
+            };
             if seen.contains(&key) {
                 continue;
             }

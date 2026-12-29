@@ -333,6 +333,53 @@ pub const PT_BR: Catalog = &[
         "Auto-answer, or Reject with message while it rings. Play, hang up. No group calls.",
         "Atende sozinho, ou Recusar com mensagem enquanto toca. Toca e desliga. Sem chamadas em grupo.",
     ),
+    // Removing records from Calls (fix426).
+    ("Remove this meeting", "Remover esta reunião"),
+    ("Remove this meeting?", "Remover esta reunião?"),
+    (
+        "{name} is removed from Calls in this app only. The meeting is not \
+         cancelled for anyone else and stays on your phone, and this app stops \
+         watching for people waiting to join it.",
+        "{name} é removida de Chamadas só neste aplicativo. A reunião não é \
+         cancelada para ninguém e continua no seu telefone, e este aplicativo \
+         para de vigiar quem espera para entrar nela.",
+    ),
+    (
+        "Remove this call record?",
+        "Remover este registro de chamada?",
+    ),
+    (
+        "Remove {count} call records?",
+        "Remover {count} registros de chamada?",
+    ),
+    ("Remove these calls", "Remover estas chamadas"),
+    (
+        "{name} is removed from Calls in this app only. It stays on your phone \
+         and in the chat.",
+        "{name} é removido de Chamadas só neste aplicativo. Continua no seu \
+         telefone e na conversa.",
+    ),
+    (
+        "{count} calls with {name} are removed from Calls in this app only. \
+         They stay on your phone and in the chat.",
+        "{count} chamadas com {name} são removidas de Chamadas só neste \
+         aplicativo. Continuam no seu telefone e na conversa.",
+    ),
+    ("Clear all", "Limpar tudo"),
+    (
+        "Clear all call records?",
+        "Limpar todos os registros de chamada?",
+    ),
+    (
+        "Every call and meeting record is removed from Calls in this app only. \
+         Nothing is cancelled for anyone else, records stay on your phone, and \
+         this app stops watching for people waiting to join meetings. New \
+         calls show as usual.",
+        "Todos os registros de chamadas e reuniões são removidos de Chamadas só \
+         neste aplicativo. Nada é cancelado para ninguém, os registros \
+         continuam no seu telefone, e este aplicativo para de vigiar quem \
+         espera para entrar em reuniões. Chamadas novas aparecem como sempre.",
+    ),
 ];
 
 #[cfg(test)]
