@@ -671,8 +671,10 @@ window included, past its end never; fix403), and the pane's Schedule button wri
 one (title, when, duration, video or voice), picks who is invited,
 makes one call link and sends each picked chat the invitation
 (a direct chat as WhatsApp's event invite with the call link,
-fix402 -- the event-creation shape acked and the invited phone
-dropped it; a group as its event message). The call history
+naming the event first created in the organiser's own chat and
+carrying its message secret, fix405 -- an invented event id
+with no secret showed null on the invited phone; a group as
+its event message). The call history
 (`CallLog`) emits `CallsFiled` for the calls it files, which the binary
 hands to `MessageLog::file_calls` so each shows in its chat; calls the
 phone made or took, which put no signalling on this socket, file from

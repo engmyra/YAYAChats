@@ -195,8 +195,13 @@ fn scheduled_shape(base: &wa::Message) -> Option<String> {
         ));
     }
     if let Some(invite) = base.event_invite_message.as_option() {
+        // Field presence only, no ids or links (fix405): the
+        // received shape Boss asked to copy, so one fresh
+        // inbound invite names every field the phone sets.
         return Some(format!(
-            "event_invite_message call_link={} start={:?} title_len={} status={:?}",
+            "event_invite_message call_link={} start={:?} end={:?} title_len={} \
+             status={:?} event_id_len={} caption={} is_canceled={:?} \
+             last_updated={} context_info={} message_context={} secret={}",
             invite
                 .call_link
                 .as_deref()
@@ -210,8 +215,18 @@ fn scheduled_shape(base: &wa::Message) -> Option<String> {
                     "other"
                 }),
             invite.start_time,
+            invite.end_time,
             invite.event_title.as_deref().map_or(0, str::len),
             invite.status,
+            invite.event_id.as_deref().map_or(0, str::len),
+            invite.caption.is_some(),
+            invite.is_canceled,
+            invite.last_updated_ts_usec.is_some(),
+            invite.context_info.as_option().is_some(),
+            base.message_context_info.as_option().is_some(),
+            base.message_context_info
+                .as_option()
+                .is_some_and(|context| context.message_secret.is_some()),
         ));
     }
     base.scheduled_call_creation_message

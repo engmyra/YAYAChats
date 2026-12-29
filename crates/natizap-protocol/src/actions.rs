@@ -341,7 +341,7 @@ pub(crate) async fn send_extra(
                     "event_invite_message"
                 },
                 if to.is_group() { "absent" } else { "present" },
-                if to.is_group() { "secret" } else { "absent" },
+                "secret",
                 if call.video { "video" } else { "voice" },
                 call.start,
                 call.end
@@ -373,16 +373,43 @@ pub(crate) async fn send_extra(
             }
             // A direct invitation goes as the phone's own
             // invitation shape (fix402): `eventInviteMessage`
-            // with the call link, ACTIVE status and an event
-            // id, through the ordinary send stanza every text
-            // uses. The `eventMessage` creation shape acked
-            // here (stage=accepted, direct PN) and the invited
-            // phone showed neither card nor Upcoming -- it is
-            // the group-event/RSVP shape, while a phone-made
-            // scheduled-call invitation arriving here is an
-            // event invite (fix397 receipt log). Groups keep
-            // the event message above, their RSVP shape.
-            let message = scheduled_invite_message(&call, &join_link);
+            // with the call link and ACTIVE status, through
+            // the ordinary send stanza every text uses. But
+            // fix402's invite named an invented hash as its
+            // event id and carried no message secret, and the
+            // invited phone showed null (Boss, fix404 build):
+            // an event invite references an existing event --
+            // its event id is that event message's id -- and
+            // the event creation carries the per-message
+            // secret WA Web requires. So first create the
+            // event itself in this account's own chat, as the
+            // organiser's phone holds it, then send the invite
+            // naming that event, with the same secret under
+            // message_context_info (fix405). Groups keep the
+            // event message above, their RSVP shape.
+            let own = client
+                .pn()
+                .map(|jid| jid.to_non_ad())
+                .ok_or_else(|| ActionError::Rejected("event invite: own address unknown".into()))?;
+            let mut params = whatsapp_rust::EventCreationParams::builder()
+                .name(call.title.clone())
+                .build();
+            params.description = call.description.clone();
+            params.start_time = Some(call.start);
+            params.end_time = call.end.filter(|end| *end > call.start);
+            params.join_link = Some(join_link.clone());
+            params.is_scheduled_call = Some(true);
+            params.extra_guests_allowed = Some(false);
+            let created = client.events().create(own, params).await.map_err(|error| {
+                ActionError::Rejected(format!("event create: {error} [{fields}]"))
+            })?;
+            let (event_sent, _, secret) = created.into_parts();
+            let event_id = event_sent.message_id.into_string();
+            let fields = format!(
+                "{fields} event_id_source=created-event event_id_len={} participants=1 organiser=self",
+                event_id.len()
+            );
+            let message = scheduled_invite_message(&call, &join_link, &event_id, secret.as_bytes());
             let id = send_stanza(&client, to.clone(), || message.clone())
                 .await
                 .map_err(|error| {
@@ -390,7 +417,7 @@ pub(crate) async fn send_extra(
                 })?;
             return Ok(Sent {
                 id,
-                secret: None,
+                secret: Some(secret.into_bytes().to_vec()),
                 note: Some(fields),
             });
         }
@@ -426,14 +453,20 @@ pub(crate) async fn send_extra(
 /// (fix402): WhatsApp's `eventInviteMessage`, the shape a
 /// phone-made invitation arrives in -- title, start and end,
 /// the call link, ACTIVE status and the update stamp, under
-/// an event id stable for this invitation (derived from its
-/// join link, so every invitee and a forward name the same
-/// event). The description rides as the caption, where the
-/// phone puts the sender's words on an invite.
-fn scheduled_invite_message(call: &ScheduledCall, join_link: &str) -> wa::Message {
+/// the created event's own message id as its event id -- an
+/// invented id references no event and the invited phone
+/// shows null (fix405) -- and the creation's message secret
+/// under `message_context_info`. The description rides as
+/// the caption, where the phone puts the sender's words.
+fn scheduled_invite_message(
+    call: &ScheduledCall,
+    join_link: &str,
+    event_id: &str,
+    secret: &[u8],
+) -> wa::Message {
     let mut invite = wa::message::EventInviteMessage::default();
     invite.context_info = MessageField::some(wa::ContextInfo::default());
-    invite.event_id = Some(scheduled_event_id(join_link));
+    invite.event_id = Some(event_id.to_owned());
     invite.event_title = Some(call.title.clone());
     invite.start_time = Some(call.start);
     invite.caption = call.description.clone();
@@ -450,19 +483,10 @@ fn scheduled_invite_message(call: &ScheduledCall, join_link: &str) -> wa::Messag
     invite.status = Some(wa::message::event_invite_message::EventStatus::ACTIVE);
     let mut message = wa::Message::default();
     message.event_invite_message = MessageField::some(invite);
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(secret.to_vec());
+    message.message_context_info = MessageField::some(context);
     message
-}
-
-/// A numeric event id for one invitation, stable across its
-/// invitees and forwards: a hash of the join link, which is
-/// made once per scheduled call.
-fn scheduled_event_id(join_link: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in join_link.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash.to_string()
 }
 
 /// The event message a group scheduled call goes out as
@@ -1255,15 +1279,17 @@ mod tests {
             canceled: false,
             approval_required: false,
         };
-        let message =
-            scheduled_invite_message(&call, "https://call.whatsapp.com/video/abc");
+        let message = scheduled_invite_message(
+            &call,
+            "https://call.whatsapp.com/video/abc",
+            "3EB0EVENTID",
+            &[7u8; 32],
+        );
         let invite = message.event_invite_message.as_option().unwrap();
         assert!(invite.context_info.as_option().is_some());
-        assert_eq!(
-            invite.event_id.as_deref(),
-            Some(scheduled_event_id("https://call.whatsapp.com/video/abc").as_str())
-        );
-        assert!(invite.event_id.as_deref().unwrap().chars().all(|c| c.is_ascii_digit()));
+        // fix405: the event id is the created event's message
+        // id, never an invented hash.
+        assert_eq!(invite.event_id.as_deref(), Some("3EB0EVENTID"));
         assert_eq!(invite.event_title.as_deref(), Some("Planning"));
         assert_eq!(invite.caption.as_deref(), Some("agenda"));
         assert_eq!(invite.start_time, Some(1_800_000_000));
@@ -1279,7 +1305,14 @@ mod tests {
         );
         assert!(invite.last_updated_ts_usec.is_some());
         assert!(message.event_message.as_option().is_none());
-        assert!(message.message_context_info.as_option().is_none());
+        // fix405: the creation secret rides along.
+        assert_eq!(
+            message
+                .message_context_info
+                .as_option()
+                .and_then(|context| context.message_secret.as_deref()),
+            Some(&[7u8; 32][..])
+        );
     }
 
     #[test]
