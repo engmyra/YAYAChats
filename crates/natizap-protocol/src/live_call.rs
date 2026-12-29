@@ -328,6 +328,45 @@ impl LiveCall {
         })
     }
 
+    /// Lets `user` in from this live call's waiting room
+    /// (fix418), answered on the handle's own generation.
+    /// The unbound voip answer names whichever generation the
+    /// registry holds at press time -- poll, pre-join or facade
+    /// -- so Approve worked only when the press happened to
+    /// land on the live one (Boss: sometimes working, nack
+    /// 404 @call the rest). The handle is the generation the
+    /// organiser actually joined with.
+    pub fn admit_waiting(&self, user: &ChatId, cx: &App) -> Task<Result<(), ActionError>> {
+        self.answer_waiting(user, true, cx)
+    }
+
+    /// Turns `user` away from this live call's waiting room
+    /// (fix418), on the handle's own generation, as above.
+    pub fn deny_waiting(&self, user: &ChatId, cx: &App) -> Task<Result<(), ActionError>> {
+        self.answer_waiting(user, false, cx)
+    }
+
+    fn answer_waiting(
+        &self,
+        user: &ChatId,
+        admit: bool,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        let user = match actions::jid(user) {
+            Ok(user) => user,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let handle = self.handle.clone();
+        actions::on_tokio(cx, async move {
+            let answered = if admit {
+                handle.admit_waiting_user(&user).await
+            } else {
+                handle.deny_waiting_user(&user).await
+            };
+            answered.map_err(|error| ActionError::refused(&error))
+        })
+    }
+
     /// What the call's media has counted so far, to tell how well the
     /// connection carries it.
     #[must_use]

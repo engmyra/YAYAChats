@@ -453,8 +453,13 @@ fn pending_approval_prompt(
                 .label(cx.tr("Approve"))
                 .size(ButtonSize::Small)
                 .on_click(move |_, _, cx| {
-                    approve_desk.update(cx, |desk, cx| {
-                        desk.approve_pending(&approve_user, cx);
+                    // Deferred out of the frame (fix418): a
+                    // press landing inside a RefCell-borrowed
+                    // frame was dropped, so Approve looked
+                    // dead at random.
+                    let (desk, user) = (approve_desk.clone(), approve_user.clone());
+                    cx.defer(move |cx| {
+                        desk.update(cx, |desk, cx| desk.approve_pending(&user, cx));
                     });
                 }),
         )
@@ -464,8 +469,9 @@ fn pending_approval_prompt(
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::Small)
                 .on_click(move |_, _, cx| {
-                    decline_desk.update(cx, |desk, cx| {
-                        desk.decline_pending(&decline_user, cx);
+                    let (desk, user) = (decline_desk.clone(), decline_user.clone());
+                    cx.defer(move |cx| {
+                        desk.update(cx, |desk, cx| desk.decline_pending(&user, cx));
                     });
                 }),
         )
@@ -511,8 +517,9 @@ pub(crate) fn join_request_prompt(
                     .label(cx.tr("Approve"))
                     .size(ButtonSize::Small)
                     .on_click(move |_, _, cx| {
-                        approve_desk.update(cx, |desk, cx| {
-                            desk.approve_join(&approve_user, cx);
+                        let (desk, user) = (approve_desk.clone(), approve_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.approve_join(&user, cx));
                         });
                     }),
             )
@@ -522,8 +529,9 @@ pub(crate) fn join_request_prompt(
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Small)
                     .on_click(move |_, _, cx| {
-                        decline_desk.update(cx, |desk, cx| {
-                            desk.decline_join(&decline_user, cx);
+                        let (desk, user) = (decline_desk.clone(), decline_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.decline_join(&user, cx));
                         });
                     }),
             ),

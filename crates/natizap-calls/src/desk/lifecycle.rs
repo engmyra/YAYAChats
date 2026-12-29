@@ -221,6 +221,7 @@ impl CallDesk {
             video,
             video_request: None,
             join_requests: Vec::new(),
+            queued_answers: Vec::new(),
             link_joined: false,
             audio: None,
             captions: None,
@@ -297,6 +298,21 @@ impl CallDesk {
         }
         if call.video.is_some() {
             self.open_camera(cx);
+        }
+        // Answers pressed before this handle landed (fix418)
+        // go out now, on its generation: pressed against the
+        // poll/pre-join generation they drew a nack 404 @call
+        // or an unauthorized-snapshot rejection, so Approve
+        // worked only when the press chanced on the live
+        // generation. Participant state flapping
+        // terminated/connected in the same seconds is that
+        // generation churn, not the press.
+        let queued = std::mem::take(&mut call.queued_answers);
+        for (request, admit) in queued {
+            natizap_ui::log_note(
+                "scheduled call waiting room: queued answer sent on the live generation",
+            );
+            self.send_answer(request, admit, cx);
         }
         self.update_ringer(cx);
         cx.notify();
@@ -404,11 +420,20 @@ impl CallDesk {
                     } else {
                         "scheduled call waiting room: admit_reason=declined_before_join"
                     });
-                    call.join_requests.push(JoinRequest {
-                        call_id,
-                        creator,
-                        user: user.clone(),
-                    });
+                    // A re-armed press (fix418) already has
+                    // its prompt back on screen: answer that
+                    // one, never a duplicate beside it.
+                    if !call
+                        .join_requests
+                        .iter()
+                        .any(|waiting| waiting.user == user)
+                    {
+                        call.join_requests.push(JoinRequest {
+                            call_id,
+                            creator,
+                            user: user.clone(),
+                        });
+                    }
                     self.answer_join(&user, admit, cx);
                     return cx.notify();
                 }

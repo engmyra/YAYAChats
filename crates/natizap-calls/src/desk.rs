@@ -235,6 +235,11 @@ struct Call {
     /// first, each as the progress named them: the call, its
     /// organiser and the waiting user, which answering needs.
     join_requests: Vec<JoinRequest>,
+    /// Answers pressed before the live handle landed
+    /// (fix418): sent on the handle's generation the moment
+    /// it does, instead of naming the poll/pre-join
+    /// generation at press time and drawing a 404.
+    queued_answers: Vec<(JoinRequest, bool)>,
     /// This call joined by its link's room (fix400), so a handle
     /// landing means admitted with media up, not still ringing.
     link_joined: bool,
@@ -828,6 +833,16 @@ impl CallDesk {
     /// joining is asked about twice. No auto-admit: Approve
     /// and Decline stay presses.
     fn approval_polled(&mut self, poll: WaitingPoll, cx: &mut Context<Self>) {
+        // A poll already in flight when the organiser joined
+        // (fix418) must not land on the live call: its
+        // low-level join churned the generation under the
+        // facade join, snapshots came back rejected from an
+        // unauthorized sender, and answers pressed in that
+        // window drew a nack 404 @call. The joined call's
+        // own pump owns the prompt from here.
+        if self.call.is_some() {
+            return;
+        }
         let now: HashSet<ChatId> = poll.users.iter().cloned().collect();
         let before = self
             .polled_waiting
@@ -1064,14 +1079,20 @@ impl CallDesk {
                     )
                 };
                 cx.spawn(async move |this, cx| {
-                    if let Err(error) = answered.await {
-                        natizap_ui::log_note(&format!(
-                            "scheduled call waiting room: answer before joining refused:                              {error}; the request is shown again"
-                        ));
-                        let _ = this.update(cx, |desk, cx| {
-                            desk.pending_approvals.push(pending);
-                            cx.notify();
-                        });
+                    match answered.await {
+                        Ok(()) => natizap_ui::log_note(
+                            "scheduled call waiting room: answer result=accepted before_joining=true",
+                        ),
+                        Err(error) => {
+                            natizap_ui::log_note(&format!(
+                                "scheduled call waiting room: answer before joining refused: \
+                                 {error}; the request is shown again"
+                            ));
+                            let _ = this.update(cx, |desk, cx| {
+                                desk.pending_approvals.push(pending);
+                                cx.notify();
+                            });
+                        }
                     }
                 })
                 .detach();
@@ -1090,10 +1111,19 @@ impl CallDesk {
         self.answer_join(user, false, cx);
     }
 
-    /// Answers `user`'s request to join: the prompt goes at
-    /// once, and comes back if WhatsApp refuses the answer --
-    /// a prompt that vanished on a refusal would leave the
-    /// waiting person with nobody able to let them in.
+    /// Answers `user`'s request to join (fix418): the prompt
+    /// goes at once, and comes back if WhatsApp refuses the
+    /// answer -- a prompt that vanished on a refusal would
+    /// leave the waiting person with nobody able to let them
+    /// in. The answer itself is deterministic, where before
+    /// it was timing: pressed before the live handle lands it
+    /// queues for that handle's generation instead of naming
+    /// the poll/pre-join generation and drawing a nack 404
+    /// @call (Boss: sometimes approve working); pressed on
+    /// the live call it answers on the handle, and a refusal
+    /// retries once on the registry's current generation --
+    /// the snapshot that just named the user -- before the
+    /// prompt returns with the refusal logged.
     fn answer_join(&mut self, user: &ChatId, admit: bool, cx: &mut Context<Self>) {
         let Some(call) = self.call.as_mut() else {
             return;
@@ -1106,40 +1136,129 @@ impl CallDesk {
             return;
         };
         let request = call.join_requests.remove(at);
-        let serial = call.serial;
-        let protocol = self.protocol.read(cx);
-        let answered = if admit {
-            protocol.admit_waiting_user(&request.call_id, &request.creator, &request.user, cx)
-        } else {
-            protocol.deny_waiting_user(&request.call_id, &request.creator, &request.user, cx)
-        };
         drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));
         natizap_ui::log_note(if admit {
             "scheduled call waiting room: approval request approved admit_reason=approve_press"
         } else {
             "scheduled call waiting room: approval request declined admit_reason=decline_press"
         });
+        if call.going.live().is_none() {
+            natizap_ui::log_note(
+                "scheduled call waiting room: answer queued until the live call lands",
+            );
+            call.queued_answers.push((request, admit));
+            cx.notify();
+            return;
+        }
+        self.send_answer(request, admit, cx);
+        cx.notify();
+    }
+
+    /// Sends one pressed answer on the live handle's
+    /// generation (fix418), retrying once unbound -- the
+    /// registry's current generation, which the newest
+    /// snapshot named -- if the handle's answer is refused.
+    /// Either way the result is logged; a double refusal
+    /// shows the prompt again and re-arms the press for the
+    /// next snapshot naming that user, so a generation that
+    /// was still settling answers itself instead of leaving
+    /// Approve/Decline looking dead.
+    pub(super) fn send_answer(
+        &mut self,
+        request: JoinRequest,
+        admit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let serial = call.serial;
+        let live = call.going.live().cloned();
+        let protocol = self.protocol.read(cx);
+        let answered = match &live {
+            Some(live) if admit => live.admit_waiting(&request.user, cx),
+            Some(live) => live.deny_waiting(&request.user, cx),
+            None if admit => {
+                protocol.admit_waiting_user(&request.call_id, &request.creator, &request.user, cx)
+            }
+            None => {
+                protocol.deny_waiting_user(&request.call_id, &request.creator, &request.user, cx)
+            }
+        };
         cx.spawn(async move |this, cx| {
-            if let Err(error) = answered.await {
-                natizap_ui::log_note(&format!(
-                    "scheduled call waiting room: answer refused: {error}; \
-                     the request is shown again"
-                ));
-                let _ = this.update(cx, |desk, cx| {
-                    if let Some(call) = desk.current(serial)
-                        && !call
-                            .join_requests
-                            .iter()
-                            .any(|waiting| waiting.user == request.user)
-                    {
-                        call.join_requests.push(request);
-                    }
-                    cx.notify();
+            let first = answered.await;
+            if first.is_ok() {
+                natizap_ui::log_note(if admit {
+                    "scheduled call waiting room: answer result=accepted admit=true"
+                } else {
+                    "scheduled call waiting room: answer result=accepted admit=false"
                 });
+                return;
+            }
+            let error = first.expect_err("checked above");
+            natizap_ui::log_note(&format!(
+                "scheduled call waiting room: answer refused on the live generation: {error}; \
+                 retrying on the current generation"
+            ));
+            // Retry once, unbound: generation_of names the
+            // generation the newest snapshot settled on.
+            let retry = this.update(cx, |desk, cx| {
+                let protocol = desk.protocol.read(cx);
+                if admit {
+                    protocol.admit_waiting_user(
+                        &request.call_id,
+                        &request.creator,
+                        &request.user,
+                        cx,
+                    )
+                } else {
+                    protocol.deny_waiting_user(
+                        &request.call_id,
+                        &request.creator,
+                        &request.user,
+                        cx,
+                    )
+                }
+            });
+            let Ok(retry) = retry else { return };
+            match retry.await {
+                Ok(()) => natizap_ui::log_note(if admit {
+                    "scheduled call waiting room: answer result=accepted_on_retry admit=true"
+                } else {
+                    "scheduled call waiting room: answer result=accepted_on_retry admit=false"
+                }),
+                Err(error) => {
+                    natizap_ui::log_note(&format!(
+                        "scheduled call waiting room: answer refused: {error}; \
+                         the request is shown again"
+                    ));
+                    let _ = this.update(cx, |desk, cx| {
+                        // Re-arm for the next snapshot naming
+                        // this user (fix418): if the refusal
+                        // was a generation still settling, the
+                        // snapshot that settles it lands the
+                        // press without another tap.
+                        if !desk
+                            .auto_answers
+                            .iter()
+                            .any(|(waiting, _)| waiting == &request.user)
+                        {
+                            desk.auto_answers.push((request.user.clone(), admit));
+                        }
+                        if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial)
+                            && !call
+                                .join_requests
+                                .iter()
+                                .any(|waiting| waiting.user == request.user)
+                        {
+                            call.join_requests.push(request);
+                        }
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
-        cx.notify();
     }
 }
 
