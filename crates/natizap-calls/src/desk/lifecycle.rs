@@ -517,7 +517,19 @@ impl CallDesk {
                 return cx.notify();
             }
             CallProgress::JoinRequestGone { user } => {
+                // fix429: verified -- admitted or refused, the
+                // user left the waiting room.
+                if call
+                    .join_requests
+                    .iter()
+                    .any(|waiting| waiting.user == user && waiting.answer.is_some())
+                {
+                    natizap_ui::log_note(
+                        "scheduled call waiting room: answer verified, participant left the waiting room",
+                    );
+                }
                 call.join_requests.retain(|waiting| waiting.user != user);
+                self.auto_answers.retain(|(waiting, _)| waiting != &user);
                 drop(cx.dismiss_system_notification(&format!("join-request:{}", user.as_str())));
                 return cx.notify();
             }
@@ -527,13 +539,37 @@ impl CallDesk {
                 is_admin,
                 users,
                 organiser,
-                waiting: _,
+                waiting,
             } => {
                 natizap_ui::log_note(&format!(
                     "scheduled call waiting room: snapshot source={source} \
                      enabled={enabled} is_admin={is_admin} users={users} \
                      organiser={organiser} organiser_joined=true"
                 ));
+                // fix429: an answered user a snapshot no
+                // longer names waiting is verified connected
+                // (admit) or refused (decline); only then does
+                // the Approving/Declining prompt go.
+                if organiser {
+                    let verified: Vec<ChatId> = call
+                        .join_requests
+                        .iter()
+                        .filter(|request| {
+                            request.answer.is_some() && !waiting.contains(&request.user)
+                        })
+                        .map(|request| request.user.clone())
+                        .collect();
+                    if !verified.is_empty() {
+                        natizap_ui::log_note(&format!(
+                            "scheduled call waiting room: answer verified by snapshot waiting={}",
+                            waiting.len()
+                        ));
+                        call.join_requests
+                            .retain(|request| !verified.contains(&request.user));
+                        self.auto_answers
+                            .retain(|(waiting_user, _)| !verified.contains(waiting_user));
+                    }
+                }
                 for (user, admit) in snapshot_retries {
                     natizap_ui::log_note(
                         "scheduled call waiting room: pressed answer retried on snapshot",

@@ -904,12 +904,37 @@ impl CallDesk {
     fn renotify_waiting(&mut self, cx: &mut Context<Self>) {
         let due = Duration::from_secs(60);
         let mut tell: Vec<(ChatId, ChatId, Option<String>)> = Vec::new();
+        // fix429: a pressed answer WhatsApp accepted on the
+        // wire but never acted on -- the invitee still sat
+        // "waiting for approval" under an Approving prompt
+        // forever (Boss live). Fifteen seconds with the user
+        // still waiting is a timeout: send the same answer
+        // again, under the attempt cap, then ask again.
+        let mut retries: Vec<(JoinRequest, bool)> = Vec::new();
         if let Some(call) = self.call.as_mut() {
             let peer = call.peer.clone();
             for request in &mut call.join_requests {
                 if request.answer.is_none() && request.notified_at.elapsed() >= due {
                     request.notified_at = Instant::now();
                     tell.push((request.user.clone(), peer.clone(), None));
+                } else if let Some(admit) = request.answer
+                    && request.notified_at.elapsed() >= Duration::from_secs(15)
+                {
+                    request.notified_at = Instant::now();
+                    if request.attempts < ANSWER_ATTEMPTS {
+                        request.attempts += 1;
+                        natizap_ui::log_note(&format!(
+                            "scheduled call waiting room: answer timeout attempt={} admit={admit}; retrying",
+                            request.attempts
+                        ));
+                        retries.push((request.clone(), admit));
+                    } else {
+                        request.answer = None;
+                        natizap_ui::log_note(
+                            "scheduled call waiting room: answer timeout, attempts spent; the request is shown again",
+                        );
+                        tell.push((request.user.clone(), peer.clone(), None));
+                    }
                 }
             }
         } else {
@@ -921,8 +946,27 @@ impl CallDesk {
                         pending.peer.clone(),
                         Some(pending.title.clone()),
                     ));
+                } else if pending.answer.is_some()
+                    && pending.notified_at.elapsed() >= due
+                {
+                    // fix429: pressed before joining, the join
+                    // never named this user; ask again instead
+                    // of Approving forever.
+                    pending.answer = None;
+                    pending.notified_at = Instant::now();
+                    natizap_ui::log_note(
+                        "scheduled call waiting room: answer before joining timeout; the request is shown again",
+                    );
+                    tell.push((
+                        pending.request.user.clone(),
+                        pending.peer.clone(),
+                        Some(pending.title.clone()),
+                    ));
                 }
             }
+        }
+        for (request, admit) in retries {
+            self.send_answer(request, admit, cx);
         }
         if tell.is_empty() {
             return;
@@ -1203,6 +1247,7 @@ impl CallDesk {
         // before, the prompt vanished on the press and a
         // refusal looked like Approve doing nothing.
         self.pending_approvals[at].answer = Some(admit);
+        self.pending_approvals[at].notified_at = Instant::now();
         let pending = self.pending_approvals[at].clone();
         drop(cx.dismiss_system_notification(&format!(
             "join-request:{}",
@@ -1324,6 +1369,7 @@ impl CallDesk {
             return;
         }
         call.join_requests[at].answer = Some(admit);
+        call.join_requests[at].notified_at = Instant::now();
         let request = call.join_requests[at].clone();
         drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));
         natizap_ui::log_note(if admit {
@@ -1331,13 +1377,19 @@ impl CallDesk {
         } else {
             "scheduled call waiting room: approval request declined admit_reason=decline_press"
         });
+        // fix429: never queue for the live handle. The
+        // organiser alone with a waiting invitee has no
+        // handle until somebody connects -- and nobody
+        // connects until this answer admits them, so the
+        // queued answer deadlocked under Approving/Declining
+        // while the invitee still waited (Boss live fix428).
+        // Send now on the snapshot's call/creator (unbound
+        // generation); a refusal retries, and the timeout
+        // above re-sends while the user still waits.
         if call.going.live().is_none() {
             natizap_ui::log_note(
-                "scheduled call waiting room: answer queued until the live call lands",
+                "scheduled call waiting room: answer sent before the live call lands",
             );
-            call.queued_answers.push((request, admit));
-            cx.notify();
-            return;
         }
         self.send_answer(request, admit, cx);
         cx.notify();
@@ -1382,13 +1434,22 @@ impl CallDesk {
                 } else {
                     "scheduled call waiting room: answer result=accepted admit=false"
                 });
-                // fix425: accepted is where the prompt goes.
+                // fix429: accepted on the wire is not admitted
+                // in the room -- Boss's invitee still waited
+                // under Approving. The prompt goes when a
+                // snapshot/Gone verifies the user left the
+                // waiting room; until then the timeout retries.
+                natizap_ui::log_note(
+                    "scheduled call waiting room: answer accepted, awaiting participant connected or refused",
+                );
                 let _ = this.update(cx, |desk, cx| {
-                    desk.auto_answers
-                        .retain(|(waiting, _)| waiting != &request.user);
-                    if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial) {
-                        call.join_requests
-                            .retain(|waiting| waiting.user != request.user);
+                    if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial)
+                        && let Some(waiting) = call
+                            .join_requests
+                            .iter_mut()
+                            .find(|waiting| waiting.user == request.user)
+                    {
+                        waiting.notified_at = Instant::now();
                     }
                     cx.notify();
                 });
@@ -1427,13 +1488,17 @@ impl CallDesk {
                     } else {
                         "scheduled call waiting room: answer result=accepted_on_retry admit=false"
                     });
+                    natizap_ui::log_note(
+                        "scheduled call waiting room: answer accepted, awaiting participant connected or refused",
+                    );
                     let _ = this.update(cx, |desk, cx| {
-                        desk.auto_answers
-                            .retain(|(waiting, _)| waiting != &request.user);
                         if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial)
+                            && let Some(waiting) = call
+                                .join_requests
+                                .iter_mut()
+                                .find(|waiting| waiting.user == request.user)
                         {
-                            call.join_requests
-                                .retain(|waiting| waiting.user != request.user);
+                            waiting.notified_at = Instant::now();
                         }
                         cx.notify();
                     });
