@@ -293,6 +293,9 @@ pub struct CallDesk {
     preview: Option<Task<()>>,
     /// The sound of the last call ending, while it plays.
     farewell: Option<Task<()>>,
+    /// The chime of the newest approval request (fix406),
+    /// while it plays.
+    approval_chime: Option<Task<()>>,
     /// How the call shows in the main window.
     arrangement: Arrangement,
     /// Keeps a loudness the user set, once it rests.
@@ -383,6 +386,7 @@ impl CallDesk {
             settings,
             preview: None,
             farewell: None,
+            approval_chime: None,
             arrangement: Arrangement::default(),
             keeping: None,
             speech: SpeechModel::in_dir(models),
@@ -748,17 +752,17 @@ impl CallDesk {
         } else {
             protocol.deny_waiting_user(&request.call_id, &request.creator, &request.user, cx)
         };
-        natizap_ui::log_note(&format!(
-            "scheduled call waiting room: {} {}",
-            if admit { "admitting" } else { "denying" },
-            request.user.as_str()
-        ));
+        drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));
+        natizap_ui::log_note(if admit {
+            "scheduled call waiting room: approval request approved"
+        } else {
+            "scheduled call waiting room: approval request declined"
+        });
         cx.spawn(async move |this, cx| {
             if let Err(error) = answered.await {
                 natizap_ui::log_note(&format!(
-                    "scheduled call waiting room: answer refused for {}: {error}; \
-                     the request is shown again",
-                    request.user.as_str()
+                    "scheduled call waiting room: answer refused: {error}; \
+                     the request is shown again"
                 ));
                 let _ = this.update(cx, |desk, cx| {
                     if let Some(call) = desk.current(serial)

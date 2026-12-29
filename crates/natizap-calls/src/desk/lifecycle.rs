@@ -4,12 +4,13 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Task};
+use gpui::{App, AppContext as _, Context, SystemNotification, Task};
 use natizap_playback::CallAudio;
 use natizap_protocol::{
     ActionError, CallEnd, CallOutcome, CallProgress, CallRecord, ChatId, LiveCall, Protocol, Ring,
     Video, Voice,
 };
+use natizap_ui::{Tr as _, fill};
 
 use super::message::play_instead;
 use super::sharing::Sharing;
@@ -368,28 +369,59 @@ impl CallDesk {
                 creator,
                 user,
             } => {
-                // The same request can be told twice -- pumped
-                // early, then replayed by the watch -- and is
-                // one prompt either way.
-                if !call
+                // The same request can be told twice -- raw node
+                // and typed signal both -- and is one prompt,
+                // one banner and one chime either way (fix406).
+                if call
                     .join_requests
                     .iter()
                     .any(|waiting| waiting.user == user)
                 {
-                    natizap_ui::log_note(&format!(
-                        "scheduled call waiting room: {} wants to join",
-                        user.as_str()
-                    ));
-                    call.join_requests.push(JoinRequest {
-                        call_id,
-                        creator,
-                        user,
+                    return cx.notify();
+                }
+                let peer = call.peer.clone();
+                call.join_requests.push(JoinRequest {
+                    call_id,
+                    creator,
+                    user: user.clone(),
+                });
+                let waiting = call.join_requests.len();
+                natizap_ui::log_note(&format!(
+                    "scheduled call waiting room: approval request received waiting={waiting}"
+                ));
+                // Banner and chime (fix406): the prompt in the
+                // call bar/stage is invisible from the tray or
+                // another window, which is where the organiser
+                // missed it. Do Not Disturb still wins, as for
+                // a ringing call.
+                let aloud = self
+                    .hush
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&user) || allowed.contains(&peer));
+                if aloud {
+                    let name = self.title(&user, cx);
+                    cx.show_system_notification(SystemNotification {
+                        tag: format!("join-request:{}", user.as_str()).into(),
+                        title: fill(cx.tr("{name} wants to join"), &[("name", &name)]).into(),
+                        body: cx.tr("Approve or decline in YAYAChats").into(),
+                        actions: Vec::new(),
                     });
+                    self.approval_chime =
+                        Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
                 }
                 return cx.notify();
             }
             CallProgress::JoinRequestGone { user } => {
                 call.join_requests.retain(|waiting| waiting.user != user);
+                drop(cx.dismiss_system_notification(&format!("join-request:{}", user.as_str())));
+                return cx.notify();
+            }
+            CallProgress::ApprovalReasserted(ok) => {
+                natizap_ui::log_note(if ok {
+                    "scheduled call waiting room: approval re-asserted on the live call"
+                } else {
+                    "scheduled call waiting room: approval re-assert refused on the live call"
+                });
                 return cx.notify();
             }
             CallProgress::Ended(end) => return self.finish(serial, &end, cx),
@@ -495,6 +527,11 @@ impl CallDesk {
         // The camera goes off with the call.
         let video = call.video.take().is_some();
         call.video_request = None;
+        for waiting in &call.join_requests {
+            drop(
+                cx.dismiss_system_notification(&format!("join-request:{}", waiting.user.as_str())),
+            );
+        }
         call.join_requests.clear();
         call.ticking = None;
         call.phase = Phase::Ended(end.clone());

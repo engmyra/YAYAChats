@@ -403,6 +403,7 @@ pub(crate) fn join_request_prompt(
 ) -> Option<impl IntoElement + use<>> {
     let theme = *cx.theme();
     let (user, title) = call.join_requests.first()?.clone();
+    let more = call.join_requests.len() - 1;
     let (approve_desk, approve_user) = (desk.clone(), user.clone());
     let (decline_desk, decline_user) = (desk.clone(), user);
     Some(
@@ -417,10 +418,14 @@ pub(crate) fn join_request_prompt(
                     .flex_none()
                     .text_size(px(12.5))
                     .text_color(rgb(theme.muted))
-                    .child(fill(
-                        cx.tr("{name} wants to join"),
-                        &[("name", &title)],
-                    )),
+                    .child(if more > 0 {
+                        fill(
+                            cx.tr("{name} wants to join (+{more} waiting)"),
+                            &[("name", &title), ("more", &more.to_string())],
+                        )
+                    } else {
+                        fill(cx.tr("{name} wants to join"), &[("name", &title)])
+                    }),
             )
             .child(
                 Button::new("call-join-approve")

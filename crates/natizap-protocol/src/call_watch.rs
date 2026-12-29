@@ -32,15 +32,24 @@ pub(crate) struct Watch {
     /// Who the last waiting-room snapshot had waiting (fix400),
     /// so a snapshot tells only who came and who went.
     waiting: HashSet<ChatId>,
+    /// A link join's waiting snapshots are pumped separately for
+    /// the call's whole life (fix406), raw node and signal both;
+    /// the watch must not tell them a second time, out of order.
+    waiting_pumped: bool,
 }
 
 impl Watch {
     pub(crate) fn new(id: &str, answered: bool) -> Self {
+        Self::with_waiting_pumped(id, answered, false)
+    }
+
+    pub(crate) fn with_waiting_pumped(id: &str, answered: bool, waiting_pumped: bool) -> Self {
         Self {
             id: id.to_owned(),
             answered,
             end: None,
             waiting: HashSet::new(),
+            waiting_pumped,
         }
     }
 
@@ -182,8 +191,10 @@ impl Watch {
                     // organiser to answer. The same snapshot also
                     // arrives as a signal; the diff against the
                     // last one keeps it told once.
-                    CallEvent::WaitingRoomUpdated(room) if room.call_id == self.id => {
-                        return waiting_progress(room, &mut self.waiting);
+                    CallEvent::WaitingRoomUpdated(room)
+                        if room.call_id == self.id && !self.waiting_pumped =>
+                    {
+                        return waiting_progress(room, &mut self.waiting, false);
                     }
                     _ => {}
                 }
@@ -210,7 +221,9 @@ impl Watch {
             // A waiting-room snapshot as signaling (fix400): the
             // organiser hears who is asking even before a media
             // handle exists, which is when it matters most.
-            CallAction::WaitingRoomUpdate { room } => waiting_progress(room, &mut self.waiting),
+            CallAction::WaitingRoomUpdate { room } if !self.waiting_pumped => {
+                waiting_progress(room, &mut self.waiting, false)
+            }
             // `busy` is one of their devices that cannot take calls, while
             // the others ring on.
             CallAction::Reject { reason: None, .. } => {
@@ -242,11 +255,17 @@ impl Watch {
 /// waiting people (and themselves), and prompting them to admit
 /// each other would be nonsense -- for them the snapshot says
 /// nothing here; their own waiting was told by the join itself.
+/// `organiser` is this account's own word that it guards this
+/// call (fix406: it chose approval, or the link preview named it
+/// admin): a snapshot whose `is_admin` came back false -- the
+/// facade re-join's generation, a creator named under the other
+/// address -- must not silence the organiser's prompt.
 pub(crate) fn waiting_progress(
     room: &WaitingRoom,
     waiting: &mut HashSet<ChatId>,
+    organiser: bool,
 ) -> Vec<CallProgress> {
-    let now: HashSet<ChatId> = if room.is_admin {
+    let now: HashSet<ChatId> = if room.is_admin || organiser {
         room.users
             .iter()
             .map(|user| ChatId::new(&user.jid.to_non_ad().to_string()))
@@ -270,6 +289,24 @@ pub(crate) fn waiting_progress(
     );
     *waiting = now;
     told
+}
+
+/// A waiting-room snapshot read straight off the raw signaling
+/// (fix406): `<call><waiting_room_update><waiting_room …/></…>`.
+/// The library dispatches the typed snapshot only when its
+/// registry accepts it -- a stale transaction after the facade
+/// re-join, an unauthorised sender check -- and a suppressed
+/// dispatch left the organiser with no approval prompt at all
+/// while the invitee waited. The raw node is always forwarded,
+/// so the organiser's pump reads it here as well; the snapshot
+/// diff keeps raw and typed tellings to one prompt. Never log
+/// the node: it carries the join link's token.
+pub(crate) fn waiting_room_raw(node: &NodeRef<'_>) -> Option<WaitingRoom> {
+    if node.tag.as_ref() != "call" {
+        return None;
+    }
+    let update = node.get_optional_child("waiting_room_update")?;
+    whatsapp_rust::wacore::stanza::group_call::parse_waiting_room_update(&update).ok()
 }
 
 /// What the other end's `<video>` state says, given the token that answers
@@ -533,8 +570,8 @@ mod tests {
         let mut waiting = HashSet::new();
         // An invitee is never asked to admit the other waiting
         // people, themselves included.
-        assert!(waiting_progress(&room(false, vec![ana.clone()]), &mut waiting).is_empty());
-        let asked = waiting_progress(&room(true, vec![ana.clone()]), &mut waiting);
+        assert!(waiting_progress(&room(false, vec![ana.clone()]), &mut waiting, false).is_empty());
+        let asked = waiting_progress(&room(true, vec![ana.clone()]), &mut waiting, false);
         assert_eq!(
             asked,
             vec![CallProgress::JoinRequested {
@@ -545,13 +582,78 @@ mod tests {
         );
         // The same snapshot again -- as the signal and the media
         // event both deliver it -- tells nothing twice.
-        assert!(waiting_progress(&room(true, vec![ana]), &mut waiting).is_empty());
+        assert!(waiting_progress(&room(true, vec![ana]), &mut waiting, false).is_empty());
         assert_eq!(
-            waiting_progress(&room(true, Vec::new()), &mut waiting),
+            waiting_progress(&room(true, Vec::new()), &mut waiting, false),
             vec![CallProgress::JoinRequestGone {
                 user: ChatId::new("5511911111111@s.whatsapp.net"),
             }]
         );
+    }
+
+    #[test]
+    fn an_organiser_is_asked_even_when_the_snapshot_denies_admin() {
+        use whatsapp_rust::wacore::types::group_call::{
+            CallLinkMedia, WaitingRoom, WaitingRoomUser,
+        };
+        let ana = Jid::pn("5511911111111");
+        let room = WaitingRoom::builder()
+            .call_id("CALL1".into())
+            .call_creator(peer())
+            .link_token("tok".into())
+            .media(CallLinkMedia::Video)
+            .enabled(true)
+            .is_admin(false)
+            .users(vec![
+                WaitingRoomUser::builder()
+                    .jid(ana.clone())
+                    .state("pending".into())
+                    .build(),
+            ])
+            .build();
+        let mut waiting = HashSet::new();
+        // Fix406: the organiser who chose approval is prompted
+        // even when the snapshot's is_admin is false.
+        assert_eq!(
+            waiting_progress(&room, &mut waiting, true),
+            vec![CallProgress::JoinRequested {
+                call_id: "CALL1".into(),
+                creator: ChatId::new(&peer().to_string()),
+                user: ChatId::new(&ana.to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_waiting_snapshot_is_read_off_the_raw_signaling() {
+        use whatsapp_rust::wacore_binary::builder::NodeBuilder;
+        let ana = Jid::pn("5511911111111");
+        let node = NodeBuilder::new("call")
+            .children([NodeBuilder::new("waiting_room_update")
+                .attr("call-id", "CALL1")
+                .attr("call-creator", peer())
+                .children([NodeBuilder::new("waiting_room")
+                    .attr("call-id", "CALL1")
+                    .attr("call-creator", peer())
+                    .attr("link-token", "tok")
+                    .attr("media", "video")
+                    .attr("enabled", "1")
+                    .attr("is_admin", "1")
+                    .children([NodeBuilder::new("user")
+                        .attr("jid", ana.clone())
+                        .attr("state", "pending")
+                        .build()])
+                    .build()])
+                .build()])
+            .build();
+        let room = waiting_room_raw(&node.as_node_ref()).expect("snapshot parsed");
+        assert_eq!(room.call_id, "CALL1");
+        assert!(room.enabled && room.is_admin);
+        assert_eq!(room.users.len(), 1);
+        assert_eq!(room.users[0].jid, ana);
+        // Other signaling says nothing here.
+        let other = NodeBuilder::new("message").build();
+        assert!(waiting_room_raw(&other.as_node_ref()).is_none());
     }
 
     #[test]

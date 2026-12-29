@@ -2,7 +2,9 @@
 //! one that rings here, hanging up, and following each until it ends.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Task};
 use whatsapp_rust::prelude::{Client, Event, EventKind};
@@ -14,7 +16,7 @@ use whatsapp_rust::{Jid, RawNodeLease};
 use crate::actions::{self, ActionError};
 use crate::call_log::CallFollower;
 use crate::call_video::{Video, VideoRequest};
-use crate::call_watch::{Watch, waiting_progress};
+use crate::call_watch::{Watch, waiting_progress, waiting_room_raw};
 use crate::calls::Ringing;
 use crate::{ChatId, Protocol};
 
@@ -195,6 +197,10 @@ pub enum CallProgress {
     },
     /// `user` is no longer waiting: let in, turned away, or gone.
     JoinRequestGone { user: ChatId },
+    /// Approval was re-asserted on the live call after the
+    /// facade re-join (fix406), or refused: the organiser's log
+    /// word on whether joiners really wait.
+    ApprovalReasserted(bool),
     /// The call is over.
     Ended(CallEnd),
 }
@@ -275,6 +281,22 @@ impl LiveCall {
     pub fn progress(&self) -> async_channel::Receiver<CallProgress> {
         self.progress.clone()
     }
+}
+
+/// Who may be prompted to admit waiting joiners (fix406),
+/// shared with the waiting-snapshot pump: filled in once the
+/// link preview and this account's addresses are known.
+#[derive(Default)]
+struct WaitingGate {
+    organiser: bool,
+    own: Vec<Jid>,
+}
+
+/// A link join's waiting-snapshot pump (fix406): its signals
+/// and who it may prompt.
+struct WaitingPump {
+    signals: async_channel::Receiver<Arc<Event>>,
+    gate: Arc<Mutex<WaitingGate>>,
 }
 
 impl Protocol {
@@ -411,13 +433,24 @@ impl Protocol {
         async_channel::Receiver<CallProgress>,
     ) {
         let signals = self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]);
-        // A second subscription for the wait before a handle
-        // exists (fix400): its waiting-room snapshots are pumped
-        // into progress while `start()` is still under way. The
-        // watch's own subscription buffers the same signals and
-        // replays them once the handle lands; the desk takes a
-        // repeated request for the one request it is.
-        let early_signals = self.subscribe(&[EventKind::IncomingCall]);
+        // A second subscription for waiting-room snapshots
+        // (fix400, widened fix406): pumped into progress for
+        // the call's whole life, not only while `start()` is
+        // under way -- the organiser got no approval prompt
+        // once the handle had landed. Raw nodes ride along:
+        // the library suppresses the typed snapshot's dispatch
+        // when its registry rejects it, and the raw snapshot
+        // is the only word left then. This pump is the one
+        // teller of waiting snapshots; the watch stays silent
+        // on them, so no replay can resurrect a gone request.
+        let gate = Arc::new(Mutex::new(WaitingGate {
+            organiser: approval,
+            own: Vec::new(),
+        }));
+        let early = WaitingPump {
+            signals: self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]),
+            gate: gate.clone(),
+        };
         let opus = voice.opus.clone();
         let (tell, progress) = async_channel::unbounded();
         // `call.whatsapp.com/video/…` or `…/voice/…`: the segment
@@ -494,6 +527,16 @@ impl Protocol {
             let guarded = preview
                 .as_ref()
                 .is_some_and(|preview| preview.waiting_room_enabled);
+            // Who the waiting pump may prompt (fix406): the
+            // organiser who chose approval, or whoever the
+            // preview names admin of this link's room.
+            if let Ok(mut gate) = gate.lock() {
+                gate.organiser = approval
+                    || preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.is_admin);
+                gate.own = own.clone();
+            }
             let link_only = approval || guarded || ring.is_none();
             let handle = if link_only {
                 // Nobody rings on this path, so the chat is told
@@ -538,8 +581,14 @@ impl Protocol {
                 // and the desk's log line says so. A low-level
                 // join refused is not the end: the facade join
                 // still runs and its answer is the one shown.
+                let mut joined: Option<(String, Jid, bool)> = None;
                 match client.voip().join_call_link(&link, media).await {
                     Ok(join) => {
+                        joined = Some((
+                            join.call_id.clone(),
+                            join.call_creator.clone(),
+                            join.is_admin,
+                        ));
                         let mut approval_set = false;
                         if approval && join.is_admin {
                             match client
@@ -576,7 +625,7 @@ impl Protocol {
                         // Whoever already waits in the room asks
                         // now, not at the next snapshot. Never
                         // this account itself.
-                        if join.is_admin
+                        if (join.is_admin || approval)
                             && let Some(room) = &join.waiting_room
                         {
                             for user in &room.users {
@@ -598,6 +647,46 @@ impl Protocol {
                         "low-level scheduled call link join refused;                          joining by the facade alone, approval state unproven"
                     ),
                 }
+                // Approval re-asserted against the facade
+                // re-join's generation while it starts (fix406):
+                // approval set on the low-level join alone did
+                // not reliably survive the second join -- the
+                // invitee could enter, or wait with nobody
+                // prompted. The toggle names the call, so each
+                // try lands on whichever generation is current;
+                // between joins it simply fails and retries.
+                let reassert_stop = Arc::new(AtomicBool::new(false));
+                if approval
+                    && let Some((call_id, creator, _)) = joined.clone()
+                {
+                    let (client, stop, told) =
+                        (client.clone(), reassert_stop.clone(), told.clone());
+                    tokio::spawn(async move {
+                        let mut told_ok = false;
+                        while !stop.load(Ordering::Relaxed) {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            match client
+                                .voip()
+                                .set_approval_required(&call_id, &creator, true)
+                                .await
+                            {
+                                Ok(()) if !told_ok => {
+                                    told_ok = true;
+                                    let _ = told
+                                        .try_send(CallProgress::ApprovalReasserted(true));
+                                }
+                                Ok(()) => {}
+                                Err(error) => tracing::warn!(
+                                    %error,
+                                    "approval re-assert during scheduled call start refused"
+                                ),
+                            }
+                        }
+                    });
+                }
                 let voip = client.voip();
                 let call = voip
                     .call_link(&link, media)
@@ -606,9 +695,27 @@ impl Protocol {
                     Some((camera, screen)) => call.video(camera, screen),
                     None => call,
                 };
-                Box::pin(call.start())
-                    .await
-                    .map_err(|error| ActionError::refused(&error))?
+                let started = Box::pin(call.start()).await;
+                reassert_stop.store(true, Ordering::Relaxed);
+                let handle = started.map_err(|error| ActionError::refused(&error))?;
+                // And once on the live handle itself (fix406),
+                // for everyone who joins from here on.
+                if approval {
+                    match handle.set_approval_required(true).await {
+                        Ok(()) => {
+                            let _ = told.try_send(CallProgress::ApprovalReasserted(true));
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "approval re-assert on the live scheduled call refused"
+                            );
+                            let _ =
+                                told.try_send(CallProgress::ApprovalReasserted(false));
+                        }
+                    }
+                }
+                handle
             } else {
                 match ring {
                     Some(to) if peer.is_group() => {
@@ -640,7 +747,7 @@ impl Protocol {
         follow(
             started,
             signals,
-            Some(early_signals),
+            Some(early),
             opus,
             false,
             tell,
@@ -936,20 +1043,24 @@ fn group_call_error(error: &dyn std::fmt::Display, others: Option<usize>) -> Act
 /// the raw signaling the call's watch reads the other end's microphone
 /// from, kept for as long as the watch runs.
 ///
-/// `early_signals`, when given, is pumped into the same progress
-/// queue while `started` is still under way (fix400): a scheduled
-/// call's organiser alone in the link's room has no handle until
-/// somebody connects, and who is waiting to be let in arrives as
-/// signaling in exactly that wait. Only waiting-room snapshots
-/// are pumped early; everything else the watch's own buffered
-/// subscription replays once the handle lands. The progress
-/// receiver is returned beside the call so the desk can read it
-/// during the wait; it is the live call's own queue, read in one
-/// place.
+/// `waiting`, when given, is a link join's waiting-snapshot pump
+/// (fix400, widened fix406): snapshots -- typed signal and raw
+/// node both, the raw one because the library suppresses the
+/// typed dispatch when its registry rejects a snapshot -- are
+/// pumped into the same progress queue for the call's whole
+/// life, not only while `started` is under way: the organiser
+/// alone in the room has no handle until somebody connects, and
+/// once the handle had landed the prompt stopped coming at all.
+/// The pump is the one teller of waiting snapshots (the watch
+/// stays silent on them), so no buffered replay can resurrect a
+/// request already gone. It stops when the watch ends. The
+/// progress receiver is returned beside the call so the desk
+/// can read it during the wait; it is the live call's own
+/// queue, read in one place.
 fn follow(
     started: Task<Result<(CallHandle, RawNodeLease), ActionError>>,
     signals: async_channel::Receiver<Arc<Event>>,
-    early_signals: Option<async_channel::Receiver<Arc<Event>>>,
+    waiting: Option<WaitingPump>,
     opus: async_channel::Sender<Vec<u8>>,
     answered: bool,
     tell: async_channel::Sender<CallProgress>,
@@ -963,23 +1074,50 @@ fn follow(
     let early = progress.clone();
     let started = cx.background_spawn(async move {
         let (stop, stopped) = async_channel::bounded::<()>(1);
-        if let Some(early_signals) = early_signals {
+        let pumped = waiting.is_some();
+        if let Some(waiting) = waiting {
             let told = tell.clone();
             executor
                 .spawn(async move {
                     use futures::FutureExt as _;
-                    let mut waiting: HashSet<ChatId> = HashSet::new();
+                    let mut waiting_users: HashSet<ChatId> = HashSet::new();
                     loop {
                         futures::select_biased! {
                             _ = stopped.recv().fuse() => break,
-                            event = early_signals.recv().fuse() => {
+                            event = waiting.signals.recv().fuse() => {
                                 let Ok(event) = event else { break };
-                                let Event::IncomingCall(call) = event.as_ref() else {
-                                    continue;
+                                let room = match event.as_ref() {
+                                    Event::IncomingCall(call) => match &call.action {
+                                        CallAction::WaitingRoomUpdate { room } => {
+                                            Some((**room).clone())
+                                        }
+                                        _ => None,
+                                    },
+                                    Event::RawNode(node) => waiting_room_raw(node.get()),
+                                    _ => None,
                                 };
-                                if let CallAction::WaitingRoomUpdate { room } = &call.action {
-                                    for progress in waiting_progress(room, &mut waiting) {
-                                        let _ = told.try_send(progress);
+                                let Some(room) = room else { continue };
+                                // Prompt only this call's organiser
+                                // (fix406): whoever chose approval,
+                                // the preview's admin, a snapshot
+                                // naming this account admin, or a
+                                // call this account created. An
+                                // invitee's snapshot prompts nobody.
+                                let organiser = waiting
+                                    .gate
+                                    .lock()
+                                    .map(|gate| {
+                                        gate.organiser
+                                            || gate
+                                                .own
+                                                .contains(&room.call_creator.to_non_ad())
+                                    })
+                                    .unwrap_or(false);
+                                for progress in
+                                    waiting_progress(&room, &mut waiting_users, organiser)
+                                {
+                                    if told.send(progress).await.is_err() {
+                                        return;
                                     }
                                 }
                             }
@@ -989,15 +1127,21 @@ fn follow(
                 .detach();
         }
         let begun = started.await;
-        // The watch takes over from here; its buffered
-        // subscription replays whatever arrived in the wait.
-        let _ = stop.try_send(());
-        let (handle, raw) = begun?;
-        let watch = Watch::new(handle.call_id(), answered);
+        let (handle, raw) = match begun {
+            Ok(begun) => begun,
+            Err(error) => {
+                let _ = stop.try_send(());
+                return Err(error);
+            }
+        };
+        let watch = Watch::with_waiting_pumped(handle.call_id(), answered, pumped);
         let watching = watch.run(handle.clone(), signals, opus, tell);
         executor
             .spawn(async move {
                 watching.await;
+                // The call is over: the waiting pump stops with
+                // the watch, and the progress queue can close.
+                let _ = stop.try_send(());
                 drop(raw);
             })
             .detach();
