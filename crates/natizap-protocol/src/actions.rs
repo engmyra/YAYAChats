@@ -325,12 +325,27 @@ pub(crate) async fn send_extra(
                     }
                 }
             };
+            // fix416: approval guard armed BEFORE the
+            // invitation goes out. It only ever turned on when
+            // the organiser joined, so an invitee joining first
+            // entered unguarded and was in the call without
+            // permission when the organiser arrived (Boss live,
+            // fix415). Arming joins the link low-level, toggles
+            // approval, reads preview back; the result rides
+            // the send log fields. A guard that would not arm
+            // does not eat the invitation (fix394) -- it is
+            // named guard_armed=false in the log instead.
+            let guard = if call.approval_required {
+                Some(crate::live_call::arm_approval_guard(&client, &join_link, call.video).await)
+            } else {
+                None
+            };
             // The exact shape and fields going out, for the
             // one log line Boss sends back after the next
             // build (fix394, shape named fix402): a group
             // event message with its message secret, or a
             // direct event invite with its context info.
-            let fields = format!(
+            let mut fields = format!(
                 "scheduled_event shape={} context_info={} message_context_info={} \
                  is_schedule_call=true join_link_kind={} join_link_owner={link_owner} \
                  start={} end={} extra_guests_allowed=false \
@@ -350,6 +365,17 @@ pub(crate) async fn send_extra(
                 call.description.is_some(),
                 call.title.chars().count(),
             );
+            if let Some(guard) = &guard {
+                fields.push_str(&format!(
+                    " approval_required=true guard_armed={} guard_admin={} \
+                     guard_toggle_ok={} guard_preview_enabled={} guard_waiting_users={}",
+                    guard.preview_enabled,
+                    guard.admin,
+                    guard.toggle_ok,
+                    guard.preview_enabled,
+                    guard.waiting_users,
+                ));
+            }
             // A group invitation goes through `send_stanza`
             // (fix399), the recovery every group text uses.
             // The event is built by hand with the per-message

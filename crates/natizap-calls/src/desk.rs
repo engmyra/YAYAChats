@@ -772,6 +772,23 @@ impl CallDesk {
         self.pending_approvals
             .retain(|pending| pending.at.elapsed() < Duration::from_secs(600));
         match heard {
+            // fix416: decisive snapshot log, organiser match
+            // or not, joined or not.
+            ApprovalRequest::Snapshot {
+                source,
+                enabled,
+                is_admin,
+                creator_own,
+                users,
+                organiser,
+            } => {
+                natizap_ui::log_note(&format!(
+                    "scheduled call waiting room: snapshot source={source} \
+                     enabled={enabled} is_admin={is_admin} creator_own={creator_own} \
+                     users={users} organiser={organiser} organiser_joined={}",
+                    self.call.is_some()
+                ));
+            }
             ApprovalRequest::Requested {
                 call_id,
                 creator,
@@ -784,6 +801,17 @@ impl CallDesk {
                         .iter()
                         .any(|pending| pending.request.user == user)
                 {
+                    // fix416: a suppressed request is logged,
+                    // never silent -- in-call prompt is the
+                    // join pump's, duplicate is one request.
+                    natizap_ui::log_note(&format!(
+                        "scheduled call waiting room: approval request suppressed \
+                         in_call={} duplicate={}",
+                        self.call.is_some(),
+                        self.pending_approvals
+                            .iter()
+                            .any(|pending| pending.request.user == user)
+                    ));
                     return;
                 }
                 let matched = self.log.read(cx).upcoming().into_iter().find(|call| {
@@ -983,9 +1011,9 @@ impl CallDesk {
         };
         drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));
         natizap_ui::log_note(if admit {
-            "scheduled call waiting room: approval request approved"
+            "scheduled call waiting room: approval request approved admit_reason=approve_press"
         } else {
-            "scheduled call waiting room: approval request declined"
+            "scheduled call waiting room: approval request declined admit_reason=decline_press"
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = answered.await {

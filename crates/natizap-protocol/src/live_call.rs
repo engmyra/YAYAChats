@@ -151,6 +151,18 @@ pub enum ApprovalRequest {
     Gone {
         user: ChatId,
     },
+    /// Every waiting snapshot heard (fix416), decisive in the
+    /// log Boss sends: source raw/typed, guard enabled, admin,
+    /// creator is this account, waiting count, organiser match.
+    /// No ids, no link token. Deduped per source+state.
+    Snapshot {
+        source: &'static str,
+        enabled: bool,
+        is_admin: bool,
+        creator_own: bool,
+        users: usize,
+        organiser: bool,
+    },
 }
 
 /// A call's sound, at [`VOICE_RATE`] in frames of [`VOICE_FRAME`]
@@ -201,6 +213,26 @@ pub enum CallProgress {
         in_waiting_room: bool,
         waiting_room_enabled: bool,
         approval_set: bool,
+        /// Who already waits in the room at this join (fix416).
+        waiting_users: usize,
+    },
+    /// A waiting snapshot the joined call's pump heard
+    /// (fix416): source raw/typed, guard, admin, count,
+    /// organiser match -- logged by the desk, no ids.
+    WaitingSnapshot {
+        source: &'static str,
+        enabled: bool,
+        is_admin: bool,
+        users: usize,
+        organiser: bool,
+    },
+    /// Guard state read back by preview after the approval
+    /// re-assert on the live call (fix416): approval_set=true
+    /// with waiting_room_enabled=false (Boss log) proved the
+    /// toggle was accepted, not that the guard stood.
+    GuardVerified {
+        enabled: bool,
+        is_admin: bool,
     },
     /// This account is in the call's waiting room (fix400),
     /// waiting for the organiser to let it in.
@@ -320,6 +352,78 @@ struct WaitingPump {
     gate: Arc<Mutex<WaitingGate>>,
 }
 
+/// Arming the approval guard on a scheduled call's link
+/// (fix416), before any invitation goes out: the guard only
+/// ever turned on when the organiser joined, so an invitee
+/// joining first entered an unguarded room and was simply in
+/// the call when the organiser arrived -- waiting_room_enabled
+/// was still false at the organiser's own join (Boss log),
+/// approval_set only after. The library has no create-time
+/// guard; the toggle needs a live call generation, so arming
+/// joins the link at the low level (no media), toggles
+/// approval on, and reads the preview back: enabled there is
+/// the proof the guard stands before the invitee can enter.
+/// Already-enabled preview arms nothing and joins nothing, so
+/// a multi-invitee send arms once.
+pub(crate) struct GuardArm {
+    pub(crate) admin: bool,
+    pub(crate) toggle_ok: bool,
+    pub(crate) preview_enabled: bool,
+    pub(crate) waiting_users: usize,
+}
+
+pub(crate) async fn arm_approval_guard(client: &Client, link: &str, video: bool) -> GuardArm {
+    use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
+    let media = if video {
+        CallLinkMedia::Video
+    } else {
+        CallLinkMedia::Audio
+    };
+    let mut arm = GuardArm {
+        admin: false,
+        toggle_ok: false,
+        preview_enabled: false,
+        waiting_users: 0,
+    };
+    if let Ok(preview) = client.voip().preview_call_link(link, media).await {
+        arm.admin = preview.is_admin;
+        arm.preview_enabled = preview.waiting_room_enabled;
+        if arm.preview_enabled {
+            arm.toggle_ok = true;
+            return arm;
+        }
+    }
+    let Ok(join) = client.voip().join_call_link(link, media).await else {
+        return arm;
+    };
+    arm.admin = join.is_admin;
+    arm.waiting_users = join
+        .waiting_room
+        .as_ref()
+        .map_or(0, |room| room.users.len());
+    if !join.is_admin {
+        return arm;
+    }
+    for _ in 0..2 {
+        if client
+            .voip()
+            .set_approval_required(&join.call_id, &join.call_creator, true)
+            .await
+            .is_ok()
+        {
+            arm.toggle_ok = true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(preview) = client.voip().preview_call_link(link, media).await {
+            arm.preview_enabled = preview.waiting_room_enabled;
+            if arm.preview_enabled {
+                break;
+            }
+        }
+    }
+    arm
+}
+
 impl Protocol {
     /// Approval requests for calls this account organises, heard
     /// whether or not it joined the call yet (fix410): a global
@@ -334,14 +438,17 @@ impl Protocol {
         cx.background_spawn(async move {
             let mut waiting: std::collections::HashMap<String, HashSet<ChatId>> =
                 std::collections::HashMap::new();
+            let mut last_snapshot: Option<(&'static str, String, bool, bool, usize)> = None;
             while let Ok(event) = signals.recv().await {
-                let room = match event.as_ref() {
+                let (source, room) = match event.as_ref() {
                     Event::IncomingCall(call) => match &call.action {
-                        CallAction::WaitingRoomUpdate { room } => Some((**room).clone()),
-                        _ => None,
+                        CallAction::WaitingRoomUpdate { room } => {
+                            ("typed", Some((**room).clone()))
+                        }
+                        _ => ("typed", None),
                     },
-                    Event::RawNode(node) => waiting_room_raw(node.get()),
-                    _ => None,
+                    Event::RawNode(node) => ("raw", waiting_room_raw(node.get())),
+                    _ => ("raw", None),
                 };
                 let Some(room) = room else { continue };
                 let Ok(client) = connection.client() else {
@@ -352,7 +459,32 @@ impl Protocol {
                     .flatten()
                     .map(|jid| jid.to_non_ad())
                     .collect();
-                let organiser = room.is_admin || own.contains(&room.call_creator.to_non_ad());
+                let creator_own = own.contains(&room.call_creator.to_non_ad());
+                let organiser = room.is_admin || creator_own;
+                // fix416: every snapshot is logged by the desk,
+                // organiser match or not -- silence before meant
+                // nobody could tell "no snapshot arrived" from
+                // "snapshot arrived, match failed".
+                let snapshot_key = (
+                    source,
+                    room.call_id.clone(),
+                    room.enabled,
+                    organiser,
+                    room.users.len(),
+                );
+                if last_snapshot.as_ref() != Some(&snapshot_key) {
+                    last_snapshot = Some(snapshot_key);
+                    let _ = tx
+                        .send(ApprovalRequest::Snapshot {
+                            source,
+                            enabled: room.enabled,
+                            is_admin: room.is_admin,
+                            creator_own,
+                            users: room.users.len(),
+                            organiser,
+                        })
+                        .await;
+                }
                 if !organiser {
                     continue;
                 }
@@ -695,6 +827,7 @@ impl Protocol {
                         in_waiting_room: guarded && !is_admin,
                         waiting_room_enabled: guarded,
                         approval_set: false,
+                        waiting_users: 0,
                     });
                     if guarded && !is_admin {
                         let _ = told.try_send(CallProgress::WaitingApproval);
@@ -740,6 +873,10 @@ impl Protocol {
                             in_waiting_room: join.in_waiting_room,
                             waiting_room_enabled: join.waiting_room_enabled,
                             approval_set,
+                            waiting_users: join
+                                .waiting_room
+                                .as_ref()
+                                .map_or(0, |room| room.users.len()),
                         });
                         if join.in_waiting_room {
                             let _ = told.try_send(CallProgress::WaitingApproval);
@@ -839,6 +976,16 @@ impl Protocol {
                             let _ =
                                 told.try_send(CallProgress::ApprovalReasserted(false));
                         }
+                    }
+                    // fix416: read the guard back. A toggle
+                    // accepted is not a guard standing; the
+                    // preview's word is what the next joiner
+                    // meets, and the desk logs it.
+                    if let Ok(preview) = client.voip().preview_call_link(&link, media).await {
+                        let _ = told.try_send(CallProgress::GuardVerified {
+                            enabled: preview.waiting_room_enabled,
+                            is_admin: preview.is_admin,
+                        });
                     }
                 }
                 handle
@@ -1207,20 +1354,23 @@ fn follow(
                 .spawn(async move {
                     use futures::FutureExt as _;
                     let mut waiting_users: HashSet<ChatId> = HashSet::new();
+                    let mut last_snapshot: Option<(&'static str, bool, bool, usize)> = None;
                     loop {
                         futures::select_biased! {
                             _ = stopped.recv().fuse() => break,
                             event = waiting.signals.recv().fuse() => {
                                 let Ok(event) = event else { break };
-                                let room = match event.as_ref() {
+                                let (source, room) = match event.as_ref() {
                                     Event::IncomingCall(call) => match &call.action {
                                         CallAction::WaitingRoomUpdate { room } => {
-                                            Some((**room).clone())
+                                            ("typed", Some((**room).clone()))
                                         }
-                                        _ => None,
+                                        _ => ("typed", None),
                                     },
-                                    Event::RawNode(node) => waiting_room_raw(node.get()),
-                                    _ => None,
+                                    Event::RawNode(node) => {
+                                        ("raw", waiting_room_raw(node.get()))
+                                    }
+                                    _ => ("raw", None),
                                 };
                                 let Some(room) = room else { continue };
                                 // Prompt only this call's organiser
@@ -1229,19 +1379,48 @@ fn follow(
                                 // naming this account admin, or a
                                 // call this account created. An
                                 // invitee's snapshot prompts nobody.
-                                let organiser = waiting
+                                let (organiser, own) = waiting
                                     .gate
                                     .lock()
                                     .map(|gate| {
-                                        gate.organiser
-                                            || gate
-                                                .own
-                                                .contains(&room.call_creator.to_non_ad())
+                                        (
+                                            gate.organiser
+                                                || room.is_admin
+                                                || gate
+                                                    .own
+                                                    .contains(&room.call_creator.to_non_ad()),
+                                            gate.own
+                                                .iter()
+                                                .map(|jid| {
+                                                    ChatId::new(&jid.to_non_ad().to_string())
+                                                })
+                                                .collect::<HashSet<ChatId>>(),
+                                        )
                                     })
-                                    .unwrap_or(false);
-                                for progress in
-                                    waiting_progress(&room, &mut waiting_users, organiser)
-                                {
+                                    .unwrap_or_default();
+                                // fix416: the snapshot itself is
+                                // logged by the desk, source and
+                                // guard state named, match or not.
+                                let snapshot_key =
+                                    (source, room.enabled, organiser, room.users.len());
+                                if last_snapshot != Some(snapshot_key) {
+                                    last_snapshot = Some(snapshot_key);
+                                    let _ = told
+                                        .send(CallProgress::WaitingSnapshot {
+                                            source,
+                                            enabled: room.enabled,
+                                            is_admin: room.is_admin,
+                                            users: room.users.len(),
+                                            organiser,
+                                        })
+                                        .await;
+                                }
+                                for progress in waiting_progress(
+                                    &room,
+                                    &mut waiting_users,
+                                    organiser,
+                                    &own,
+                                ) {
                                     if told.send(progress).await.is_err() {
                                         return;
                                     }

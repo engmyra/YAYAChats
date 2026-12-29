@@ -337,6 +337,7 @@ impl CallDesk {
                 in_waiting_room,
                 waiting_room_enabled,
                 approval_set,
+                waiting_users,
             } => {
                 call.link_joined = true;
                 // The decisive line for the log Boss can send
@@ -353,7 +354,7 @@ impl CallDesk {
                 } else {
                     "prejoin+facade"
                 };
-                let participants = call.join_requests.len();
+                let participants = waiting_users;
                 natizap_ui::log_note(&format!(
                     "scheduled call link joined: generation={generation} \
                      is_admin={is_admin} waiting={in_waiting_room} \
@@ -394,6 +395,15 @@ impl CallDesk {
                 // organiser joined to answer, and this snapshot
                 // naming the user is where the answer lands.
                 if let Some(admit) = auto_admit {
+                    // fix416: the only auto-admit there is, and
+                    // it is not auto: Approve/Decline was pressed
+                    // before joining. Logged with its reason so
+                    // an admit without a press is visible as such.
+                    natizap_ui::log_note(if admit {
+                        "scheduled call waiting room: admit_reason=approved_before_join"
+                    } else {
+                        "scheduled call waiting room: admit_reason=declined_before_join"
+                    });
                     call.join_requests.push(JoinRequest {
                         call_id,
                         creator,
@@ -447,6 +457,27 @@ impl CallDesk {
             CallProgress::JoinRequestGone { user } => {
                 call.join_requests.retain(|waiting| waiting.user != user);
                 drop(cx.dismiss_system_notification(&format!("join-request:{}", user.as_str())));
+                return cx.notify();
+            }
+            CallProgress::WaitingSnapshot {
+                source,
+                enabled,
+                is_admin,
+                users,
+                organiser,
+            } => {
+                natizap_ui::log_note(&format!(
+                    "scheduled call waiting room: snapshot source={source} \
+                     enabled={enabled} is_admin={is_admin} users={users} \
+                     organiser={organiser} organiser_joined=true"
+                ));
+                return cx.notify();
+            }
+            CallProgress::GuardVerified { enabled, is_admin } => {
+                natizap_ui::log_note(&format!(
+                    "scheduled call waiting room: guard after reassert \
+                     enabled={enabled} is_admin={is_admin}"
+                ));
                 return cx.notify();
             }
             CallProgress::ApprovalReasserted(ok) => {

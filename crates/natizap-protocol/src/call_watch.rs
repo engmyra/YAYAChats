@@ -194,7 +194,12 @@ impl Watch {
                     CallEvent::WaitingRoomUpdated(room)
                         if room.call_id == self.id && !self.waiting_pumped =>
                     {
-                        return waiting_progress(room, &mut self.waiting, false);
+                        return waiting_progress(
+                            room,
+                            &mut self.waiting,
+                            false,
+                            &HashSet::new(),
+                        );
                     }
                     _ => {}
                 }
@@ -222,7 +227,7 @@ impl Watch {
             // organiser hears who is asking even before a media
             // handle exists, which is when it matters most.
             CallAction::WaitingRoomUpdate { room } if !self.waiting_pumped => {
-                waiting_progress(room, &mut self.waiting, false)
+                waiting_progress(room, &mut self.waiting, false, &HashSet::new())
             }
             // `busy` is one of their devices that cannot take calls, while
             // the others ring on.
@@ -264,11 +269,17 @@ pub(crate) fn waiting_progress(
     room: &WaitingRoom,
     waiting: &mut HashSet<ChatId>,
     organiser: bool,
+    own: &HashSet<ChatId>,
 ) -> Vec<CallProgress> {
     let now: HashSet<ChatId> = if room.is_admin || organiser {
         room.users
             .iter()
             .map(|user| ChatId::new(&user.jid.to_non_ad().to_string()))
+            // fix416: this account never asks itself; the
+            // arming join can leave its own address in a
+            // snapshot, and a self-prompt would auto-admit
+            // nobody and confuse the queue.
+            .filter(|user| !own.contains(user))
             .collect()
     } else {
         HashSet::new()
@@ -570,8 +581,8 @@ mod tests {
         let mut waiting = HashSet::new();
         // An invitee is never asked to admit the other waiting
         // people, themselves included.
-        assert!(waiting_progress(&room(false, vec![ana.clone()]), &mut waiting, false).is_empty());
-        let asked = waiting_progress(&room(true, vec![ana.clone()]), &mut waiting, false);
+        assert!(waiting_progress(&room(false, vec![ana.clone()]), &mut waiting, false, &HashSet::new()).is_empty());
+        let asked = waiting_progress(&room(true, vec![ana.clone()]), &mut waiting, false, &HashSet::new());
         assert_eq!(
             asked,
             vec![CallProgress::JoinRequested {
@@ -582,9 +593,9 @@ mod tests {
         );
         // The same snapshot again -- as the signal and the media
         // event both deliver it -- tells nothing twice.
-        assert!(waiting_progress(&room(true, vec![ana]), &mut waiting, false).is_empty());
+        assert!(waiting_progress(&room(true, vec![ana]), &mut waiting, false, &HashSet::new()).is_empty());
         assert_eq!(
-            waiting_progress(&room(true, Vec::new()), &mut waiting, false),
+            waiting_progress(&room(true, Vec::new()), &mut waiting, false, &HashSet::new()),
             vec![CallProgress::JoinRequestGone {
                 user: ChatId::new("5511911111111@s.whatsapp.net"),
             }]
@@ -615,7 +626,7 @@ mod tests {
         // Fix406: the organiser who chose approval is prompted
         // even when the snapshot's is_admin is false.
         assert_eq!(
-            waiting_progress(&room, &mut waiting, true),
+            waiting_progress(&room, &mut waiting, true, &HashSet::new()),
             vec![CallProgress::JoinRequested {
                 call_id: "CALL1".into(),
                 creator: ChatId::new(&peer().to_string()),
