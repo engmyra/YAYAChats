@@ -11,6 +11,16 @@ pub const PT_BR: Catalog = &[
     ("Hide chat list", "Ocultar lista de conversas"),
     ("Show chat list", "Mostrar lista de conversas"),
     ("Mark all as read", "Marcar todas como lidas"),
+    ("More", "Mais"),
+    (
+        "Mark all as read ({count} in {scope})",
+        "Marcar todas como lidas ({count} em {scope})",
+    ),
+    ("Mark all as read?", "Marcar todas como lidas?"),
+    (
+        "{count} chats in {scope} will be marked read.",
+        "{count} conversas em {scope} serão marcadas como lidas.",
+    ),
     ("Show {count} more", "Mostrar mais {count}"),
     ("No message to open", "Nenhuma mensagem para abrir"),
     ("Back", "Voltar"),

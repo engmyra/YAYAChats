@@ -476,18 +476,12 @@ impl Render for ChatListView {
         } else if rows.is_empty() {
             none_shown(self.filter, theme, cx).into_any_element()
         } else {
-            // Offered wherever there are unread chats to clear, not only
-            // under the Unread filter (fix353e).
-            let catching_up = self.folder == Folder::Chats && unread > 0;
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(catching_up, |body| {
-                    body.child(Self::mark_all_read(&rows, cx))
-                })
                 .child(Self::chats(
                     rows.into_iter().map(ListRow::plain).collect(),
                     &self.scroll,
@@ -564,23 +558,6 @@ impl Render for ChatListView {
 }
 
 impl ChatListView {
-    /// A button marking every chat in `rows` read at once, over the
-    /// unread chats.
-    fn mark_all_read(rows: &[ChatRow], cx: &mut Context<Self>) -> Div {
-        let rows = rows.to_vec();
-        div().flex().justify_end().px_4().pb_1().child(
-            Button::new("mark-all-read")
-                .label(cx.tr("Mark all as read"))
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let list = this.list.read(cx);
-                    for row in &rows {
-                        list.act(row, ChatAction::MarkRead(true), cx);
-                    }
-                })),
-        )
-    }
-
     /// `rows` as a lazily drawn list: only rows on screen are built.
     fn chats(
         rows: Vec<ListRow>,

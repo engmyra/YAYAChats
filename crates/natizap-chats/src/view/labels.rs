@@ -14,12 +14,13 @@ use gpui::{
     Context, Div, EventEmitter, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     ScrollEvent, SharedString, Stateful, Window, div, px, rgb, svg,
 };
-use natizap_protocol::ChatId;
+use natizap_protocol::{ChatAction, ChatId};
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
 use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, Tooltip, Tr as _, fill};
 
 use super::ChatListView;
 use super::menu::{ChatPopup, Submenu};
+use crate::filters::Filter;
 use crate::labels::{Label, MAX_LABELS};
 
 /// The user asked for the all-chats media, links and docs window,
@@ -345,6 +346,125 @@ impl ChatListView {
                         view.new_label(None, window, cx);
                     }))
                     .child("+"),
+            )
+            .child(
+                // The list's own menu (fix436): Mark all as read
+                // lives here now, not in a row of its own over the
+                // chats.
+                div()
+                    .id("chat-list-menu")
+                    .flex_none()
+                    .size(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(px(17.0))
+                    .text_color(rgb(theme.muted))
+                    .hover(|dots| dots.text_color(rgb(theme.text)).bg(rgb(theme.raised)))
+                    .tooltip(Tooltip::text(cx.tr("More")))
+                    .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
+                        // A drag that scrolled the row is not a
+                        // press on the dots it ended over.
+                        if matches!(view.label_drag, Some((_, _, true))) {
+                            view.label_drag = None;
+                            return;
+                        }
+                        view.popup = Some(ChatPopup::ListMenu(event.position()));
+                        cx.notify();
+                    }))
+                    .child("\u{22ee}"),
+            )
+    }
+
+    /// The chats Mark all as read would clear: the ones shown now
+    /// (current filter or label, search included) holding unread
+    /// messages or marked unread.
+    fn shown_unread(&self, cx: &gpui::App) -> Vec<crate::list::ChatRow> {
+        self.shown_rows(cx)
+            .into_iter()
+            .filter(|row| row.unread > 0 || row.marked_unread)
+            .collect()
+    }
+
+    /// What the shown chats are narrowed to, for the menu and the
+    /// question: the label's name, the filter's, or all chats.
+    fn shown_scope(&self, cx: &Context<Self>) -> String {
+        if let Some(name) = &self.active_label {
+            return name.clone();
+        }
+        cx.tr(match self.filter {
+            Filter::All => "All",
+            Filter::Unread => "Unread",
+            Filter::Favorites => "Favorites",
+            Filter::Groups => "Groups",
+            Filter::FollowUps => "Follow-ups",
+        })
+        .to_owned()
+    }
+
+    /// The `⋮` menu beside the label `+` (fix436).
+    pub(super) fn list_menu(&self, cx: &mut Context<Self>) -> Menu {
+        let view = cx.weak_entity();
+        let count = self.shown_unread(cx).len();
+        let label = fill(
+            cx.tr("Mark all as read ({count} in {scope})"),
+            &[
+                ("count", &count.to_string()),
+                ("scope", &self.shown_scope(cx)),
+            ],
+        );
+        let menu = Menu::new().on_dismiss({
+            let view = view.clone();
+            move |_, cx| {
+                let _ = view.update(cx, ChatListView::close_popup);
+            }
+        });
+        if count == 0 {
+            menu.disabled_action(Icon::Checks, label)
+        } else {
+            menu.action(Icon::Checks, label, move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.popup = Some(ChatPopup::MarkAllRead);
+                    cx.notify();
+                });
+            })
+        }
+    }
+
+    /// Asking before every shown unread chat is marked read, naming
+    /// how many and in which filter or label (fix436).
+    pub(super) fn mark_all_read_dialog(&self, cx: &mut Context<Self>) -> AlertDialog {
+        let view = cx.weak_entity();
+        let close = {
+            let view = view.clone();
+            move |_: &mut Window, cx: &mut gpui::App| {
+                let _ = view.update(cx, ChatListView::close_popup);
+            }
+        };
+        let count = self.shown_unread(cx).len().to_string();
+        let scope = self.shown_scope(cx);
+        AlertDialog::new(cx.tr("Mark all as read?"), close.clone())
+            .description(fill(
+                cx.tr("{count} chats in {scope} will be marked read."),
+                &[("count", &count), ("scope", &scope)],
+            ))
+            .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)
+            .action(
+                cx.tr("Mark all as read"),
+                ButtonVariant::Primary,
+                move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.popup = None;
+                        let rows = view.shown_unread(cx);
+                        let list = view.list.read(cx);
+                        for row in &rows {
+                            list.act(row, ChatAction::MarkRead(true), cx);
+                        }
+                        cx.notify();
+                    });
+                },
             )
     }
 

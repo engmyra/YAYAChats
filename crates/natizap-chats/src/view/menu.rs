@@ -46,6 +46,11 @@ pub(super) enum ChatPopup {
     Asking(ChatId, Question),
     /// What a right click on a label's pill offers, where it happened.
     LabelMenu(String, Point<Pixels>),
+    /// The chat list's own menu, from the `⋮` beside the label `+`,
+    /// where it was pressed (fix436).
+    ListMenu(Point<Pixels>),
+    /// Asking before every shown chat is marked read (fix436).
+    MarkAllRead,
     /// Asking before the label called this is deleted.
     DeleteLabel(String),
     /// Saying why one more chat cannot be pinned.
@@ -266,7 +271,7 @@ impl ChatListView {
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(
             self.popup,
-            Some(ChatPopup::Menu(..) | ChatPopup::LabelMenu(..))
+            Some(ChatPopup::Menu(..) | ChatPopup::LabelMenu(..) | ChatPopup::ListMenu(..))
         ) {
             self.popup = None;
             cx.notify();
@@ -287,6 +292,7 @@ impl ChatListView {
             Some(
                 ChatPopup::Asking(..)
                     | ChatPopup::DeleteLabel(_)
+                    | ChatPopup::MarkAllRead
                     | ChatPopup::PinLimit
                     | ChatPopup::LockPassword
             )
@@ -406,6 +412,8 @@ impl ChatListView {
                 .label_pill_menu(name.clone(), cx)
                 .at(*at)
                 .into_any_element(),
+            ChatPopup::ListMenu(at) => self.list_menu(cx).at(*at).into_any_element(),
+            ChatPopup::MarkAllRead => self.mark_all_read_dialog(cx).into_any_element(),
             ChatPopup::DeleteLabel(name) => self
                 .delete_label_dialog(name.clone(), cx)
                 .into_any_element(),
