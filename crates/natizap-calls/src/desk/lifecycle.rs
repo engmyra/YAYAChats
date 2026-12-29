@@ -4,18 +4,18 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, SystemNotification, Task};
+use gpui::{App, AppContext as _, Context, Task};
 use natizap_playback::CallAudio;
 use natizap_protocol::{
     ActionError, CallEnd, CallOutcome, CallProgress, CallRecord, ChatId, LiveCall, Protocol, Ring,
     Video, Voice,
 };
-use natizap_ui::{Tr as _, fill};
 
 use super::message::play_instead;
 use super::sharing::Sharing;
 use super::{
-    Call, CallDesk, CallVideo, ENDED_SHOWN, FORMAT, Going, JoinRequest, Phase, Reached, voice,
+    ANSWER_ATTEMPTS, Call, CallDesk, CallVideo, ENDED_SHOWN, FORMAT, Going, JoinRequest, Phase,
+    Reached, voice,
 };
 use crate::quality::QualityWatch;
 use crate::ringtone::Ringing;
@@ -336,6 +336,42 @@ impl CallDesk {
                 .map(|at| self.auto_answers.remove(at).1),
             _ => None,
         };
+        // fix425: a pressed answer refused on a settling
+        // generation retries on each later snapshot naming
+        // that user, until accepted, gone, or the attempt
+        // cap -- the repeat snapshot itself emits no new
+        // request (the diff is empty), so without this the
+        // press waited for the waiting set to change.
+        let snapshot_retries: Vec<(ChatId, bool)> = match &step {
+            CallProgress::WaitingSnapshot {
+                organiser: true,
+                waiting,
+                ..
+            } => waiting
+                .iter()
+                .filter_map(|user| {
+                    let admit = self
+                        .auto_answers
+                        .iter()
+                        .find(|(waiting_user, _)| waiting_user == user)
+                        .map(|(_, admit)| *admit)?;
+                    let request = self
+                        .call
+                        .as_ref()?
+                        .join_requests
+                        .iter()
+                        .find(|request| &request.user == user)?;
+                    (request.answer.is_none() && request.attempts < ANSWER_ATTEMPTS)
+                        .then_some((user.clone(), admit))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        // fix425: gone is gone -- a re-armed press must not
+        // admit the same person unasked if they ask again.
+        if let CallProgress::JoinRequestGone { user } = &step {
+            self.auto_answers.retain(|(waiting, _)| waiting != user);
+        }
         let was_live = self
             .call
             .as_ref()
@@ -437,8 +473,15 @@ impl CallDesk {
                             call_id,
                             creator,
                             user: user.clone(),
+                            answer: None,
+                            attempts: 0,
+                            notified_at: Instant::now(),
                         });
                     }
+                    // fix425: the pre-join prompt's press has
+                    // landed here; its Approving entry goes.
+                    self.pending_approvals
+                        .retain(|pending| pending.request.user != user);
                     self.answer_join(&user, admit, cx);
                     return cx.notify();
                 }
@@ -457,6 +500,9 @@ impl CallDesk {
                     call_id,
                     creator,
                     user: user.clone(),
+                    answer: None,
+                    attempts: 0,
+                    notified_at: Instant::now(),
                 });
                 let waiting = call.join_requests.len();
                 natizap_ui::log_note(&format!(
@@ -467,21 +513,7 @@ impl CallDesk {
                 // another window, which is where the organiser
                 // missed it. Do Not Disturb still wins, as for
                 // a ringing call.
-                let aloud = self
-                    .hush
-                    .as_ref()
-                    .is_none_or(|allowed| allowed.contains(&user) || allowed.contains(&peer));
-                if aloud {
-                    let name = self.title(&user, cx);
-                    cx.show_system_notification(SystemNotification {
-                        tag: format!("join-request:{}", user.as_str()).into(),
-                        title: fill(cx.tr("{name} wants to join"), &[("name", &name)]).into(),
-                        body: cx.tr("Approve or decline in YAYAChats").into(),
-                        actions: Vec::new(),
-                    });
-                    self.approval_chime =
-                        Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
-                }
+                self.notify_join_request(&user, &peer, None, cx);
                 return cx.notify();
             }
             CallProgress::JoinRequestGone { user } => {
@@ -495,12 +527,19 @@ impl CallDesk {
                 is_admin,
                 users,
                 organiser,
+                waiting: _,
             } => {
                 natizap_ui::log_note(&format!(
                     "scheduled call waiting room: snapshot source={source} \
                      enabled={enabled} is_admin={is_admin} users={users} \
                      organiser={organiser} organiser_joined=true"
                 ));
+                for (user, admit) in snapshot_retries {
+                    natizap_ui::log_note(
+                        "scheduled call waiting room: pressed answer retried on snapshot",
+                    );
+                    self.answer_join(&user, admit, cx);
+                }
                 return cx.notify();
             }
             CallProgress::GuardVerified { enabled, is_admin } => {
@@ -604,6 +643,17 @@ impl CallDesk {
             self.record_question = None;
             self.stop_recording(cx);
         }
+        // fix425: a join that ends with a pressed answer
+        // unlanded asks again on the pending prompt, instead
+        // of leaving it saying Approving forever; armed
+        // answers for the ended call do not carry over.
+        for pending in &mut self.pending_approvals {
+            if pending.answer.is_some() {
+                pending.answer = None;
+                pending.notified_at = Instant::now();
+            }
+        }
+        self.auto_answers.clear();
         let log = self.log.clone();
         let Some(call) = self.current(serial) else {
             return;

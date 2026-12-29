@@ -65,8 +65,8 @@ impl Render for CallBar {
             // prompt shows in the bar's place, since no call bar
             // exists yet to carry it.
             return match self.desk.read(cx).pending_approval(cx) {
-                Some((user, name, title, more)) => {
-                    pending_approval_prompt(&self.desk, user, &name, &title, more, cx)
+                Some((user, name, title, more, answer)) => {
+                    pending_approval_prompt(&self.desk, user, &name, &title, more, answer, cx)
                         .into_any_element()
                 }
                 None => div().into_any_element(),
@@ -410,6 +410,7 @@ fn pending_approval_prompt(
     name: &gpui::SharedString,
     title: &str,
     more: usize,
+    answer: Option<bool>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let theme = *cx.theme();
@@ -448,33 +449,51 @@ fn pending_approval_prompt(
                     )
                 }),
         )
-        .child(
-            Button::new("pending-join-approve")
-                .label(cx.tr("Approve"))
-                .size(ButtonSize::Small)
-                .on_click(move |_, _, cx| {
-                    // Deferred out of the frame (fix418): a
-                    // press landing inside a RefCell-borrowed
-                    // frame was dropped, so Approve looked
-                    // dead at random.
-                    let (desk, user) = (approve_desk.clone(), approve_user.clone());
-                    cx.defer(move |cx| {
-                        desk.update(cx, |desk, cx| desk.approve_pending(&user, cx));
-                    });
-                }),
-        )
-        .child(
-            Button::new("pending-join-decline")
-                .label(cx.tr("Decline"))
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Small)
-                .on_click(move |_, _, cx| {
-                    let (desk, user) = (decline_desk.clone(), decline_user.clone());
-                    cx.defer(move |cx| {
-                        desk.update(cx, |desk, cx| desk.decline_pending(&user, cx));
-                    });
-                }),
-        )
+        .when(answer.is_some(), |row| {
+            // fix425: the press is being carried out --
+            // joining to admit -- and the prompt says so
+            // instead of vanishing and looking dead.
+            row.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr(if answer == Some(true) {
+                        "Approving\u{2026}"
+                    } else {
+                        "Declining\u{2026}"
+                    })),
+            )
+        })
+        .when(answer.is_none(), |row| {
+            row.child(
+                Button::new("pending-join-approve")
+                    .label(cx.tr("Approve"))
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        // Deferred out of the frame (fix418): a
+                        // press landing inside a RefCell-borrowed
+                        // frame was dropped, so Approve looked
+                        // dead at random.
+                        let (desk, user) = (approve_desk.clone(), approve_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.approve_pending(&user, cx));
+                        });
+                    }),
+            )
+            .child(
+                Button::new("pending-join-decline")
+                    .label(cx.tr("Decline"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        let (desk, user) = (decline_desk.clone(), decline_user.clone());
+                        cx.defer(move |cx| {
+                            desk.update(cx, |desk, cx| desk.decline_pending(&user, cx));
+                        });
+                    }),
+            )
+        })
 }
 
 /// Whoever waits longest to be let in (fix400), with the
@@ -487,7 +506,7 @@ pub(crate) fn join_request_prompt(
     cx: &App,
 ) -> Option<impl IntoElement + use<>> {
     let theme = *cx.theme();
-    let (user, title) = call.join_requests.first()?.clone();
+    let (user, title, answer) = call.join_requests.first()?.clone();
     let more = call.join_requests.len() - 1;
     let (approve_desk, approve_user) = (desk.clone(), user.clone());
     let (decline_desk, decline_user) = (desk.clone(), user);
@@ -512,29 +531,46 @@ pub(crate) fn join_request_prompt(
                         fill(cx.tr("{name} wants to join"), &[("name", &title)])
                     }),
             )
-            .child(
-                Button::new("call-join-approve")
-                    .label(cx.tr("Approve"))
-                    .size(ButtonSize::Small)
-                    .on_click(move |_, _, cx| {
-                        let (desk, user) = (approve_desk.clone(), approve_user.clone());
-                        cx.defer(move |cx| {
-                            desk.update(cx, |desk, cx| desk.approve_join(&user, cx));
-                        });
-                    }),
-            )
-            .child(
-                Button::new("call-join-decline")
-                    .label(cx.tr("Decline"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Small)
-                    .on_click(move |_, _, cx| {
-                        let (desk, user) = (decline_desk.clone(), decline_user.clone());
-                        cx.defer(move |cx| {
-                            desk.update(cx, |desk, cx| desk.decline_join(&user, cx));
-                        });
-                    }),
-            ),
+            .when(answer.is_some(), |row| {
+                // fix425: Approving/Declining while WhatsApp
+                // answers; the prompt asks again on a refusal.
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr(if answer == Some(true) {
+                            "Approving\u{2026}"
+                        } else {
+                            "Declining\u{2026}"
+                        })),
+                )
+            })
+            .when(answer.is_none(), |row| {
+                row.child(
+                    Button::new("call-join-approve")
+                        .label(cx.tr("Approve"))
+                        .size(ButtonSize::Small)
+                        .on_click(move |_, _, cx| {
+                            let (desk, user) = (approve_desk.clone(), approve_user.clone());
+                            cx.defer(move |cx| {
+                                desk.update(cx, |desk, cx| desk.approve_join(&user, cx));
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("call-join-decline")
+                        .label(cx.tr("Decline"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Small)
+                        .on_click(move |_, _, cx| {
+                            let (desk, user) = (decline_desk.clone(), decline_user.clone());
+                            cx.defer(move |cx| {
+                                desk.update(cx, |desk, cx| desk.decline_join(&user, cx));
+                            });
+                        }),
+                )
+            }),
     )
 }
 

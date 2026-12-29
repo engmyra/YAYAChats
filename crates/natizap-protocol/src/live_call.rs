@@ -238,6 +238,13 @@ pub enum CallProgress {
         is_admin: bool,
         users: usize,
         organiser: bool,
+        /// Who the snapshot names waiting (fix425), so a
+        /// pressed answer refused on a settling generation
+        /// can be sent again on the next snapshot naming
+        /// that user -- the diff alone told nobody, because
+        /// a repeat snapshot changes nothing and emitted no
+        /// new request.
+        waiting: Vec<ChatId>,
     },
     /// Guard state read back by preview after the approval
     /// re-assert on the live call (fix416): approval_set=true
@@ -773,9 +780,26 @@ impl Protocol {
         // is the only word left then. This pump is the one
         // teller of waiting snapshots; the watch stays silent
         // on them, so no replay can resurrect a gone request.
+        // fix425: own addresses in the gate from the start,
+        // not only once the preview lands. A snapshot in
+        // that window named this account creator with
+        // is_admin false, the gate knew neither word, and
+        // the organiser match failed -- the snapshot was
+        // logged rejected/unauthorized and nobody prompted.
+        let own_now: Vec<Jid> = self
+            .connection
+            .client()
+            .map(|client| {
+                [client.pn(), client.lid()]
+                    .into_iter()
+                    .flatten()
+                    .map(|jid| jid.to_non_ad())
+                    .collect()
+            })
+            .unwrap_or_default();
         let gate = Arc::new(Mutex::new(WaitingGate {
             organiser: approval,
-            own: Vec::new(),
+            own: own_now,
         }));
         let early = WaitingPump {
             signals: self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]),
@@ -1596,7 +1620,10 @@ fn follow(
                 .spawn(async move {
                     use futures::FutureExt as _;
                     let mut waiting_users: HashSet<ChatId> = HashSet::new();
-                    let mut last_snapshot: Option<(&'static str, bool, bool, usize)> = None;
+                    let mut last_snapshot: Option<(
+                        (&'static str, bool, bool, usize),
+                        std::time::Instant,
+                    )> = None;
                     loop {
                         futures::select_biased! {
                             _ = stopped.recv().fuse() => break,
@@ -1645,8 +1672,24 @@ fn follow(
                                 // guard state named, match or not.
                                 let snapshot_key =
                                     (source, room.enabled, organiser, room.users.len());
-                                if last_snapshot != Some(snapshot_key) {
-                                    last_snapshot = Some(snapshot_key);
+                                // fix425: an identical repeat is
+                                // still told, throttled -- it is
+                                // the retry trigger for a pressed
+                                // answer the settling generation
+                                // refused, and deduping it away
+                                // left Approve dead until the
+                                // waiting set happened to change.
+                                let repeat_due = organiser
+                                    && !room.users.is_empty()
+                                    && last_snapshot.as_ref().is_some_and(|(_, at)| {
+                                        at.elapsed() >= Duration::from_secs(2)
+                                    });
+                                if last_snapshot.as_ref().map(|(key, _)| key)
+                                    != Some(&snapshot_key)
+                                    || repeat_due
+                                {
+                                    last_snapshot =
+                                        Some((snapshot_key, std::time::Instant::now()));
                                     let _ = told
                                         .send(CallProgress::WaitingSnapshot {
                                             source,
@@ -1654,8 +1697,31 @@ fn follow(
                                             is_admin: room.is_admin,
                                             users: room.users.len(),
                                             organiser,
+                                            waiting: room
+                                                .users
+                                                .iter()
+                                                .map(|user| {
+                                                    ChatId::new(
+                                                        &user.jid.to_non_ad().to_string(),
+                                                    )
+                                                })
+                                                .filter(|user| !own.contains(user))
+                                                .collect(),
                                         })
                                         .await;
+                                }
+                                // fix425: a snapshot that does not
+                                // name this account organiser --
+                                // a settling generation, creator
+                                // under the other address -- says
+                                // nothing about who waits; running
+                                // the diff on it emptied the set
+                                // and told every request gone.
+                                // Preserve the set: the next
+                                // organiser snapshot diffs
+                                // against who truly waited.
+                                if !organiser {
+                                    continue;
                                 }
                                 for progress in waiting_progress(
                                     &room,

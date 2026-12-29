@@ -74,6 +74,8 @@ pub const PT_BR: Catalog = &[
     ("Muted for you", "Silenciada para você"),
     // A call ringing.
     ("Decline", "Recusar"),
+    ("Approving\u{2026}", "Aprovando\u{2026}"),
+    ("Declining\u{2026}", "Recusando\u{2026}"),
     ("Floating call box", "Caixa flutuante de chamada"),
     ("Box over the clock", "Caixa sobre o relógio"),
     (

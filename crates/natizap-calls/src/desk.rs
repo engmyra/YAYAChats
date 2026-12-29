@@ -130,7 +130,12 @@ pub struct CallShown {
     pub video_requested: bool,
     /// Who is in the waiting room asking to join (fix400), by
     /// address and the name they show under, oldest first.
-    pub join_requests: Vec<(ChatId, SharedString)>,
+    /// The third word is the answer pressed (fix425):
+    /// `Some(true)` approving, `Some(false)` declining,
+    /// `None` still to answer -- the prompt says so instead
+    /// of vanishing on the press and looking dead when
+    /// WhatsApp refuses.
+    pub join_requests: Vec<(ChatId, SharedString, Option<bool>)>,
     /// How loud the other end plays, as the user set them.
     pub peer_loudness: Loudness,
     /// Whether the user hears the other end.
@@ -196,7 +201,24 @@ pub(super) struct JoinRequest {
     pub(super) call_id: String,
     pub(super) creator: ChatId,
     pub(super) user: ChatId,
+    /// The answer pressed, while it is being sent (fix425):
+    /// the prompt stays, saying Approving/Declining, until
+    /// WhatsApp accepts -- then it goes -- or refuses --
+    /// then it asks again. Pressed twice is one answer.
+    pub(super) answer: Option<bool>,
+    /// Answers WhatsApp refused for this request (fix425):
+    /// snapshot retries stop at [`ANSWER_ATTEMPTS`], so a
+    /// generation that never settles cannot loop admits.
+    pub(super) attempts: u8,
+    /// When the organiser was last told aloud (fix425):
+    /// unanswered for a minute is told again.
+    pub(super) notified_at: Instant,
 }
+
+/// How many refused answers one join request retries on
+/// later snapshots before only a fresh press tries again
+/// (fix425).
+pub(super) const ANSWER_ATTEMPTS: u8 = 3;
 
 /// An approval request heard before the organiser joined
 /// (fix410): who asks, which scheduled call (title, peer, link,
@@ -210,6 +232,12 @@ pub(super) struct PendingApproval {
     pub(super) link: Option<String>,
     pub(super) video: bool,
     pub(super) at: Instant,
+    /// The answer pressed (fix425), as on [`JoinRequest`]:
+    /// the prompt says Approving/Declining while joining to
+    /// admit, and asks again if that join ends unanswered.
+    pub(super) answer: Option<bool>,
+    /// When last told aloud (fix425), for the re-notify.
+    pub(super) notified_at: Instant,
 }
 
 /// The one call natizap is in, from placing or answering it until shortly
@@ -420,13 +448,29 @@ impl CallDesk {
         // every ten seconds and feed the same prompt.
         let polling = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(10))
-                    .await;
-                let Ok(targets) = this.update(cx, |desk, cx| desk.poll_targets(cx)) else {
+                let Ok((delay, targets)) = this.update(cx, |desk, cx| {
+                    desk.renotify_waiting(cx);
+                    desk.poll_targets(cx)
+                }) else {
                     break;
                 };
-                for task in targets {
+                for (link, video) in targets {
+                    // fix425: each poll join starts only if
+                    // still unjoined at that moment. Creating
+                    // every poll task up front started their
+                    // low-level joins even when the organiser
+                    // joined meanwhile, churning the
+                    // generation under the facade join --
+                    // unauthorized snapshots, nack 404 @call.
+                    let started = this.update(cx, |desk, cx| {
+                        if desk.call.is_some() {
+                            None
+                        } else {
+                            Some(desk.protocol.read(cx).poll_waiting(link, video, cx))
+                        }
+                    });
+                    let Ok(started) = started else { return };
+                    let Some(task) = started else { continue };
                     if let Ok(Some(poll)) = task.await
                         && this
                             .update(cx, |desk, cx| desk.approval_polled(poll, cx))
@@ -435,6 +479,7 @@ impl CallDesk {
                         return;
                     }
                 }
+                cx.background_executor().timer(delay).await;
             }
         });
         let reading = settings.clone();
@@ -611,7 +656,13 @@ impl CallDesk {
             join_requests: call
                 .join_requests
                 .iter()
-                .map(|request| (request.user.clone(), self.log.read(cx).title(&request.user)))
+                .map(|request| {
+                    (
+                        request.user.clone(),
+                        self.log.read(cx).title(&request.user),
+                        request.answer,
+                    )
+                })
                 .collect(),
             peer_loudness: self.peer_loudness(),
             listening: call.listening,
@@ -807,33 +858,120 @@ impl CallDesk {
     }
 
     /// Scheduled approval calls to poll for waiting joiners
-    /// (fix417): own Upcoming rows with approval on and a
-    /// link, from an hour before start until end,
-    /// only while no call is under way -- joined, the call's
-    /// own pump prompts and polling would double it.
-    fn poll_targets(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Vec<Task<Result<Option<WaitingPoll>, natizap_protocol::ActionError>>> {
+    /// (fix417), and how long until the next round (fix425):
+    /// own Upcoming rows with approval on and a link, any
+    /// time before they end -- the old hour-before-start
+    /// window missed an invitee joining 63 minutes early
+    /// (Boss, Dec 29: in the waiting room from 10:12 for an
+    /// 11:15 call, no notification at all). Approval-off
+    /// rows are never polled: polling joins the link and
+    /// re-arms a fallen guard, which is only the organiser's
+    /// chosen approval to re-arm. Only while no call is
+    /// under way -- joined, the call's own pump prompts and
+    /// polling would double it. Soonest three, as Upcoming
+    /// orders them.
+    fn poll_targets(&self, cx: &mut Context<Self>) -> (Duration, Vec<(String, bool)>) {
         if self.call.is_some() {
-            return Vec::new();
+            return (poll_delay(0, &[], true), Vec::new());
         }
         let now = chrono::Local::now().timestamp();
-        self.log
+        let mut starts = Vec::new();
+        let targets: Vec<(String, bool)> = self
+            .log
             .read(cx)
             .upcoming()
             .into_iter()
-            .filter(|call| call.at - 3600 <= now)
             .filter_map(|call| {
                 let scheduled = call.scheduled.as_ref()?;
                 if !scheduled.approval_required {
                     return None;
                 }
                 let link = scheduled.join_link.clone()?;
-                Some(self.protocol.read(cx).poll_waiting(link, call.video, cx))
+                starts.push(call.at);
+                Some((link, call.video))
             })
             .take(3)
-            .collect()
+            .collect();
+        starts.truncate(targets.len());
+        (poll_delay(now, &starts, false), targets)
+    }
+
+    /// Tells the organiser again about a request unanswered
+    /// for a minute (fix425), before joining or in the call:
+    /// one banner missed from the tray was the whole
+    /// notification, and the invitee waited unheard. A
+    /// pressed answer is not re-told; it is being sent.
+    fn renotify_waiting(&mut self, cx: &mut Context<Self>) {
+        let due = Duration::from_secs(60);
+        let mut tell: Vec<(ChatId, ChatId, Option<String>)> = Vec::new();
+        if let Some(call) = self.call.as_mut() {
+            let peer = call.peer.clone();
+            for request in &mut call.join_requests {
+                if request.answer.is_none() && request.notified_at.elapsed() >= due {
+                    request.notified_at = Instant::now();
+                    tell.push((request.user.clone(), peer.clone(), None));
+                }
+            }
+        } else {
+            for pending in &mut self.pending_approvals {
+                if pending.answer.is_none() && pending.notified_at.elapsed() >= due {
+                    pending.notified_at = Instant::now();
+                    tell.push((
+                        pending.request.user.clone(),
+                        pending.peer.clone(),
+                        Some(pending.title.clone()),
+                    ));
+                }
+            }
+        }
+        if tell.is_empty() {
+            return;
+        }
+        natizap_ui::log_note(&format!(
+            "scheduled call waiting room: approval request re-notified waiting={}",
+            tell.len()
+        ));
+        for (user, peer, title) in tell {
+            self.notify_join_request(&user, &peer, title.as_deref(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Banner and chime for one waiting request (fix406,
+    /// shared fix425): the prompt in the bar/stage is
+    /// invisible from the tray or another window, which is
+    /// where the organiser missed it. Do Not Disturb still
+    /// wins, as for a ringing call.
+    pub(super) fn notify_join_request(
+        &mut self,
+        user: &ChatId,
+        peer: &ChatId,
+        title: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let aloud = self
+            .hush
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(user) || allowed.contains(peer));
+        if !aloud {
+            return;
+        }
+        use natizap_ui::Tr as _;
+        let name = self.title(user, cx);
+        let heading = match title {
+            Some(title) => natizap_ui::fill(
+                cx.tr("{name} wants to join {title}"),
+                &[("name", &name), ("title", title)],
+            ),
+            None => natizap_ui::fill(cx.tr("{name} wants to join"), &[("name", &name)]),
+        };
+        cx.show_system_notification(SystemNotification {
+            tag: format!("join-request:{}", user.as_str()).into(),
+            title: heading.into(),
+            body: cx.tr("Approve or decline in YAYAChats").into(),
+            actions: Vec::new(),
+        });
+        self.approval_chime = Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
     }
 
     /// A waiting poll's answer (fix417): new waiters go to
@@ -942,13 +1080,20 @@ impl CallDesk {
                     ));
                     return;
                 }
+                // fix425: matched by the link alone. The
+                // row's approval flag is this account's local
+                // memory of choosing it; a row rebuilt from
+                // the phone's record can lose it, and then
+                // Approve had no link to join by and answered
+                // directly on a stale generation (nack 404).
+                // A waiting snapshot naming this account
+                // organiser is itself the word approval is on.
                 let matched = self.log.read(cx).upcoming().into_iter().find(|call| {
                     call.scheduled.as_ref().is_some_and(|scheduled| {
-                        scheduled.approval_required
-                            && scheduled
-                                .join_link
-                                .as_ref()
-                                .is_some_and(|link| link.contains(&link_token))
+                        scheduled
+                            .join_link
+                            .as_ref()
+                            .is_some_and(|link| link.contains(&link_token))
                     })
                 });
                 let (title, peer, link, video) = match matched {
@@ -972,37 +1117,23 @@ impl CallDesk {
                         call_id,
                         creator,
                         user: user.clone(),
+                        answer: None,
+                        attempts: 0,
+                        notified_at: Instant::now(),
                     },
                     title: title.clone(),
                     peer: peer.clone(),
                     link,
                     video,
                     at: Instant::now(),
+                    answer: None,
+                    notified_at: Instant::now(),
                 });
                 let waiting = self.pending_approvals.len();
                 natizap_ui::log_note(&format!(
                     "scheduled call waiting room: approval request received                      waiting={waiting} organiser_joined=false"
                 ));
-                let aloud = self
-                    .hush
-                    .as_ref()
-                    .is_none_or(|allowed| allowed.contains(&user) || allowed.contains(&peer));
-                if aloud {
-                    use natizap_ui::Tr as _;
-                    let name = self.title(&user, cx);
-                    cx.show_system_notification(SystemNotification {
-                        tag: format!("join-request:{}", user.as_str()).into(),
-                        title: natizap_ui::fill(
-                            cx.tr("{name} wants to join {title}"),
-                            &[("name", &name), ("title", &title)],
-                        )
-                        .into(),
-                        body: cx.tr("Approve or decline in YAYAChats").into(),
-                        actions: Vec::new(),
-                    });
-                    self.approval_chime =
-                        Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
-                }
+                self.notify_join_request(&user, &peer, Some(&title), cx);
                 cx.notify();
             }
             ApprovalRequest::Gone { user } => {
@@ -1021,13 +1152,14 @@ impl CallDesk {
     pub fn pending_approval(
         &self,
         cx: &gpui::App,
-    ) -> Option<(ChatId, SharedString, String, usize)> {
+    ) -> Option<(ChatId, SharedString, String, usize, Option<bool>)> {
         let first = self.pending_approvals.first()?;
         Some((
             first.request.user.clone(),
             self.title(&first.request.user, cx),
             first.title.clone(),
             self.pending_approvals.len() - 1,
+            first.answer,
         ))
     }
 
@@ -1045,6 +1177,15 @@ impl CallDesk {
     }
 
     fn answer_pending(&mut self, user: &ChatId, admit: bool, cx: &mut Context<Self>) {
+        // fix425: a press while a call is under way cannot
+        // join to admit; leave the prompt asking instead of
+        // marking it Approving for a join that never starts.
+        if self.call.is_some() {
+            natizap_ui::log_note(
+                "scheduled call waiting room: approval press held, a call is under way",
+            );
+            return;
+        }
         let Some(at) = self
             .pending_approvals
             .iter()
@@ -1052,7 +1193,17 @@ impl CallDesk {
         else {
             return;
         };
-        let pending = self.pending_approvals.remove(at);
+        if self.pending_approvals[at].answer.is_some() {
+            return;
+        }
+        // fix425: marked, not removed. The prompt says
+        // Approving/Declining while joining to admit; it
+        // goes when the join's snapshot lands the answer,
+        // and asks again if that join ends unanswered --
+        // before, the prompt vanished on the press and a
+        // refusal looked like Approve doing nothing.
+        self.pending_approvals[at].answer = Some(admit);
+        let pending = self.pending_approvals[at].clone();
         drop(cx.dismiss_system_notification(&format!(
             "join-request:{}",
             pending.request.user.as_str()
@@ -1062,11 +1213,17 @@ impl CallDesk {
         } else {
             "scheduled call waiting room: approval request declined before joining; joining to decline"
         });
-        match pending.link {
+        match pending.link.clone() {
             Some(link) => {
-                self.auto_answers
-                    .push((pending.request.user.clone(), admit));
-                self.join_link(pending.peer, link, pending.video, true, cx);
+                if !self
+                    .auto_answers
+                    .iter()
+                    .any(|(waiting, _)| waiting == &pending.request.user)
+                {
+                    self.auto_answers
+                        .push((pending.request.user.clone(), admit));
+                }
+                self.join_link(pending.peer.clone(), link, pending.video, true, cx);
             }
             None => {
                 // No Upcoming row matched: answer directly and
@@ -1087,18 +1244,33 @@ impl CallDesk {
                         cx,
                     )
                 };
+                let user = pending.request.user.clone();
                 cx.spawn(async move |this, cx| {
                     match answered.await {
-                        Ok(()) => natizap_ui::log_note(
-                            "scheduled call waiting room: answer result=accepted before_joining=true",
-                        ),
+                        Ok(()) => {
+                            natizap_ui::log_note(
+                                "scheduled call waiting room: answer result=accepted before_joining=true",
+                            );
+                            let _ = this.update(cx, |desk, cx| {
+                                desk.pending_approvals
+                                    .retain(|pending| pending.request.user != user);
+                                cx.notify();
+                            });
+                        }
                         Err(error) => {
                             natizap_ui::log_note(&format!(
                                 "scheduled call waiting room: answer before joining refused: \
                                  {error}; the request is shown again"
                             ));
                             let _ = this.update(cx, |desk, cx| {
-                                desk.pending_approvals.push(pending);
+                                if let Some(pending) = desk
+                                    .pending_approvals
+                                    .iter_mut()
+                                    .find(|pending| pending.request.user == user)
+                                {
+                                    pending.answer = None;
+                                    pending.notified_at = Instant::now();
+                                }
                                 cx.notify();
                             });
                         }
@@ -1144,7 +1316,15 @@ impl CallDesk {
         else {
             return;
         };
-        let request = call.join_requests.remove(at);
+        // fix425: marked, not removed -- the prompt says
+        // Approving/Declining until WhatsApp accepts, and
+        // asks again on a refusal. A second press while one
+        // answer is being sent is the same answer.
+        if call.join_requests[at].answer.is_some() {
+            return;
+        }
+        call.join_requests[at].answer = Some(admit);
+        let request = call.join_requests[at].clone();
         drop(cx.dismiss_system_notification(&format!("join-request:{}", request.user.as_str())));
         natizap_ui::log_note(if admit {
             "scheduled call waiting room: approval request approved admit_reason=approve_press"
@@ -1202,6 +1382,16 @@ impl CallDesk {
                 } else {
                     "scheduled call waiting room: answer result=accepted admit=false"
                 });
+                // fix425: accepted is where the prompt goes.
+                let _ = this.update(cx, |desk, cx| {
+                    desk.auto_answers
+                        .retain(|(waiting, _)| waiting != &request.user);
+                    if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial) {
+                        call.join_requests
+                            .retain(|waiting| waiting.user != request.user);
+                    }
+                    cx.notify();
+                });
                 return;
             }
             let error = first.expect_err("checked above");
@@ -1231,36 +1421,63 @@ impl CallDesk {
             });
             let Ok(retry) = retry else { return };
             match retry.await {
-                Ok(()) => natizap_ui::log_note(if admit {
-                    "scheduled call waiting room: answer result=accepted_on_retry admit=true"
-                } else {
-                    "scheduled call waiting room: answer result=accepted_on_retry admit=false"
-                }),
-                Err(error) => {
-                    natizap_ui::log_note(&format!(
-                        "scheduled call waiting room: answer refused: {error}; \
-                         the request is shown again"
-                    ));
+                Ok(()) => {
+                    natizap_ui::log_note(if admit {
+                        "scheduled call waiting room: answer result=accepted_on_retry admit=true"
+                    } else {
+                        "scheduled call waiting room: answer result=accepted_on_retry admit=false"
+                    });
                     let _ = this.update(cx, |desk, cx| {
-                        // Re-arm for the next snapshot naming
-                        // this user (fix418): if the refusal
-                        // was a generation still settling, the
-                        // snapshot that settles it lands the
-                        // press without another tap.
-                        if !desk
-                            .auto_answers
-                            .iter()
-                            .any(|(waiting, _)| waiting == &request.user)
+                        desk.auto_answers
+                            .retain(|(waiting, _)| waiting != &request.user);
+                        if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial)
+                        {
+                            call.join_requests
+                                .retain(|waiting| waiting.user != request.user);
+                        }
+                        cx.notify();
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |desk, cx| {
+                        // fix425: count the refusal, ask again
+                        // on the prompt, and re-arm for the
+                        // next snapshot naming this user
+                        // (fix418) only under the attempt cap
+                        // -- a generation that never settles
+                        // must not loop admits forever, and
+                        // the log says which attempt refused.
+                        let mut attempts = request.attempts + 1;
+                        if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial)
+                        {
+                            if let Some(waiting) = call
+                                .join_requests
+                                .iter_mut()
+                                .find(|waiting| waiting.user == request.user)
+                            {
+                                waiting.attempts += 1;
+                                attempts = waiting.attempts;
+                                waiting.answer = None;
+                                waiting.notified_at = Instant::now();
+                            } else {
+                                let mut again = request.clone();
+                                again.attempts = attempts;
+                                again.answer = None;
+                                again.notified_at = Instant::now();
+                                call.join_requests.push(again);
+                            }
+                        }
+                        natizap_ui::log_note(&format!(
+                            "scheduled call waiting room: answer refused attempt={attempts}: \
+                             {error}; the request is shown again"
+                        ));
+                        if attempts < ANSWER_ATTEMPTS
+                            && !desk
+                                .auto_answers
+                                .iter()
+                                .any(|(waiting, _)| waiting == &request.user)
                         {
                             desk.auto_answers.push((request.user.clone(), admit));
-                        }
-                        if let Some(call) = desk.call.as_mut().filter(|call| call.serial == serial)
-                            && !call
-                                .join_requests
-                                .iter()
-                                .any(|waiting| waiting.user == request.user)
-                        {
-                            call.join_requests.push(request);
                         }
                         cx.notify();
                     });
@@ -1268,6 +1485,23 @@ impl CallDesk {
             }
         })
         .detach();
+    }
+}
+
+/// How long between waiting-room poll rounds (fix425):
+/// five seconds once a polled call is near or under way,
+/// twenty while it is still far off -- the widened window
+/// must not join the link every few seconds for hours --
+/// and the re-notify tick while a call is under way.
+fn poll_delay(now: i64, starts: &[i64], in_call: bool) -> Duration {
+    if in_call {
+        Duration::from_secs(15)
+    } else if starts.iter().any(|start| start - now <= 900) {
+        Duration::from_secs(5)
+    } else if starts.is_empty() {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(20)
     }
 }
 
@@ -1285,4 +1519,24 @@ fn now() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_is_fast_near_the_call_and_slow_far_off() {
+        // fix425: the window widened past an hour, so far
+        // calls poll slowly and near ones quickly.
+        let now = 1_800_000_000;
+        assert_eq!(
+            poll_delay(now, &[now + 7200], false),
+            Duration::from_secs(20)
+        );
+        assert_eq!(poll_delay(now, &[now + 600], false), Duration::from_secs(5));
+        assert_eq!(poll_delay(now, &[now - 60], false), Duration::from_secs(5));
+        assert_eq!(poll_delay(now, &[], false), Duration::from_secs(10));
+        assert_eq!(poll_delay(now, &[now + 600], true), Duration::from_secs(15));
+    }
 }
