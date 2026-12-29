@@ -26,6 +26,20 @@ const PROBLEM_SHOWN: Duration = Duration::from_secs(8);
 /// How long the copied confirmation stays shown.
 const COPIED_SHOWN: Duration = Duration::from_secs(2);
 
+/// Whether leaving `left` for `opened` asks keep or discard:
+/// only while a recording is actively under way for `left`
+/// (fix427). A kept voice draft is not passed here at all, so
+/// leaving its chat, and every later leave, stays silent; its
+/// preview shows again only in its own chat.
+pub(super) fn leaving_prompts(
+    active_recording: Option<&ChatId>,
+    left: &ChatId,
+    opened: Option<&ChatId>,
+) -> bool {
+    active_recording.is_some_and(|recording| recording == left)
+        && opened.is_none_or(|opened| opened != left)
+}
+
 impl ConversationView {
     /// Send while there is text, else a microphone that starts recording.
     pub(super) fn send_or_record(&self, cx: &mut Context<Self>) -> Button {
@@ -517,7 +531,24 @@ fn wave_bar_height(level: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::wave_bar_height;
+    use super::{leaving_prompts, wave_bar_height};
+    use natizap_protocol::ChatId;
+
+    #[test]
+    fn only_leaving_an_active_recording_asks() {
+        let home = ChatId::new("1@s.whatsapp.net");
+        let away = ChatId::new("2@s.whatsapp.net");
+        // Actively recording for the chat left: ask.
+        assert!(leaving_prompts(Some(&home), &home, Some(&away)));
+        assert!(leaving_prompts(Some(&home), &home, None));
+        // A kept draft means no active recording: never ask,
+        // however often its chat is left (fix427).
+        assert!(!leaving_prompts(None, &home, Some(&away)));
+        assert!(!leaving_prompts(None, &home, None));
+        // Recording for another chat, or staying put: no ask.
+        assert!(!leaving_prompts(Some(&away), &home, Some(&away)));
+        assert!(!leaving_prompts(Some(&home), &home, Some(&home)));
+    }
 
     #[test]
     fn the_bars_rise_with_the_voice_and_rest_as_dots() {
@@ -525,12 +556,5 @@ mod tests {
         assert!(wave_bar_height(0.002) < 6.0);
         assert!((12.0..18.0).contains(&wave_bar_height(0.1)));
         assert!((wave_bar_height(1.0) - 24.0).abs() < f32::EPSILON);
-    }
-}
-
-impl PendingVoice {
-    /// The chat this note belongs to.
-    pub(super) fn chat_id(&self) -> ChatId {
-        self.chat.clone()
     }
 }

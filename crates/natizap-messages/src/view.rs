@@ -713,21 +713,24 @@ impl ConversationView {
         }
         let same_chat = open == self.shown_chat;
         if !same_chat {
-            // Leaving the chat a recording (or its kept preview)
-            // belongs to asks keep or discard (fix419), instead
-            // of the recording bar silently following into the
-            // new chat. The question stands over the chat moved
-            // to; backing out of it returns.
-            let recording_chat = self
-                .recording_for
-                .clone()
-                .or_else(|| self.pending_voice.as_ref().map(|pending| pending.chat_id()));
-            if let (Some(recording_chat), Some(left_whole)) =
-                (recording_chat, self.shown_open.clone())
-                && left_whole.id == recording_chat
-                && open_whole
-                    .as_ref()
-                    .is_none_or(|chat| chat.id != recording_chat)
+            // Leaving the chat an active recording belongs to
+            // asks keep or discard (fix419), instead of the
+            // recording bar silently following into the new
+            // chat. The question stands over the chat moved to;
+            // backing out of it returns. A kept voice draft
+            // (fix427) never asks: it simply waits, previewed
+            // only in its own chat on returning there.
+            let active_recording = self
+                .recorder
+                .is_some()
+                .then_some(self.recording_for.as_ref())
+                .flatten();
+            if let Some(left_whole) = self.shown_open.clone()
+                && recorder::leaving_prompts(
+                    active_recording,
+                    &left_whole.id,
+                    open_whole.as_ref().map(|chat| &chat.id),
+                )
             {
                 self.recording_prompt = Some(left_whole);
             }
