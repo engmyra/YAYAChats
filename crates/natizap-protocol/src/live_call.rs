@@ -660,9 +660,20 @@ impl Protocol {
                 // already, from the join ack's roster.
                 if let Some(group) = &join.group {
                     for participant in &group.participants {
-                        if participant.state.as_deref() != Some("connected")
-                            || own.contains(&participant.jid.to_non_ad())
-                        {
+                        // fix433: self under either address
+                        // is not a joiner; the roster names
+                        // this account by LID with its number
+                        // beside it, and matching only the
+                        // roster address could tell the
+                        // organiser they joined themselves --
+                        // or, the other way, drop the real
+                        // joiner as self.
+                        let is_self = own.contains(&participant.jid.to_non_ad())
+                            || participant
+                                .pn
+                                .as_ref()
+                                .is_some_and(|pn| own.contains(&pn.to_non_ad()));
+                        if participant.state.as_deref() != Some("connected") || is_self {
                             continue;
                         }
                         let user =

@@ -375,22 +375,20 @@ impl CallDesk {
         if let CallProgress::JoinRequestGone { user } = &step {
             self.auto_answers.retain(|(waiting, _)| waiting != user);
         }
-        // fix430: approval off and organiser already in the
-        // room: the other end connecting is the join, and
-        // it notifies like the poll's. Before the call is
-        // borrowed, as the banner needs the desk.
-        if matches!(step, CallProgress::Connected)
-            && let Some(peer) = self.call.as_ref().and_then(|call| {
-                (call.serial == serial
-                    && call.link_joined
-                    && !call.reached.connected
-                    && call.join_requests.is_empty())
-                .then(|| call.peer.clone())
-            })
-        {
-            natizap_ui::log_note("scheduled call: participant joined organiser_joined=true");
-            self.notify_joined(&peer.clone(), &peer, None, cx);
-        }
+        // fix433: who joins while the organiser is in the
+        // room is told by the roster diff below, not by
+        // Connected: a link join marks reached.connected
+        // the moment its handle lands (going), so the
+        // fix430 Connected check -- not yet connected --
+        // could never fire, and approval-off joins went
+        // unnotified with the organiser already in.
+        // fix433: who the unjoined poll already told about,
+        // taken before the call is borrowed.
+        let polled_told: std::collections::HashSet<ChatId> = self
+            .polled_waiting
+            .values()
+            .flat_map(|told| told.iter().cloned())
+            .collect();
         let was_live = self
             .call
             .as_ref()
@@ -631,6 +629,23 @@ impl CallDesk {
                     call.reached.answered = true;
                     call.reached.connected = true;
                 }
+                // fix433: newly connected others are a join
+                // to notify, approval on or off, organiser
+                // already in -- the roster diff, every time,
+                // not a media event that may or may not
+                // arrive. Who the unjoined poll already
+                // told about is not told twice.
+                let joined: Vec<ChatId> = if call.link_joined {
+                    connected
+                        .iter()
+                        .filter(|user| !call.roster_connected.contains(*user))
+                        .filter(|user| !polled_told.contains(*user))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let peer = call.peer.clone();
                 call.roster_connected = connected.iter().cloned().collect();
                 // Alone after somebody was connected, or
                 // after declining the only joiner: over.
@@ -664,6 +679,12 @@ impl CallDesk {
                         since: Instant::now(),
                     };
                     call.ticking = Some(tick(serial, cx));
+                }
+                for user in joined {
+                    natizap_ui::log_note(
+                        "scheduled call: participant joined organiser_joined=true",
+                    );
+                    self.notify_joined(&user, &peer, None, cx);
                 }
                 return cx.notify();
             }

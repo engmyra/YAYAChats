@@ -875,12 +875,15 @@ impl CallDesk {
     /// window missed an invitee joining 63 minutes early
     /// (Boss, Dec 29: in the waiting room from 10:12 for an
     /// 11:15 call, no notification at all). Approval-off
-    /// rows are never polled: polling joins the link and
-    /// re-arms a fallen guard, which is only the organiser's
-    /// chosen approval to re-arm. Only while no call is
-    /// under way -- joined, the call's own pump prompts and
-    /// polling would double it. Soonest three, as Upcoming
-    /// orders them.
+    /// rows poll the same any-time window (fix433): the
+    /// fifteen-minute window fix430 chose missed an invitee
+    /// joining a meeting still three quarters of an hour
+    /// off, which is exactly how Boss tests them -- far
+    /// rows poll slowly (poll_delay), near rows fast. Only
+    /// while no call is under way -- joined, the call's
+    /// own roster tells who joins (fix432/433) and polling
+    /// would double it. Soonest five, as Upcoming orders
+    /// them: three let a fourth meeting's join go unseen.
     fn poll_targets(&self, cx: &mut Context<Self>) -> (Duration, Vec<(String, bool, bool)>) {
         if self.call.is_some() {
             return (poll_delay(0, &[], true), Vec::new());
@@ -894,25 +897,20 @@ impl CallDesk {
             .into_iter()
             .filter_map(|call| {
                 let scheduled = call.scheduled.as_ref()?;
-                // fix430: approval-off own meetings are
-                // polled near their start too -- a user
-                // joining one gave the organiser no
-                // notification at all (Boss live). Only own
-                // rows (not incoming), and only from fifteen
-                // minutes before start: polling joins the
-                // link at the low level, so a far-off meeting
-                // is not joined every few seconds for hours.
-                // Approval rows keep their any-time window.
-                if call.incoming
-                    || (!scheduled.approval_required && call.at - now > 900)
-                {
+                // fix430/433: approval-off own meetings
+                // poll too, any time before they end -- a
+                // user joining one gave the organiser no
+                // notification at all (Boss live), and the
+                // fifteen-minute window still missed early
+                // joiners. Only own rows, not incoming.
+                if call.incoming {
                     return None;
                 }
                 let link = scheduled.join_link.clone()?;
                 starts.push(call.at);
                 Some((link, call.video, scheduled.approval_required))
             })
-            .take(3)
+            .take(5)
             .collect();
         starts.truncate(targets.len());
         (poll_delay(now, &starts, false), targets)
