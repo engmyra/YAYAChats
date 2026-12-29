@@ -454,7 +454,7 @@ impl CallDesk {
                 }) else {
                     break;
                 };
-                for (link, video) in targets {
+                for (link, video, approval) in targets {
                     // fix425: each poll join starts only if
                     // still unjoined at that moment. Creating
                     // every poll task up front started their
@@ -466,7 +466,7 @@ impl CallDesk {
                         if desk.call.is_some() {
                             None
                         } else {
-                            Some(desk.protocol.read(cx).poll_waiting(link, video, cx))
+                            Some(desk.protocol.read(cx).poll_waiting(link, video, approval, cx))
                         }
                     });
                     let Ok(started) = started else { return };
@@ -870,25 +870,36 @@ impl CallDesk {
     /// under way -- joined, the call's own pump prompts and
     /// polling would double it. Soonest three, as Upcoming
     /// orders them.
-    fn poll_targets(&self, cx: &mut Context<Self>) -> (Duration, Vec<(String, bool)>) {
+    fn poll_targets(&self, cx: &mut Context<Self>) -> (Duration, Vec<(String, bool, bool)>) {
         if self.call.is_some() {
             return (poll_delay(0, &[], true), Vec::new());
         }
         let now = chrono::Local::now().timestamp();
         let mut starts = Vec::new();
-        let targets: Vec<(String, bool)> = self
+        let targets: Vec<(String, bool, bool)> = self
             .log
             .read(cx)
             .upcoming()
             .into_iter()
             .filter_map(|call| {
                 let scheduled = call.scheduled.as_ref()?;
-                if !scheduled.approval_required {
+                // fix430: approval-off own meetings are
+                // polled near their start too -- a user
+                // joining one gave the organiser no
+                // notification at all (Boss live). Only own
+                // rows (not incoming), and only from fifteen
+                // minutes before start: polling joins the
+                // link at the low level, so a far-off meeting
+                // is not joined every few seconds for hours.
+                // Approval rows keep their any-time window.
+                if call.incoming
+                    || (!scheduled.approval_required && call.at - now > 900)
+                {
                     return None;
                 }
                 let link = scheduled.join_link.clone()?;
                 starts.push(call.at);
-                Some((link, call.video))
+                Some((link, call.video, scheduled.approval_required))
             })
             .take(3)
             .collect();
@@ -1018,6 +1029,41 @@ impl CallDesk {
         self.approval_chime = Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
     }
 
+    /// Banner and chime that `user` joined an approval-off
+    /// scheduled call (fix430), organiser joined or not.
+    pub(super) fn notify_joined(
+        &mut self,
+        user: &ChatId,
+        peer: &ChatId,
+        title: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let aloud = self
+            .hush
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(user) || allowed.contains(peer));
+        if !aloud {
+            return;
+        }
+        use natizap_ui::Tr as _;
+        let name = self.title(user, cx);
+        let heading = match title {
+            Some(title) => natizap_ui::fill(
+                cx.tr("{name} joined {title}"),
+                &[("name", &name), ("title", title)],
+            ),
+            None => natizap_ui::fill(cx.tr("{name} joined"), &[("name", &name)]),
+        };
+        cx.show_system_notification(SystemNotification {
+            tag: format!("joined:{}", user.as_str()).into(),
+            title: heading.into(),
+            body: cx.tr("Open YAYAChats to join").into(),
+            actions: Vec::new(),
+        });
+        self.approval_chime = Some(Ringing::Incoming(self.choices.ringtone).play_once(cx));
+        cx.notify();
+    }
+
     /// A waiting poll's answer (fix417): new waiters go to
     /// the same banner/prompt a pushed request would, gone
     /// waiters clear it, and nobody already answered before
@@ -1049,6 +1095,34 @@ impl CallDesk {
         let gone: Vec<ChatId> = before.difference(&now).cloned().collect();
         *before = now;
         for user in fresh {
+            if !poll.approval_required {
+                // fix430: already in the room; notify, never
+                // prompt for approval nobody chose.
+                let matched = self.log.read(cx).upcoming().into_iter().find(|call| {
+                    call.scheduled.as_ref().is_some_and(|scheduled| {
+                        scheduled
+                            .join_link
+                            .as_ref()
+                            .is_some_and(|link| link.contains(&poll.link_token))
+                    })
+                });
+                let (title, peer) = match matched {
+                    Some(call) => (
+                        call.scheduled
+                            .as_ref()
+                            .map(|scheduled| scheduled.title.clone())
+                            .filter(|title| !title.is_empty())
+                            .unwrap_or_else(|| "Scheduled call".to_owned()),
+                        call.group.clone().unwrap_or(call.peer.clone()),
+                    ),
+                    None => ("Scheduled call".to_owned(), poll.creator.clone()),
+                };
+                natizap_ui::log_note(
+                    "scheduled call: participant joined approval=false organiser_joined=false",
+                );
+                self.notify_joined(&user, &peer, Some(&title), cx);
+                continue;
+            }
             if self
                 .auto_answers
                 .iter()
@@ -1066,8 +1140,10 @@ impl CallDesk {
                 cx,
             );
         }
-        for user in gone {
-            self.approval_heard(ApprovalRequest::Gone { user }, cx);
+        if poll.approval_required {
+            for user in gone {
+                self.approval_heard(ApprovalRequest::Gone { user }, cx);
+            }
         }
     }
 

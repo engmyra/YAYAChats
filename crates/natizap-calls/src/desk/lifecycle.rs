@@ -372,6 +372,22 @@ impl CallDesk {
         if let CallProgress::JoinRequestGone { user } = &step {
             self.auto_answers.retain(|(waiting, _)| waiting != user);
         }
+        // fix430: approval off and organiser already in the
+        // room: the other end connecting is the join, and
+        // it notifies like the poll's. Before the call is
+        // borrowed, as the banner needs the desk.
+        if matches!(step, CallProgress::Connected)
+            && let Some(peer) = self.call.as_ref().and_then(|call| {
+                (call.serial == serial
+                    && call.link_joined
+                    && !call.reached.connected
+                    && call.join_requests.is_empty())
+                .then(|| call.peer.clone())
+            })
+        {
+            natizap_ui::log_note("scheduled call: participant joined organiser_joined=true");
+            self.notify_joined(&peer.clone(), &peer, None, cx);
+        }
         let was_live = self
             .call
             .as_ref()

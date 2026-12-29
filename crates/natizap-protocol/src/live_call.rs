@@ -173,6 +173,11 @@ pub struct WaitingPoll {
     pub call_id: String,
     pub creator: ChatId,
     pub users: Vec<ChatId>,
+    /// Approval really guards this room (fix430): `users`
+    /// wait to be let in. False: `users` already joined --
+    /// the organiser chose no approval, so a join is news
+    /// to notify, not a request to answer.
+    pub approval_required: bool,
     /// Which scheduled call it is, to match its Upcoming row;
     /// never log it.
     pub link_token: String,
@@ -589,6 +594,7 @@ impl Protocol {
         &self,
         link: String,
         video: bool,
+        approval: bool,
         cx: &App,
     ) -> Task<Result<Option<WaitingPoll>, ActionError>> {
         self.connection.run(cx, move |client| async move {
@@ -601,10 +607,20 @@ impl Protocol {
             let Ok(join) = client.voip().join_call_link(&link, media).await else {
                 return Ok(None);
             };
-            if !join.is_admin {
+            // fix430: only the organiser's own room is
+            // polled. Approval chosen: admin or nothing, and
+            // a fallen guard is re-armed. Approval off: the
+            // join ack's group roster names who already
+            // joined, which is the notification Boss missed.
+            let own_room = join.is_admin
+                || [client.pn(), client.lid()]
+                    .into_iter()
+                    .flatten()
+                    .any(|jid| jid.to_non_ad() == join.call_creator.to_non_ad());
+            if !own_room {
                 return Ok(None);
             }
-            if !join.waiting_room_enabled {
+            if approval && !join.waiting_room_enabled {
                 // Guard fell off since arming: put it back
                 // before anyone else can walk in unasked.
                 let _ = client
@@ -617,18 +633,38 @@ impl Protocol {
                 .flatten()
                 .map(|jid| jid.to_non_ad())
                 .collect();
+            let guarded = approval || join.waiting_room_enabled;
             let room = join.waiting_room.as_ref();
-            let users = room.map_or_else(Vec::new, |room| {
+            let mut users: Vec<ChatId> = room.map_or_else(Vec::new, |room| {
                 room.users
                     .iter()
                     .filter(|user| !own.contains(&user.jid.to_non_ad()))
                     .map(|user| ChatId::new(&user.jid.to_non_ad().to_string()))
                     .collect()
             });
+            if !guarded {
+                // Approval off (fix430): who is in the room
+                // already, from the join ack's roster.
+                if let Some(group) = &join.group {
+                    for participant in &group.participants {
+                        if participant.state.as_deref() != Some("connected")
+                            || own.contains(&participant.jid.to_non_ad())
+                        {
+                            continue;
+                        }
+                        let user =
+                            ChatId::new(&participant.jid.to_non_ad().to_string());
+                        if !users.contains(&user) {
+                            users.push(user);
+                        }
+                    }
+                }
+            }
             Ok(Some(WaitingPoll {
                 call_id: join.call_id.clone(),
                 creator: ChatId::new(&join.call_creator.to_non_ad().to_string()),
                 users,
+                approval_required: guarded,
                 link_token: room.map_or_else(
                     || link.rsplit('/').next().unwrap_or_default().to_owned(),
                     |room| room.link_token.clone(),
