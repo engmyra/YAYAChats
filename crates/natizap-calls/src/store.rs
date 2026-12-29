@@ -138,25 +138,31 @@ impl CallStore {
     }
 }
 
-/// A scheduled call as kept: title, description, end, join link and
-/// canceled, tab-split, the free text cleaned of tabs and newlines.
+/// A scheduled call as kept: title, description, end, join link,
+/// canceled and (fix400, appended last so older rows still read)
+/// approval, tab-split, the free text cleaned of tabs and newlines.
 fn encode_scheduled(call: &ScheduledCall) -> String {
     let clean = |field: &str| field.replace(['\t', '\n', '\r'], " ");
     format!(
-        "{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}",
         clean(&call.title),
         clean(call.description.as_deref().unwrap_or_default()),
         call.end.map_or_else(String::new, |end| end.to_string()),
         clean(call.join_link.as_deref().unwrap_or_default()),
         u8::from(call.canceled),
+        u8::from(call.approval_required),
     )
 }
 
 fn decode_scheduled(stored: &str, start: i64, video: bool) -> Option<ScheduledCall> {
     let fields: Vec<&str> = stored.split('\t').collect();
-    let [title, description, end, join_link, canceled] = fields.as_slice() else {
+    // Five fields before fix400, six since: approval appended.
+    let [title, description, end, join_link, canceled, rest @ ..] = fields.as_slice() else {
         return None;
     };
+    if rest.len() > 1 {
+        return None;
+    }
     let filled = |field: &str| Some((*field).to_owned()).filter(|field| !field.is_empty());
     Some(ScheduledCall {
         title: (*title).to_owned(),
@@ -166,6 +172,7 @@ fn decode_scheduled(stored: &str, start: i64, video: bool) -> Option<ScheduledCa
         video,
         join_link: filled(join_link),
         canceled: *canceled == "1",
+        approval_required: rest.first() == Some(&"1"),
     })
 }
 
@@ -233,6 +240,7 @@ mod tests {
             video: true,
             join_link: Some("https://call.whatsapp.com/video/tok".into()),
             canceled: false,
+            approval_required: true,
         });
         store.keep(&[upcoming])?;
         let kept = store.recent()?;
@@ -248,7 +256,29 @@ mod tests {
                 .and_then(|call| call.join_link.as_deref()),
             Some("https://call.whatsapp.com/video/tok")
         );
+        assert!(
+            kept[0]
+                .scheduled
+                .as_ref()
+                .is_some_and(|call| call.approval_required)
+        );
         Ok(())
+    }
+
+    #[test]
+    fn a_scheduled_row_kept_before_approval_still_reads() {
+        // Five fields, as fix382..399 kept them: no approval.
+        let old = "Ya's call\t\t1900001800\thttps://call.whatsapp.com/video/tok\t0";
+        let read = decode_scheduled(old, 1_900_000_000, true).expect("old row reads");
+        assert!(!read.approval_required);
+        assert_eq!(read.title, "Ya's call");
+        // And the new six-field shape round-trips through encode.
+        let mut call = read.clone();
+        call.approval_required = true;
+        assert_eq!(
+            decode_scheduled(&encode_scheduled(&call), call.start, call.video),
+            Some(call)
+        );
     }
 
     #[test]

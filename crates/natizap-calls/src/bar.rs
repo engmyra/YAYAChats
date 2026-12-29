@@ -164,6 +164,7 @@ impl CallBar {
             .flex_none()
             .items_center()
             .gap_1p5()
+            .children(join_request_prompt(&call, &self.desk, cx))
             .when(call.video_requested, |controls| {
                 controls.child(video_request(cx))
             })
@@ -235,6 +236,7 @@ fn bar_phase(call: &CallShown, cx: &App) -> impl IntoElement + use<> {
         Phase::Starting | Phase::Calling => (cx.tr("Calling…").to_owned(), theme.muted),
         Phase::Ringing => (cx.tr("Ringing…").to_owned(), theme.muted),
         Phase::Connecting => (cx.tr("Connecting…").to_owned(), theme.muted),
+        Phase::WaitingApproval => (cx.tr("Waiting for approval…").to_owned(), theme.muted),
         Phase::Live { since } => (clock(since.elapsed().as_secs()), theme.mint),
         Phase::Ended(end) => (ended(end, cx), theme.alert),
     };
@@ -252,6 +254,7 @@ pub(crate) fn phase_line(call: &CallShown, cx: &App) -> impl IntoElement + use<>
         Phase::Starting | Phase::Calling => (cx.tr("Calling…").to_owned(), theme.muted),
         Phase::Ringing => (cx.tr("Ringing…").to_owned(), theme.muted),
         Phase::Connecting => (cx.tr("Connecting…").to_owned(), theme.muted),
+        Phase::WaitingApproval => (cx.tr("Waiting for approval…").to_owned(), theme.muted),
         Phase::Live { since } => (clock(since.elapsed().as_secs()), theme.mint),
         Phase::Ended(end) => (ended(end, cx), theme.alert),
     };
@@ -387,6 +390,60 @@ pub(crate) fn camera_button(
             _ => CAMERA.tip(cx.tr("Turn camera on")),
         })
         .on_click(on_click)
+}
+
+/// Whoever waits longest to be let in (fix400), with the
+/// answers to them: "<name> wants to join", Approve and
+/// Decline. One at a time, as the video request shows; the
+/// next waiting person follows once this one is answered.
+pub(crate) fn join_request_prompt(
+    call: &CallShown,
+    desk: &Entity<CallDesk>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let theme = *cx.theme();
+    let (user, title) = call.join_requests.first()?.clone();
+    let (approve_desk, approve_user) = (desk.clone(), user.clone());
+    let (decline_desk, decline_user) = (desk.clone(), user);
+    Some(
+        div()
+            .mr_1()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(fill(
+                        cx.tr("{name} wants to join"),
+                        &[("name", &title)],
+                    )),
+            )
+            .child(
+                Button::new("call-join-approve")
+                    .label(cx.tr("Approve"))
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        approve_desk.update(cx, |desk, cx| {
+                            desk.approve_join(&approve_user, cx);
+                        });
+                    }),
+            )
+            .child(
+                Button::new("call-join-decline")
+                    .label(cx.tr("Decline"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        decline_desk.update(cx, |desk, cx| {
+                            desk.decline_join(&decline_user, cx);
+                        });
+                    }),
+            ),
+    )
 }
 
 /// The other end's request to turn the call into a video call, with the

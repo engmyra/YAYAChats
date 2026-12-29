@@ -463,6 +463,7 @@ fn scheduled_of(record: &wa::CallLogRecord, outcome: CallOutcome) -> Option<Sche
                 )
             }),
         canceled: false,
+        approval_required: false,
     })
 }
 

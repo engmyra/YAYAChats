@@ -14,7 +14,7 @@ use whatsapp_rust::{Jid, RawNodeLease};
 use crate::actions::{self, ActionError};
 use crate::call_log::CallFollower;
 use crate::call_video::{Video, VideoRequest};
-use crate::call_watch::Watch;
+use crate::call_watch::{Watch, waiting_progress};
 use crate::calls::Ringing;
 use crate::{ChatId, Protocol};
 
@@ -162,6 +162,39 @@ pub enum CallProgress {
     KeyframeWanted,
     /// The other end turned their microphone off (`false`) or back on.
     PeerMicrophone(bool),
+    /// This account joined a call link's room (fix400), before any
+    /// media handle exists: which call it is, whose it is, and
+    /// whether this account may let people in, is itself waiting
+    /// to be let in, found approval already on, and -- when the
+    /// organiser asked for approval -- whether turning it on was
+    /// accepted. Told as it happens, while the join is still
+    /// under way, because the organiser alone in the room gets
+    /// no handle until somebody else connects, and the waiting
+    /// people are exactly who must be seen before then.
+    LinkJoined {
+        call_id: String,
+        creator: ChatId,
+        is_admin: bool,
+        in_waiting_room: bool,
+        waiting_room_enabled: bool,
+        approval_set: bool,
+    },
+    /// This account is in the call's waiting room (fix400),
+    /// waiting for the organiser to let it in.
+    WaitingApproval,
+    /// `user` is in the waiting room of call `call_id` (whose
+    /// organiser is `creator`) asking to join (fix400); answer
+    /// with [`Protocol::admit_waiting_user`] or
+    /// [`Protocol::deny_waiting_user`]. Told once per waiting
+    /// user per snapshot change, and may repeat when a snapshot
+    /// is replayed: the same user asking twice is one request.
+    JoinRequested {
+        call_id: String,
+        creator: ChatId,
+        user: ChatId,
+    },
+    /// `user` is no longer waiting: let in, turned away, or gone.
+    JoinRequestGone { user: ChatId },
     /// The call is over.
     Ended(CallEnd),
 }
@@ -292,7 +325,8 @@ impl Protocol {
             }?;
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
-        follow(started, signals, opus, false, cx)
+        let (tell, progress) = async_channel::unbounded();
+        follow(started, signals, None, opus, false, tell, progress, cx).0
     }
 
     /// Makes a call link to join by, for a scheduled call being
@@ -344,16 +378,48 @@ impl Protocol {
     /// offer and the link's room are different calls -- someone
     /// who joins by the link alone (a guest, another app) will
     /// not meet a call placed this way, and vice versa.
+    ///
+    /// Approval (fix400) is the exception that must use the
+    /// link's room: a waiting room exists only there, so when
+    /// the organiser chose "Need approval to join" (`approval`,
+    /// remembered only on their own copy), starting joins by
+    /// link alone -- nobody rings -- sends the chat the
+    /// call-started message with the link, and turns approval
+    /// on in the live room. The same link-only join happens
+    /// when the link's preview says approval is already on:
+    /// that is the invitee arriving at a guarded call (their
+    /// invitation carries no approval field to know it by), who
+    /// then waits in the waiting room instead of ringing the
+    /// organiser into a different call.
+    ///
+    /// The progress receiver is handed back beside the started
+    /// call, not only inside it: while the organiser waits alone
+    /// in the room there is no handle yet -- `start()` returns
+    /// only once somebody connects -- and who is asking to join
+    /// must be told during that wait, not after it. Read it in
+    /// one place; it is the same queue the live call carries.
     pub fn join_call_link(
         &self,
         link: &str,
         peer: &ChatId,
+        approval: bool,
         voice: Voice,
         video: Option<Video>,
         cx: &App,
-    ) -> Task<Result<LiveCall, ActionError>> {
+    ) -> (
+        Task<Result<LiveCall, ActionError>>,
+        async_channel::Receiver<CallProgress>,
+    ) {
         let signals = self.subscribe(&[EventKind::IncomingCall, EventKind::RawNode]);
+        // A second subscription for the wait before a handle
+        // exists (fix400): its waiting-room snapshots are pumped
+        // into progress while `start()` is still under way. The
+        // watch's own subscription buffers the same signals and
+        // replays them once the handle lands; the desk takes a
+        // repeated request for the one request it is.
+        let early_signals = self.subscribe(&[EventKind::IncomingCall]);
         let opus = voice.opus.clone();
+        let (tell, progress) = async_channel::unbounded();
         // `call.whatsapp.com/video/…` or `…/voice/…`: the segment
         // is the call's kind. A bare token carries none, and the
         // ends offered are the only word then.
@@ -371,16 +437,21 @@ impl Protocol {
         if link_video == Some(true) && video_ends.is_none() {
             // Said plainly in the call window instead of a join
             // the library would refuse behind a calling screen.
-            return Task::ready(Err(ActionError::Rejected(
-                "this is a video call link and no camera could be opened for it".into(),
-            )));
+            return (
+                Task::ready(Err(ActionError::Rejected(
+                    "this is a video call link and no camera could be opened for it".into(),
+                ))),
+                progress,
+            );
         }
         tracing::info!(
             video = link_video.unwrap_or(video_ends.is_some()),
+            approval,
             "joining a scheduled call by its link"
         );
         let link = link.to_owned();
         let peer = peer.clone();
+        let told = tell.clone();
         let started = self.connection.run(cx, move |client| async move {
             use whatsapp_rust::wacore::types::group_call::CallLinkMedia;
             let video_call = link_video.unwrap_or(video_ends.is_some());
@@ -403,76 +474,228 @@ impl Protocol {
             let ring = actions::jid(&peer).ok().filter(|to| {
                 (peer.is_group() || to.is_pn() || to.is_lid()) && !own.contains(&to.to_non_ad())
             });
-            let handle = match ring {
-                Some(to) if peer.is_group() => {
-                    tracing::info!("starting scheduled call as a group call ringing its members");
-                    Box::pin(place_group_call(&client, &to, voice, video_ends)).await?
-                }
-                Some(to) => {
-                    tracing::info!("starting scheduled call as a direct call ringing the invitee");
-                    let voip = client.voip();
-                    let call = voip.call(&to).audio(voice.microphone, voice.speaker);
-                    let call = match video_ends {
-                        Some((camera, screen)) => call.video(camera, screen),
-                        None => call,
-                    };
-                    Box::pin(call.start())
-                        .await
-                        .map_err(|error| ActionError::refused(&error))?
-                }
-                None => {
+            // The link's own word on approval (fix400), asked
+            // before choosing: an invitee's copy cannot know the
+            // organiser guarded the call, but the preview can.
+            // A preview WhatsApp refuses decides nothing: the
+            // organiser's own approval choice still joins by
+            // link, and without it the ringing call goes ahead
+            // as before.
+            let preview = match client.voip().preview_call_link(&link, media).await {
+                Ok(preview) => Some(preview),
+                Err(error) => {
                     tracing::warn!(
-                        peer = %peer.as_str(),
-                        "scheduled call has no callable participant list; joining by link only, which rings nobody"
+                        %error,
+                        "scheduled call link preview refused; approval state unknown"
                     );
-                    // The link fallback still tells the chat, once
-                    // per join attempt (the desk refuses a second
-                    // start while this call is under way), sent
-                    // alongside the join so connecting (fix390)
-                    // is never delayed by it. A link WhatsApp
-                    // will not preview is not announced; the join
-                    // itself still runs and reports its failure.
-                    if peer.is_conversation()
-                        && let Ok(to) = actions::jid(&peer)
-                    {
-                        let (client, link) = (client.clone(), link.clone());
-                        tokio::spawn(async move {
-                            if let Err(error) =
-                                client.voip().preview_call_link(&link, media).await
-                            {
-                                tracing::warn!(%error, "no call-started message: link preview refused");
-                                return;
+                    None
+                }
+            };
+            let guarded = preview
+                .as_ref()
+                .is_some_and(|preview| preview.waiting_room_enabled);
+            let link_only = approval || guarded || ring.is_none();
+            let handle = if link_only {
+                // Nobody rings on this path, so the chat is told
+                // the call started, with the link to tap -- but
+                // only by whoever started it: the organiser who
+                // chose approval, or the fallback with nobody to
+                // ring. An invitee arriving at a guarded call
+                // announces nothing. A link WhatsApp would not
+                // preview is not announced; the join itself
+                // still runs and reports its failure.
+                if (approval || ring.is_none())
+                    && preview.is_some()
+                    && peer.is_conversation()
+                    && let Ok(to) = actions::jid(&peer)
+                {
+                    let (client, link) = (client.clone(), link.clone());
+                    tokio::spawn(async move {
+                        let group = peer.is_group();
+                        let text = call_started_text(&link, video_call, group);
+                        match actions::send_text(client, to, text, None, Vec::new(), group)
+                            .await
+                        {
+                            Ok(_) => {
+                                tracing::info!(group, "scheduled call started message sent");
                             }
-                            let group = peer.is_group();
-                            let text = call_started_text(&link, video_call, group);
-                            match actions::send_text(client, to, text, None, Vec::new(), group)
+                            Err(error) => {
+                                tracing::warn!(%error, "scheduled call started message failed");
+                            }
+                        }
+                    });
+                }
+                // Join once at the low level before the facade
+                // start (fix400): it is the only word on which
+                // call this link is, whose it is, whether this
+                // account may let people in, and whether it is
+                // itself waiting -- and approval can only be
+                // turned on against that live call. Plainly:
+                // the facade start below then joins the same
+                // link a second time, under a new generation;
+                // whether the approval set here survives that
+                // re-join is the server's word, not proven here,
+                // and the desk's log line says so. A low-level
+                // join refused is not the end: the facade join
+                // still runs and its answer is the one shown.
+                match client.voip().join_call_link(&link, media).await {
+                    Ok(join) => {
+                        let mut approval_set = false;
+                        if approval && join.is_admin {
+                            match client
+                                .voip()
+                                .set_approval_required(&join.call_id, &join.call_creator, true)
                                 .await
                             {
-                                Ok(_) => {
-                                    tracing::info!(group, "scheduled call started message sent");
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, "scheduled call started message failed");
-                                }
+                                Ok(()) => approval_set = true,
+                                Err(error) => tracing::warn!(
+                                    %error,
+                                    call = %join.call_id,
+                                    "approval could not be turned on for the scheduled call"
+                                ),
                             }
+                        } else if approval {
+                            tracing::warn!(
+                                call = %join.call_id,
+                                "approval was asked for but this account is not the call's admin;                                  it cannot turn approval on"
+                            );
+                        }
+                        let creator =
+                            ChatId::new(&join.call_creator.to_non_ad().to_string());
+                        let _ = told.try_send(CallProgress::LinkJoined {
+                            call_id: join.call_id.clone(),
+                            creator: creator.clone(),
+                            is_admin: join.is_admin,
+                            in_waiting_room: join.in_waiting_room,
+                            waiting_room_enabled: join.waiting_room_enabled,
+                            approval_set,
                         });
+                        if join.in_waiting_room {
+                            let _ = told.try_send(CallProgress::WaitingApproval);
+                        }
+                        // Whoever already waits in the room asks
+                        // now, not at the next snapshot. Never
+                        // this account itself.
+                        if join.is_admin
+                            && let Some(room) = &join.waiting_room
+                        {
+                            for user in &room.users {
+                                if own.contains(&user.jid.to_non_ad()) {
+                                    continue;
+                                }
+                                let _ = told.try_send(CallProgress::JoinRequested {
+                                    call_id: join.call_id.clone(),
+                                    creator: creator.clone(),
+                                    user: ChatId::new(
+                                        &user.jid.to_non_ad().to_string(),
+                                    ),
+                                });
+                            }
+                        }
                     }
-                    let voip = client.voip();
-                    let call = voip
-                        .call_link(&link, media)
-                        .audio(voice.microphone, voice.speaker);
-                    let call = match video_ends {
-                        Some((camera, screen)) => call.video(camera, screen),
-                        None => call,
-                    };
-                    Box::pin(call.start())
-                        .await
-                        .map_err(|error| ActionError::refused(&error))?
+                    Err(error) => tracing::warn!(
+                        %error,
+                        "low-level scheduled call link join refused;                          joining by the facade alone, approval state unproven"
+                    ),
+                }
+                let voip = client.voip();
+                let call = voip
+                    .call_link(&link, media)
+                    .audio(voice.microphone, voice.speaker);
+                let call = match video_ends {
+                    Some((camera, screen)) => call.video(camera, screen),
+                    None => call,
+                };
+                Box::pin(call.start())
+                    .await
+                    .map_err(|error| ActionError::refused(&error))?
+            } else {
+                match ring {
+                    Some(to) if peer.is_group() => {
+                        tracing::info!(
+                            "starting scheduled call as a group call ringing its members"
+                        );
+                        Box::pin(place_group_call(&client, &to, voice, video_ends)).await?
+                    }
+                    Some(to) => {
+                        tracing::info!(
+                            "starting scheduled call as a direct call ringing the invitee"
+                        );
+                        let voip = client.voip();
+                        let call = voip.call(&to).audio(voice.microphone, voice.speaker);
+                        let call = match video_ends {
+                            Some((camera, screen)) => call.video(camera, screen),
+                            None => call,
+                        };
+                        Box::pin(call.start())
+                            .await
+                            .map_err(|error| ActionError::refused(&error))?
+                    }
+                    // `link_only` above already took this case.
+                    None => unreachable!("no one to ring joins by link"),
                 }
             };
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
-        follow(started, signals, opus, false, cx)
+        follow(
+            started,
+            signals,
+            Some(early_signals),
+            opus,
+            false,
+            tell,
+            progress,
+            cx,
+        )
+    }
+
+    /// Lets `user` into call `call_id`'s waiting room (fix400),
+    /// whose organiser is `creator`, as a JoinRequested progress
+    /// named them.
+    pub fn admit_waiting_user(
+        &self,
+        call_id: &str,
+        creator: &ChatId,
+        user: &ChatId,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        self.waiting_room_answer(call_id, creator, user, true, cx)
+    }
+
+    /// Turns `user` away from call `call_id`'s waiting room
+    /// (fix400), whose organiser is `creator`.
+    pub fn deny_waiting_user(
+        &self,
+        call_id: &str,
+        creator: &ChatId,
+        user: &ChatId,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        self.waiting_room_answer(call_id, creator, user, false, cx)
+    }
+
+    fn waiting_room_answer(
+        &self,
+        call_id: &str,
+        creator: &ChatId,
+        user: &ChatId,
+        admit: bool,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        let (creator, user) = match (actions::jid(creator), actions::jid(user)) {
+            (Ok(creator), Ok(user)) => (creator, user),
+            (Err(error), _) | (_, Err(error)) => return Task::ready(Err(error)),
+        };
+        let call_id = call_id.to_owned();
+        self.connection.run(cx, move |client| async move {
+            let voip = client.voip();
+            let answered = if admit {
+                voip.admit_waiting_user(&call_id, &creator, &user).await
+            } else {
+                voip.deny_waiting_user(&call_id, &creator, &user).await
+            };
+            answered.map_err(|error| ActionError::refused(&error))
+        })
     }
 
     /// Answers `ring`, with `voice` as the call's sound and, when the
@@ -513,7 +736,8 @@ impl Protocol {
             let handle = started.map_err(|error| ActionError::refused(&error))?;
             Ok((handle, client.acquire_raw_node_forwarding()))
         });
-        follow(started, signals, opus, true, cx)
+        let (tell, progress) = async_channel::unbounded();
+        follow(started, signals, None, opus, true, tell, progress, cx).0
     }
 
     /// Turns `ring` down.
@@ -711,17 +935,64 @@ fn group_call_error(error: &dyn std::fmt::Display, others: Option<usize>) -> Act
 /// events and its end. `started` also gives what has the client hand over
 /// the raw signaling the call's watch reads the other end's microphone
 /// from, kept for as long as the watch runs.
+///
+/// `early_signals`, when given, is pumped into the same progress
+/// queue while `started` is still under way (fix400): a scheduled
+/// call's organiser alone in the link's room has no handle until
+/// somebody connects, and who is waiting to be let in arrives as
+/// signaling in exactly that wait. Only waiting-room snapshots
+/// are pumped early; everything else the watch's own buffered
+/// subscription replays once the handle lands. The progress
+/// receiver is returned beside the call so the desk can read it
+/// during the wait; it is the live call's own queue, read in one
+/// place.
 fn follow(
     started: Task<Result<(CallHandle, RawNodeLease), ActionError>>,
     signals: async_channel::Receiver<Arc<Event>>,
+    early_signals: Option<async_channel::Receiver<Arc<Event>>>,
     opus: async_channel::Sender<Vec<u8>>,
     answered: bool,
+    tell: async_channel::Sender<CallProgress>,
+    progress: async_channel::Receiver<CallProgress>,
     cx: &App,
-) -> Task<Result<LiveCall, ActionError>> {
+) -> (
+    Task<Result<LiveCall, ActionError>>,
+    async_channel::Receiver<CallProgress>,
+) {
     let executor = cx.background_executor().clone();
-    cx.background_spawn(async move {
-        let (handle, raw) = started.await?;
-        let (tell, progress) = async_channel::unbounded();
+    let early = progress.clone();
+    let started = cx.background_spawn(async move {
+        let (stop, stopped) = async_channel::bounded::<()>(1);
+        if let Some(early_signals) = early_signals {
+            let told = tell.clone();
+            executor
+                .spawn(async move {
+                    use futures::FutureExt as _;
+                    let mut waiting: HashSet<ChatId> = HashSet::new();
+                    loop {
+                        futures::select_biased! {
+                            _ = stopped.recv().fuse() => break,
+                            event = early_signals.recv().fuse() => {
+                                let Ok(event) = event else { break };
+                                let Event::IncomingCall(call) = event.as_ref() else {
+                                    continue;
+                                };
+                                if let CallAction::WaitingRoomUpdate { room } = &call.action {
+                                    for progress in waiting_progress(room, &mut waiting) {
+                                        let _ = told.try_send(progress);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                .detach();
+        }
+        let begun = started.await;
+        // The watch takes over from here; its buffered
+        // subscription replays whatever arrived in the wait.
+        let _ = stop.try_send(());
+        let (handle, raw) = begun?;
         let watch = Watch::new(handle.call_id(), answered);
         let watching = watch.run(handle.clone(), signals, opus, tell);
         executor
@@ -731,7 +1002,8 @@ fn follow(
             })
             .detach();
         Ok(LiveCall { handle, progress })
-    })
+    });
+    (started, early)
 }
 
 #[cfg(test)]

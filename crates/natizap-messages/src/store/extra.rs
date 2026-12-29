@@ -57,8 +57,11 @@ pub(super) fn encode(extra: &Extra) -> String {
         )
         .collect::<Vec<_>>()
         .join("\n"),
+        // fix400 appends approval last, so a row kept before it
+        // (seven fields after "scheduled") still reads, as no
+        // approval -- the choice only the organiser's copy holds.
         Extra::ScheduledCall(call) => format!(
-            "scheduled\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "scheduled\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             clean(&call.title),
             clean(call.description.as_deref().unwrap_or_default()),
             call.start,
@@ -66,6 +69,7 @@ pub(super) fn encode(extra: &Extra) -> String {
             u8::from(call.video),
             clean(call.join_link.as_deref().unwrap_or_default()),
             u8::from(call.canceled),
+            u8::from(call.approval_required),
         ),
         Extra::Buttons(buttons) => std::iter::once(format!(
             "buttons\t{}",
@@ -144,7 +148,8 @@ pub(super) fn decode(stored: &str) -> Option<Extra> {
             video,
             join_link,
             canceled,
-        ] => Some(Extra::ScheduledCall(ScheduledCall {
+            rest @ ..,
+        ] if rest.len() <= 1 => Some(Extra::ScheduledCall(ScheduledCall {
             title: (*title).to_owned(),
             description: filled(description),
             start: start.parse().ok()?,
@@ -152,6 +157,8 @@ pub(super) fn decode(stored: &str) -> Option<Extra> {
             video: *video == "1",
             join_link: filled(join_link),
             canceled: *canceled == "1",
+            // Absent in rows kept before fix400.
+            approval_required: rest.first() == Some(&"1"),
         })),
         ["buttons", footer] => Some(Extra::Buttons(Buttons {
             footer: Some((*footer).to_owned()).filter(|footer| !footer.is_empty()),
@@ -287,8 +294,18 @@ mod tests {
             video: true,
             join_link: Some("https://call.whatsapp.com/video/tok".into()),
             canceled: false,
+            approval_required: true,
         });
         assert_eq!(decode(&encode(&call)), Some(call));
+        // A row kept before fix400 has no approval field and
+        // reads as no approval, not as a lost invitation.
+        let old = "scheduled\tYa's call\t\t1767000000\t1767001800\t1\t\
+                   https://call.whatsapp.com/video/tok\t0";
+        let Some(Extra::ScheduledCall(read)) = decode(old) else {
+            panic!("an old scheduled row must still read");
+        };
+        assert!(!read.approval_required);
+        assert_eq!(read.title, "Ya's call");
     }
 
     #[test]

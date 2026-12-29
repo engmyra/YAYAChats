@@ -19,7 +19,9 @@ use natizap_profiles::ProfilePictures;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Menu, Tr as _, avatar};
 
-use crate::bar::{CallPoppedOut, camera_button, mute_button, phase_line, screen_button};
+use crate::bar::{
+    CallPoppedOut, camera_button, join_request_prompt, mute_button, phase_line, screen_button,
+};
 use crate::captions::{captions_button, captions_dialog, captions_strip, translate_button};
 use crate::desk::{CallDesk, CallLayout, CallShown, Phase};
 use crate::keys::HANG_UP;
@@ -197,6 +199,7 @@ impl CallStage {
             .rounded_full()
             .bg(theme.glass_fill())
             .map(|capsule| theme.glass(capsule))
+            .children(join_request_prompt(call, &self.desk, cx))
             .child(mute_button(
                 call,
                 cx,

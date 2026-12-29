@@ -197,9 +197,17 @@ impl Root {
         // Join call on a scheduled-call invitation card (fix382).
         cx.subscribe(
             conversation,
-            |root, _, ScheduledCallJoinRequested { peer, link, video }, cx| {
+            |root,
+             _,
+             ScheduledCallJoinRequested {
+                 peer,
+                 link,
+                 video,
+                 approval_required,
+             },
+             cx| {
                 root.desk.update(cx, |desk, cx| {
-                    desk.join_link(peer.clone(), link.clone(), *video, cx);
+                    desk.join_link(peer.clone(), link.clone(), *video, *approval_required, cx);
                 });
             },
         )

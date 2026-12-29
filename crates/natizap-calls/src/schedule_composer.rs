@@ -25,13 +25,32 @@ pub struct ScheduleDropped;
 /// How long a scheduled call may run, in minutes.
 const DURATIONS: [i64; 4] = [15, 30, 60, 120];
 
+/// The switches a scheduled call is written with. Approval is
+/// off unless the organiser turns it on (fix400): a call that
+/// suddenly held its invitees in a waiting room because a dialog
+/// defaulted that way would read as a broken join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Options {
+    video: bool,
+    approval_required: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            video: true,
+            approval_required: false,
+        }
+    }
+}
+
 /// A scheduled call being written.
 #[derive(Debug)]
 pub struct ScheduleComposer {
     title: Entity<TextInput>,
     when: Entity<DateTimePicker>,
     minutes: i64,
-    video: bool,
+    options: Options,
 }
 
 impl EventEmitter<ScheduleWritten> for ScheduleComposer {}
@@ -46,7 +65,7 @@ impl ScheduleComposer {
             title,
             when: cx.new(|_| DateTimePicker::soon()),
             minutes: 30,
-            video: true,
+            options: Options::default(),
         }
     }
 
@@ -54,15 +73,24 @@ impl ScheduleComposer {
     fn call(&self, cx: &Context<Self>) -> Option<ScheduledCall> {
         let title = self.title.read(cx).text().trim().to_owned();
         let start = self.when.read(cx).timestamp()?;
-        (!title.is_empty() && start > Local::now().timestamp()).then_some(ScheduledCall {
-            title,
-            description: None,
-            start,
-            end: Some(start + self.minutes * 60),
-            video: self.video,
-            join_link: None,
-            canceled: false,
-        })
+        (!title.is_empty() && start > Local::now().timestamp())
+            .then(|| written(title, start, self.minutes, self.options))
+    }
+}
+
+/// The call the dialog's fields make: no join link yet (it is
+/// made when the invitations go out), never canceled, and the
+/// approval choice as the organiser left the switch.
+fn written(title: String, start: i64, minutes: i64, options: Options) -> ScheduledCall {
+    ScheduledCall {
+        title,
+        description: None,
+        start,
+        end: Some(start + minutes * 60),
+        video: options.video,
+        join_link: None,
+        canceled: false,
+        approval_required: options.approval_required,
     }
 }
 
@@ -122,15 +150,41 @@ impl Render for ScheduleComposer {
                     .items_center()
                     .justify_between()
                     .child(div().text_size(px(14.0)).child(cx.tr("Video call")))
-                    .child(Switch::new("schedule-video", self.video).on_toggle({
-                        let composer = composer.clone();
-                        move |on, _, cx| {
-                            let _ = composer.update(cx, |composer, cx| {
-                                composer.video = on;
-                                cx.notify();
-                            });
-                        }
-                    })),
+                    .child(
+                        Switch::new("schedule-video", self.options.video).on_toggle({
+                            let composer = composer.clone();
+                            move |on, _, cx| {
+                                let _ = composer.update(cx, |composer, cx| {
+                                    composer.options.video = on;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .child(cx.tr("Need approval to join")),
+                    )
+                    .child(
+                        Switch::new("schedule-approval", self.options.approval_required).on_toggle(
+                            {
+                                let composer = composer.clone();
+                                move |on, _, cx| {
+                                    let _ = composer.update(cx, |composer, cx| {
+                                        composer.options.approval_required = on;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -177,4 +231,26 @@ fn field(input: &Entity<TextInput>, theme: Theme) -> Div {
         .border_1()
         .border_color(rgb(theme.line))
         .child(input.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_is_off_unless_the_organiser_turns_it_on() {
+        let call = written("Planning".into(), 1_900_000_000, 30, Options::default());
+        assert!(call.video);
+        assert!(!call.approval_required);
+        let guarded = written(
+            "Planning".into(),
+            1_900_000_000,
+            30,
+            Options {
+                approval_required: true,
+                ..Options::default()
+            },
+        );
+        assert!(guarded.approval_required);
+    }
 }

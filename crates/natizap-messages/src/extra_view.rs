@@ -295,6 +295,18 @@ fn scheduled_card(
     if let Some(description) = &call.description {
         card = card.child(div().text_size(px(13.0)).child(description.clone()));
     }
+    // Only the organiser's own copy knows this (fix400): the
+    // invitation WhatsApp carries has no approval field, so an
+    // invitee's card never says it -- they learn it in the
+    // waiting room itself.
+    if call.approval_required {
+        card = card.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Need approval to join")),
+        );
+    }
     if call.canceled {
         return card.child(
             div()

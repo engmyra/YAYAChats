@@ -98,6 +98,9 @@ pub enum Phase {
     Ringing,
     /// Answered, the sound not flowing yet.
     Connecting,
+    /// In the call's waiting room (fix400), waiting for the
+    /// organiser to let this account in.
+    WaitingApproval,
     /// Under way since `since`.
     Live {
         /// When the two ends started hearing each other.
@@ -121,6 +124,9 @@ pub struct CallShown {
     pub video: Option<VideoShown>,
     /// The other end asks to turn the call into a video call.
     pub video_requested: bool,
+    /// Who is in the waiting room asking to join (fix400), by
+    /// address and the name they show under, oldest first.
+    pub join_requests: Vec<(ChatId, SharedString)>,
     /// How loud the other end plays, as the user set them.
     pub peer_loudness: Loudness,
     /// Whether the user hears the other end.
@@ -180,6 +186,14 @@ impl VideoShown {
     }
 }
 
+/// One person waiting to be let into the call (fix400).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct JoinRequest {
+    pub(super) call_id: String,
+    pub(super) creator: ChatId,
+    pub(super) user: ChatId,
+}
+
 /// The one call natizap is in, from placing or answering it until shortly
 /// after it ends.
 struct Call {
@@ -199,6 +213,13 @@ struct Call {
     video: Option<CallVideo>,
     /// The other end asks to turn the call into a video call.
     video_request: Option<VideoRequest>,
+    /// Who waits to be let into this call (fix400), oldest
+    /// first, each as the progress named them: the call, its
+    /// organiser and the waiting user, which answering needs.
+    join_requests: Vec<JoinRequest>,
+    /// This call joined by its link's room (fix400), so a handle
+    /// landing means admitted with media up, not still ringing.
+    link_joined: bool,
     /// The microphone and speaker, open while the call is.
     audio: Option<CallAudio>,
     /// Live captions, while on.
@@ -496,6 +517,11 @@ impl CallDesk {
                 sharing: video.sharing,
             }),
             video_requested: call.video_request.is_some(),
+            join_requests: call
+                .join_requests
+                .iter()
+                .map(|request| (request.user.clone(), self.log.read(cx).title(&request.user)))
+                .collect(),
             peer_loudness: self.peer_loudness(),
             listening: call.listening,
             peer_microphone: call.peer_microphone,
@@ -542,7 +568,17 @@ impl CallDesk {
     /// Joins the scheduled call at `link` (fix382), shown and filed
     /// under `peer`, the chat its invitation is in, with the camera
     /// on for a `video` call, unless a call is under way already.
-    pub fn join_link(&mut self, peer: ChatId, link: String, video: bool, cx: &mut Context<Self>) {
+    /// With `approval` (fix400) joiners wait to be let in: the
+    /// call starts in its link's room, nobody rings, and who
+    /// asks to join is shown for approval.
+    pub fn join_link(
+        &mut self,
+        peer: ChatId,
+        link: String,
+        video: bool,
+        approval: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.call.is_some() {
             return;
         }
@@ -567,7 +603,7 @@ impl CallDesk {
             peer,
             at,
             video,
-            begin: Begin::JoinLink(link, ends),
+            begin: Begin::JoinLink(link, approval, ends),
             message: None,
         };
         self.start(call, cx);
@@ -676,6 +712,68 @@ impl CallDesk {
             let told = live.set_muted(call.muted, cx);
             logged(told, "could not tell the other end of the microphone", cx);
         }
+        cx.notify();
+    }
+
+    /// Lets `user` in from the waiting room (fix400).
+    pub fn approve_join(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        self.answer_join(user, true, cx);
+    }
+
+    /// Turns `user` away from the waiting room (fix400).
+    pub fn decline_join(&mut self, user: &ChatId, cx: &mut Context<Self>) {
+        self.answer_join(user, false, cx);
+    }
+
+    /// Answers `user`'s request to join: the prompt goes at
+    /// once, and comes back if WhatsApp refuses the answer --
+    /// a prompt that vanished on a refusal would leave the
+    /// waiting person with nobody able to let them in.
+    fn answer_join(&mut self, user: &ChatId, admit: bool, cx: &mut Context<Self>) {
+        let Some(call) = self.call.as_mut() else {
+            return;
+        };
+        let Some(at) = call
+            .join_requests
+            .iter()
+            .position(|request| &request.user == user)
+        else {
+            return;
+        };
+        let request = call.join_requests.remove(at);
+        let serial = call.serial;
+        let protocol = self.protocol.read(cx);
+        let answered = if admit {
+            protocol.admit_waiting_user(&request.call_id, &request.creator, &request.user, cx)
+        } else {
+            protocol.deny_waiting_user(&request.call_id, &request.creator, &request.user, cx)
+        };
+        natizap_ui::log_note(&format!(
+            "scheduled call waiting room: {} {}",
+            if admit { "admitting" } else { "denying" },
+            request.user.as_str()
+        ));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = answered.await {
+                natizap_ui::log_note(&format!(
+                    "scheduled call waiting room: answer refused for {}: {error}; \
+                     the request is shown again",
+                    request.user.as_str()
+                ));
+                let _ = this.update(cx, |desk, cx| {
+                    if let Some(call) = desk.current(serial)
+                        && !call
+                            .join_requests
+                            .iter()
+                            .any(|waiting| waiting.user == request.user)
+                    {
+                        call.join_requests.push(request);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 }

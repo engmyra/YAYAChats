@@ -13,7 +13,9 @@ use natizap_protocol::{
 
 use super::message::play_instead;
 use super::sharing::Sharing;
-use super::{Call, CallDesk, CallVideo, ENDED_SHOWN, FORMAT, Going, Phase, Reached, voice};
+use super::{
+    Call, CallDesk, CallVideo, ENDED_SHOWN, FORMAT, Going, JoinRequest, Phase, Reached, voice,
+};
 use crate::quality::QualityWatch;
 use crate::ringtone::Ringing;
 use crate::volume::{Listening, PeerMicrophone};
@@ -37,9 +39,10 @@ pub(super) enum Begin {
     Place(Option<Video>),
     /// Answering a call that rings.
     Answer(Ring, Option<Video>),
-    /// Joining a scheduled call by its link (fix382), with video's
-    /// ends for a video call.
-    JoinLink(String, Option<Video>),
+    /// Joining a scheduled call by its link (fix382), with
+    /// approval for joiners or not (fix400) and video's ends
+    /// for a video call.
+    JoinLink(String, bool, Option<Video>),
 }
 
 impl Begin {
@@ -47,18 +50,29 @@ impl Begin {
         matches!(self, Self::Answer(..))
     }
 
-    /// Asks `protocol` to begin the call with `voice`.
+    /// Asks `protocol` to begin the call with `voice`. A link
+    /// join also gives its progress queue at once (fix400): who
+    /// is waiting to be let in is told while the join is still
+    /// under way, before any handle exists, and that queue --
+    /// the live call's own -- is then the one place read.
     fn with(
         self,
         peer: &ChatId,
         voice: Voice,
         protocol: &Protocol,
         cx: &App,
-    ) -> Task<Result<LiveCall, ActionError>> {
+    ) -> (
+        Task<Result<LiveCall, ActionError>>,
+        Option<async_channel::Receiver<CallProgress>>,
+    ) {
         match self {
-            Self::Place(video) => protocol.place_call(peer, voice, video, cx),
-            Self::Answer(ring, video) => protocol.answer_call(&ring, voice, video, cx),
-            Self::JoinLink(link, video) => protocol.join_call_link(&link, peer, voice, video, cx),
+            Self::Place(video) => (protocol.place_call(peer, voice, video, cx), None),
+            Self::Answer(ring, video) => (protocol.answer_call(&ring, voice, video, cx), None),
+            Self::JoinLink(link, approval, video) => {
+                let (started, progress) =
+                    protocol.join_call_link(&link, peer, approval, voice, video, cx);
+                (started, Some(progress))
+            }
         }
     }
 }
@@ -132,10 +146,33 @@ impl CallDesk {
                 {
                     ports.microphone = play_instead(ports.microphone, samples, live, done);
                 }
-                Some(begin.with(&calling, voice(ports), desk.protocol.read(cx), cx))
+                let (started, early) =
+                    begin.with(&calling, voice(ports), desk.protocol.read(cx), cx);
+                // A link join's progress is read from now, not
+                // from when its handle lands (fix400): the
+                // organiser alone in the room has no handle
+                // until somebody connects, and the waiting
+                // people must be answerable before then. This
+                // reader stays the queue's one reader after the
+                // handle lands too.
+                let early_taken = early.is_some();
+                if let Some(progress) = early {
+                    cx.spawn(async move |this, cx| {
+                        while let Ok(step) = progress.recv().await {
+                            if this
+                                .update(cx, |desk, cx| desk.step(serial, step, cx))
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                Some((started, early_taken))
             });
             // Hung up while the sound opened: nothing to begin.
-            let Ok(Some(started)) = begun else {
+            let Ok(Some((started, early_taken))) = begun else {
                 return;
             };
             let live = match started.await {
@@ -150,6 +187,11 @@ impl CallDesk {
             let progress = live.progress();
             let going = this.update(cx, |desk, cx| desk.going(serial, live, cx));
             if !matches!(going, Ok(true)) {
+                return;
+            }
+            // A link join's queue already has its reader, above;
+            // a second one would steal steps from it.
+            if early_taken {
                 return;
             }
             while let Ok(step) = progress.recv().await {
@@ -177,6 +219,8 @@ impl CallDesk {
             going: Going::Starting,
             video,
             video_request: None,
+            join_requests: Vec::new(),
+            link_joined: false,
             audio: None,
             captions: None,
             recording: None,
@@ -229,11 +273,27 @@ impl CallDesk {
         let told = live.set_muted(call.muted, cx);
         logged(told, "could not tell the other end of the microphone", cx);
         call.going = Going::Live(live);
-        call.phase = if call.incoming {
+        // A link join's handle lands only once admitted with
+        // the relay allocated (fix400) -- the library waits
+        // inside the join for both -- so it is live, not
+        // ringing, and a waiting-room phase is over.
+        let link_live = call.link_joined;
+        if link_live {
+            call.reached.answered = true;
+            call.reached.connected = true;
+        }
+        call.phase = if link_live {
+            Phase::Live {
+                since: Instant::now(),
+            }
+        } else if call.incoming {
             Phase::Connecting
         } else {
             Phase::Calling
         };
+        if link_live {
+            call.ticking = Some(tick(serial, cx));
+        }
         if call.video.is_some() {
             self.open_camera(cx);
         }
@@ -252,12 +312,86 @@ impl CallDesk {
         };
         match step {
             CallProgress::Ringing => {
-                if !call.reached.answered {
+                if !call.reached.answered && call.phase != Phase::WaitingApproval {
                     call.phase = Phase::Ringing;
                 }
             }
             CallProgress::Answered => call.reached.answered = true,
             CallProgress::Connected => call.reached.connected = true,
+            CallProgress::LinkJoined {
+                call_id,
+                creator,
+                is_admin,
+                in_waiting_room,
+                waiting_room_enabled,
+                approval_set,
+            } => {
+                call.link_joined = true;
+                // The decisive line for the log Boss can send
+                // (fix400): tracing goes to a console a Windows
+                // release drops. Plain about what is unproven:
+                // approval was set against the low-level join,
+                // and the facade join that follows is a second
+                // join of the same link.
+                natizap_ui::log_note(&format!(
+                    "scheduled call link joined: call={call_id} creator={} \
+                     is_admin={is_admin} in_waiting_room={in_waiting_room} \
+                     waiting_room_enabled={waiting_room_enabled} \
+                     approval_set={approval_set}; facade re-join follows, \
+                     approval surviving it is unproven",
+                    creator.as_str()
+                ));
+                // The handle may have landed before this step
+                // was read: then the call is live already, as
+                // `going` would have made it.
+                if call.going.live().is_some()
+                    && !matches!(call.phase, Phase::Live { .. } | Phase::Ended(_))
+                {
+                    call.reached.answered = true;
+                    call.reached.connected = true;
+                    call.phase = Phase::Live {
+                        since: Instant::now(),
+                    };
+                    call.ticking = Some(tick(serial, cx));
+                }
+                return cx.notify();
+            }
+            CallProgress::WaitingApproval => {
+                natizap_ui::log_note("scheduled call: waiting for approval to join");
+                if !matches!(call.phase, Phase::Live { .. } | Phase::Ended(_)) {
+                    call.phase = Phase::WaitingApproval;
+                }
+                return cx.notify();
+            }
+            CallProgress::JoinRequested {
+                call_id,
+                creator,
+                user,
+            } => {
+                // The same request can be told twice -- pumped
+                // early, then replayed by the watch -- and is
+                // one prompt either way.
+                if !call
+                    .join_requests
+                    .iter()
+                    .any(|waiting| waiting.user == user)
+                {
+                    natizap_ui::log_note(&format!(
+                        "scheduled call waiting room: {} wants to join",
+                        user.as_str()
+                    ));
+                    call.join_requests.push(JoinRequest {
+                        call_id,
+                        creator,
+                        user,
+                    });
+                }
+                return cx.notify();
+            }
+            CallProgress::JoinRequestGone { user } => {
+                call.join_requests.retain(|waiting| waiting.user != user);
+                return cx.notify();
+            }
             CallProgress::Ended(end) => return self.finish(serial, &end, cx),
             CallProgress::PeerVideo(on) => {
                 // A share that started before the other end answered
@@ -361,6 +495,7 @@ impl CallDesk {
         // The camera goes off with the call.
         let video = call.video.take().is_some();
         call.video_request = None;
+        call.join_requests.clear();
         call.ticking = None;
         call.phase = Phase::Ended(end.clone());
         if let Some(live) = call.going.live() {

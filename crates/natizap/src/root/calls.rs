@@ -168,9 +168,17 @@ impl Root {
             // Join on an Upcoming scheduled call (fix382).
             cx.subscribe(
                 &pane,
-                |root, _, ScheduledJoinRequested { peer, link, video }, cx| {
+                |root,
+                 _,
+                 ScheduledJoinRequested {
+                     peer,
+                     link,
+                     video,
+                     approval_required,
+                 },
+                 cx| {
                     root.desk.update(cx, |desk, cx| {
-                        desk.join_link(peer.clone(), link.clone(), *video, cx);
+                        desk.join_link(peer.clone(), link.clone(), *video, *approval_required, cx);
                     });
                 },
             )

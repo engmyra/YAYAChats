@@ -62,6 +62,9 @@ pub struct ScheduledJoinRequested {
     pub link: String,
     /// With the camera on.
     pub video: bool,
+    /// Joiners wait for approval (fix400), as this account's own
+    /// Upcoming row remembers choosing.
+    pub approval_required: bool,
 }
 
 impl CallsPane {
@@ -103,6 +106,9 @@ impl CallsPane {
             .filter(|_| !scheduled.as_ref().is_some_and(|s| s.canceled))
             .map(|link| {
                 let (peer, video) = (chat.clone(), call.video);
+                let approval_required = scheduled
+                    .as_ref()
+                    .is_some_and(|scheduled| scheduled.approval_required);
                 Button::new(SharedString::from(format!("join-{}", call.id)))
                     .label(cx.tr("Join"))
                     .icon(if video { Icon::Video } else { Icon::Call })
@@ -113,6 +119,7 @@ impl CallsPane {
                             peer: peer.clone(),
                             link: link.clone(),
                             video,
+                            approval_required,
                         });
                     }))
             });
@@ -148,7 +155,20 @@ impl CallsPane {
                             .truncate()
                             .text_size(px(12.5))
                             .text_color(rgb(theme.muted))
-                            .child(format!("{organizer} \u{b7} {}", upcoming_when(call, cx))),
+                            .child(
+                                if scheduled
+                                    .as_ref()
+                                    .is_some_and(|scheduled| scheduled.approval_required)
+                                {
+                                    format!(
+                                        "{organizer} \u{b7} {} \u{b7} {}",
+                                        upcoming_when(call, cx),
+                                        cx.tr("Need approval to join")
+                                    )
+                                } else {
+                                    format!("{organizer} \u{b7} {}", upcoming_when(call, cx))
+                                },
+                            ),
                     ),
             )
             .children(join)

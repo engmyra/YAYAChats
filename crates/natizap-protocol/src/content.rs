@@ -175,6 +175,13 @@ pub struct ScheduledCall {
     pub join_link: Option<String>,
     /// The organiser called it off.
     pub canceled: bool,
+    /// People joining by the link wait for the organiser to let
+    /// them in (fix400). Local only: WhatsApp's invitation carries
+    /// no such field -- approval is a property of the live call's
+    /// waiting room, turned on when the organiser starts it -- so
+    /// an invitation read from WhatsApp always has this `false`,
+    /// and only the organiser's own copy remembers the choice.
+    pub approval_required: bool,
 }
 
 /// A start/end as Unix seconds, whether the sender wrote
@@ -220,6 +227,7 @@ impl ScheduledCall {
                         .is_some_and(|link| link.contains("/video/")),
                     join_link,
                     canceled: event.is_canceled == Some(true),
+                    approval_required: false,
                 });
             }
         }
@@ -237,6 +245,7 @@ impl ScheduledCall {
                 canceled: invite.is_canceled == Some(true)
                     || invite.status
                         == Some(wa::message::event_invite_message::EventStatus::CANCELED),
+                approval_required: false,
             });
         }
         let creation = message.scheduled_call_creation_message.as_option()?;
@@ -251,6 +260,7 @@ impl ScheduledCall {
             ),
             join_link: None,
             canceled: false,
+            approval_required: false,
         })
     }
 }

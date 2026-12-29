@@ -1255,6 +1255,7 @@ mod tests {
             video: true,
             join_link: None,
             canceled: false,
+            approval_required: false,
         };
         let params = scheduled_event_params(&call, "https://call.whatsapp.com/video/abc".into());
         assert_eq!(params.name, "Planning");

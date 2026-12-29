@@ -411,6 +411,9 @@ pub struct ScheduledCallJoinRequested {
     pub link: String,
     /// With the camera on.
     pub video: bool,
+    /// Joiners wait for approval (fix400), as this account's own
+    /// copy of the invitation remembers choosing.
+    pub approval_required: bool,
 }
 
 impl EventEmitter<ScheduledCallJoinRequested> for ConversationView {}
@@ -1386,6 +1389,7 @@ impl ConversationView {
             peer: chat,
             link,
             video: call.video,
+            approval_required: call.approval_required,
         });
     }
 
