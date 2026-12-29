@@ -25,7 +25,7 @@ use crate::carousel::Carousel;
 use crate::emoji::EmojiPicker;
 use crate::items::{Bubble, Item, MediaView};
 use crate::keys::{FindInChat, SumUpChat};
-use crate::log::{DocumentReady, MessageLog, Pane, SendFailed, SoundFailed, SoundReady};
+use crate::log::{DocumentReady, MessageLog, OpenChat, Pane, SendFailed, SoundFailed, SoundReady};
 use crate::media_browser::MediaBrowser;
 use crate::poll::Ballot;
 use crate::poll_composer::PollComposer;
@@ -274,6 +274,14 @@ pub struct ConversationView {
     recording_for: Option<ChatId>,
     /// A voice note recorded and waiting to be listened to and sent.
     pending_voice: Option<recorder::PendingVoice>,
+    /// The chat a recording was left behind in, while the
+    /// keep-or-discard question stands over the chat moved to
+    /// (fix419): Keep stops it into that chat's voice draft,
+    /// Discard throws it away, and backing out returns there.
+    recording_prompt: Option<OpenChat>,
+    /// The chat shown last, whole: returning to it after the
+    /// recording question needs more than its address.
+    shown_open: Option<OpenChat>,
     /// Why the microphone would not record, shown for a while.
     mic_problem: Option<SharedString>,
     /// A bubble's text was just copied, shown for a while.
@@ -441,6 +449,16 @@ pub struct ChatRequested {
 
 impl EventEmitter<ChatRequested> for ConversationView {}
 
+/// The user backed out of leaving a recording behind (fix419):
+/// show the chat it belongs to again, recording still under way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingReturnRequested {
+    /// The chat the recording belongs to.
+    pub chat: OpenChat,
+}
+
+impl EventEmitter<RecordingReturnRequested> for ConversationView {}
+
 impl EventEmitter<ContactsRequested> for ConversationView {}
 
 impl EventEmitter<ChatClosed> for ConversationView {}
@@ -473,7 +491,12 @@ impl ConversationView {
         let messages = ListState::new(0, ListAlignment::Bottom, px(600.0));
         Self::watch_scroll(&messages, cx);
         Self::restore_drafts(&log, cx);
-        let composer = cx.new(|cx| TextInput::new("Message", cx).wrapping().menu_from_owner().accepting_pasted_files());
+        let composer = cx.new(|cx| {
+            TextInput::new("Message", cx)
+                .wrapping()
+                .menu_from_owner()
+                .accepting_pasted_files()
+        });
         let reminder_at = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         let rename_input = cx.new(|cx| TextInput::new("New file name", cx));
         let note_input = cx.new(|cx| TextInput::new("Note", cx).wrapping());
@@ -638,6 +661,8 @@ impl ConversationView {
             recorder: None,
             recording_for: None,
             pending_voice: None,
+            recording_prompt: None,
+            shown_open: None,
             mic_problem: None,
             copied: false,
             media_notice: None,
@@ -668,13 +693,14 @@ impl ConversationView {
     }
 
     fn follow(&mut self, log: &Entity<MessageLog>, window: &mut Window, cx: &mut Context<Self>) {
-        let (open, unread, items) = {
+        let (open, open_whole, unread, items) = {
             let log = log.read(cx);
-            let open = log
-                .open_chat(self.pane)
+            let open_whole = log.open_chat(self.pane).cloned();
+            let open = open_whole
+                .as_ref()
                 .map(|chat| SharedString::from(chat.id.as_str().to_owned()));
             let unread = log.open_chat(self.pane).map_or(0, |chat| chat.unread);
-            (open, unread, log.shared_items(self.pane))
+            (open, open_whole, unread, log.shared_items(self.pane))
         };
         let ids = items.iter().filter_map(|item| match item {
             Item::Bubble(bubble) => Some(&bubble.id),
@@ -687,6 +713,24 @@ impl ConversationView {
         }
         let same_chat = open == self.shown_chat;
         if !same_chat {
+            // Leaving the chat a recording (or its kept preview)
+            // belongs to asks keep or discard (fix419), instead
+            // of the recording bar silently following into the
+            // new chat. The question stands over the chat moved
+            // to; backing out of it returns.
+            let recording_chat = self
+                .recording_for
+                .clone()
+                .or_else(|| self.pending_voice.as_ref().map(|pending| pending.chat_id()));
+            if let (Some(recording_chat), Some(left_whole)) =
+                (recording_chat, self.shown_open.clone())
+                && left_whole.id == recording_chat
+                && open_whole
+                    .as_ref()
+                    .is_none_or(|chat| chat.id != recording_chat)
+            {
+                self.recording_prompt = Some(left_whole);
+            }
             let left = std::mem::replace(&mut self.shown_chat, open);
             let opened = self.shown_chat.clone();
             self.swap_drafts(left.clone(), opened.as_ref(), window, cx);
@@ -731,6 +775,7 @@ impl ConversationView {
             window.focus(&focus, cx);
             self.refocus = true;
         }
+        self.shown_open = open_whole;
         // Files dropped on this chat's row in the list stage now that
         // it is the shown chat, after the draft swap above.
         if let Some((person, bubble)) = self.pending_private_reply.take() {
@@ -928,6 +973,13 @@ impl ConversationView {
     /// open. Escape reaches here when the keyboard is not inside
     /// the dialog itself, which answers Escape on its own.
     fn close_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        // Backing out of the recording question stays with the
+        // recording (fix419): it is never thrown away by a
+        // dismissal.
+        if self.recording_prompt.is_some() {
+            self.stay_with_recording(cx);
+            return true;
+        }
         let closed = if self
             .marking
             .as_mut()
@@ -1336,6 +1388,7 @@ impl Render for ConversationView {
             .children(self.thread_panel(cx))
             .children(self.chat_menu(cx))
             .children(self.export_dialog(cx))
+            .children(self.recording_dialog(cx))
             .children(self.media_notice_pill(window, cx))
             .into_any_element()
     }

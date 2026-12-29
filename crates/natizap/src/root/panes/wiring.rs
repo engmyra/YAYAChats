@@ -10,7 +10,7 @@ use natizap_messages::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView,
     DocumentTabClosed, DocumentTabRequested, MaximizeToggled, MediaBrowserChanged, MessageLog,
     MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken, PlayRequested,
-    ScheduledCallCalendarRequested, ScheduledCallJoinRequested,
+    RecordingReturnRequested, ScheduledCallCalendarRequested, ScheduledCallJoinRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
@@ -110,6 +110,20 @@ impl Root {
                 root.close_document_tab(id, cx);
             }
         })
+        .detach();
+        // Backing out of leaving a recording behind returns to
+        // its chat in this pane (fix419).
+        cx.subscribe(
+            &view,
+            move |root, _, request: &RecordingReturnRequested, cx| {
+                if let Some(id) = root.own_pane(pane) {
+                    root.place = crate::root::Place::Chats;
+                    root.show_chat_in(id, request.chat.clone(), cx);
+                    root.light_focused(cx);
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         Self::place_calls(&view, window, cx);
         Self::take_plans(&view, cx);

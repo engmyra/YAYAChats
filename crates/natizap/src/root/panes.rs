@@ -286,18 +286,28 @@ impl Root {
     /// Shows `chat` in the focused pane, in its passing tab, and lights it
     /// in the list.
     pub(super) fn show_chat(&mut self, chat: OpenChat, cx: &mut Context<Self>) {
-        self.chats.read(cx).open(Some(chat.id.clone()));
-        let (id, pane) = (chat.id.clone(), self.focused_pane());
         let focused = self.panes.tree.focused();
-        self.tabs_mut(focused).look_at(TabChat(chat.clone(), None));
+        self.show_chat_in(focused, chat, cx);
+    }
+
+    /// Shows `chat` in pane `id`, in its passing tab, and lights
+    /// it in the list: returning to a recording's chat (fix419)
+    /// lands in the pane the recording was left in, focused or
+    /// not.
+    pub(super) fn show_chat_in(&mut self, id: PaneId, chat: OpenChat, cx: &mut Context<Self>) {
+        self.chats.read(cx).open(Some(chat.id.clone()));
+        let (chat_id, pane) = (chat.id.clone(), self.pane(id));
+        self.focus_pane(id, cx);
+        self.tabs_mut(id).look_at(TabChat(chat.clone(), None));
         // A chat shown over a document's tab leaves the reader:
         // the document tab stays, showing it again reopens it.
-        self.focused_view()
-            .update(cx, |view, cx| view.leave_document_tab(cx));
+        if let Some(view) = self.panes.views.get(&id).cloned() {
+            view.update(cx, |view, cx| view.leave_document_tab(cx));
+        }
         self.messages
             .update(cx, |messages, cx| messages.open(pane, chat, cx));
         self.chat_list
-            .update(cx, |list, cx| list.show(Some(&id), cx));
+            .update(cx, |list, cx| list.show(Some(&chat_id), cx));
     }
 
     /// Maximizes `pane`, or gives the other panes their room back.

@@ -4,14 +4,14 @@
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, SharedString, div, px, rgb, svg};
+use gpui::{App, Context, Div, SharedString, Window, div, px, rgb, svg};
 use natizap_playback::{Clip, Heard, RecordError, Recorder};
 use natizap_protocol::ChatId;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon};
+use natizap_ui::{AlertDialog, Button, ButtonSize, ButtonVariant, Icon};
 
-use super::ConversationView;
+use super::{ConversationView, RecordingReturnRequested};
 
 /// How often the recording's clock and waveform are redrawn: a
 /// bar a tenth of a second, as [`Recorder::wave`] hands them.
@@ -62,6 +62,21 @@ impl ConversationView {
         else {
             return;
         };
+        // A kept voice draft waits in another chat (fix419):
+        // recording here would throw it away when this note is
+        // kept, so say so instead of losing it silently.
+        if self
+            .pending_voice
+            .as_ref()
+            .is_some_and(|pending| pending.chat != chat)
+        {
+            self.show_problem(
+                cx.tr("A kept voice note waits in its chat. Send or discard it there first.")
+                    .into(),
+                cx,
+            );
+            return;
+        }
         match Recorder::start() {
             Ok(recorder) => {
                 self.recorder = Some(recorder);
@@ -196,9 +211,78 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Whether a recorded note waits to be listened to and sent.
+    /// Whether a recorded note waits to be listened to and sent
+    /// in the chat on screen: a note kept on leaving its chat
+    /// (fix419) waits there, not over every other chat's
+    /// composer, and shows again on returning.
     pub(super) fn pending_voice(&self) -> bool {
-        self.pending_voice.is_some()
+        self.pending_voice.as_ref().is_some_and(|pending| {
+            self.shown_chat
+                .as_ref()
+                .is_some_and(|shown| shown.as_str() == pending.chat.as_str())
+        })
+    }
+
+    /// Keep, on leaving the recording's chat (fix419): stop it
+    /// into that chat's voice draft, to listen to and send on
+    /// returning there. A note already recorded stays as it is.
+    fn keep_recording(&mut self, cx: &mut Context<Self>) {
+        self.recording_prompt = None;
+        if self.recorder.is_some() {
+            self.finish_recording(true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Discard, on leaving the recording's chat (fix419): the
+    /// recording only goes; nothing else in either chat moves.
+    fn discard_recording(&mut self, cx: &mut Context<Self>) {
+        self.recording_prompt = None;
+        if self.recorder.is_some() {
+            self.finish_recording(false, cx);
+        } else {
+            self.pending_voice = None;
+        }
+        cx.notify();
+    }
+
+    /// Backing out of the recording question (fix419): return
+    /// to the recording's chat, the recording still under way.
+    pub(super) fn stay_with_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.recording_prompt.take() {
+            cx.emit(RecordingReturnRequested { chat });
+        }
+        cx.notify();
+    }
+
+    /// The keep-or-discard question over the chat moved to
+    /// while a recording was under way in the one left (fix419).
+    pub(super) fn recording_dialog(&self, cx: &mut Context<Self>) -> Option<AlertDialog> {
+        let left = self.recording_prompt.as_ref()?;
+        let view = cx.weak_entity();
+        let stay = {
+            let view = view.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |view, cx| view.stay_with_recording(cx));
+            }
+        };
+        let mut dialog =
+            AlertDialog::new(cx.tr("Keep this recording?"), stay.clone()).description(format!(
+                "{} {}",
+                cx.tr("You left the chat this voice note is for:"),
+                left.title
+            ));
+        dialog = dialog.action(cx.tr("Stay"), ButtonVariant::Ghost, stay);
+        {
+            let view = view.clone();
+            dialog = dialog.action(cx.tr("Discard"), ButtonVariant::Danger, move |_, cx| {
+                let _ = view.update(cx, |view, cx| view.discard_recording(cx));
+            });
+        }
+        dialog = dialog.action(cx.tr("Keep"), ButtonVariant::Primary, move |_, cx| {
+            let _ = view.update(cx, |view, cx| view.keep_recording(cx));
+        });
+        Some(dialog)
     }
 
     /// Plays the recorded note back, or stops it while it plays.
@@ -441,5 +525,12 @@ mod tests {
         assert!(wave_bar_height(0.002) < 6.0);
         assert!((12.0..18.0).contains(&wave_bar_height(0.1)));
         assert!((wave_bar_height(1.0) - 24.0).abs() < f32::EPSILON);
+    }
+}
+
+impl PendingVoice {
+    /// The chat this note belongs to.
+    pub(super) fn chat_id(&self) -> ChatId {
+        self.chat.clone()
     }
 }
