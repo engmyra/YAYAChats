@@ -5673,6 +5673,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "futures",
+ "getrandom 0.4.3",
  "gpui",
  "gpui_tokio",
  "serde_json",
