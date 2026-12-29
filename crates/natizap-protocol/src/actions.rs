@@ -404,10 +404,23 @@ pub(crate) async fn send_extra(
                 ActionError::Rejected(format!("event create: {error} [{fields}]"))
             })?;
             let (event_sent, _, secret) = created.into_parts();
-            let event_id = event_sent.message_id.into_string();
+            let created_id = event_sent.message_id.into_string();
+            // The phone's event id is a 16-digit numeric server
+            // id (fix407, Boss's fresh inbound log:
+            // event_id_len=16, broadcast), not the 22-char
+            // message id of an event created in the organiser's
+            // own chat, which the invited phone could not
+            // resolve and dropped. Name a numeric id of the
+            // phone's shape, derived from the creation secret
+            // so resends of one invitation agree.
+            let event_id = numeric_event_id(secret.as_bytes());
             let fields = format!(
-                "{fields} event_id_source=created-event event_id_len={} participants=1 organiser=self",
-                event_id.len()
+                "{fields} event_id_source=numeric16 event_id_len={}                  created_event_id_len={} participants=1 organiser=self                  is_canceled=none last_updated=true caption={}                  context_stanza=absent context_participant=absent                  context_remote=absent forwarding=none                  announcement=text-same-path",
+                event_id.len(),
+                created_id.len(),
+                call.description
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty()),
             );
             let message = scheduled_invite_message(&call, &join_link, &event_id, secret.as_bytes());
             let id = send_stanza(&client, to.clone(), || message.clone())
@@ -415,6 +428,29 @@ pub(crate) async fn send_extra(
                 .map_err(|error| {
                     ActionError::Rejected(format!("event invite: {error} [{fields}]"))
                 })?;
+            // The same delivery that reaches the other end when
+            // Join is pressed (fix407, Boss's insight): the
+            // meeting-started message is an ordinary text
+            // through send_text, same addressing and device
+            // fanout, and it arrives -- while the event invite
+            // alone, accepted by the server, showed nothing on
+            // the invited phone. So the invitation itself also
+            // goes that way at create/forward time, before any
+            // Join: title and join link as a text the phone
+            // certainly shows, beside the native invite above.
+            let announcement = scheduled_invite_text(&call, &join_link);
+            send_text(
+                client.clone(),
+                to.clone(),
+                announcement,
+                None,
+                Vec::new(),
+                false,
+            )
+            .await
+            .map_err(|error| {
+                ActionError::Rejected(format!("event invite announcement: {error} [{fields}]"))
+            })?;
             return Ok(Sent {
                 id,
                 secret: Some(secret.into_bytes().to_vec()),
@@ -469,8 +505,10 @@ fn scheduled_invite_message(
     invite.event_id = Some(event_id.to_owned());
     invite.event_title = Some(call.title.clone());
     invite.start_time = Some(call.start);
-    invite.caption = call.description.clone();
-    invite.is_canceled = Some(false);
+    invite.caption = call.description.clone().filter(|text| !text.is_empty());
+    // Absent, as the phone sends it (fix407): inbound
+    // is_canceled=None, caption=false on a plain invitation.
+    invite.is_canceled = None;
     invite.end_time = call.end.filter(|end| *end > call.start);
     invite.call_link = Some(join_link.to_owned());
     invite.last_updated_ts_usec = Some(
@@ -487,6 +525,32 @@ fn scheduled_invite_message(
     context.message_secret = Some(secret.to_vec());
     message.message_context_info = MessageField::some(context);
     message
+}
+
+/// A 16-digit numeric event id of the phone's shape (fix407),
+/// derived from the creation secret: same invitation, same id,
+/// on every resend.
+fn numeric_event_id(secret: &[u8]) -> String {
+    let mut bytes = [0u8; 8];
+    let take = secret.len().min(8);
+    bytes[..take].copy_from_slice(&secret[..take]);
+    let value = u64::from_le_bytes(bytes) % 9_000_000_000_000_000 + 1_000_000_000_000_000;
+    value.to_string()
+}
+
+/// The invitation as the text that certainly arrives (fix407):
+/// the Join-started message's own mechanism, sent at
+/// create/forward time instead of only when Join is pressed.
+fn scheduled_invite_text(call: &ScheduledCall, join_link: &str) -> String {
+    let mut text = format!(
+        "\u{1f4de} Scheduled call invitation: {}\nJoin here: {join_link}",
+        call.title
+    );
+    if let Some(description) = call.description.as_deref().filter(|text| !text.is_empty()) {
+        text.push('\n');
+        text.push_str(description);
+    }
+    text
 }
 
 /// The event message a group scheduled call goes out as
@@ -1298,7 +1362,7 @@ mod tests {
             invite.call_link.as_deref(),
             Some("https://call.whatsapp.com/video/abc")
         );
-        assert_eq!(invite.is_canceled, Some(false));
+        assert_eq!(invite.is_canceled, None);
         assert_eq!(
             invite.status,
             Some(wa::message::event_invite_message::EventStatus::ACTIVE)
@@ -1312,6 +1376,29 @@ mod tests {
                 .as_option()
                 .and_then(|context| context.message_secret.as_deref()),
             Some(&[7u8; 32][..])
+        );
+    }
+
+    #[test]
+    fn a_numeric_event_id_has_the_phones_shape() {
+        let id = numeric_event_id(&[7u8; 32]);
+        assert_eq!(id.len(), 16);
+        assert!(id.bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(id, numeric_event_id(&[7u8; 32]));
+        assert_ne!(id, numeric_event_id(&[8u8; 32]));
+        let call = ScheduledCall {
+            title: "Planning".into(),
+            description: None,
+            start: 1_800_000_000,
+            end: None,
+            video: true,
+            join_link: None,
+            canceled: false,
+            approval_required: false,
+        };
+        assert_eq!(
+            scheduled_invite_text(&call, "https://call.whatsapp.com/video/abc"),
+            "\u{1f4de} Scheduled call invitation: Planning\nJoin here: https://call.whatsapp.com/video/abc"
         );
     }
 

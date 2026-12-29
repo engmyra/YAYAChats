@@ -200,8 +200,12 @@ fn scheduled_shape(base: &wa::Message) -> Option<String> {
         // inbound invite names every field the phone sets.
         return Some(format!(
             "event_invite_message call_link={} start={:?} end={:?} title_len={} \
-             status={:?} event_id_len={} caption={} is_canceled={:?} \
-             last_updated={} context_info={} message_context={} secret={}",
+             status={:?} event_id_len={} event_id_numeric={} caption={} \
+             caption_len={} is_canceled={:?} last_updated={} \
+             context_info={} context_stanza_len={} context_participant={} \
+             context_remote={} context_forwarding={:?} context_forwarded={:?} \
+             context_mentioned={} context_quoted={} \
+             message_context={} secret={} secret_len={}",
             invite
                 .call_link
                 .as_deref()
@@ -219,14 +223,52 @@ fn scheduled_shape(base: &wa::Message) -> Option<String> {
             invite.event_title.as_deref().map_or(0, str::len),
             invite.status,
             invite.event_id.as_deref().map_or(0, str::len),
+            invite
+                .event_id
+                .as_deref()
+                .is_some_and(|id| id.bytes().all(|byte| byte.is_ascii_digit())),
             invite.caption.is_some(),
+            invite.caption.as_deref().map_or(0, str::len),
             invite.is_canceled,
             invite.last_updated_ts_usec.is_some(),
             invite.context_info.as_option().is_some(),
+            invite
+                .context_info
+                .as_option()
+                .and_then(|context| context.stanza_id.as_deref())
+                .map_or(0, str::len),
+            invite
+                .context_info
+                .as_option()
+                .is_some_and(|context| context.participant.is_some()),
+            invite
+                .context_info
+                .as_option()
+                .is_some_and(|context| context.remote_jid.is_some()),
+            invite
+                .context_info
+                .as_option()
+                .and_then(|context| context.forwarding_score),
+            invite
+                .context_info
+                .as_option()
+                .and_then(|context| context.is_forwarded),
+            invite
+                .context_info
+                .as_option()
+                .map_or(0, |context| context.mentioned_jid.len()),
+            invite
+                .context_info
+                .as_option()
+                .is_some_and(|context| context.quoted_message.as_option().is_some()),
             base.message_context_info.as_option().is_some(),
             base.message_context_info
                 .as_option()
                 .is_some_and(|context| context.message_secret.is_some()),
+            base.message_context_info
+                .as_option()
+                .and_then(|context| context.message_secret.as_deref())
+                .map_or(0, <[u8]>::len),
         ));
     }
     base.scheduled_call_creation_message
