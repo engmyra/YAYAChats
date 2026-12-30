@@ -386,6 +386,9 @@ pub struct TopicsPane {
     delete_for: Option<i64>,
     /// The topic whose colors show.
     colors_for: Option<i64>,
+    /// The saved post asking to be removed: chat and message id.
+    /// Removing asks first (fix476); the post stays in its chat.
+    remove_for: Option<(ChatId, String)>,
     /// Chat titles, for a saved message's card.
     titles: std::collections::HashMap<ChatId, SharedString>,
 }
@@ -443,6 +446,7 @@ impl TopicsPane {
             rename_for: None,
             delete_for: None,
             colors_for: None,
+            remove_for: None,
             titles: std::collections::HashMap::new(),
         }
     }
@@ -784,9 +788,7 @@ impl TopicsPane {
                         .round()
                         .tooltip(cx.tr("Remove from topic"))
                         .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.book.update(cx, |book, cx| {
-                                book.remove(topic_id, &chat, &[message_id.clone()], cx)
-                            });
+                            pane.remove_for = Some((chat.clone(), message_id.clone()));
                             cx.notify();
                         })),
                     )
@@ -803,6 +805,59 @@ impl TopicsPane {
                             cx.emit(opened.clone());
                         })),
                     ),
+            )
+            .when(
+                self.remove_for
+                    .as_ref()
+                    .is_some_and(|(chat, id)| *chat == entry.chat && *id == entry.message_id),
+                |card| {
+                    let (chat, message_id) = (entry.chat.clone(), entry.message_id.clone());
+                    card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.alert))
+                                    .child(cx.tr(
+                                        "Remove from this topic? The message stays in its chat.",
+                                    )),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "topic-entry-remove-yes-{message_id}"
+                                )))
+                                .label(cx.tr("Remove"))
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Danger)
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.book.update(cx, |book, cx| {
+                                        book.remove(
+                                            topic_id,
+                                            &chat,
+                                            &[message_id.clone()],
+                                            cx,
+                                        )
+                                    });
+                                    pane.remove_for = None;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                Button::new("topic-entry-remove-no")
+                                    .label(cx.tr("Cancel"))
+                                    .size(ButtonSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.remove_for = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
             )
             .child(
                 div()
