@@ -10,6 +10,7 @@ use natizap_protocol::{ChatId, ContentKind, Extra, Media, PinFor};
 use super::Pane;
 use super::sending::send_note;
 use super::{Input, MessageLog};
+use crate::items::Item;
 use crate::message::MessageChange;
 use crate::poll::Ballot;
 use crate::send_preview::SendAs;
@@ -147,12 +148,18 @@ impl MessageLog {
     }
 
     /// Puts `text` in place of the text of this account's message
-    /// `message_id` in the open chat.
+    /// `message_id` in the open chat. The bubble changes at once;
+    /// when WhatsApp refuses, it is put back to `original` and
+    /// `on_failed` runs (fix443), instead of the new text standing
+    /// as if sent with only a log line to say otherwise.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn edit_text(
         &mut self,
         pane: Pane,
         message_id: String,
+        original: String,
         text: String,
+        on_failed: impl FnOnce(&mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
@@ -163,13 +170,17 @@ impl MessageLog {
             .read(cx)
             .edit_text(&chat, message_id.clone(), text.clone(), cx);
         self.send_input(Input::from(MessageChange::Edited {
-            chat,
-            id: message_id,
-            text: Some(text),
+            chat: chat.clone(),
+            id: message_id.clone(),
+            text: Some(text.clone()),
         }));
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             if let Err(error) = editing.await {
                 tracing::warn!(%error, "message not edited");
+                let _ = this.update(cx, |log, cx| {
+                    log.revert_edit(pane, &chat, &message_id, &text, original);
+                    on_failed(cx);
+                });
             }
         })
         .detach();
@@ -178,14 +189,19 @@ impl MessageLog {
     /// Puts `caption` in place of the caption of this account's photo,
     /// video or document `message_id` in the open chat. The attachment
     /// is rebuilt from `media` as the same kind of message, so it is
-    /// not re-uploaded and does not become a text bubble.
+    /// not re-uploaded and does not become a text bubble. A refusal
+    /// puts the caption back to `original` and runs `on_failed`,
+    /// as `edit_text` does (fix443).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn edit_caption(
         &mut self,
         pane: Pane,
         message_id: String,
+        original: String,
         kind: ContentKind,
         media: Media,
         caption: String,
+        on_failed: impl FnOnce(&mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.open_chat(pane).map(|open| open.id.clone()) else {
@@ -200,16 +216,51 @@ impl MessageLog {
             cx,
         );
         self.send_input(Input::from(MessageChange::Edited {
-            chat,
-            id: message_id,
-            text: Some(caption),
+            chat: chat.clone(),
+            id: message_id.clone(),
+            text: Some(caption.clone()),
         }));
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             if let Err(error) = editing.await {
                 tracing::warn!(%error, "message caption not edited");
+                let _ = this.update(cx, |log, cx| {
+                    log.revert_edit(pane, &chat, &message_id, &caption, original);
+                    on_failed(cx);
+                });
             }
         })
         .detach();
+    }
+
+    /// Puts a refused edit's bubble back to `original` (fix443).
+    /// Skipped only when the bubble on screen no longer shows the
+    /// refused `attempted` text — a newer edit of the same message
+    /// stands, and must not be overwritten by this one's failure.
+    /// A bubble not on screen (another chat open) still reverts in
+    /// the store. The edited mark the optimistic change set stays;
+    /// the text, which is what was wrong, is the original again.
+    fn revert_edit(
+        &mut self,
+        pane: Pane,
+        chat: &ChatId,
+        message_id: &str,
+        attempted: &str,
+        original: String,
+    ) {
+        let superseded = self.items(pane).iter().any(|item| match item {
+            Item::Bubble(bubble) => {
+                bubble.id.as_str() == message_id && bubble.source_text.as_deref() != Some(attempted)
+            }
+            Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => false,
+        });
+        if superseded {
+            return;
+        }
+        self.send_input(Input::from(MessageChange::Edited {
+            chat: chat.clone(),
+            id: message_id.to_owned(),
+            text: Some(original),
+        }));
     }
 
     /// Deletes a message in the open chat from this account's devices.

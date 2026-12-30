@@ -590,6 +590,10 @@ pub const PT_BR: Catalog = &[
         "Só admins da comunidade podem enviar mensagens",
     ),
     ("Editing message", "Editando mensagem"),
+    (
+        "Could not edit the message",
+        "Não foi possível editar a mensagem",
+    ),
     ("Sending", "Enviando"),
     ("Undo", "Desfazer"),
     ("Record a voice message", "Gravar mensagem de voz"),

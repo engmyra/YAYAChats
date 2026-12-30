@@ -1111,9 +1111,16 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         self.gif_tray.retired.free(window);
-        if self.editing.take_given_up() {
-            self.composer
-                .update(cx, |composer, cx| composer.clear(window, cx));
+        // An edit given up, or a refused one reopening (fix443):
+        // the composer is refilled with the draft from before the
+        // edit, or with the refused edit's own text.
+        if let Some(text) = self.editing.take_refill() {
+            self.composer.update(cx, |composer, cx| {
+                composer.clear(window, cx);
+                if !text.is_empty() {
+                    composer.insert(&text, window, cx);
+                }
+            });
         }
         // While messages are being marked the marking bar stands
         // where the composer would, and while files are staged the

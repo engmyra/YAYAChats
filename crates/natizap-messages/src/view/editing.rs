@@ -1,5 +1,9 @@
 //! Changing a message already sent: its text goes back into the composer,
 //! under a bar saying so, and sending puts the new text in its place.
+//! What was being written before — draft text and the reply it quoted —
+//! is kept aside (fix443) and put back when the edit is cancelled or
+//! sent, so starting an edit never throws a draft away; an edit
+//! WhatsApp refuses reopens here with its text, the draft still aside.
 
 use gpui::prelude::*;
 use gpui::{Context, Div, Focusable as _, MouseButton, SharedString, Window, div, px, rgb, svg};
@@ -9,9 +13,18 @@ use natizap_ui::Tr as _;
 use natizap_ui::text_input::Up;
 use natizap_ui::theme::ActiveTheme as _;
 
-use super::ConversationView;
+use super::{ConversationView, Replying};
 use crate::items::{Body, Bubble, Item};
 use crate::message::Delivery;
+
+/// What the composer held before an edit took it over (fix443): the
+/// draft being written and the message it quoted, put back whole when
+/// the edit ends, however it ends.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PriorComposer {
+    text: String,
+    replying: Option<Replying>,
+}
 
 /// The message being edited in the composer.
 #[derive(Debug, Clone)]
@@ -19,6 +32,11 @@ pub(super) struct Editing {
     id: String,
     /// Its text before the edit, shown above the composer.
     original: String,
+    /// What was being written before this edit, restored after it.
+    prior: PriorComposer,
+    /// The edit's text to load into the composer at the next draw:
+    /// set when a refused edit reopens without a window at hand.
+    pending_text: Option<String>,
 }
 
 /// Where editing stands in the composer.
@@ -28,8 +46,9 @@ pub(super) enum EditState {
     Idle,
     Editing(Editing),
     /// Given up: the composer still holds the edit's text until the next
-    /// draw, which has the window emptying it needs.
-    GivenUp,
+    /// draw, which has the window refilling it with what was there
+    /// before the edit needs.
+    GivenUp(PriorComposer),
 }
 
 impl EditState {
@@ -47,29 +66,48 @@ impl EditState {
     fn current(&self) -> Option<&Editing> {
         match self {
             Self::Editing(editing) => Some(editing),
-            Self::Idle | Self::GivenUp => None,
+            Self::Idle | Self::GivenUp(_) => None,
         }
     }
 
-    /// Ends any edit at once, leaving the composer as it is. Returns
-    /// whether one was under way.
     /// Whether an edit is under way in the composer.
     pub(super) fn is_editing(&self) -> bool {
-        matches!(self, Self::Editing(_) | Self::GivenUp)
+        matches!(self, Self::Editing(_) | Self::GivenUp(_))
     }
 
+    /// Ends any edit at once, leaving the composer as it is (the chat
+    /// is being left; its draft keeping still holds what was written
+    /// before the edit). Returns whether one was under way.
     pub(super) fn end(&mut self) -> bool {
         matches!(std::mem::take(self), Self::Editing(_))
     }
 
-    /// Whether the composer is to be emptied of an edit given up, and
-    /// done with it.
-    pub(super) fn take_given_up(&mut self) -> bool {
-        let given_up = matches!(self, Self::GivenUp);
-        if given_up {
-            *self = Self::Idle;
+    /// The text the composer is to be refilled with at this draw, if
+    /// any: what was written before an edit given up, or a refused
+    /// edit's own text as it reopens. The reply that went with a
+    /// given-up edit is restored by `cancel_edit` itself, which needs
+    /// no window for it.
+    pub(super) fn take_refill(&mut self) -> Option<String> {
+        match self {
+            Self::GivenUp(_) => match std::mem::take(self) {
+                Self::GivenUp(prior) => Some(prior.text),
+                _ => None,
+            },
+            Self::Editing(editing) => editing.pending_text.take(),
+            Self::Idle => None,
         }
-        given_up
+    }
+
+    /// What was being written before the edit under way — or before
+    /// one just given up, its refill still pending — taken out as a
+    /// new edit takes the composer over, so cancelling that one
+    /// restores the same draft rather than the first edit's text.
+    fn take_prior(&mut self) -> Option<PriorComposer> {
+        match std::mem::take(self) {
+            Self::Editing(editing) => Some(editing.prior),
+            Self::GivenUp(prior) => Some(prior),
+            Self::Idle => None,
+        }
     }
 }
 
@@ -121,16 +159,24 @@ fn now() -> i64 {
 }
 
 impl ConversationView {
-    /// Puts `bubble`'s text in the composer to edit it, in place of any
-    /// reply being written.
+    /// Puts `bubble`'s text in the composer to edit it. What was
+    /// being written — draft and reply alike — is kept aside and
+    /// restored when the edit ends (fix443), instead of being
+    /// cleared away as it was.
     pub(crate) fn edit(&mut self, bubble: &Bubble, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = bubble.source_text.clone() else {
             return;
         };
+        let prior = self.editing.take_prior().unwrap_or_else(|| PriorComposer {
+            text: self.composer.read(cx).text().to_owned(),
+            replying: self.replying.take(),
+        });
         self.replying = None;
         self.editing = EditState::Editing(Editing {
             id: bubble.id.to_string(),
             original: text.clone(),
+            prior,
+            pending_text: None,
         });
         self.composer.update(cx, |composer, cx| {
             composer.clear(window, cx);
@@ -146,9 +192,17 @@ impl ConversationView {
     }
 
     /// Sends the edit being written, if one is: `text` replaces the
-    /// message's own, unless it is the same. Returns whether an edit was
-    /// under way.
-    pub(super) fn finish_edit(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    /// message's own, unless it is the same. Either way what was
+    /// being written before the edit goes back into the composer,
+    /// draft and reply (fix443): a sent edit is no reason to lose
+    /// them. Returns whether an edit was under way; the composer is
+    /// already restored, so the caller must not clear it.
+    pub(super) fn finish_edit(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(editing) = self.editing.take() else {
             return false;
         };
@@ -162,38 +216,121 @@ impl ConversationView {
             // there sends nothing, rather than guessing its kind.
             let bubble = self.bubble(&SharedString::from(editing.id.clone()), cx);
             match bubble {
-                Some(bubble) => match bubble.media {
-                    Some(media)
-                        if matches!(
-                            media.fetch.kind,
-                            ContentKind::Photo | ContentKind::Video | ContentKind::Document
-                        ) && !media.fetch.view_once =>
-                    {
-                        let kind = media.fetch.kind;
-                        let media = media.fetch.media;
-                        self.log.update(cx, |log, cx| {
-                            log.edit_caption(self.pane, editing.id, kind, media, text, cx);
+                Some(bubble) => {
+                    // WhatsApp refusing the edit reopens it here
+                    // (`edit_failed`), unless the composer has been
+                    // touched since; the bubble itself is put back
+                    // by the log either way.
+                    let view = cx.weak_entity();
+                    let shown = self.shown_chat.clone();
+                    let failed = editing.clone();
+                    let attempted = text.clone();
+                    let on_failed = move |cx: &mut gpui::App| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.edit_failed(shown, failed, attempted, cx);
                         });
+                    };
+                    match bubble.media {
+                        Some(media)
+                            if matches!(
+                                media.fetch.kind,
+                                ContentKind::Photo | ContentKind::Video | ContentKind::Document
+                            ) && !media.fetch.view_once =>
+                        {
+                            let kind = media.fetch.kind;
+                            let media = media.fetch.media;
+                            self.log.update(cx, |log, cx| {
+                                log.edit_caption(
+                                    self.pane,
+                                    editing.id.clone(),
+                                    editing.original.clone(),
+                                    kind,
+                                    media,
+                                    text,
+                                    on_failed,
+                                    cx,
+                                );
+                            });
+                        }
+                        _ => {
+                            self.log.update(cx, |log, cx| {
+                                log.edit_text(
+                                    self.pane,
+                                    editing.id.clone(),
+                                    editing.original.clone(),
+                                    text,
+                                    on_failed,
+                                    cx,
+                                );
+                            });
+                        }
                     }
-                    _ => {
-                        self.log.update(cx, |log, cx| {
-                            log.edit_text(self.pane, editing.id, text, cx);
-                        });
-                    }
-                },
-                None => {}
+                }
+                None => self.show_media_notice("Could not edit the message", cx),
             }
         }
+        self.restore_prior(editing.prior, window, cx);
         true
     }
 
-    /// Drops the edit being written, and its text with it at the next
-    /// draw. Returns whether one was under way.
-    pub(super) fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.editing.take().is_none() {
-            return false;
+    /// Puts what was being written before an edit back in the
+    /// composer, reply bar and all (fix443).
+    fn restore_prior(&mut self, prior: PriorComposer, window: &mut Window, cx: &mut Context<Self>) {
+        self.replying = prior.replying;
+        self.composer.update(cx, |composer, cx| {
+            composer.clear(window, cx);
+            if !prior.text.is_empty() {
+                composer.insert(&prior.text, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// WhatsApp refused the edit of `editing`'s message to
+    /// `attempted`: the log has already put the bubble's original
+    /// text back. When this chat is still shown and the composer
+    /// still holds exactly what the edit restored — untouched since
+    /// — the edit reopens with `attempted` in it and the same draft
+    /// kept aside, so sending retries and cancelling still gives
+    /// the draft back. Anything typed since is never overwritten;
+    /// then only the notice says the edit did not go through.
+    fn edit_failed(
+        &mut self,
+        shown: Option<SharedString>,
+        editing: Editing,
+        attempted: String,
+        cx: &mut Context<Self>,
+    ) {
+        let untouched = self.shown_chat == shown
+            && matches!(self.editing, EditState::Idle)
+            && self.composer.read(cx).text() == editing.prior.text
+            && match (&self.replying, &editing.prior.replying) {
+                (None, None) => true,
+                (Some(now), Some(prior)) => now.reply.id == prior.reply.id,
+                _ => false,
+            };
+        if untouched {
+            self.replying = None;
+            self.editing = EditState::Editing(Editing {
+                pending_text: Some(attempted),
+                ..editing
+            });
+            self.refocus = true;
         }
-        self.editing = EditState::GivenUp;
+        self.show_media_notice("Could not edit the message", cx);
+        cx.notify();
+    }
+
+    /// Drops the edit being written: what was being written before
+    /// it comes back, the reply at once and the draft text at the
+    /// next draw, which has the window refilling it needs
+    /// (fix443). Returns whether one was under way.
+    pub(super) fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editing) = self.editing.take() else {
+            return false;
+        };
+        self.replying = editing.prior.replying.clone();
+        self.editing = EditState::GivenUp(editing.prior);
         cx.notify();
         true
     }
@@ -327,6 +464,37 @@ mod tests {
                 Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
             })
             .unwrap_or_else(|| panic!("a text message lays out as a bubble"))
+    }
+
+    fn prior(text: &str) -> PriorComposer {
+        PriorComposer {
+            text: text.to_owned(),
+            replying: None,
+        }
+    }
+
+    #[test]
+    fn a_given_up_edit_refills_the_draft_from_before_it() {
+        let mut state = EditState::GivenUp(prior("see you at 8"));
+        assert!(state.is_editing());
+        assert_eq!(state.take_refill().as_deref(), Some("see you at 8"));
+        assert!(!state.is_editing());
+        assert_eq!(state.take_refill(), None);
+    }
+
+    #[test]
+    fn a_refused_edit_reopens_with_its_text_and_keeps_the_draft_aside() {
+        let mut state = EditState::Editing(Editing {
+            id: "1".into(),
+            original: "hello".into(),
+            prior: prior("see you at 8"),
+            pending_text: Some("hello there".into()),
+        });
+        assert_eq!(state.take_refill().as_deref(), Some("hello there"));
+        // Still editing, and a second edit started over it carries
+        // the same draft aside, not this edit's text.
+        assert!(state.is_editing());
+        assert_eq!(state.take_prior().unwrap().text, "see you at 8");
     }
 
     #[test]

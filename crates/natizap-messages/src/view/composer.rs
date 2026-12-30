@@ -29,9 +29,9 @@ impl ConversationView {
         if text.is_empty() {
             return;
         }
-        if self.finish_edit(&text, cx) {
-            self.composer
-                .update(cx, |composer, cx| composer.clear(window, cx));
+        // An edit sent: what was being written before it is already
+        // back in the composer (fix443), so nothing is cleared here.
+        if self.finish_edit(&text, window, cx) {
             return;
         }
         let reply = self.replying.take().map(|replying| replying.reply);
