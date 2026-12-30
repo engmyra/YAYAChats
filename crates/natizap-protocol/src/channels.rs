@@ -60,9 +60,16 @@ pub struct ChannelAlbum {
     /// The parent post's message id: the album's own id on the
     /// parent, the `parentMessageKey.id` on each picture.
     pub parent: String,
-    /// This picture's place in the album, when WhatsApp says;
-    /// `None` on the parent itself.
+    /// This picture's place in the album, when WhatsApp says.
+    /// Real album pictures often carry no index at all (WA Web
+    /// sends only the association type and parent key), so this
+    /// never says whether a post is the parent -- `parent_post`
+    /// does (fix465: index-less pictures were read as parents,
+    /// leaving the card with no members, "0 photos", no caption).
     pub index: Option<i32>,
+    /// The album's parent post itself (`albumMessage`), not one
+    /// of its pictures.
+    pub parent_post: bool,
     /// How many pictures the album holds, on the parent only.
     pub expected: Option<u32>,
 }
@@ -105,6 +112,7 @@ fn album_of(message_id: Option<&str>, server_id: u64, outer: &wa::Message) -> Op
                 str::to_owned,
             ),
             index: None,
+            parent_post: true,
             expected: (expected > 0).then_some(expected),
         });
     }
@@ -137,6 +145,7 @@ fn album_of(message_id: Option<&str>, server_id: u64, outer: &wa::Message) -> Op
     Some(ChannelAlbum {
         parent,
         index: association.message_index,
+        parent_post: false,
         expected: None,
     })
 }
@@ -412,6 +421,7 @@ mod tests {
             Some(ChannelAlbum {
                 parent: "PARENT".into(),
                 index: None,
+                parent_post: true,
                 expected: Some(19),
             })
         );
@@ -440,6 +450,28 @@ mod tests {
             Some(ChannelAlbum {
                 parent: "PARENT".into(),
                 index: Some(3),
+                parent_post: false,
+                expected: None,
+            })
+        );
+
+        // The same picture with no index, as WA Web sends it:
+        // still a picture, never the parent (fix465).
+        let mut unindexed = child.clone();
+        unindexed
+            .message_context_info
+            .as_option_mut()
+            .unwrap()
+            .message_association
+            .as_option_mut()
+            .unwrap()
+            .message_index = None;
+        assert_eq!(
+            album_of(Some("CHILD"), 104, &unindexed),
+            Some(ChannelAlbum {
+                parent: "PARENT".into(),
+                index: None,
+                parent_post: false,
                 expected: None,
             })
         );

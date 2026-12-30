@@ -697,7 +697,7 @@ impl ChannelBook {
                         .filter(|post| {
                             post.album
                                 .as_ref()
-                                .is_some_and(|album| album.index.is_none())
+                                .is_some_and(|album| album.parent_post)
                         })
                         .count();
                     let pictures = posts
@@ -705,7 +705,7 @@ impl ChannelBook {
                         .filter(|post| {
                             post.album
                                 .as_ref()
-                                .is_some_and(|album| album.index.is_some())
+                                .is_some_and(|album| !album.parent_post)
                         })
                         .count();
                     if parents > 0 || pictures > 0 {

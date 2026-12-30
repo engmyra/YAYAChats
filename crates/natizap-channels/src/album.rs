@@ -48,7 +48,8 @@ impl FeedItem {
     /// pictures' added together by emoji, most chosen first.
     pub(crate) fn reactions(&self, posts: &[Post]) -> Vec<(String, u64)> {
         let head = posts.get(self.head);
-        if !self.album || head.is_some_and(|post| post.album.as_ref().is_some_and(|a| a.index.is_none()))
+        if !self.album
+            || head.is_some_and(|post| post.album.as_ref().is_some_and(|a| a.parent_post))
         {
             return head.map_or_else(Vec::new, |post| post.reactions.clone());
         }
@@ -137,9 +138,10 @@ pub(crate) fn items(posts: &[Post]) -> Vec<FeedItem> {
             items.len() - 1
         });
         let item = &mut items[place];
-        if album.index.is_none() {
+        if album.parent_post {
             // The parent: the card answers to it, whenever in the
-            // page it stands.
+            // page it stands. Pictures join as members even with
+            // no album index (fix465).
             item.head = index;
         } else {
             item.members.push(index);
@@ -160,7 +162,7 @@ pub(crate) fn items(posts: &[Post]) -> Vec<FeedItem> {
         if posts[item.head]
             .album
             .as_ref()
-            .is_some_and(|album| album.index.is_some())
+            .is_some_and(|album| !album.parent_post)
             && let Some(first) = item.members.first()
         {
             item.head = *first;
@@ -195,6 +197,7 @@ mod tests {
         Some(ChannelAlbum {
             parent: "ALBUM".into(),
             index: None,
+            parent_post: true,
             expected: Some(expected),
         })
     }
@@ -203,6 +206,7 @@ mod tests {
         Some(ChannelAlbum {
             parent: "ALBUM".into(),
             index: Some(index),
+            parent_post: false,
             expected: None,
         })
     }
@@ -230,6 +234,32 @@ mod tests {
         assert_eq!(cards[0].caption(&posts).as_deref(), Some("the caption"));
         assert_eq!(cards[0].reactions(&posts), [("❤️".to_owned(), 40)]);
         assert!(!cards[1].album);
+    }
+
+    #[test]
+    fn pictures_with_no_index_are_members_not_parents() {
+        // fix465, Boss live: real album pictures carry no
+        // message index. Read as parents they left the card
+        // with no members: "0 photos" and no caption.
+        let unindexed = || {
+            Some(ChannelAlbum {
+                parent: "ALBUM".into(),
+                index: None,
+                parent_post: false,
+                expected: None,
+            })
+        };
+        let mut posts = vec![post(1, parent(3), None)];
+        for server_id in 2..=4 {
+            let caption = (server_id == 2).then_some("the caption");
+            posts.push(post(server_id, unindexed(), caption));
+        }
+        let cards = items(&posts);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].members.len(), 3);
+        assert_eq!(cards[0].total(&posts), 3);
+        assert_eq!(cards[0].caption(&posts).as_deref(), Some("the caption"));
+        assert_eq!(posts[cards[0].head].server_id, 1);
     }
 
     #[test]

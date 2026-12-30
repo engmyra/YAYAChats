@@ -55,6 +55,11 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE posts ADD COLUMN album_parent TEXT;
      ALTER TABLE posts ADD COLUMN album_index INTEGER;
      ALTER TABLE posts ADD COLUMN album_expected INTEGER;",
+    // Whether an album post is the parent itself (fix465):
+    // pictures often carry no album index, so index alone
+    // cannot tell parent from picture. NULL on rows kept
+    // before this: expected set means parent, else picture.
+    "ALTER TABLE posts ADD COLUMN album_is_parent INTEGER;",
 ];
 
 /// How many posts of each channel are kept.
@@ -276,9 +281,9 @@ impl Store {
                 "INSERT INTO posts
                     (channel, server_id, sent_at, kind, text, thumbnail,
                      reactions, edited, media, forwarding,
-                     album_parent, album_index, album_expected)
+                     album_parent, album_index, album_expected, album_is_parent)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                         ?11, ?12, ?13)
+                         ?11, ?12, ?13, ?14)
                  ON CONFLICT(channel, server_id) DO UPDATE SET
                     sent_at = excluded.sent_at, kind = excluded.kind,
                     text = excluded.text, thumbnail = excluded.thumbnail,
@@ -286,7 +291,8 @@ impl Store {
                     media = excluded.media, forwarding = excluded.forwarding,
                     album_parent = excluded.album_parent,
                     album_index = excluded.album_index,
-                    album_expected = excluded.album_expected",
+                    album_expected = excluded.album_expected,
+                    album_is_parent = excluded.album_is_parent",
             )?;
             for post in posts {
                 insert.execute(params![
@@ -308,6 +314,7 @@ impl Store {
                     post.album.as_ref().map(|album| album.parent.clone()),
                     post.album.as_ref().and_then(|album| album.index),
                     post.album.as_ref().and_then(|album| album.expected),
+                    post.album.as_ref().map(|album| album.parent_post),
                 ])?;
             }
         }
@@ -377,14 +384,24 @@ impl Store {
                             _ => None,
                         }),
                     album: row.get::<_, Option<String>>("album_parent")?.map(|parent| {
+                        let expected = row
+                            .get::<_, Option<i64>>("album_expected")
+                            .ok()
+                            .flatten()
+                            .and_then(|count| u32::try_from(count).ok());
                         ChannelAlbum {
                             parent,
                             index: row.get("album_index").ok().flatten(),
-                            expected: row
-                                .get::<_, Option<i64>>("album_expected")
+                            // Rows kept before fix465 have no
+                            // flag: a parent is the one expecting
+                            // pictures; the rest are pictures,
+                            // index or none.
+                            parent_post: row
+                                .get::<_, Option<bool>>("album_is_parent")
                                 .ok()
                                 .flatten()
-                                .and_then(|count| u32::try_from(count).ok()),
+                                .unwrap_or(expected.is_some()),
+                            expected,
                         }
                     }),
                 })
@@ -544,6 +561,7 @@ mod tests {
             album: (server_id == 2).then(|| ChannelAlbum {
                 parent: "PARENT".into(),
                 index: Some(1),
+                parent_post: false,
                 expected: None,
             }),
         }
