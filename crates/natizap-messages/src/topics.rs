@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, EventEmitter, ObjectFit, PathPromptOptions, SharedString, Window, div, img,
-    px, rgb, svg,
+    App, Context, Entity, EventEmitter, ObjectFit, PathPromptOptions, Pixels, Point, SharedString,
+    Window, div, img, px, rgb, rgba, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
 use natizap_ui::{
-    Button, ButtonSize, ButtonVariant, DateTimePicker, Icon, Submitted, TextInput, Tr as _,
+    Button, ButtonSize, ButtonVariant, DateTimePicker, DragChip, Icon, Submitted, TextInput,
+    Tooltip, Tr as _,
 };
 use rusqlite::{Connection, params};
 
@@ -70,6 +71,23 @@ pub struct TopicEntry {
     /// (fix475): the card opens it direct, no trip to the post.
     pub file_name: Option<String>,
     pub file_path: Option<String>,
+}
+
+/// Saved items being dragged from a topic card to a topic row
+/// on the left (fix496): dropping moves them there. When the
+/// dragged card was marked in multi-select, every marked item
+/// travels; otherwise just that card.
+#[derive(Debug, Clone)]
+struct DraggedTopicItems {
+    from_topic: i64,
+    items: Vec<(ChatId, String)>,
+    label: SharedString,
+}
+
+impl DraggedTopicItems {
+    fn chip(&self, grip: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<DragChip> {
+        DragChip::new(self.label.clone(), grip, cx)
+    }
 }
 
 /// The topics of one account, in `messages.db`.
@@ -642,7 +660,27 @@ impl TopicsPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&book, |_, _, cx| cx.notify()).detach();
+        cx.observe(&book, |pane, book, cx| {
+            // Items dragged or moved out of the open topic leave
+            // the marked set too (fix496), so the count never
+            // names posts that are no longer here.
+            if pane.detail_only && !pane.selected.is_empty() {
+                if let Some(open) = book.read(cx).open_topic() {
+                    let here: std::collections::HashSet<(ChatId, String)> = book
+                        .read(cx)
+                        .entries(open)
+                        .into_iter()
+                        .map(|entry| (entry.chat, entry.message_id))
+                        .collect();
+                    pane.selected.retain(|key| here.contains(key));
+                    if pane.selected.is_empty() {
+                        pane.drop_list = None;
+                    }
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         let search = cx.new(|cx| TextInput::new("Search topics and saved messages", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let adding = cx.new(|cx| TextInput::new("New topic name", cx));
@@ -849,6 +887,23 @@ impl TopicsPane {
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.book
                     .update(cx, |book, cx| book.set_open_topic(Some(id), cx));
+                cx.notify();
+            }))
+            // A saved card (or every marked card) dropped on this
+            // row moves into this topic (fix496); the row lights
+            // while the drag is over it.
+            .drag_over::<DraggedTopicItems>(move |style, _, _, _| {
+                style
+                    .border_color(rgb(theme.accent))
+                    .bg(rgba((theme.accent << 8) | 0x33))
+            })
+            .on_drop(cx.listener(move |pane, dragged: &DraggedTopicItems, _, cx| {
+                if dragged.from_topic != id && !dragged.items.is_empty() {
+                    let items = dragged.items.clone();
+                    pane.book.update(cx, |book, cx| {
+                        book.move_entries(dragged.from_topic, id, &items, cx)
+                    });
+                }
                 cx.notify();
             }))
             .child(
@@ -1109,6 +1164,25 @@ impl TopicsPane {
         };
         let (topic_id, chat, message_id) = (topic.id, entry.chat.clone(), entry.message_id.clone());
         let query = self.query(cx);
+        // Dragging this card by its grip moves it to the topic
+        // row it is dropped on (fix496); a marked card drags
+        // every marked item with it.
+        let key = (entry.chat.clone(), entry.message_id.clone());
+        let dragged_items: Vec<(ChatId, String)> =
+            if self.selecting && self.selected.contains(&key) {
+                self.selected.iter().cloned().collect()
+            } else {
+                vec![key]
+            };
+        let dragged = DraggedTopicItems {
+            from_topic: topic.id,
+            label: if dragged_items.len() > 1 {
+                SharedString::from(format!("{} {}", dragged_items.len(), cx.tr("selected")))
+            } else {
+                SharedString::from(body.clone())
+            },
+            items: dragged_items,
+        };
         div()
             .mx_2()
             .px(px(10.0))
@@ -1125,6 +1199,21 @@ impl TopicsPane {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "topic-entry-drag-{}",
+                                entry.message_id
+                            )))
+                            .flex_none()
+                            .px(px(2.0))
+                            .text_size(px(13.0))
+                            .text_color(rgb(theme.muted))
+                            .cursor_grab()
+                            .tooltip(Tooltip::text("Drag to a topic on the left"))
+                            .child("\u{2807}")
+                            .on_drag(dragged, DraggedTopicItems::chip),
+                    )
                     .child(
                         div()
                             .size(px(10.0))
