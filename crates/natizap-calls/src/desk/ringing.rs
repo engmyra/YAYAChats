@@ -218,6 +218,21 @@ impl CallDesk {
         // so nothing silences a later call by accident.
         self.silenced
             .retain(|id| self.rings.iter().any(|ring| &ring.id == id));
+        // The screen stays awake while a call rings out loud or
+        // runs, and only then (fix442). Every ring/call change
+        // passes through here -- ringing, answered, placed,
+        // declined, hung up, ended, failed -- so the hold is
+        // taken and let go from the state itself, never from a
+        // path that could be missed and leak it. An ended call
+        // still on screen saying how it ended holds nothing,
+        // and a call hushed by Do Not Disturb does not light
+        // the screen it was hushed from.
+        let awake = self.rings.iter().any(|ring| self.aloud(ring))
+            || self
+                .call
+                .as_ref()
+                .is_some_and(|call| !matches!(call.phase, Phase::Ended(_)));
+        self.keep_awake.set(awake);
         let wanted = match self.call.as_ref().map(|call| &call.phase) {
             None if self
                 .rings

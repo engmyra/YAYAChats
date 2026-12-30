@@ -30,6 +30,7 @@ use crate::volume::{Listening, Loudness, PeerMicrophone};
 
 mod captioning;
 mod hearing;
+mod keep_awake;
 mod layout;
 mod lifecycle;
 mod message;
@@ -48,6 +49,7 @@ pub use sharing::{ShareChoice, ShareChoices, Sharing};
 use video::CallVideo;
 pub use video::CameraState;
 
+use keep_awake::KeepAwake;
 use lifecycle::{Begin, NewCall, logged};
 use message::MessageGoing;
 
@@ -360,6 +362,9 @@ pub struct CallDesk {
     serial: u64,
     /// The ringing sound, while something rings.
     ringer: Option<(Ringing, Task<()>)>,
+    /// This desk's hold on the screen staying awake while a
+    /// call rings or runs (fix442), let go as it ends.
+    keep_awake: KeepAwake,
     /// Calls ringing whose ringtone the user silenced from the
     /// floating box, by call id: the box stays, the sound goes, and
     /// the next call rings as usual.
@@ -531,6 +536,7 @@ impl CallDesk {
             call: None,
             serial: 0,
             ringer: None,
+            keep_awake: KeepAwake::default(),
             silenced: HashSet::new(),
             hush: None,
             choices: Choices::default(),
