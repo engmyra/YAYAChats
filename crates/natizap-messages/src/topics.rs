@@ -511,6 +511,12 @@ pub struct TopicMessageOpened {
     pub sent_at: i64,
 }
 
+/// Share a topic summary to chats the app picks (fix489).
+#[derive(Debug, Clone)]
+pub struct TopicSummaryShare {
+    pub text: String,
+}
+
 /// The Topics place: search at the top, topics by last saved
 /// message received, and one topic's saved messages.
 pub struct TopicsPane {
@@ -570,6 +576,7 @@ impl std::fmt::Debug for TopicsPane {
 }
 
 impl EventEmitter<TopicMessageOpened> for TopicsPane {}
+impl EventEmitter<TopicSummaryShare> for TopicsPane {}
 
 impl TopicsPane {
     /// Shows `book`'s topics.
@@ -1782,6 +1789,60 @@ impl TopicsPane {
         row.child(div().w(px(150.0)).child(self.sender_input.clone()))
     }
 
+    /// Builds the summary text (selected items, else all) and
+    /// asks the app to pick chats for it (fix489).
+    fn share_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(topic) = self.book.read(cx).open_topic().and_then(|id| {
+            self.book
+                .read(cx)
+                .topics()
+                .iter()
+                .find(|topic| topic.id == id)
+                .cloned()
+        }) else {
+            return;
+        };
+        let mut entries = self.book.read(cx).entries(topic.id);
+        if self.selecting && !self.selected.is_empty() {
+            entries.retain(|entry| {
+                self.selected
+                    .contains(&(entry.chat.clone(), entry.message_id.clone()))
+            });
+        }
+        let mut text = format!("Topic: {} ({} item(s))", topic.name, entries.len());
+        for entry in &entries {
+            text.push_str(&format!(
+                "\n\n{} | {} | {}",
+                export_sender(entry, &self.titles),
+                export_chat(entry, &self.titles),
+                stamp(entry.sent_at)
+            ));
+            if let Some(body) = entry.text.as_deref().filter(|t| !t.trim().is_empty()) {
+                text.push_str(&format!("\n{body}"));
+            } else if let Some(name) = &entry.file_name {
+                text.push_str(&format!("\nFile: {name}"));
+            }
+            if let Some(note) = &entry.topic_note {
+                text.push_str(&format!("\nTopic note: {note}"));
+            }
+            if let Some(note) = &entry.local_note {
+                text.push_str(&format!("\nNote: {note}"));
+            }
+        }
+        cx.emit(TopicSummaryShare { text });
+    }
+
+    /// The share finished: say how it went in the export row.
+    pub fn share_done(&mut self, sent: usize, failed: usize, cx: &mut Context<Self>) {
+        self.exporting = true;
+        self.export_note = Some(if failed == 0 {
+            format!("{} ({sent})", cx.tr("Summary shared"))
+        } else {
+            format!("{}: {sent}, {}: {failed}", cx.tr("Sent"), cx.tr("Failed"))
+        });
+        cx.notify();
+    }
+
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let query = self.query(cx);
         let entries: Vec<TopicEntry> = self
@@ -1874,6 +1935,15 @@ impl TopicsPane {
                                     .text_size(px(12.5))
                                     .text_color(rgb(theme.muted))
                                     .child(topic.count.to_string()),
+                            )
+                            .child(
+                                Button::new("topic-share-summary")
+                                    .label(cx.tr("Share"))
+                                    .size(ButtonSize::Small)
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.share_summary(cx);
+                                    })),
                             )
                             .child(
                                 Button::new("topic-export-toggle")
