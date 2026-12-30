@@ -208,6 +208,11 @@ pub struct ConversationView {
     /// Duplicate warning in the topic picker (fix486): the name
     /// already used, or the topic an item already stands in.
     topic_dup: Option<SharedString>,
+    /// Save-to-wallet drop list open, wallets ticked in it
+    /// (staged until OK, fix499), and the Add Note field.
+    topic_drop: bool,
+    topic_chosen: std::collections::HashSet<i64>,
+    topic_note_input: Entity<TextInput>,
     /// Which of the chat's pins the pinned bar shows, newest
     /// first; a click on the bar moves it to the next older.
     pinned_index: usize,
@@ -567,6 +572,7 @@ impl ConversationView {
         let rename_input = cx.new(|cx| TextInput::new("New file name", cx));
         let note_input = cx.new(|cx| TextInput::new("Note", cx).wrapping());
         let topic_input = cx.new(|cx| TextInput::new("New wallet name", cx));
+        let topic_note_input = cx.new(|cx| TextInput::new("Add Note", cx).wrapping());
         let reminder_picker = cx.new(|_| DateTimePicker::soon());
         let (emoji_picker, reaction_emojis) = Self::emoji_pickers(window, cx);
         // The send button turns into a microphone when the field empties,
@@ -705,6 +711,9 @@ impl ConversationView {
             topic_input,
             topic_warn: false,
             topic_dup: None,
+            topic_drop: false,
+            topic_chosen: std::collections::HashSet::new(),
+            topic_note_input,
             pinned_index: 0,
             pinned_list: false,
             reaction_picker: None,

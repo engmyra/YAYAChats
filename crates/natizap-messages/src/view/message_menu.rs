@@ -677,6 +677,12 @@ impl ConversationView {
     ) {
         self.topic_warn = false;
         self.topic_dup = None;
+        self.topic_drop = false;
+        self.topic_chosen = self
+            .topics
+            .as_ref()
+            .map(|topics| topics.read(cx).holding(&chat, &ids).into_iter().collect())
+            .unwrap_or_default();
         self.message_popup = Some(MessagePopup::Topics(chat, ids));
         cx.notify();
     }
@@ -718,10 +724,57 @@ impl ConversationView {
                         )),
                 );
             }
+            let chosen_names: Vec<String> = topics
+                .read(cx)
+                .topics()
+                .iter()
+                .filter(|topic| self.topic_chosen.contains(&topic.id))
+                .map(|topic| topic.name.clone())
+                .collect();
+            let drop_label = if chosen_names.is_empty() {
+                cx.tr("Choose wallet").to_owned()
+            } else {
+                chosen_names.join(", ")
+            };
+            body = body.child(
+                div()
+                    .id("save-wallet-drop")
+                    .px_2()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.hover))
+                    .on_click({
+                        let view = view.clone();
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.topic_drop = !view.topic_drop;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.0))
+                            .text_color(rgb(theme.text))
+                            .child(drop_label),
+                    )
+                    .child(div().text_color(rgb(theme.muted)).child("▾")),
+            );
             for topic in topics.read(cx).topics() {
-                let saved = holding.contains(&topic.id);
-                let (view, topic_id, ids, chat) =
-                    (view.clone(), topic.id, ids.to_vec(), chat.clone());
+                if !self.topic_drop {
+                    break;
+                }
+                let saved = self.topic_chosen.contains(&topic.id);
+                let (view, topic_id) = (view.clone(), topic.id);
                 body = body.child(
                     div()
                         .id(SharedString::from(format!("save-topic-{topic_id}")))
@@ -735,19 +788,23 @@ impl ConversationView {
                         .hover(|row| row.bg(theme.hover))
                         .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |view, cx| {
-                                if let Some(topics) = view.topics.clone() {
-                                    topics.update(cx, |book, cx| {
-                                        if saved {
-                                            book.remove(topic_id, &chat, &ids, cx);
-                                        } else {
-                                            book.save(topic_id, &chat, &ids, cx);
-                                        }
-                                    });
+                                if !view.topic_chosen.remove(&topic_id) {
+                                    view.topic_chosen.insert(topic_id);
                                 }
                                 view.topic_warn = false;
                                 cx.notify();
                             });
                         })
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .text_color(rgb(if saved {
+                                    theme.accent
+                                } else {
+                                    theme.muted
+                                }))
+                                .child(if saved { "☑" } else { "☐" }),
+                        )
                         .child(
                             div()
                                 .size(px(12.0))
@@ -824,9 +881,8 @@ impl ConversationView {
                                             );
                                         }
                                         if let Some(id) = made {
-                                            topics.update(cx, |book, cx| {
-                                                book.save(id, &chat, &ids, cx)
-                                            });
+                                            view.topic_chosen.insert(id);
+                                            view.topic_drop = true;
                                             view.topic_warn = false;
                                             view.topic_input
                                                 .update(cx, |input, cx| input.clear(window, cx));
@@ -837,6 +893,20 @@ impl ConversationView {
                             }
                         }),
                 ),
+        );
+        body = body.child(
+            div()
+                .pt_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Add Note")),
+                )
+                .child(self.topic_note_input.clone()),
         );
         if let Some(dup) = &self.topic_dup {
             body = body.child(
@@ -864,13 +934,41 @@ impl ConversationView {
                         Some(MessagePopup::Topics(chat, _)) => Some(chat.clone()),
                         _ => None,
                     };
-                    let chosen = match (view.topics.clone(), chat) {
-                        (Some(topics), Some(chat)) => {
-                            !topics.read(cx).holding(&chat, &ids).is_empty()
+                    if !view.topic_chosen.is_empty() {
+                        if let (Some(topics), Some(chat)) = (view.topics.clone(), chat) {
+                            let holding = topics.read(cx).holding(&chat, &ids);
+                            let all: Vec<i64> = topics
+                                .read(cx)
+                                .topics()
+                                .iter()
+                                .map(|topic| topic.id)
+                                .collect();
+                            let note = view.topic_note_input.read(cx).text().to_owned();
+                            for topic_id in all {
+                                if view.topic_chosen.contains(&topic_id) {
+                                    topics.update(cx, |book, cx| {
+                                        book.save(topic_id, &chat, &ids, cx)
+                                    });
+                                    if !note.trim().is_empty() {
+                                        for id in &ids {
+                                            topics.update(cx, |book, cx| {
+                                                book.set_entry_note(
+                                                    topic_id,
+                                                    &chat,
+                                                    id,
+                                                    Some(&note),
+                                                    cx,
+                                                )
+                                            });
+                                        }
+                                    }
+                                } else if holding.contains(&topic_id) {
+                                    topics.update(cx, |book, cx| {
+                                        book.remove(topic_id, &chat, &ids, cx)
+                                    });
+                                }
+                            }
                         }
-                        _ => false,
-                    };
-                    if chosen {
                         view.topic_warn = false;
                         view.close_message_popup(cx);
                     } else {
