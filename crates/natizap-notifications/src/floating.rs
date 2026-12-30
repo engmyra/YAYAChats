@@ -28,9 +28,32 @@ use crate::{NotificationMarkedRead, NotificationOpened, Notifier};
 /// The height is fixed whatever the message says: title, a preview
 /// of at most two lines, and the buttons always fit inside it, so
 /// a long message can never push the name or buttons out of the
-/// card. The stack window is sized from this same height.
+/// card. The stack window is sized from this same height. The
+/// height is the content's own sum with slack to spare -- the
+/// title's line, two preview lines, the gaps between them, the
+/// buttons' row, the card's vertical padding and its border --
+/// because at the old 104 the sum met the height exactly on a
+/// two-line group preview, and the buttons' bottom borders
+/// clipped against the card's edge (fix452).
 pub(crate) const CARD_WIDTH: f32 = 344.0;
-pub(crate) const CARD_HEIGHT: f32 = 104.0;
+pub(crate) const CARD_HEIGHT: f32 = 116.0;
+/// A card's corner radius, and the line heights its title and
+/// preview are held to, so the fixed height above is arithmetic
+/// rather than whatever the font's default line height makes it.
+const CARD_RADIUS: f32 = 16.0;
+const TITLE_LINE: f32 = 18.0;
+const BODY_LINE: f32 = 16.0;
+/// The buttons' row: `ButtonSize::Small`'s height.
+const ACTION_HEIGHT: f32 = 28.0;
+/// The card's vertical padding, top and bottom each.
+const CARD_PAD_Y: f32 = 12.0;
+/// The transparent pad kept around the whole stack inside its
+/// window, so no card's border ever stands flush with the
+/// window's edge, where fractional display scaling clipped it
+/// (fix452). The window is sized with the pad included, and
+/// the stack's resting place is the window's, so a card rests
+/// this far inside the corner it rested in before.
+const STACK_PAD: f32 = 6.0;
 /// A bubble is a Zeus-style chat head: a round 56px account or
 /// group picture in a transparent pad, the close disc outside
 /// its top-left corner and an unread badge outside its top-right.
@@ -70,11 +93,12 @@ pub(crate) fn stack_height(cards: &[Card], mini_open: bool) -> f32 {
         })
         .sum::<f32>()
         + cards.len().saturating_sub(1) as f32 * CARD_GAP;
-    if mini_open {
+    let column = if mini_open {
         column.max(MINI_HEIGHT)
     } else {
         column
-    }
+    };
+    column + 2.0 * STACK_PAD
 }
 
 /// How wide a stack stands: its widest card, so a lone bubble's
@@ -90,11 +114,12 @@ pub(crate) fn stack_width(cards: &[Card], mini_open: bool) -> f32 {
             }
         })
         .fold(0.0, f32::max);
-    if mini_open {
+    let column = if mini_open {
         MINI_WIDTH + MINI_GAP + column
     } else {
         column
-    }
+    };
+    column + 2.0 * STACK_PAD
 }
 
 /// Where a stack rests: its left edge and its bottom edge, the
@@ -526,6 +551,10 @@ impl Render for FloatView {
             .id("floating-notifications")
             .relative()
             .size_full()
+            // The pad the window was sized with: every card's
+            // border stands this far inside the window's edge,
+            // never flush with it (fix452).
+            .p(px(STACK_PAD))
             .flex()
             .flex_row()
             .items_end()
@@ -1033,6 +1062,8 @@ impl FloatView {
                     .items_center()
                     .rounded_full()
                     .bg(rgb(theme.raised))
+                    .border_1()
+                    .border_color(rgb(theme.line))
                     .text_size(px(14.0))
                     .child(self.input.clone()),
             )
@@ -1088,11 +1119,19 @@ impl FloatView {
             .items_center()
             .gap_3()
             .px_3()
-            .py_2()
-            .rounded_2xl()
+            .py(px(CARD_PAD_Y))
+            .rounded(px(CARD_RADIUS))
             .bg(rgb(theme.raised))
             .border_1()
             .border_color(rgb(theme.line))
+            // Hover lifts the card a step and firms its border,
+            // the same answer the buttons inside it give; the
+            // border is always drawn, so nothing shifts.
+            .hover(|style| {
+                style
+                    .bg(rgb(theme.line))
+                    .border_color(rgb(theme.muted))
+            })
             // A bubble is a pill, ringed in the accent so it
             // reads as the chat head it is, not a popup card.
             .when(card.bubble, |body| {
@@ -1126,6 +1165,7 @@ impl FloatView {
                             .flex_none()
                             .truncate()
                             .text_size(px(14.0))
+                            .line_height(px(TITLE_LINE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.text))
                             .child(card.title.clone()),
@@ -1136,6 +1176,7 @@ impl FloatView {
                             .when(card.bubble, |preview| preview.truncate())
                             .when(!card.bubble, |preview| preview.line_clamp(2))
                             .text_size(px(12.5))
+                            .line_height(px(BODY_LINE))
                             .text_color(rgb(theme.muted))
                             .child(card.body.clone()),
                     )
@@ -1145,7 +1186,6 @@ impl FloatView {
                                 .flex_none()
                                 .flex()
                                 .w_full()
-                                .justify_between()
                                 .gap_1p5()
                                 .pt_1()
                                 .child(self.button(
@@ -1285,14 +1325,18 @@ impl FloatView {
             .size(px(56.0))
             .rounded(px(10.0))
             .overflow_hidden()
-            .bg(rgb(theme.deep));
+            .bg(rgb(theme.deep))
+            .border_1()
+            .border_color(rgb(theme.line));
         match &card.thumbnail {
             Some(image) => tile.child(
                 pictures(PictureSize::Tile).size_full().child(
                     img(image.clone())
                         .id(SharedString::from(format!("floating-thumb-{}", card.seq)))
                         .size_full()
-                        .rounded(px(10.0))
+                        // Inside the tile's border, so the
+                        // picture's corners never cover it.
+                        .rounded(px(9.0))
                         .object_fit(ObjectFit::Cover),
                 ),
             ),
@@ -1313,7 +1357,14 @@ impl FloatView {
         variant: ButtonVariant,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        // Each action takes half the row (the shared Button's
+        // `wide`), so Reply and Mark as read stand the same
+        // width with the same border, and neither can overflow
+        // the card beside a photo tile or in a longer language.
         div()
+            .flex_1()
+            .min_w_0()
+            .flex()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Button::new(SharedString::from(format!(
@@ -1327,6 +1378,7 @@ impl FloatView {
                 .label(label)
                 .variant(variant)
                 .size(ButtonSize::Small)
+                .wide()
                 .on_click(cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
                     view.act(seq, action, cx);
@@ -1356,8 +1408,9 @@ pub(crate) fn raise(
 #[cfg(test)]
 mod tests {
     use super::{
-        BUBBLE_HEIGHT, BUBBLE_WIDTH, CARD_GAP, CARD_HEIGHT, Card, PREVIEW_CHARS, drag_target,
-        preview, resting_place, stack_height, stack_width, unescaped,
+        ACTION_HEIGHT, BODY_LINE, BUBBLE_HEIGHT, BUBBLE_WIDTH, CARD_GAP, CARD_HEIGHT, CARD_PAD_Y,
+        Card, PREVIEW_CHARS, STACK_PAD, TITLE_LINE, drag_target, preview, resting_place,
+        stack_height, stack_width, unescaped,
     };
     use gpui::{SharedString, SystemNotification, SystemNotificationAction};
 
@@ -1504,19 +1557,33 @@ mod tests {
             assert_eq!((resting_left, resting_bottom), (left, bottom));
             assert_eq!(resting_bottom - height, bottom - height);
         }
-        assert_eq!(stack_height(&[plain(false)], false), CARD_HEIGHT);
+        // The window carries the pad around the cards, so no
+        // border stands flush with its edge (fix452).
+        assert_eq!(
+            stack_height(&[plain(false)], false),
+            CARD_HEIGHT + 2.0 * STACK_PAD
+        );
         assert_eq!(
             stack_height(&[plain(false), plain(false), plain(false)], false),
-            3.0 * CARD_HEIGHT + 2.0 * CARD_GAP
+            3.0 * CARD_HEIGHT + 2.0 * CARD_GAP + 2.0 * STACK_PAD
         );
-        assert_eq!(stack_height(&[plain(true)], false), BUBBLE_HEIGHT);
-        assert_eq!(stack_width(&[plain(true)], false), BUBBLE_WIDTH);
+        assert_eq!(
+            stack_height(&[plain(true)], false),
+            BUBBLE_HEIGHT + 2.0 * STACK_PAD
+        );
+        assert_eq!(
+            stack_width(&[plain(true)], false),
+            BUBBLE_WIDTH + 2.0 * STACK_PAD
+        );
         // The open mini card stands beside the circles at Zeus's
         // size, however few circles there are.
-        assert_eq!(stack_height(&[plain(true)], true), super::MINI_HEIGHT);
+        assert_eq!(
+            stack_height(&[plain(true)], true),
+            super::MINI_HEIGHT + 2.0 * STACK_PAD
+        );
         assert_eq!(
             stack_width(&[plain(true)], true),
-            super::MINI_WIDTH + super::MINI_GAP + BUBBLE_WIDTH
+            super::MINI_WIDTH + super::MINI_GAP + BUBBLE_WIDTH + 2.0 * STACK_PAD
         );
         // Dragged under the taskbar and off the right edge: pulled
         // back inside the visible bounds.
@@ -1539,7 +1606,7 @@ mod tests {
                 stack_height(&[plain(false)], false),
                 area
             ),
-            (0.0, CARD_HEIGHT)
+            (0.0, CARD_HEIGHT + 2.0 * STACK_PAD)
         );
         // No display known: the resting place stands as asked.
         assert_eq!(
@@ -1551,6 +1618,27 @@ mod tests {
                 None
             ),
             (left, bottom)
+        );
+    }
+
+    #[test]
+    fn a_cards_content_fits_inside_its_border() {
+        // Title line, two preview lines, the two gaps between
+        // the three rows, the buttons row's top padding and
+        // height, the card's own vertical padding and border:
+        // the fixed height holds all of it with slack, so a
+        // two-line group preview can never clip the buttons'
+        // bottom borders against the card's edge (fix452).
+        let content = TITLE_LINE
+            + 2.0 * BODY_LINE
+            + 2.0 * 2.0
+            + 4.0
+            + ACTION_HEIGHT
+            + 2.0 * CARD_PAD_Y
+            + 2.0;
+        assert!(
+            content < CARD_HEIGHT,
+            "content {content} must fit card {CARD_HEIGHT}"
         );
     }
 }

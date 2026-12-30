@@ -1,4 +1,12 @@
 //! Buttons: a label, an icon, or both, in one of four variants.
+//! Every variant carries the same one-pixel rounded border --
+//! the filled variants in their own colour, Secondary in the
+//! theme's line, Ghost transparent until hover -- so a button
+//! reads as a button on any surface it stands on, a raised
+//! notification card included, where a borderless Secondary
+//! button in the card's own raised colour vanished into it
+//! (fix452). The border is always there, hover only recolours
+//! it, so nothing shifts size under the pointer.
 
 use gpui::prelude::*;
 use gpui::{
@@ -70,6 +78,7 @@ pub struct Button {
     variant: ButtonVariant,
     size: ButtonSize,
     round: bool,
+    wide: bool,
     selected: bool,
     highlighted: bool,
     tooltip: Option<SharedString>,
@@ -97,6 +106,7 @@ impl Button {
             variant: ButtonVariant::default(),
             size: ButtonSize::default(),
             round: false,
+            wide: false,
             selected: false,
             highlighted: false,
             tooltip: None,
@@ -138,6 +148,18 @@ impl Button {
     #[must_use]
     pub fn round(mut self) -> Self {
         self.round = true;
+        self
+    }
+
+    /// Stretches to share its row equally with its neighbours
+    /// instead of sizing to its label, e.g. a notification
+    /// card's Reply and Mark as read: equal halves that can
+    /// never overflow the card, whatever the labels' language
+    /// or a photo tile beside them. A label too long for its
+    /// half truncates rather than pushing the border out.
+    #[must_use]
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 
@@ -203,15 +225,52 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
-        let (background, ink, hover) = if self.highlighted {
+        // Background, ink, hover background, border, hover
+        // border. A filled button's border is its own colour,
+        // so its edge stays crisp against a surface near that
+        // colour; Secondary's line border is what separates it
+        // from a raised card of the same raised colour, and
+        // Ghost's transparent border keeps its geometry the
+        // same as the others' until hover draws the line.
+        let (background, ink, hover, border, hover_border) = if self.highlighted {
             // Clearly on: the accent itself, not a faint lens.
-            (Some(theme.accent), theme.accent_ink, None)
+            (
+                Some(theme.accent),
+                theme.accent_ink,
+                None,
+                Some(theme.accent),
+                theme.accent,
+            )
         } else {
             match self.variant {
-                ButtonVariant::Primary => (Some(theme.accent), theme.accent_ink, None),
-                ButtonVariant::Secondary => (Some(theme.raised), theme.text, Some(theme.line)),
-                ButtonVariant::Ghost => (None, theme.muted, Some(theme.raised)),
-                ButtonVariant::Danger => (Some(theme.alert), theme.text, None),
+                ButtonVariant::Primary => (
+                    Some(theme.accent),
+                    theme.accent_ink,
+                    None,
+                    Some(theme.accent),
+                    theme.accent,
+                ),
+                ButtonVariant::Secondary => (
+                    Some(theme.raised),
+                    theme.text,
+                    Some(theme.line),
+                    Some(theme.line),
+                    theme.muted,
+                ),
+                ButtonVariant::Ghost => (
+                    None,
+                    theme.muted,
+                    Some(theme.raised),
+                    None,
+                    theme.line,
+                ),
+                ButtonVariant::Danger => (
+                    Some(theme.alert),
+                    theme.text,
+                    None,
+                    Some(theme.alert),
+                    theme.alert,
+                ),
             }
         };
         // A chosen ghost button is lit: a lens of glass, its ink bright.
@@ -221,11 +280,13 @@ impl RenderOnce for Button {
         let ink = if lit.is_some() { theme.text } else { ink };
         let height = self.size.height();
         let icon_only = self.label.is_none();
+        let wide = self.wide;
         div()
             .id(self.id)
             .group(GROUP)
             .h(height)
-            .flex_none()
+            .when(!wide, |button| button.flex_none())
+            .when(wide, |button| button.flex_1().min_w_0())
             .flex()
             .items_center()
             .justify_center()
@@ -241,15 +302,23 @@ impl RenderOnce for Button {
                     button.rounded_lg()
                 }
             })
+            .border_1()
+            .map(|button| match border {
+                Some(border) => button.border_color(rgb(border)),
+                None => button.border_color(gpui::transparent_black()),
+            })
             .when_some(background, |button, background| button.bg(rgb(background)))
             .when_some(lit, |button, lit| theme.glass_low(button.bg(rgb(lit))))
             .text_color(rgb(ink))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .map(|button| match hover {
-                Some(hover) => {
-                    button.hover(move |style| style.bg(rgb(hover)).text_color(rgb(theme.text)))
-                }
+                Some(hover) => button.hover(move |style| {
+                    style
+                        .bg(rgb(hover))
+                        .border_color(rgb(hover_border))
+                        .text_color(rgb(theme.text))
+                }),
                 None => button.hover(|style| style.opacity(0.9)),
             })
             // A press shows at once, so a click never seems ignored while
@@ -292,6 +361,12 @@ impl RenderOnce for Button {
                         }),
                 )
             })
-            .when_some(self.label, ParentElement::child)
+            .when_some(self.label, |button, label| {
+                if wide {
+                    button.child(div().min_w_0().truncate().child(label))
+                } else {
+                    button.child(label)
+                }
+            })
     }
 }

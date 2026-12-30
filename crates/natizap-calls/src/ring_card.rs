@@ -154,6 +154,10 @@ impl Render for RingCard {
             .overflow_hidden()
             .rounded_2xl()
             .bg(rgb(theme.raised))
+            // The same one-pixel line border the notification
+            // cards and prompt pills carry (fix452).
+            .border_1()
+            .border_color(rgb(theme.line))
             .when_else(dragging, Styled::cursor_grabbing, Styled::cursor_grab)
             .on_mouse_down(
                 MouseButton::Left,
