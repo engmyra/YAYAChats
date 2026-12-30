@@ -1,7 +1,10 @@
 //! Tabs: a row of pills naming what a place holds, one of them shown,
 //! each closing from its own button. The shown tab is framed in the
-//! theme's accent; a passing tab, one the next thing looked at takes
-//! over, reads quieter than a kept one, its frame fainter.
+//! theme's accent on the raised fill, the same for every chat, direct
+//! or group, kept or passing (fix448): a passing tab, one the next
+//! thing looked at takes over, is told apart by its tooltip alone,
+//! never by a dimmer fill, frame or text, which read as a darker tab
+//! for whichever chat happened to be passing.
 
 use gpui::prelude::*;
 use gpui::{
@@ -43,7 +46,28 @@ pub struct TabFace {
     /// Whether it is the tab shown.
     pub active: bool,
     /// Whether it is passing: the next thing looked at takes it over.
+    /// It never changes how the tab is drawn (fix448); the caller
+    /// explains it, as the chat tabs' tooltip does.
     pub passing: bool,
+}
+
+/// How a tab is drawn: shown, or waiting to be chosen. Passing is not
+/// a tone of its own (fix448), so a shown tab draws the same however
+/// it came to be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabTone {
+    Shown,
+    Waiting,
+}
+
+impl TabFace {
+    fn tone(&self) -> TabTone {
+        if self.active {
+            TabTone::Shown
+        } else {
+            TabTone::Waiting
+        }
+    }
 }
 
 /// The tab `id` names, saying `face` after `leading`, such as a picture;
@@ -104,26 +128,20 @@ pub fn tab(
         // clear.
         .border_2()
         .border_color(Hsla::from(rgb(theme.accent)).opacity(0.0))
-        .map(|tab| {
-            // Passing reads quieter: the font has no italic to say so.
-            if !face.active {
-                tab.text_color(rgb(theme.muted))
-                    .hover(|style| style.bg(rgb(theme.panel)).text_color(rgb(theme.text)))
-            } else if face.passing {
-                theme
-                    .glass_low(tab.bg(rgb(theme.raised)))
-                    .border_2()
-                    .border_color(Hsla::from(rgb(theme.accent)).opacity(0.55))
-                    .text_color(rgb(theme.text))
-                    .opacity(0.75)
-            } else {
-                theme
-                    .glass_low(tab.bg(rgb(theme.raised)))
-                    .border_2()
-                    .border_color(rgb(theme.accent))
-                    .text_color(rgb(theme.text))
-                    .font_weight(FontWeight::MEDIUM)
-            }
+        .map(|tab| match face.tone() {
+            // The shown tab, direct or group, kept or passing: one
+            // raised fill, one accent frame, one text colour and
+            // weight (fix448). No opacity over it, so its name, badge
+            // and close button read at full strength.
+            TabTone::Shown => theme
+                .glass_low(tab.bg(rgb(theme.raised)))
+                .border_2()
+                .border_color(rgb(theme.accent))
+                .text_color(rgb(theme.text))
+                .font_weight(FontWeight::MEDIUM),
+            TabTone::Waiting => tab
+                .text_color(rgb(theme.muted))
+                .hover(|style| style.bg(rgb(theme.panel)).text_color(rgb(theme.text))),
         })
         .children(leading)
         .child(div().min_w_0().truncate().child(face.title))
@@ -161,4 +179,32 @@ pub(crate) fn tabs_demo(theme: Theme) -> Div {
         },
     );
     div().w(px(460.0)).child(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabFace, TabTone};
+
+    fn face(active: bool, passing: bool) -> TabFace {
+        TabFace {
+            title: "Chat".into(),
+            badge: None,
+            active,
+            passing,
+        }
+    }
+
+    #[test]
+    fn a_shown_tab_draws_the_same_passing_or_kept() {
+        // fix448: the passing shown tab was dimmed whole, so a direct
+        // chat opened from the list read darker than a kept group tab.
+        assert_eq!(face(true, true).tone(), TabTone::Shown);
+        assert_eq!(face(true, true).tone(), face(true, false).tone());
+    }
+
+    #[test]
+    fn a_waiting_tab_draws_the_same_passing_or_kept() {
+        assert_eq!(face(false, true).tone(), TabTone::Waiting);
+        assert_eq!(face(false, true).tone(), face(false, false).tone());
+    }
 }

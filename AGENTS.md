@@ -334,7 +334,10 @@ recordings are listed in the all-chats media window's Recordings tab
 (Open / Show in folder, searched by contact and date folder), not in
 Settings; only the tab shown is open in `MessageLog`, and a pane closes with
 its last tab; the tab shown (a space's, in the title strip, likewise)
-is framed in the theme's accent, a passing one's frame fainter. A tab dragged out of its row moves to the pane it is let
+is framed in the theme's accent on the raised fill, the same fill,
+frame and text for a direct chat and a group alike, kept or passing
+(fix448; passing is told by its tooltip alone, never dimmed, which
+read as a darker tab for whichever chat was passing). A tab dragged out of its row moves to the pane it is let
 go in, or to one split off the edge it is let go on. The chat area holds
 spaces, each with its own panes and tabs, as an editor keeps
 workspaces: the title strip lists them while there is more than one,
