@@ -255,9 +255,19 @@ pub const PT_BR: Catalog = &[
     ("Send", "Enviar"),
     // The switcher.
     (
-        "Search chats, contacts or a number",
-        "Pesquisar conversas, contatos ou um número",
+        "Search chats, contacts, a number or a WhatsApp link",
+        "Pesquisar conversas, contatos, um número ou um link do WhatsApp",
     ),
+    ("Chat with {number}", "Conversar com {number}"),
+    (
+        "Join group from invite link",
+        "Entrar no grupo pelo link de convite",
+    ),
+    (
+        "That WhatsApp link is not valid",
+        "Esse link do WhatsApp não é válido",
+    ),
+    ("WhatsApp link", "Link do WhatsApp"),
     ("to move", "para mover"),
     ("to open", "para abrir"),
     ("to close", "para fechar"),

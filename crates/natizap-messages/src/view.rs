@@ -142,6 +142,11 @@ pub struct ConversationView {
     /// A group message to reply to privately once its
     /// author's own chat is the shown one (fix347).
     pending_private_reply: Option<(ChatId, Bubble)>,
+    /// Text a pasted WhatsApp link carried (`wa.me/…?text=…`,
+    /// fix441), to stand in that chat's composer once it is the
+    /// shown one and its own draft has come back: the draft swap
+    /// would wipe it if it went in before.
+    pending_prefill: Option<(SharedString, String)>,
     /// Plans agreed in chats, offered for the calendar in theirs.
     plans: Vec<PlanOffer>,
     pictures: Entity<ProfilePictures>,
@@ -600,6 +605,7 @@ impl ConversationView {
             files_dragged: FilesDragged::default(),
             pending_drop: None,
             pending_private_reply: None,
+            pending_prefill: None,
             agents: HashMap::new(),
             header_notes: None,
             plans: Vec::new(),
@@ -744,6 +750,7 @@ impl ConversationView {
             let left = std::mem::replace(&mut self.shown_chat, open);
             let opened = self.shown_chat.clone();
             self.swap_drafts(left.clone(), opened.as_ref(), window, cx);
+            self.apply_prefill(window, cx);
             self.swap_places(left.clone(), opened.as_ref());
             self.unread.opened(unread);
             self.header_notes = None;

@@ -34,7 +34,9 @@ pub use lid_asks::{
 };
 pub use list::{ChatList, ChatRow};
 pub use picker::{ChatPicker, ChatsPicked, PickerDismissed};
-pub use switcher::{ChatSwitcher, NewChat, NewGroupRequested, PersonChosen, SwitchChat};
+pub use switcher::{
+    ChatSwitcher, NewChat, NewGroupRequested, PersonChosen, SwitchChat, WhatsAppLinkChosen,
+};
 pub use view::{
     AllMediaRequested, BubbleChatToggled, ChatAt, ChatForgotten, ChatHit, ChatHovered,
     ChatListView, ChatOpenedBeside, ChatOpenedInTab, ChatOpenedInWindow, ChatSelected,

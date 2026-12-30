@@ -8,14 +8,15 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, Div, EventEmitter, Focusable as _, FontWeight, SharedString,
-    Stateful, Window, div, px, rgb,
+    Stateful, Window, div, px, rgb, svg,
 };
-use natizap_protocol::ChatId;
+use natizap_protocol::{ChatId, whatsapp_link};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{Tr as _, fill, scrollbar};
+use natizap_ui::{Icon, Tr as _, fill, scrollbar};
 
 use super::{ChatListView, ListRow, row_height};
 use crate::list::ChatRow;
+use crate::switcher::{WhatsAppLinkChosen, link_title};
 
 /// The chats a search shows at most this many rows of, so the messages
 /// below keep room; the rest are a click away.
@@ -75,6 +76,7 @@ pub struct SearchChatOpened {
 }
 
 impl EventEmitter<SearchChatOpened> for ChatListView {}
+impl EventEmitter<WhatsAppLinkChosen> for ChatListView {}
 
 impl ChatListView {
     /// Shows `results`, the messages holding what is typed, under the
@@ -176,12 +178,55 @@ impl ChatListView {
                         )),
                 )
         });
+        // A pasted WhatsApp link stands over the results, so it
+        // opens from the list's own search as from the switcher
+        // (fix441).
+        let link = whatsapp_link(&self.query).map(|link| {
+            let title = link_title(&link, cx);
+            div()
+                .id("search-whatsapp-link")
+                .flex_none()
+                .h(px(row_height()))
+                .mx_2()
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_xl()
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme.raised)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(WhatsAppLinkChosen(link.clone()));
+                }))
+                .child(
+                    svg()
+                        .path(Icon::Link.path())
+                        .size(px(20.0))
+                        .flex_none()
+                        .text_color(rgb(theme.accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.text))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("WhatsApp link")),
+                )
+        });
         Some(
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .children(link)
                 .children(chats)
                 .child(div().flex_1().min_h_0().child(results))
                 .into_any_element(),

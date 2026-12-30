@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::{Action, AnyElement, App, Context, Div, Focusable as _, KeyDownEvent, Window};
 use natizap_chats::{
     ChatAt, ChatSelected, ChatStep, ChatSwitcher, NewChat, NewGroupRequested, NextChat,
-    NextUnreadChat, PersonChosen, PickerDismissed, PreviousChat, SwitchChat,
+    NextUnreadChat, PersonChosen, PickerDismissed, PreviousChat, SwitchChat, WhatsAppLinkChosen,
 };
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{CommandChosen, CommandPalette, PaletteDismissed, dialog, shortcuts_sheet};
@@ -242,6 +242,16 @@ impl Root {
         cx.subscribe_in(
             &switcher,
             window,
+            |root, _, chosen: &WhatsAppLinkChosen, window, cx| {
+                root.switcher = None;
+                root.open_whatsapp_link(chosen.0.clone(), window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &switcher,
+            window,
             |root, _, _: &NewGroupRequested, window, cx| {
                 root.switcher = None;
                 root.close_own_profile(cx);
@@ -268,7 +278,7 @@ impl Root {
     /// Gives the keyboard back after a dialog took it: to the conversation
     /// when a chat is open, else to the window itself, so that shortcuts
     /// and actions still have somewhere to land.
-    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .messages
             .read(cx)

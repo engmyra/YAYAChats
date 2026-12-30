@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Role, Window,
-    WindowHandle, div, rgb,
+    AnyElement, App, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Role,
+    SharedString, Window, WindowHandle, div, rgb,
 };
 use natizap_backup::BackupSettings;
 use natizap_calendar::{Calendar, ScheduledCallDue};
@@ -76,6 +76,7 @@ mod search;
 mod status;
 mod stickers;
 mod tasks;
+mod whatsapp_link;
 
 /// The features the main window shows, built by `main` once for the whole
 /// run: they outlive the window, which comes and goes.
@@ -180,6 +181,13 @@ pub(crate) struct Root {
     calendar: Entity<Calendar>,
     /// A scheduled call due now, its Join prompt showing (fix403).
     scheduled_prompt: Option<ScheduledCallDue>,
+    /// What a pasted WhatsApp link has to say (fix441): joining a
+    /// group, a request sent, a refusal, or a broken link, as a
+    /// title and the words under it.
+    link_notice: Option<(SharedString, SharedString)>,
+    /// A group invite link is being joined: a second press of the
+    /// same link does not ask WhatsApp twice.
+    joining_group: bool,
     tasks: Entity<TaskBook>,
     channels: Entity<ChannelBook>,
     communities: Entity<CommunityBook>,
@@ -494,6 +502,7 @@ impl Root {
         Self::follow_tasks(&tasks, &chats, cx);
         Self::follow_communities(&communities, &chats, cx);
         Self::search_messages(&chat_list, &chats, messages, cx);
+        Self::follow_whatsapp_links(&chat_list, window, cx);
         Self::follow_status(&status, &chats, &chat_list, window, cx);
         Self::follow_calls(&calls, &chats, cx);
         let call_views = Self::follow_desk(&desk, pictures, cx);
@@ -542,6 +551,8 @@ impl Root {
             calls,
             calendar,
             scheduled_prompt: None,
+            link_notice: None,
+            joining_group: false,
             tasks,
             channels,
             communities,
@@ -1238,6 +1249,7 @@ impl Render for Root {
             .children(browsers)
             .children(self.locked_chats_layer())
             .children(self.scheduled_prompt_dialog(cx))
+            .children(self.whatsapp_link_dialog(cx))
             .children(self.close_warning(cx))
             .children(self.logout_restart_dialog(cx))
             .into_any_element()

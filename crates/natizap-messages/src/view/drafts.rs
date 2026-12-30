@@ -176,6 +176,47 @@ impl ConversationView {
         });
         self.swapping_drafts = false;
     }
+    /// Puts `text` in `chat`'s composer, ready to send but never
+    /// sent by itself: a pasted WhatsApp link's `text=` (fix441).
+    /// When that chat is not the shown one yet, the text waits and
+    /// goes in once it is, after its own draft came back. A draft
+    /// already written is kept: the link's text stands under it,
+    /// and a message being edited is never touched.
+    pub fn prefill(
+        &mut self,
+        chat: &ChatId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_prefill = Some((SharedString::from(chat.as_str().to_owned()), text));
+        self.apply_prefill(window, cx);
+    }
+
+    /// The waiting prefill, once its chat is the shown one.
+    pub(super) fn apply_prefill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((chat, text)) = self.pending_prefill.clone() else {
+            return;
+        };
+        if self.shown_chat.as_ref() != Some(&chat) || self.editing.is_editing() {
+            return;
+        }
+        self.pending_prefill = None;
+        let written = self.composer.read(cx).text().to_owned();
+        if written.contains(&text) {
+            return;
+        }
+        let whole = if written.trim().is_empty() {
+            text
+        } else {
+            format!("{written}\n{text}")
+        };
+        self.composer
+            .update(cx, |composer, cx| composer.set_text(&whole, window, cx));
+        self.refocus = true;
+        cx.notify();
+    }
+
     /// The composer changed in the open chat: its draft follows in
     /// memory, stamped when it last changed, but the chat list is
     /// NOT told yet — merely writing in a chat must not move it up

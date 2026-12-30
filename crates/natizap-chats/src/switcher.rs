@@ -10,10 +10,10 @@ use gpui::{
     uniform_list,
 };
 use natizap_profiles::ProfilePictures;
-use natizap_protocol::{ChatId, PersonName};
+use natizap_protocol::{ChatId, PersonName, WhatsAppLink, whatsapp_link};
 use natizap_ui::text_input::{Down, Submit, Up};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{BadgeTone, Icon, TextInput, Tr as _, avatar, badge, count_label, dialog};
+use natizap_ui::{BadgeTone, Icon, TextInput, Tr as _, avatar, badge, count_label, dialog, fill};
 
 use crate::list::{ChatList, ChatRow};
 use crate::picker::PickerDismissed;
@@ -39,6 +39,32 @@ pub struct PersonChosen {
     pub title: SharedString,
 }
 
+/// The user chose a pasted WhatsApp link (`wa.me/…`,
+/// `api.whatsapp.com/send?…`, `chat.whatsapp.com/…`, fix441): the
+/// app opens that chat, joins that group, or says why the link
+/// cannot be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhatsAppLinkChosen(pub WhatsAppLink);
+
+/// What the row for a pasted WhatsApp `link` says, in the switcher
+/// and over the chat list's search alike.
+pub(crate) fn link_title(link: &WhatsAppLink, cx: &gpui::App) -> SharedString {
+    match link {
+        WhatsAppLink::Chat { address, .. } => fill(
+            cx.tr("Chat with {number}"),
+            &[(
+                "number",
+                &address
+                    .phone_number()
+                    .unwrap_or_else(|| address.as_str().to_owned()),
+            )],
+        )
+        .into(),
+        WhatsAppLink::Group { .. } => cx.tr("Join group from invite link").into(),
+        WhatsAppLink::Invalid => cx.tr("That WhatsApp link is not valid").into(),
+    }
+}
+
 /// The user chose to make a new group, from the row over the matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewGroupRequested;
@@ -50,6 +76,7 @@ const MOST_PEOPLE: usize = 50;
 /// What the switcher offers: a chat, or someone to start one with.
 #[derive(Debug, Clone)]
 enum Choice {
+    Link(WhatsAppLink),
     NewGroup,
     Chat(ChatRow),
     Person(PersonChosen),
@@ -73,6 +100,7 @@ pub struct ChatSwitcher {
 impl EventEmitter<ChatSelected> for ChatSwitcher {}
 impl EventEmitter<PersonChosen> for ChatSwitcher {}
 impl EventEmitter<NewGroupRequested> for ChatSwitcher {}
+impl EventEmitter<WhatsAppLinkChosen> for ChatSwitcher {}
 impl EventEmitter<PickerDismissed> for ChatSwitcher {}
 
 impl Focusable for ChatSwitcher {
@@ -89,7 +117,8 @@ impl ChatSwitcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextInput::new("Search chats, contacts or a number", cx));
+        let search =
+            cx.new(|cx| TextInput::new("Search chats, contacts, a number or a WhatsApp link", cx));
         // Typing narrows the matches and lights the best one again.
         cx.observe(&search, |this, _, cx| {
             this.lit = 0;
@@ -125,6 +154,12 @@ impl ChatSwitcher {
         // nothing typed, and while what is typed still names it.
         let typed = query.trim().to_lowercase();
         let mut choices: Vec<Choice> = Vec::new();
+        // A pasted WhatsApp link stands first, so Enter opens it
+        // (fix441): a wa.me chat, a group invite, or the plain
+        // word that the link is not valid.
+        if let Some(link) = whatsapp_link(query) {
+            choices.push(Choice::Link(link));
+        }
         if typed.is_empty() || "new group".contains(&typed) {
             choices.push(Choice::NewGroup);
         }
@@ -164,6 +199,7 @@ impl ChatSwitcher {
 
     fn open(&mut self, index: usize, cx: &mut Context<Self>) {
         match self.matches(cx).into_iter().nth(index) {
+            Some(Choice::Link(link)) => cx.emit(WhatsAppLinkChosen(link)),
             Some(Choice::NewGroup) => cx.emit(NewGroupRequested),
             Some(Choice::Chat(row)) => cx.emit(ChatSelected(row)),
             Some(Choice::Person(person)) => cx.emit(person),
@@ -215,6 +251,51 @@ impl ChatSwitcher {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = *cx.theme();
+        if let Choice::Link(link) = choice {
+            return div()
+                .id("switch-whatsapp-link")
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_lg()
+                .cursor_pointer()
+                .when(lit, |row| row.bg(rgb(theme.raised)))
+                .hover(|row| row.bg(theme.hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.open(index, cx)))
+                .child(
+                    div()
+                        .size(px(36.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(theme.accent))
+                        .child(
+                            svg()
+                                .path(Icon::Link.path())
+                                .size(px(20.0))
+                                .text_color(rgb(theme.accent_ink)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.text))
+                        .child(link_title(link, cx)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("WhatsApp link")),
+                );
+        }
         if matches!(choice, Choice::NewGroup) {
             return div()
                 .id("switch-new-group")
@@ -255,6 +336,7 @@ impl ChatSwitcher {
                 );
         }
         let (id, title, unread, new) = match choice {
+            Choice::Link(_) => unreachable!("the link row is drawn above"),
             Choice::NewGroup => unreachable!("the new group row is drawn above"),
             Choice::Chat(row) => (row.id.clone(), row.title.clone(), row.unread, false),
             Choice::Person(person) => (person.address.clone(), person.title.clone(), 0, true),

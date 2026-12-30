@@ -39,6 +39,34 @@ const PT_BR: Catalog = &[
     ("Use default media folder", "Usar pasta de mídia padrão"),
     ("I have existing media folder", "Tenho uma pasta de mídia existente"),
     ("OK", "OK"),
+    // A pasted WhatsApp link (fix441).
+    (
+        "That WhatsApp link is not valid",
+        "Esse link do WhatsApp não é válido",
+    ),
+    (
+        "Paste a whole link: wa.me/<number>, api.whatsapp.com/send?phone=<number>, or chat.whatsapp.com/<code> for a group. A wa.me/message/… business link cannot be opened here, because the number is not in the link.",
+        "Cole um link inteiro: wa.me/<número>, api.whatsapp.com/send?phone=<número> ou chat.whatsapp.com/<código> para um grupo. Um link comercial wa.me/message/… não pode ser aberto aqui, porque o número não está no link.",
+    ),
+    ("Joining group…", "Entrando no grupo…"),
+    (
+        "Asking WhatsApp to join the group this invite link names.",
+        "Pedindo ao WhatsApp para entrar no grupo deste link de convite.",
+    ),
+    ("Request sent", "Solicitação enviada"),
+    (
+        "This group needs an admin's approval. You will be in it once an admin approves the request.",
+        "Este grupo precisa da aprovação de um admin. Você entrará quando um admin aprovar a solicitação.",
+    ),
+    (
+        "Could not join that group",
+        "Não foi possível entrar nesse grupo",
+    ),
+    (
+        "WhatsApp would not join it: {error}. The invite link may have been reset or may no longer work.",
+        "O WhatsApp não deixou entrar: {error}. O link de convite pode ter sido redefinido ou não funcionar mais.",
+    ),
+    ("Group", "Grupo"),
     ("Your device is linked. Choose where media goes on this device; coming media goes there too.", "Seu dispositivo está conectado. Escolha onde a mídia fica neste dispositivo; a mídia futura também vai para lá."),
     ("Before linking, choose first, then scan the QR code. Restore a backup or use your existing media folder so old downloads stay linked to their messages. Media default: Downloads\\YAYAChats.", "Antes de conectar, escolha primeiro e depois leia o código QR. Restaure um backup ou use sua pasta de mídia existente para os downloads antigos continuarem ligados às mensagens. Padrão de mídia: Downloads\\YAYAChats."),
     ("Restore backup", "Restaurar backup"),
