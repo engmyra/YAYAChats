@@ -619,6 +619,8 @@ pub struct TopicsPane {
     selecting: bool,
     /// Export row open, its scope, and its last result (fix483).
     exporting: bool,
+    /// Main Wallet export row open (fix500): every wallet.
+    main_exporting: bool,
     export_selected_only: bool,
     export_note: Option<String>,
     selected: std::collections::HashSet<(ChatId, String)>,
@@ -741,6 +743,7 @@ impl TopicsPane {
             remove_for: None,
             selecting: false,
             exporting: false,
+            main_exporting: false,
             export_selected_only: false,
             export_note: None,
             selected: std::collections::HashSet::new(),
@@ -1693,6 +1696,55 @@ impl TopicsPane {
             if let Ok(path) = written {
                 cx.update(|cx| cx.reveal_path(&path));
             }
+        })
+        .detach();
+    }
+
+    /// Exports every wallet (archived too) in one format into
+    /// a chosen folder, one file per wallet (fix500).
+    fn run_wallet_export(&mut self, format: TopicExport, cx: &mut Context<Self>) {
+        let wallets: Vec<(Topic, Vec<TopicEntry>)> = self
+            .book
+            .read(cx)
+            .topics()
+            .iter()
+            .map(|topic| (topic.clone(), self.book.read(cx).entries(topic.id)))
+            .collect();
+        if wallets.is_empty() {
+            self.export_note = Some(cx.tr("No wallets to export yet.").to_owned());
+            cx.notify();
+            return;
+        }
+        let titles = self.titles.clone();
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Export here").into()),
+        });
+        cx.spawn(async move |pane, cx| {
+            let into = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let mut done = 0usize;
+            let mut failed = 0usize;
+            for (topic, entries) in &wallets {
+                match write_topic_export(topic, entries, &titles, format, &into) {
+                    Ok(_) => done += 1,
+                    Err(_) => failed += 1,
+                }
+            }
+            let _ = pane.update(cx, |pane, cx| {
+                pane.export_note = Some(format!(
+                    "{}: {done} {} ({failed} {})",
+                    cx.tr("Exported"),
+                    cx.tr("wallets"),
+                    cx.tr("failed")
+                ));
+                cx.notify();
+            });
+            cx.update(|cx| cx.reveal_path(&into));
         })
         .detach();
     }
@@ -2700,6 +2752,57 @@ impl Render for TopicsPane {
                                     })),
                             ),
                     ),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("wallet-export-main")
+                            .label(cx.tr("Export"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .selected(self.main_exporting)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.main_exporting = !pane.main_exporting;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.main_exporting, |row| {
+                        let mut row = row;
+                        for (label, format) in [
+                            ("PDF", TopicExport::Pdf),
+                            ("Excel", TopicExport::Excel),
+                            ("JSON", TopicExport::Json),
+                            ("ZIP with files", TopicExport::ZipFiles),
+                        ] {
+                            row = row.child(
+                                Button::new(SharedString::from(format!(
+                                    "wallet-export-{label}"
+                                )))
+                                .label(cx.tr(label))
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.run_wallet_export(format, cx);
+                                })),
+                            );
+                        }
+                        row
+                    })
+                    .when_some(self.export_note.clone(), |row, note| {
+                        row.child(
+                            div()
+                                .w_full()
+                                .text_size(px(12.5))
+                                .text_color(rgb(theme.muted))
+                                .child(note),
+                        )
+                    }),
             )
             .child(
                 div().px_2().pb_1().child(
