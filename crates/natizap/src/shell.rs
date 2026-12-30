@@ -391,7 +391,7 @@ impl Shell {
         self.drop_cancelled(cx);
         if let Some(window) = self.window {
             let on_close = self.close_handler(cx);
-            let _ = window.update(cx, |_, window, cx| {
+            natizap_ui::window_update!(window, cx, |_, window, cx| {
                 window
                     .replace_root(cx, |window, cx| Root::new(features, None, window, cx))
                     .update(cx, |root, cx| {
@@ -580,7 +580,7 @@ impl Shell {
     fn show_backup_progress(&mut self, cx: &mut Context<Self>) {
         self.show(None, cx);
         if let Some(window) = self.window {
-            let _ = window.update(cx, |root, _, cx| root.open_backup_settings(cx));
+            natizap_ui::window_update!(window, cx, |root, _, cx| root.open_backup_settings(cx));
         }
     }
 
@@ -640,7 +640,7 @@ impl Shell {
             // over the chats while the deletion runs; the dialog
             // below is the only way on, as before.
             if let Some(window) = self.window {
-                let _ = window.update(cx, |root, _, cx| root.mark_logging_out(cx));
+                natizap_ui::window_update!(window, cx, |root, _, cx| root.mark_logging_out(cx));
             }
             // No linked account remains: unlink, delete the
             // downloaded files if asked and every privacy file
@@ -664,7 +664,7 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.show(None, cx);
                     if let Some(window) = shell.window {
-                        let _ = window.update(cx, |root, _, cx| {
+                        natizap_ui::window_update!(window, cx, |root, _, cx| {
                             root.ask_logout_restart(cx);
                         });
                     }
@@ -742,7 +742,7 @@ impl Shell {
             },
         };
         if let Some(chat) = with {
-            let _ = window.update(cx, |root, _, cx| root.open_notified(chat, cx));
+            natizap_ui::window_update!(window, cx, |root, _, cx| root.open_notified(chat, cx));
         }
         // Shown now, whatever the visibility observer has yet to
         // report: the mini call window must not stay up over a
@@ -926,7 +926,7 @@ impl Shell {
     fn close_asked_now(&mut self, cx: &mut Context<Self>) {
         if self.shared.keep_running.read(cx).keep() && self.tray.is_some() {
             if let Some(window) = self.window {
-                let _ = window.update(cx, |_, window, _| window.hide_window());
+                natizap_ui::window_update!(window, cx, |_, window, _| window.hide_window());
                 self.main_visible = false;
                 self.reconcile_mini(cx);
                 return;

@@ -821,7 +821,7 @@ impl Root {
             })
         }) {
             Ok(window) => {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
+                natizap_ui::window_update!(window, cx, |_, window, _| window.activate_window());
             }
             Err(error) => {
                 tracing::error!(%error, "could not open the chat in a new window");

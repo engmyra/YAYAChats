@@ -257,7 +257,7 @@ fn main() -> anyhow::Result<()> {
                     start_shell(&data_dir, &executable, asked, reopened, cx);
                 });
                 if let Some(window) = window {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    natizap_ui::window_update!(window, cx, |_, window, _| window.remove_window());
                 }
             })
             .detach();

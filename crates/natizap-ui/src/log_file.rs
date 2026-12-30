@@ -125,6 +125,32 @@ pub fn install_panic_log() {
     });
 }
 
+/// One discarded window update that failed (fix453, diagnostic
+/// only): the caller and the window it named, so an invalid-window
+/// refusal stops being silent and the next log names its place.
+/// No behaviour changes: the update still does not happen.
+pub fn window_update_failed(caller: &str, window_id: &str, error: &str) {
+    note(&format!(
+        "window update failed: caller={caller} window={window_id}: {error}"
+    ));
+}
+
+/// `window.update(cx, f)` with its failure noted by
+/// [`window_update_failed`] instead of discarded (fix453).
+#[macro_export]
+macro_rules! window_update {
+    ($window:expr, $cx:expr, $f:expr) => {{
+        let window = $window;
+        if let Err(error) = window.update($cx, $f) {
+            $crate::window_update_failed(
+                concat!(file!(), ":", line!()),
+                &format!("{:?}", window.window_id()),
+                &error.to_string(),
+            );
+        }
+    }};
+}
+
 /// The app version, as the workspace declares it: what About
 /// shows and diagnostics carry.
 #[must_use]

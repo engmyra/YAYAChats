@@ -1002,7 +1002,7 @@ impl Render for AzanFloatView {
                         let _ = open_root.update(cx, |root, cx| {
                             root.show_extras_place(Place::Prayer, cx);
                         });
-                        let _ = main.update(cx, |_, window, _| window.activate_window());
+                        natizap_ui::window_update!(main, cx, |_, window, _| window.activate_window());
                         window.remove_window();
                     },
                     move |_, window, cx| {

@@ -1119,7 +1119,7 @@ impl Notifier {
         };
         if let Some(window) = existing {
             cx.defer(move |cx| {
-                let _ = window.update(cx, |view, window, cx| {
+                natizap_ui::window_update!(window, cx, |view, window, cx| {
                     view.set_cards(cards, open, movable, window, cx);
                     // Mid-drag the hand owns the origin: a stack
                     // refresh must not snap it back (fix335).
@@ -1253,7 +1253,7 @@ impl Notifier {
             return;
         };
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            natizap_ui::window_update!(window, cx, |_, window, _| window.remove_window());
         });
     }
 

@@ -100,7 +100,7 @@ impl Shell {
         // update, that would update it again and panic.
         cx.defer(move |cx| {
             // Already closed by the user, when this fails.
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            natizap_ui::window_update!(window, cx, |_, window, _| window.remove_window());
         });
     }
 }

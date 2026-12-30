@@ -90,6 +90,7 @@ pub use input_marks::ContextClicked;
 pub use log_file::{
     LOG_CAP, app_version, append_log_line, append_log_line_synced, diagnostics_text,
     install_panic_log, log_path, note as log_note, note_synced as log_note_synced, set_log_path,
+    window_update_failed,
 };
 pub use photo_edit::{EditClosed, EditForward, EditSend, PhotoEdit};
 pub use pictures::{
