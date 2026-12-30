@@ -163,7 +163,7 @@ impl Root {
         panel.update(cx, |panel, cx| {
             panel.list_groups_in_common(&groups, addresses, hidden, cx)
         });
-        self.fill_profile(&panel, chat, seen_as, title, cx);
+        self.fill_profile(&panel, chat, seen_as, title, window, cx);
         if notes {
             panel.update(cx, |panel, cx| panel.open_notes(window, cx));
         }
@@ -369,6 +369,7 @@ impl Root {
         chat: &ChatId,
         seen_as: &ChatId,
         title: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Notes and follow-ups kept on this computer, even for someone
