@@ -346,7 +346,7 @@ impl ChatSwitcher {
         let note_label = {
             let query = self.search.read(cx).text().to_owned();
             let addresses: Vec<ChatId> = match choice {
-                Choice::Chat(row) => row.addresses.clone(),
+                Choice::Chat(row) => row.addresses.to_vec(),
                 Choice::Person(person) => vec![person.address.clone()],
                 Choice::Link(_) | Choice::NewGroup => Vec::new(),
             };
