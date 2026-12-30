@@ -125,6 +125,44 @@ impl MessageLog {
         cx.notify();
     }
 
+    /// Reminds of a message in a named chat (fix484, a topic
+    /// item), or forgets it when `at` is `None` (done). Rings
+    /// through the same clock and notification as `remind`.
+    pub fn remind_in_chat(
+        &mut self,
+        chat: ChatId,
+        message_id: String,
+        summary: String,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reminders
+            .waiting
+            .retain(|waiting| waiting.message_id != message_id);
+        match at {
+            Some(at) => {
+                let reminder = Reminder {
+                    message_id,
+                    chat,
+                    summary,
+                    at,
+                    repeat: None,
+                };
+                self.send_input(Input::Aside(Aside::Remind(reminder.clone())));
+                let place = self
+                    .reminders
+                    .waiting
+                    .partition_point(|waiting| waiting.at <= reminder.at);
+                self.reminders.waiting.insert(place, reminder);
+            }
+            None => {
+                self.send_input(Input::Aside(Aside::Unremind(message_id)));
+            }
+        }
+        self.reminders.reindex();
+        cx.notify();
+    }
+
     /// Gives up the reminder of message `message_id`.
     pub(crate) fn forget_reminder(&mut self, message_id: &str, cx: &mut Context<Self>) {
         self.reminders

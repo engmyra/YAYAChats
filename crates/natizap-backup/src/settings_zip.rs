@@ -125,6 +125,9 @@ struct TopicMessageState {
     /// The note on this saved item (fix482); absent in older zips.
     #[serde(default)]
     note: Option<String>,
+    /// When this item's reminder rings (fix484).
+    #[serde(default)]
+    remind_at: Option<i64>,
 }
 
 /// One chat's local-only marks.
@@ -364,7 +367,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
         // fix482: item notes ride; a store from before them has
         // no note column, so fall back to the plain list.
         let with_notes = db
-            .prepare("SELECT topic_id, chat, message_id, saved_at, note FROM topic_messages")
+            .prepare("SELECT topic_id, chat, message_id, saved_at, note, remind_at FROM topic_messages")
             .and_then(|mut statement| {
                 statement
                     .query_map([], |row| {
@@ -374,6 +377,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
                             message_id: row.get(2)?,
                             saved_at: row.get(3)?,
                             note: row.get(4)?,
+                            remind_at: row.get(5)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -390,6 +394,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
                         message_id: row.get(2)?,
                         saved_at: row.get(3)?,
                         note: None,
+                        remind_at: None,
                     })
                 }) {
                     account.topic_messages = rows.filter_map(Result::ok).collect();
@@ -597,11 +602,15 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                  CREATE TABLE IF NOT EXISTS topic_messages (
                     topic_id INTEGER NOT NULL, chat TEXT NOT NULL,
                     message_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
-                    note TEXT,
+                    note TEXT, remind_at INTEGER,
                     PRIMARY KEY (topic_id, chat, message_id));",
             );
             // An older store's table may lack the note column.
             let _ = db.execute("ALTER TABLE topic_messages ADD COLUMN note TEXT", []);
+            let _ = db.execute(
+                "ALTER TABLE topic_messages ADD COLUMN remind_at INTEGER",
+                [],
+            );
             let mut restored: std::collections::HashMap<i64, i64> =
                 std::collections::HashMap::new();
             for topic in &account.topics {
@@ -630,17 +639,35 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     // here takes the zip's note when it has one.
                     let _ = db.execute(
                         "INSERT INTO topic_messages
-                            (topic_id, chat, message_id, saved_at, note)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
+                            (topic_id, chat, message_id, saved_at, note, remind_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                          ON CONFLICT(topic_id, chat, message_id)
-                         DO UPDATE SET note = COALESCE(excluded.note, topic_messages.note)",
+                         DO UPDATE SET note = COALESCE(excluded.note, topic_messages.note),
+                            remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at)",
                         rusqlite::params![
                             id,
                             saved.chat,
                             saved.message_id,
                             saved.saved_at,
-                            saved.note
+                            saved.note,
+                            saved.remind_at
                         ],
+                    );
+                }
+            }
+            // A restored topic reminder rings again (fix484):
+            // its row goes back into the reminders the clock reads.
+            for saved in &account.topic_messages {
+                if let Some(at) = saved.remind_at {
+                    let summary = saved
+                        .note
+                        .clone()
+                        .unwrap_or_else(|| "Topic reminder".to_owned());
+                    let _ = db.execute(
+                        "INSERT OR REPLACE INTO reminders
+                            (message_id, chat, summary, at, repeat)
+                         VALUES (?1, ?2, ?3, ?4, NULL)",
+                        rusqlite::params![saved.message_id, saved.chat, summary, at],
                     );
                 }
             }

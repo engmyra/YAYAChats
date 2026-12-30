@@ -58,6 +58,8 @@ pub struct TopicEntry {
     /// The note written on this saved item in this topic (fix482):
     /// the same message in another topic carries its own.
     pub topic_note: Option<String>,
+    /// When this item's reminder rings (fix484), if one waits.
+    pub remind_at: Option<i64>,
     pub deleted: bool,
     /// A file post's name and its copy on disk, when downloaded
     /// (fix475): the card opens it direct, no trip to the post.
@@ -99,6 +101,7 @@ fn open(path: &Path) -> Option<Connection> {
             message_id TEXT NOT NULL,
             saved_at INTEGER NOT NULL,
             note TEXT,
+            remind_at INTEGER,
             PRIMARY KEY (topic_id, chat, message_id)
          );
          CREATE INDEX IF NOT EXISTS topic_messages_by_message
@@ -117,6 +120,20 @@ fn open(path: &Path) -> Option<Connection> {
         .is_ok_and(|columns| columns.iter().any(|column| column == "note"));
     if !has_note {
         let _ = db.execute("ALTER TABLE topic_messages ADD COLUMN note TEXT", []);
+    }
+    let has_remind = db
+        .prepare("PRAGMA table_info(topic_messages)")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .is_ok_and(|columns| columns.iter().any(|column| column == "remind_at"));
+    if !has_remind {
+        let _ = db.execute(
+            "ALTER TABLE topic_messages ADD COLUMN remind_at INTEGER",
+            [],
+        );
     }
     Some(db)
 }
@@ -337,6 +354,35 @@ impl TopicBook {
         cx.notify();
     }
 
+    /// Sets, snoozes or clears (`None`, done) one item's reminder
+    /// (fix484) and tells the app, which rings it through the
+    /// same reminder clock and notification as a message's.
+    pub fn set_entry_reminder(
+        &mut self,
+        topic_id: i64,
+        chat: &ChatId,
+        message_id: &str,
+        summary: String,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(db) = open(&self.path) {
+            let _ = db.execute(
+                "UPDATE topic_messages SET remind_at = ?4
+                 WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                params![topic_id, chat.as_str(), message_id, at],
+            );
+        }
+        cx.emit(TopicReminderSet {
+            chat: chat.clone(),
+            message_id: message_id.to_owned(),
+            summary,
+            at,
+        });
+        self.reload();
+        cx.notify();
+    }
+
     /// Which topics hold every one of `message_ids` in `chat`.
     #[must_use]
     pub fn holding(&self, chat: &ChatId, message_ids: &[String]) -> Vec<i64> {
@@ -373,7 +419,7 @@ impl TopicBook {
         let Ok(mut statement) = db.prepare(
             "SELECT tm.chat, tm.message_id, m.sent_at, m.from_me, m.sender,
                     m.author, m.kind, m.text, m.local_note, m.deleted, m.media_name, m.media_file,
-                    tm.note
+                    tm.note, tm.remind_at
              FROM topic_messages tm
              JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
              WHERE tm.topic_id = ?1
@@ -397,6 +443,7 @@ impl TopicBook {
                 file_name: row.get(10)?,
                 file_path: row.get(11)?,
                 topic_note: row.get(12)?,
+                remind_at: row.get(13)?,
             })
         }) else {
             return Vec::new();
@@ -404,6 +451,18 @@ impl TopicBook {
         rows.filter_map(Result::ok).collect()
     }
 }
+
+/// A topic item's reminder was set, snoozed or done (fix484):
+/// ring it at `at`, or forget it when `at` is `None`.
+#[derive(Debug, Clone)]
+pub struct TopicReminderSet {
+    pub chat: ChatId,
+    pub message_id: String,
+    pub summary: String,
+    pub at: Option<i64>,
+}
+
+impl EventEmitter<TopicReminderSet> for TopicBook {}
 
 /// A saved message's arrow was pressed: open its chat at that bubble.
 #[derive(Debug, Clone)]
@@ -424,6 +483,11 @@ pub struct TopicsPane {
     /// saved item it belongs to: chat and message id.
     note_input: Entity<TextInput>,
     note_for: Option<(ChatId, String)>,
+    /// The item whose reminder is being set (fix484), and the
+    /// typed custom date/time for it.
+    remind_for: Option<(ChatId, String)>,
+    remind_input: Entity<TextInput>,
+    remind_bad: bool,
     /// True for the right pane: it shows the open topic's saved
     /// messages; the left pane always shows the topic list.
     detail_only: bool,
@@ -493,6 +557,11 @@ impl TopicsPane {
             pane.submit_rename(text.clone(), window, cx);
         })
         .detach();
+        let remind_input = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
+        cx.subscribe_in(&remind_input, window, |pane, _, Submitted(text), window, cx| {
+            pane.submit_reminder(text.clone(), window, cx);
+        })
+        .detach();
         let note_input = cx.new(|cx| TextInput::new("Note on this item", cx));
         cx.subscribe_in(&note_input, window, |pane, _, Submitted(text), window, cx| {
             pane.submit_note(text.clone(), window, cx);
@@ -505,6 +574,9 @@ impl TopicsPane {
             renaming,
             note_input,
             note_for: None,
+            remind_for: None,
+            remind_input,
+            remind_bad: false,
             detail_only,
             rename_for: None,
             delete_for: None,
@@ -565,6 +637,70 @@ impl TopicsPane {
         self.note_input
             .update(cx, |input, cx| input.clear(window, cx));
         cx.notify();
+    }
+
+    fn reminder_summary(&self, topic: &Topic, entry: &TopicEntry) -> String {
+        let body = entry
+            .topic_note
+            .clone()
+            .or_else(|| entry.text.clone())
+            .or_else(|| entry.file_name.clone())
+            .unwrap_or_else(|| entry.kind.clone());
+        format!("Topic {}: {body}", topic.name)
+    }
+
+    fn set_reminder(
+        &mut self,
+        topic: &Topic,
+        entry: &TopicEntry,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let summary = self.reminder_summary(topic, entry);
+        let (topic_id, chat, message_id) =
+            (topic.id, entry.chat.clone(), entry.message_id.clone());
+        self.book.update(cx, |book, cx| {
+            book.set_entry_reminder(topic_id, &chat, &message_id, summary, at, cx)
+        });
+        self.remind_for = None;
+        self.remind_bad = false;
+        cx.notify();
+    }
+
+    fn submit_reminder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(topic) = self.book.read(cx).open_topic().and_then(|id| {
+            self.book
+                .read(cx)
+                .topics()
+                .iter()
+                .find(|topic| topic.id == id)
+                .cloned()
+        }) else {
+            return;
+        };
+        let Some((chat, message_id)) = self.remind_for.clone() else {
+            return;
+        };
+        let Some(entry) = self
+            .book
+            .read(cx)
+            .entries(topic.id)
+            .into_iter()
+            .find(|entry| entry.chat == chat && entry.message_id == message_id)
+        else {
+            return;
+        };
+        match parse_reminder_time(text.trim()) {
+            Some(at) => {
+                self.set_reminder(&topic, &entry, Some(at), cx);
+                self.remind_input
+                    .update(cx, |input, cx| input.clear(window, cx));
+            }
+            None => {
+                self.remind_bad = true;
+                cx.notify();
+            }
+        }
     }
 
     fn query(&self, cx: &Context<Self>) -> String {
@@ -1036,6 +1172,7 @@ impl TopicsPane {
             // The note on this item in this topic (fix482):
             // shown with Edit/Remove, or Add note when none.
             .child(self.entry_note_row(topic, entry, theme, cx))
+            .child(self.entry_reminder_row(topic, entry, theme, cx))
             .child(
                 div()
                     .text_size(px(12.0))
@@ -1264,6 +1401,149 @@ impl TopicsPane {
             }
         })
         .detach();
+    }
+
+    fn entry_reminder_row(
+        &self,
+        topic: &Topic,
+        entry: &TopicEntry,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let now = chrono::Local::now().timestamp();
+        if let Some(at) = entry.remind_at {
+            let due = at <= now;
+            let (topic, entry) = (topic.clone(), entry.clone());
+            let (topic2, entry2) = (topic.clone(), entry.clone());
+            return div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    svg()
+                        .path(Icon::Bell.path())
+                        .size(px(15.0))
+                        .flex_none()
+                        .text_color(rgb(if due { theme.alert } else { theme.accent })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.text))
+                        .child(if due {
+                            format!("{} · {}", cx.tr("Reminder due"), stamp(at))
+                        } else {
+                            format!("{} {}", cx.tr("Reminder"), stamp(at))
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "topic-remind-snooze-{}",
+                        entry.message_id
+                    )))
+                    .label(cx.tr("Snooze 1 hour"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.set_reminder(
+                            &topic,
+                            &entry,
+                            Some(chrono::Local::now().timestamp() + 3600),
+                            cx,
+                        );
+                    })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "topic-remind-done-{}",
+                        entry2.message_id
+                    )))
+                    .label(cx.tr("Done"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.set_reminder(&topic2, &entry2, None, cx);
+                    })),
+                );
+        }
+        let choosing = self
+            .remind_for
+            .as_ref()
+            .is_some_and(|(chat, id)| *chat == entry.chat && *id == entry.message_id);
+        if !choosing {
+            let (chat, message_id) = (entry.chat.clone(), entry.message_id.clone());
+            return div().flex().child(
+                Button::new(SharedString::from(format!(
+                    "topic-remind-{}",
+                    entry.message_id
+                )))
+                .icon(Icon::Bell)
+                .label(cx.tr("Remind me"))
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.remind_for = Some((chat.clone(), message_id.clone()));
+                    pane.remind_bad = false;
+                    cx.notify();
+                })),
+            );
+        }
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for (label, at) in reminder_choices() {
+            let (topic, entry) = (topic.clone(), entry.clone());
+            row = row.child(
+                Button::new(SharedString::from(format!(
+                    "topic-remind-choice-{}-{label}",
+                    entry.message_id
+                )))
+                .label(cx.tr(label))
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Secondary)
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.set_reminder(&topic, &entry, Some(at), cx);
+                })),
+            );
+        }
+        row.child(div().w(px(170.0)).child(self.remind_input.clone()))
+            .child(
+                Button::new(SharedString::from(format!(
+                    "topic-remind-custom-{}",
+                    entry.message_id
+                )))
+                .label(cx.tr("Set"))
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Primary)
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    let text = pane.remind_input.read(cx).text().to_owned();
+                    pane.submit_reminder(text, window, cx);
+                })),
+            )
+            .child(
+                Button::new(SharedString::from(format!(
+                    "topic-remind-cancel-{}",
+                    entry.message_id
+                )))
+                .label(cx.tr("Cancel"))
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.remind_for = None;
+                    cx.notify();
+                })),
+            )
+            .when(self.remind_bad, |row| {
+                row.child(
+                    div()
+                        .w_full()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.alert))
+                        .child(cx.tr(
+                            "That is not a future date and time. Write it like 2026-12-31 09:00.",
+                        )),
+                )
+            })
     }
 
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -2252,6 +2532,7 @@ mod export_tests {
             text: Some("pole".to_owned()),
             local_note: Some("checked".to_owned()),
             topic_note: Some("replace".to_owned()),
+            remind_at: None,
             deleted: false,
             file_name: Some("pole.jpg".to_owned()),
             file_path: Some(file.to_string_lossy().into_owned()),
@@ -2275,4 +2556,42 @@ mod export_tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+
+/// The reminder times offered on a topic item (fix484), as on a
+/// message: in an hour, tonight at eight, tomorrow at nine.
+fn reminder_choices() -> Vec<(&'static str, i64)> {
+    use chrono::{Duration, NaiveTime, TimeZone as _};
+    let now = chrono::Local::now();
+    let at = |day: chrono::DateTime<chrono::Local>, hour: u32| {
+        NaiveTime::from_hms_opt(hour, 0, 0)
+            .and_then(|time| {
+                chrono::Local
+                    .from_local_datetime(&day.date_naive().and_time(time))
+                    .earliest()
+            })
+            .map(|time| time.timestamp())
+    };
+    let mut choices = vec![("In 1 hour", (now + Duration::hours(1)).timestamp())];
+    if let Some(tonight) = at(now, 20).filter(|tonight| *tonight - now.timestamp() > 3600) {
+        choices.push(("Tonight at 20:00", tonight));
+    }
+    if let Some(tomorrow) = at(now + Duration::days(1), 9) {
+        choices.push(("Tomorrow at 09:00", tomorrow));
+    }
+    choices
+}
+
+/// A typed future date/time: `2026-12-31 09:00` or `31/12/2026 09:00`.
+fn parse_reminder_time(typed: &str) -> Option<i64> {
+    use chrono::TimeZone as _;
+    let naive = ["%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M:%S"]
+        .into_iter()
+        .find_map(|format| chrono::NaiveDateTime::parse_from_str(typed, format).ok())?;
+    let at = chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()?
+        .timestamp();
+    (at > chrono::Local::now().timestamp()).then_some(at)
 }
