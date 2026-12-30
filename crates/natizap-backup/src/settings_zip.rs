@@ -66,6 +66,11 @@ pub(crate) struct Summary {
     pub(crate) chats: usize,
     pub(crate) scheduled: usize,
     pub(crate) reminders: usize,
+    /// Topics, their saved items and message notes inside
+    /// (fix491), so the status says they are included.
+    pub(crate) topics: usize,
+    pub(crate) topic_items: usize,
+    pub(crate) notes: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -241,6 +246,14 @@ pub(crate) fn collect(data_dir: &Path) -> Result<(Summary, Vec<(String, Vec<u8>)
         summary.chats += account.chats.len();
         summary.scheduled += account.scheduled.len();
         summary.reminders += account.reminders.len();
+        summary.topics += account.topics.len();
+        summary.topic_items += account.topic_messages.len();
+        summary.notes += account.message_notes.len()
+            + account
+                .topic_messages
+                .iter()
+                .filter(|item| item.note.is_some())
+                .count();
         state.accounts.push(account);
     }
     let manifest = Manifest {
@@ -480,6 +493,23 @@ pub(crate) fn inspect(path: &Path) -> Result<(Summary, Vec<(String, Vec<u8>)>), 
         chats: state.accounts.iter().map(|a| a.chats.len()).sum(),
         scheduled: state.accounts.iter().map(|a| a.scheduled.len()).sum(),
         reminders: state.accounts.iter().map(|a| a.reminders.len()).sum(),
+        topics: state.accounts.iter().map(|a| a.topics.len()).sum(),
+        topic_items: state
+            .accounts
+            .iter()
+            .map(|a| a.topic_messages.len())
+            .sum(),
+        notes: state
+            .accounts
+            .iter()
+            .map(|a| {
+                a.message_notes.len()
+                    + a.topic_messages
+                        .iter()
+                        .filter(|item| item.note.is_some())
+                        .count()
+            })
+            .sum(),
     };
     Ok((summary, entries))
 }
