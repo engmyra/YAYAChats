@@ -15,7 +15,7 @@ use gpui::{
 use natizap_chats::{ChatHit, HitChatsChanged};
 use natizap_protocol::{ChatId, ContentKind, Marked, PersonName};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonVariant, Tr as _, fill, found_line, name_color, scrollbar};
+use natizap_ui::{Button, ButtonVariant, Tr as _, fill, found_line, scrollbar};
 
 use crate::log::MessageLog;
 use crate::message::Message;
@@ -451,8 +451,10 @@ impl HitRow {
                                 .max_w(px(140.0))
                                 .truncate()
                                 .child(format!("{by}: "));
+                            // One blue for every sender name, the
+                            // same accent "You:" wears (fix459).
                             match &self.by_seed {
-                                Some(seed) => name.text_color(rgb(name_color(seed, theme))),
+                                Some(_) => name.text_color(rgb(theme.accent)),
                                 None if self.by_me => name.text_color(rgb(theme.accent)),
                                 None => name,
                             }

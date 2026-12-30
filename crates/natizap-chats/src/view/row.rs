@@ -18,8 +18,7 @@ use natizap_ui::i18n::weekday_name;
 use natizap_ui::theme::LABEL_COLORS;
 use natizap_ui::theme::Theme;
 use natizap_ui::{
-    BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, found_line, name_color,
-    verified_seal,
+    BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, found_line, verified_seal,
 };
 
 use super::row_height;
@@ -354,8 +353,10 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
                     .max_w(px(140.0))
                     .truncate()
                     .child(format!("{by}: "));
+                // One blue for every sender name, the same accent
+                // "You:" wears (fix459); the message stays normal.
                 match by_seed {
-                    Some(seed) => name.text_color(rgb(name_color(&seed, theme))),
+                    Some(_) => name.text_color(rgb(theme.accent)),
                     None if by_me => name.text_color(rgb(theme.accent)),
                     None => name,
                 }
@@ -395,20 +396,17 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
                 row.preview_kind,
                 Some(ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall)
             );
-            // A group sender names the preview in their own
-            // colour, apart from the message (fix437), as in
-            // their bubble; the message keeps the muted colour.
+            // A group sender names the preview in the one blue
+            // "You:" wears (fix459), apart from the message,
+            // which keeps the muted colour.
             match row.said.as_ref().and_then(|said| said.author(cx)) {
-                Some((name, seed)) => shown
+                Some((name, _seed)) => shown
                     .child(
                         div()
                             .flex_none()
                             .max_w(px(140.0))
                             .truncate()
-                            .text_color(rgb(match &seed {
-                                Some(seed) => name_color(seed, theme),
-                                None => theme.accent,
-                            }))
+                            .text_color(rgb(theme.accent))
                             .child(format!("{name}: ")),
                     )
                     .child(
