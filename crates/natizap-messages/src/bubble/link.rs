@@ -6,14 +6,24 @@ use gpui::{App, Div, FontWeight, MouseButton, ObjectFit, SharedString, div, img,
 use natizap_ui::is_right_to_left;
 use natizap_ui::theme::Theme;
 
+use gpui::WeakEntity;
+
 use crate::items::LinkCard;
+use crate::rich_text::open_link;
+use crate::view::ConversationView;
 
 /// Side of the page's picture on the card.
 const PICTURE: f32 = 72.0;
 
 /// `link`'s card, in the bubble of message `id`.
-pub(super) fn link_card(id: &str, link: &LinkCard, theme: Theme) -> impl IntoElement {
+pub(super) fn link_card(
+    id: &str,
+    link: &LinkCard,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+) -> impl IntoElement {
     let url = link.url.clone();
+    let view = view.clone();
     div()
         .id(SharedString::from(format!("link-{id}")))
         .flex()
@@ -28,7 +38,7 @@ pub(super) fn link_card(id: &str, link: &LinkCard, theme: Theme) -> impl IntoEle
         // The link's own clicks: a double click here opens it, it
         // does not reply to the message.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx: &mut App| cx.open_url(&url))
+        .on_click(move |_, _, cx: &mut App| open_link(&url, &view, cx))
         .children(link.picture.clone().map(|picture| {
             img(picture)
                 .size(px(PICTURE))

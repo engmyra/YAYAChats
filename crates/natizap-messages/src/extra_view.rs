@@ -19,6 +19,7 @@ use crate::message::Delivery;
 use crate::poll::PollState;
 use crate::poll_view::poll_view;
 
+use crate::rich_text::open_link;
 use crate::view::{ChatRequested, ConversationView};
 
 /// `extra` as the phone shows it above the text, or `None` for buttons,
@@ -130,8 +131,8 @@ pub(crate) fn render_buttons(
                     })
                     .on_click(move |_, _, cx| match &action {
                         ButtonAction::Url(url) => {
-                            tracing::debug!(url, "opening a button's link");
-                            cx.open_url(url);
+                            // A WhatsApp link opens here (fix456).
+                            open_link(url, &view, cx);
                         }
                         ButtonAction::Call(phone) => cx.open_url(&format!("tel:{phone}")),
                         ButtonAction::Copy(code) => {

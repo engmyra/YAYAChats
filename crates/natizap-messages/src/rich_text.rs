@@ -17,7 +17,7 @@ use natizap_ui::{code_block, is_right_to_left};
 use crate::items::Text;
 use crate::selection::TextHit;
 use crate::text_search::{Case, occurrences};
-use crate::view::{ChatRequested, ConversationView, ProfileRequested};
+use crate::view::{ChatRequested, ConversationView, ProfileRequested, WhatsAppLinkRequested};
 
 /// The link under the pointer, drawn lit up so it reads as clickable.
 #[derive(Debug, Clone, PartialEq)]
@@ -300,9 +300,22 @@ enum Target {
     Profile(ProfileRequested),
 }
 
+/// Opens a clicked link: a WhatsApp link here in the app
+/// (fix456), as a pasted one opens, anything else in the
+/// browser. A broken WhatsApp link says so in the app too,
+/// through the same notice a pasted one gets.
+pub(crate) fn open_link(target: &str, view: &WeakEntity<ConversationView>, cx: &mut App) {
+    if let Some(link) = natizap_protocol::whatsapp_link(target) {
+        let _ = view.update(cx, |_, cx| cx.emit(WhatsAppLinkRequested(link)));
+    } else {
+        cx.open_url(target);
+    }
+}
+
 fn open(kind: LinkKind, target: &str, view: &WeakEntity<ConversationView>, cx: &mut App) {
     match kind {
-        LinkKind::Web | LinkKind::Email => cx.open_url(target),
+        LinkKind::Web => open_link(target, view, cx),
+        LinkKind::Email => cx.open_url(target),
         LinkKind::TaxId => cx.write_to_clipboard(ClipboardItem::new_string(target.to_owned())),
         LinkKind::Phone => {
             let phone = ChatId::new(&format!("{target}@s.whatsapp.net"));

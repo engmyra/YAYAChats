@@ -489,6 +489,13 @@ pub struct ChatRequested {
 
 impl EventEmitter<ChatRequested> for ConversationView {}
 
+/// The user clicked a WhatsApp link in a message (fix456):
+/// open it here, as a pasted one opens, not in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhatsAppLinkRequested(pub natizap_protocol::WhatsAppLink);
+
+impl EventEmitter<WhatsAppLinkRequested> for ConversationView {}
+
 /// The user backed out of leaving a recording behind (fix419):
 /// show the chat it belongs to again, recording still under way.
 #[derive(Debug, Clone, PartialEq, Eq)]

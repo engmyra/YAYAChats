@@ -89,6 +89,7 @@ pub use settings_view::ChatSettings;
 pub use storage_view::StorageSettings;
 pub use view::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView, DocumentMedia,
+    WhatsAppLinkRequested,
     DocumentTabClosed, DocumentTabRequested, DraftsChanged, DraggedPane, GroupInviteJoinRequested,
     HeaderNotes, HeaderTag, MaximizeToggled, MediaBrowserChanged, MuteRequested, PlanDismissed,
     PlanOffer, PlanTaken, PlayRequested, ProfileRequested, RecordingReturnRequested,

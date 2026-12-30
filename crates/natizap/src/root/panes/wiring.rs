@@ -11,7 +11,7 @@ use natizap_messages::{
     DocumentTabClosed, DocumentTabRequested, GroupInviteJoinRequested, MaximizeToggled,
     MediaBrowserChanged, MessageLog, MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken,
     PlayRequested, RecordingReturnRequested, ScheduledCallCalendarRequested,
-    ScheduledCallJoinRequested,
+    ScheduledCallJoinRequested, WhatsAppLinkRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
@@ -97,6 +97,7 @@ impl Root {
         Self::play_videos(&view, window, cx);
         Self::open_profiles(&view, window, cx);
         Self::open_numbers(&view, cx);
+        Self::open_whatsapp_links(&view, window, cx);
         Self::follow_chat_menu(&view, pane, cx);
         // A document asked into a main tab like a chat's, and its
         // reader's close closing that tab.
@@ -161,6 +162,23 @@ impl Root {
                 .unwrap_or_else(|| phone.as_str().to_owned());
             root.chat_with(phone, title.into(), cx);
         })
+        .detach();
+    }
+
+    /// Opens a WhatsApp link clicked in a message here in the
+    /// app (fix456), not in the browser.
+    fn open_whatsapp_links(
+        conversation: &Entity<ConversationView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(
+            conversation,
+            window,
+            |root, _, request: &WhatsAppLinkRequested, window, cx| {
+                root.open_whatsapp_link(request.0.clone(), window, cx);
+            },
+        )
         .detach();
     }
 

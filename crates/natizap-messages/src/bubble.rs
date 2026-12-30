@@ -799,7 +799,7 @@ fn shape(
                         link::youtube_card(&bubble.id, link, &shown.maps, theme)
                             .into_any_element()
                     } else {
-                        link::link_card(&bubble.id, link, theme).into_any_element()
+                        link::link_card(&bubble.id, link, view, theme).into_any_element()
                     }
                 }),
         )
