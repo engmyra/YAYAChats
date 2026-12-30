@@ -603,6 +603,9 @@ pub struct TopicsPane {
     export_note: Option<String>,
     selected: std::collections::HashSet<(ChatId, String)>,
     remove_selected: bool,
+    /// Which selected-items drop list stands open (fix495):
+    /// `Some(false)` copy, `Some(true)` move, one at a time.
+    drop_list: Option<bool>,
     /// Chat titles, for a saved message's card.
     titles: std::collections::HashMap<ChatId, SharedString>,
 }
@@ -699,6 +702,7 @@ impl TopicsPane {
             export_note: None,
             selected: std::collections::HashSet::new(),
             remove_selected: false,
+            drop_list: None,
             titles: std::collections::HashMap::new(),
         }
     }
@@ -1986,6 +1990,122 @@ impl TopicsPane {
             })
     }
 
+    /// Copy/Move selected as a drop list (fix495): one button
+    /// opens the other topics under it; pressing a topic does
+    /// the copy or move and closes the list. Only one of the
+    /// two lists stands open.
+    fn topic_drop_list(
+        &self,
+        topic: &Topic,
+        others: &[Topic],
+        moving: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let open = self.drop_list == Some(moving);
+        let from_id = topic.id;
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(if moving {
+                                cx.tr("Move selected to:")
+                            } else {
+                                cx.tr("Copy selected to:")
+                            }),
+                    )
+                    .child(
+                        Button::new(if moving {
+                            "topic-move-selected-open"
+                        } else {
+                            "topic-copy-selected-open"
+                        })
+                        .label(cx.tr("Choose topic"))
+                        .icon(Icon::ChevronDown)
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Secondary)
+                        .selected(open)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.drop_list = (pane.drop_list != Some(moving)).then_some(moving);
+                            cx.notify();
+                        })),
+                    ),
+            );
+        if open {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .p_1()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .bg(rgb(theme.deep))
+                    .children(others.iter().map(|other| {
+                        let other_id = other.id;
+                        div()
+                            .id(SharedString::from(format!(
+                                "topic-{}-selected-{other_id}",
+                                if moving { "move" } else { "copy" }
+                            )))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|row| row.bg(theme.hover))
+                            .child(
+                                div()
+                                    .size(px(8.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(other.color_value())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(theme.text))
+                                    .child(other.name.clone()),
+                            )
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                let marked: Vec<(ChatId, String)> =
+                                    pane.selected.iter().cloned().collect();
+                                pane.book.update(cx, |book, cx| {
+                                    if moving {
+                                        book.move_entries(from_id, other_id, &marked, cx);
+                                    } else {
+                                        for (chat, id) in &marked {
+                                            book.save(
+                                                other_id,
+                                                chat,
+                                                std::slice::from_ref(id),
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                });
+                                pane.selected.clear();
+                                pane.drop_list = None;
+                                cx.notify();
+                            }))
+                    })),
+            );
+        }
+        list
+    }
+
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let query = self.query(cx);
         let entries: Vec<TopicEntry> = self
@@ -2192,6 +2312,7 @@ impl TopicsPane {
                                         .on_click(cx.listener(|pane, _, _, cx| {
                                             pane.selected.clear();
                                             pane.remove_selected = false;
+                                            pane.drop_list = None;
                                             cx.notify();
                                         })),
                                 ),
@@ -2202,74 +2323,9 @@ impl TopicsPane {
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(rgb(theme.muted))
-                                            .child(cx.tr("Copy selected to:")),
-                                    )
-                                    .children(others.iter().map(|other| {
-                                        let other_id = other.id;
-                                        Button::new(SharedString::from(format!(
-                                            "topic-copy-selected-{other_id}"
-                                        )))
-                                        .label(other.name.clone())
-                                        .size(ButtonSize::Small)
-                                        .variant(ButtonVariant::Secondary)
-                                        .on_click(cx.listener(move |pane, _, _, cx| {
-                                            let marked: Vec<(ChatId, String)> =
-                                                pane.selected.iter().cloned().collect();
-                                            pane.book.update(cx, |book, cx| {
-                                                for (chat, id) in &marked {
-                                                    book.save(
-                                                        other_id,
-                                                        chat,
-                                                        std::slice::from_ref(id),
-                                                        cx,
-                                                    );
-                                                }
-                                            });
-                                            pane.selected.clear();
-                                            cx.notify();
-                                        }))
-                                    })),
-                            )
-                        })
-                        .when(!others.is_empty() && count > 0, |bar| {
-                            let from_id = topic.id;
-                            bar.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(rgb(theme.muted))
-                                            .child(cx.tr("Move selected to:")),
-                                    )
-                                    .children(others.iter().map(|other| {
-                                        let other_id = other.id;
-                                        Button::new(SharedString::from(format!(
-                                            "topic-move-selected-{other_id}"
-                                        )))
-                                        .label(other.name.clone())
-                                        .size(ButtonSize::Small)
-                                        .variant(ButtonVariant::Secondary)
-                                        .on_click(cx.listener(move |pane, _, _, cx| {
-                                            let marked: Vec<(ChatId, String)> =
-                                                pane.selected.iter().cloned().collect();
-                                            pane.book.update(cx, |book, cx| {
-                                                book.move_entries(
-                                                    from_id, other_id, &marked, cx,
-                                                )
-                                            });
-                                            pane.selected.clear();
-                                            cx.notify();
-                                        }))
-                                    })),
+                                    .gap_2()
+                                    .child(self.topic_drop_list(topic, &others, false, theme, cx))
+                                    .child(self.topic_drop_list(topic, &others, true, theme, cx)),
                             )
                         })
                         .when(self.remove_selected, |bar| {
