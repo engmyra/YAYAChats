@@ -626,6 +626,10 @@ pub struct TopicsPane {
     /// The saved item whose note Copy/Edit/Remove menu stands
     /// open under its three dots (fix505).
     note_actions_for: Option<(ChatId, String)>,
+    /// The saved item whose other options (Remove, Add note,
+    /// Remind me) stand open under its three dots (fix507);
+    /// Copy, Forward, Open and Go to message stay as icons.
+    entry_actions_for: Option<(ChatId, String)>,
     /// The saved post asking to be removed: chat and message id.
     /// Removing asks first (fix476); the post stays in its chat.
     remove_for: Option<(ChatId, String)>,
@@ -758,6 +762,7 @@ impl TopicsPane {
             colors_for: None,
             actions_for: None,
             note_actions_for: None,
+            entry_actions_for: None,
             remove_for: None,
             selecting: false,
             exporting: false,
@@ -1219,6 +1224,22 @@ impl TopicsPane {
             } else {
                 vec![key]
             };
+        let menu_open = self
+            .entry_actions_for
+            .as_ref()
+            .is_some_and(|(c, id)| *c == entry.chat && *id == entry.message_id);
+        let show_note = menu_open
+            || entry.topic_note.is_some()
+            || self
+                .note_for
+                .as_ref()
+                .is_some_and(|(c, id)| *c == entry.chat && *id == entry.message_id);
+        let show_reminder = menu_open
+            || entry.remind_at.is_some()
+            || self
+                .remind_for
+                .as_ref()
+                .is_some_and(|(c, id)| *c == entry.chat && *id == entry.message_id);
         let dragged = DraggedTopicItems {
             from_topic: topic.id,
             label: if dragged_items.len() > 1 {
@@ -1342,14 +1363,17 @@ impl TopicsPane {
                     )
                     .child(
                         Button::new(SharedString::from(format!(
-                            "topic-entry-remove-{message_id}"
+                            "topic-entry-actions-{message_id}"
                         )))
-                        .icon(Icon::Close)
+                        .icon(Icon::More)
+                        .size(ButtonSize::Small)
                         .variant(ButtonVariant::Ghost)
-                        .round()
-                        .tooltip(cx.tr("Remove from wallet"))
+                        .selected(menu_open)
+                        .tooltip(cx.tr("More options"))
                         .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.remove_for = Some((chat.clone(), message_id.clone()));
+                            let key = (chat.clone(), message_id.clone());
+                            pane.entry_actions_for =
+                                (pane.entry_actions_for.as_ref() != Some(&key)).then_some(key);
                             cx.notify();
                         })),
                     )
@@ -1367,6 +1391,25 @@ impl TopicsPane {
                         })),
                     ),
             )
+            .when(menu_open, |card| {
+                let (chat, message_id) = (entry.chat.clone(), entry.message_id.clone());
+                card.child(
+                    div().flex().items_center().gap_1().child(
+                        Button::new(SharedString::from(format!(
+                            "topic-entry-remove-{message_id}"
+                        )))
+                        .icon(Icon::Trash)
+                        .label(cx.tr("Remove from wallet"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.entry_actions_for = None;
+                            pane.remove_for = Some((chat.clone(), message_id.clone()));
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
             .when(
                 self.remove_for
                     .as_ref()
@@ -1456,8 +1499,8 @@ impl TopicsPane {
                         )
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
+                                .max_w(px(460.0))
                                 .truncate()
                                 .text_size(px(13.0))
                                 .text_color(rgb(theme.text))
@@ -1488,6 +1531,7 @@ impl TopicsPane {
                                 )
                             },
                         )
+                        .child(div().flex_1())
                         .when_some(path, |row, path| {
                             row.child(
                                 Button::new(SharedString::from(format!(
@@ -1495,9 +1539,9 @@ impl TopicsPane {
                                     entry.message_id
                                 )))
                                 .icon(Icon::PopOut)
-                                .label(cx.tr("Open file"))
                                 .size(ButtonSize::Small)
-                                .variant(ButtonVariant::Secondary)
+                                .variant(ButtonVariant::Ghost)
+                                .tooltip(cx.tr("Open file"))
                                 .on_click(move |_, _, cx| {
                                     cx.open_with_system(&path);
                                 }),
@@ -1533,9 +1577,9 @@ impl TopicsPane {
                                 entry.message_id
                             )))
                             .icon(Icon::Copy)
-                            .label(cx.tr("Copy"))
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Ghost)
+                            .tooltip(cx.tr("Copy"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                             }),
@@ -1559,8 +1603,12 @@ impl TopicsPane {
                             .text_color(rgb(theme.muted))
                             .child(format!("{chat_title} · {}", stamp(entry.sent_at))),
                     )
-                    .child(self.entry_note_row(topic, entry, theme, cx))
-                    .child(self.entry_reminder_row(topic, entry, theme, cx)),
+                    .when(show_note, |row| {
+                        row.child(self.entry_note_row(topic, entry, theme, cx))
+                    })
+                    .when(show_reminder, |row| {
+                        row.child(self.entry_reminder_row(topic, entry, theme, cx))
+                    }),
             )
     }
 
