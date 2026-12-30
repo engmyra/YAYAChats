@@ -443,7 +443,12 @@ impl TopicsPane {
         self.search.read(cx).text().trim().to_lowercase()
     }
 
-    fn topic_row(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+    fn topic_row(
+        &self,
+        topic: &Topic,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let id = topic.id;
         let renaming = self.rename_for == Some(id);
         let mut row = div()
