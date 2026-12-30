@@ -37,6 +37,12 @@ pub(super) enum Line {
     Agent(SharedString),
     /// What was written in it and not sent yet.
     Draft(SharedString),
+    /// What the notes kept about it answered a search with
+    /// (fix458): the field's name and its words.
+    Note {
+        label: &'static str,
+        line: SharedString,
+    },
     /// What a search found in it: the line around the match, where the
     /// match is in it, and who wrote it.
     Found {
@@ -361,6 +367,14 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
                     .truncate()
                     .child(found_line(line, &found, theme)),
             ),
+        Some(Line::Note { label, line }) => shown
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(theme.accent))
+                    .child(format!("{}:", cx.tr(label))),
+            )
+            .child(text.child(line)),
         Some(Line::Draft(written)) => shown
             .child(
                 div()

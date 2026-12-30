@@ -906,6 +906,7 @@ pub const PT_BR: Catalog = &[
     ("Add to dictionary", "Adicionar ao dicionário"),
     ("Find photos by their text", "Encontrar fotos pelo texto"),
     ("Found in the photo's text", "Encontrado no texto da foto"),
+    ("Note", "Nota"),
     (
         "On this computer ({size} MB download)",
         "Neste computador (download de {size} MB)",

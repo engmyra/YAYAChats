@@ -110,7 +110,10 @@ impl ChatListView {
             // Set lookup, not a scan per row (fix409 O(n^2)).
             let shown: HashSet<ChatId> = rows.iter().map(|row| row.id.clone()).collect();
             for row in &source {
-                if !shown.contains(&row.id) && list.crm_matches(&row.addresses, query) {
+                if !shown.contains(&row.id)
+                    && self.filter.keeps(row)
+                    && list.crm_matches(&row.addresses, query)
+                {
                     rows.push(row.clone());
                 }
             }

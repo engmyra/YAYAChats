@@ -55,6 +55,11 @@ pub const PT_BR: Catalog = &[
     ("{name} (You)", "{name} (você)"),
     ("You: {message}", "Você: {message}"),
     ("Draft:", "Rascunho:"),
+    ("Note", "Nota"),
+    ("Tag", "Tag"),
+    ("Company", "Empresa"),
+    ("Role", "Cargo"),
+    ("Site", "Local"),
     ("Yesterday", "Ontem"),
     (
         "Download files automatically",

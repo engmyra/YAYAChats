@@ -44,6 +44,17 @@ pub struct CrmEntry {
     pub last_outgoing_at: Option<i64>,
 }
 
+/// What a search found in the notes kept about a chat (fix458): which
+/// field answered, and its words on one line, so the row can say
+/// `Note: …` instead of showing the chat with no reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrmHit {
+    /// The field that answered: "Note", "Tag", "Company", "Role" or "Site".
+    pub label: &'static str,
+    /// That field's words, breaks folded to spaces.
+    pub line: String,
+}
+
 impl CrmEntry {
     /// Whether nothing at all is kept: no words and no follow-up.
     #[must_use]
@@ -401,22 +412,55 @@ impl CrmBook {
         }
     }
 
-    /// Whether the notes kept under any of `addresses` answer `query`:
-    /// notes, tags, company, role or site holding it, ignoring case.
+    /// Whether the notes kept under any of `addresses` answer `query`.
     pub(crate) fn matches(&self, addresses: &[ChatId], query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
-            return false;
+        self.search_hit(addresses, query).is_some()
+    }
+
+    /// What the notes kept under any of `addresses` answer `query`
+    /// with (fix458): every word of the query, in any order, across
+    /// notes, tags, company, role and site together — "tower vip"
+    /// finds a note saying tower under a VIP tag — ignoring case.
+    /// The field shown is the first holding a word, notes first.
+    pub(crate) fn search_hit(&self, addresses: &[ChatId], query: &str) -> Option<CrmHit> {
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        if words.is_empty() {
+            return None;
         }
         addresses
             .iter()
             .filter_map(|chat| self.records.get(chat))
-            .any(|record| {
+            .find_map(|record| {
                 let entry = &record.entry;
-                [&entry.notes, &entry.company, &entry.role, &entry.site]
-                    .into_iter()
-                    .chain(entry.tags.iter().map(|tag| &tag.name))
-                    .any(|text| text.to_lowercase().contains(&query))
+                let fields: Vec<(&'static str, &str)> = [
+                    ("Note", entry.notes.as_str()),
+                    ("Company", entry.company.as_str()),
+                    ("Role", entry.role.as_str()),
+                    ("Site", entry.site.as_str()),
+                ]
+                .into_iter()
+                .chain(entry.tags.iter().map(|tag| ("Tag", tag.name.as_str())))
+                .filter(|(_, text)| !text.trim().is_empty())
+                .collect();
+                let lowered: Vec<String> =
+                    fields.iter().map(|(_, text)| text.to_lowercase()).collect();
+                let answers = words
+                    .iter()
+                    .all(|word| lowered.iter().any(|text| text.contains(word.as_str())));
+                if !answers {
+                    return None;
+                }
+                fields
+                    .iter()
+                    .zip(&lowered)
+                    .find(|(_, text)| words.iter().any(|word| text.contains(word.as_str())))
+                    .map(|((label, text), _)| CrmHit {
+                        label,
+                        line: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    })
             })
     }
 
@@ -638,5 +682,28 @@ mod tests {
         assert_eq!(entry.tags[0].name, "VIP: A");
         assert!(loaded.matches(&[chat()], "acme"));
         assert!(loaded.csv(&HashMap::new()).contains("\"Acme, Inc\""));
+    }
+
+    #[test]
+    fn search_words_answer_across_note_and_tag_in_any_order() {
+        let mut book = CrmBook::default();
+        book.save_entry(
+            &chat(),
+            CrmEntry {
+                notes: "Tower survey Friday".into(),
+                tags: vec![CrmTag {
+                    name: "VIP".into(),
+                    color: "green".into(),
+                }],
+                ..CrmEntry::default()
+            },
+            0,
+        );
+        let hit = book
+            .search_hit(&[chat()], "vip tower")
+            .expect("note and tag together answer");
+        assert_eq!(hit.label, "Note");
+        assert_eq!(hit.line, "Tower survey Friday");
+        assert!(book.search_hit(&[chat()], "vip missing").is_none());
     }
 }

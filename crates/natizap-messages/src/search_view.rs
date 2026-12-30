@@ -509,6 +509,18 @@ fn snippet(
         .media
         .as_ref()
         .and_then(|media| media.file_name.as_deref());
+    // A message found only by the local note beside it shows
+    // the note, labelled, not its own text (fix458).
+    let note = message.local_note.as_deref().filter(|note| {
+        !case.finds_words(&text, query)
+            && !name.is_some_and(|name| case.finds_words(name, query))
+            && case.finds_words(note, query)
+    });
+    if let Some(note) = note {
+        let flat = format!("{}: {}", cx.tr("Note"), note.replace('\n', " "));
+        let found = word_occurrences(&flat, query, case);
+        return (flat.into(), found);
+    }
     let shown = match name {
         Some(name) if !case.finds_words(&text, query) => name,
         _ => text.as_str(),

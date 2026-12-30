@@ -163,9 +163,9 @@ impl ChatSwitcher {
         if typed.is_empty() || "new group".contains(&typed) {
             choices.push(Choice::NewGroup);
         }
-        choices.extend(ranked(chats(), query).into_iter().map(Choice::Chat));
+        choices.extend(ranked(chats(), query, list).into_iter().map(Choice::Chat));
         choices.extend(
-            people(list.names(), &known, query)
+            people(list.names(), &known, query, list)
                 .into_iter()
                 .map(Choice::Person),
         );
@@ -341,6 +341,20 @@ impl ChatSwitcher {
             Choice::Chat(row) => (row.id.clone(), row.title.clone(), row.unread, false),
             Choice::Person(person) => (person.address.clone(), person.title.clone(), 0, true),
         };
+        // Found by the notes kept about them: the row says so
+        // (fix458), with the field that answered.
+        let note_label = {
+            let query = self.search.read(cx).text().to_owned();
+            let addresses: Vec<ChatId> = match choice {
+                Choice::Chat(row) => row.addresses.clone(),
+                Choice::Person(person) => vec![person.address.clone()],
+                Choice::Link(_) | Choice::NewGroup => Vec::new(),
+            };
+            self.list
+                .read(cx)
+                .crm_search_hit(&addresses, &query)
+                .map(|hit| hit.label)
+        };
         let picture = self
             .pictures
             .update(cx, |pictures, cx| pictures.picture(&id, cx));
@@ -370,6 +384,13 @@ impl ChatSwitcher {
             .when(unread > 0, |line| {
                 line.child(badge(count_label(unread), BadgeTone::Accent, theme))
             })
+            .children(note_label.map(|label| {
+                div()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.accent))
+                    .child(cx.tr(label).to_owned())
+            }))
             .when(new, |line| {
                 line.child(
                     div()
@@ -388,6 +409,7 @@ fn people(
     names: &HashMap<ChatId, PersonName>,
     known: &HashSet<&ChatId>,
     query: &str,
+    list: &ChatList,
 ) -> Vec<PersonChosen> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -414,7 +436,10 @@ fn people(
         .filter_map(|(address, name)| {
             let saved = name.saved.as_deref()?;
             let lower = saved.to_lowercase();
-            lower.contains(&query).then(|| {
+            // The notes kept about them find them too (fix458).
+            (lower.contains(&query)
+                || list.crm_matches(std::slice::from_ref(address), &query))
+            .then(|| {
                 (
                     !lower.starts_with(&query),
                     PersonChosen {
@@ -452,10 +477,15 @@ fn typed_number(query: &str) -> Option<ChatId> {
 
 /// The chats in `rows` matching `query`, those whose name starts with it
 /// first, each part in the list's order.
-fn ranked<'a>(rows: impl Iterator<Item = &'a ChatRow>, query: &str) -> Vec<ChatRow> {
+fn ranked<'a>(
+    rows: impl Iterator<Item = &'a ChatRow>,
+    query: &str,
+    list: &ChatList,
+) -> Vec<ChatRow> {
     let query = query.trim().to_lowercase();
     let (mut starting, rest): (Vec<ChatRow>, Vec<ChatRow>) = rows
-        .filter(|row| row.matches(&query))
+        // Name, number, or the notes kept about the chat (fix458).
+        .filter(|row| row.matches(&query) || list.crm_matches(&row.addresses, &query))
         .cloned()
         .partition(|row| !query.is_empty() && row.title.to_lowercase().starts_with(&query));
     starting.extend(rest);

@@ -63,12 +63,19 @@ fn row_height() -> f32 {
 pub(super) struct ListRow {
     pub(super) row: ChatRow,
     pub(super) hit: Option<ChatHit>,
+    /// What the notes kept about this chat answered the search
+    /// with, when they did (fix458).
+    pub(super) note: Option<crate::crm::CrmHit>,
 }
 
 impl ListRow {
     /// A row as the list draws it away from a search.
     pub(super) fn plain(row: ChatRow) -> Self {
-        Self { row, hit: None }
+        Self {
+            row,
+            hit: None,
+            note: None,
+        }
     }
 }
 
@@ -665,6 +672,14 @@ impl ChatListView {
                                 ),
                                 by_seed: hit.id.as_ref().and_then(|_| hit.by_seed.clone()),
                                 by_me: hit.id.is_some() && hit.by_me,
+                            })
+                        } else if let Some(note) = &entry.note {
+                            // The notes found this chat (fix458):
+                            // say which field and show its words,
+                            // in place of the last message.
+                            Some(Line::Note {
+                                label: note.label,
+                                line: note.line.clone().into(),
                             })
                         } else {
                             match agent {

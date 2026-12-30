@@ -24,7 +24,7 @@ mod typing;
 mod view;
 
 pub use book::Mute;
-pub use crm::{CrmEntry, CrmTag, FollowUp, FollowUpDue};
+pub use crm::{CrmEntry, CrmHit, CrmTag, FollowUp, FollowUpDue};
 pub use i18n::PT_BR;
 pub use keys::{GO_TO_CHAT, NEW_CHAT, hotkeys};
 pub use label_settings::LabelSettings;

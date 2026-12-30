@@ -10,7 +10,7 @@ use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 use natizap_protocol::{ChatId, Protocol};
 use natizap_ui::{Tr as _, fill};
 
-use crate::crm::{CrmEntry, FollowUp, FollowUpDue};
+use crate::crm::{CrmEntry, CrmHit, FollowUp, FollowUpDue};
 use crate::list::{ChatList, unix_now};
 
 impl EventEmitter<FollowUpDue> for ChatList {}
@@ -73,6 +73,13 @@ impl ChatList {
     #[must_use]
     pub fn crm_matches(&self, addresses: &[ChatId], query: &str) -> bool {
         self.crm.borrow().matches(addresses, query)
+    }
+
+    /// What the notes kept under any of `addresses` answer `query`
+    /// with, for the row to label (fix458).
+    #[must_use]
+    pub fn crm_search_hit(&self, addresses: &[ChatId], query: &str) -> Option<CrmHit> {
+        self.crm.borrow().search_hit(addresses, query)
     }
 
     /// Asks where to save every contact's notes as CSV, starting in the

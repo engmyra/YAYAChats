@@ -237,7 +237,22 @@ impl ChatListView {
     /// name first, as they come, then the chats holding a hit, each chat
     /// once, matched by every address it goes by.
     fn merged_rows(&self, rows: &[ChatRow], cx: &App) -> Vec<ListRow> {
-        let mut merged: Vec<ListRow> = rows.iter().cloned().map(ListRow::plain).collect();
+        // A row the notes found, or whose notes also answer, says
+        // so on its line (fix458): the lookup is per shown row
+        // only, against the small notes book, never the messages.
+        let list = self.list.read(cx);
+        let mut merged: Vec<ListRow> = rows
+            .iter()
+            .cloned()
+            .map(|row| {
+                let note = list.crm_search_hit(&row.addresses, &self.query);
+                ListRow {
+                    row,
+                    hit: None,
+                    note,
+                }
+            })
+            .collect();
         if self.hit_query != self.query {
             return merged;
         }
@@ -255,6 +270,7 @@ impl ChatListView {
             merged.push(ListRow {
                 row,
                 hit: Some(hit),
+                note: None,
             });
         }
         merged
