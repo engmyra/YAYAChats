@@ -651,6 +651,253 @@ impl TopicsPane {
     }
 }
 
+impl TopicsPane {
+    fn entry_card(
+        &self,
+        topic: &Topic,
+        entry: &TopicEntry,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let chat_title = self
+            .titles
+            .get(&entry.chat)
+            .map_or_else(|| entry.chat.as_str().to_owned(), |t| t.to_string());
+        let sender = if entry.from_me {
+            cx.tr("You").to_owned()
+        } else if let Some(author) = &entry.author {
+            author.clone()
+        } else if let Some(sender) = &entry.sender {
+            sender.split('@').next().unwrap_or(sender).to_owned()
+        } else {
+            chat_title.clone()
+        };
+        let body = if entry.deleted {
+            cx.tr("This message was deleted").to_owned()
+        } else if let Some(text) = entry.text.as_deref().filter(|t| !t.trim().is_empty()) {
+            text.to_owned()
+        } else {
+            entry.kind.clone()
+        };
+        let opened = TopicMessageOpened {
+            chat: entry.chat.clone(),
+            message_id: entry.message_id.clone(),
+            sent_at: entry.sent_at,
+        };
+        let (topic_id, chat, message_id) = (topic.id, entry.chat.clone(), entry.message_id.clone());
+        div()
+            .mx_2()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(14.0))
+            .bg(rgb(theme.raised))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(10.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(topic.color_value())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.accent))
+                            .child(sender),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-entry-remove-{message_id}"
+                        )))
+                        .icon(Icon::Close)
+                        .variant(ButtonVariant::Ghost)
+                        .round()
+                        .tooltip(cx.tr("Remove from topic"))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.book.update(cx, |book, cx| {
+                                book.remove(topic_id, &chat, &[message_id.clone()], cx)
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-entry-go-{}",
+                            opened.message_id
+                        )))
+                        .icon(Icon::ChevronRight)
+                        .variant(ButtonVariant::Secondary)
+                        .round()
+                        .tooltip(cx.tr("Go to message"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(opened.clone());
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(14.5))
+                    .line_height(px(20.0))
+                    .text_color(rgb(theme.text))
+                    .child(body),
+            )
+            .when_some(entry.local_note.clone(), |card, note| {
+                card.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{}: {note}", cx.tr("Note"))),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.muted))
+                    .child(format!("{chat_title} · {}", stamp(entry.sent_at))),
+            )
+    }
+
+    fn detail(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let query = self.query(cx);
+        let entries: Vec<TopicEntry> = self
+            .book
+            .read(cx)
+            .entries(topic.id)
+            .into_iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry
+                        .text
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query)
+                    || entry
+                        .author
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query)
+                    || self
+                        .titles
+                        .get(&entry.chat)
+                        .is_some_and(|title| title.to_lowercase().contains(&query))
+            })
+            .collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme.panel))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("topic-back")
+                                    .icon(Icon::ChevronLeft)
+                                    .variant(ButtonVariant::Ghost)
+                                    .round()
+                                    .tooltip(cx.tr("Topics"))
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.open = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(topic.color_value())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(20.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(theme.text))
+                                    .child(topic.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.muted))
+                                    .child(topic.count.to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded_full()
+                            .bg(rgb(theme.raised))
+                            .child(
+                                svg()
+                                    .path(Icon::Search.path())
+                                    .size(px(16.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.muted)),
+                            )
+                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .id("topic-entries")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pb_3()
+                    .when(entries.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .px_4()
+                                .py_3()
+                                .text_size(px(13.5))
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr(
+                                    "Nothing saved here yet. Right-click a bubble and choose Save to topic.",
+                                )),
+                        )
+                    })
+                    .children(
+                        entries
+                            .iter()
+                            .map(|entry| self.entry_card(topic, entry, theme, cx)),
+                    ),
+            )
+    }
+}
+
 fn stamp(at: i64) -> String {
     Local
         .timestamp_opt(at, 0)
@@ -663,6 +910,16 @@ fn stamp(at: i64) -> String {
 impl Render for TopicsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        if let Some(topic) = self.open.and_then(|id| {
+            self.book
+                .read(cx)
+                .topics()
+                .iter()
+                .find(|topic| topic.id == id)
+                .cloned()
+        }) {
+            return self.detail(&topic, theme, cx).into_any_element();
+        }
         let query = self.query(cx);
         let topics: Vec<Topic> = self
             .book
