@@ -11,6 +11,8 @@ use image::{DynamicImage, ImageFormat};
 use natizap_playback::{NoteError, NoteTake, gif_to_mp4, probe, save_note, still_jpeg};
 use natizap_protocol::{ContentKind, Outgoing};
 
+mod faststart;
+
 /// Longest side of the preview sent along with photos and videos.
 const PREVIEW_SIDE: u32 = 96;
 /// WhatsApp's own ceiling for a single file: 2 GB. A file past it is
@@ -159,7 +161,10 @@ pub fn kind_of(path: &Path) -> (ContentKind, &'static str) {
 }
 
 /// Reads `path` and makes it ready to send with `caption`, as a document
-/// when `as_document`, whatever it is, so pictures keep their quality.
+/// when `as_document`, whatever it is, so pictures keep their quality. A
+/// picked MP4 sent as a video has its index moved ahead of its media
+/// when it is not there already, so it can start playing before it has
+/// all downloaded; a document keeps its exact bytes.
 ///
 /// Blocks on file reads and decoding; run it off the UI thread.
 ///
@@ -267,6 +272,25 @@ pub fn prepare(
         }
         ContentKind::Video | ContentKind::Audio => {
             outgoing.bytes = read_file(path, &shown)?;
+            if kind == ContentKind::Video {
+                // The index first, so the other side can start playing
+                // before all arrived, as the GIF and video-note writes
+                // already arrange. A file whose index cannot be moved
+                // still sends, exactly as picked.
+                match faststart::faststart(&mut outgoing.bytes) {
+                    Ok(true) => {
+                        tracing::info!(name = %shown, "moved the video index before its media");
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            name = %shown,
+                            "sending the video as picked; its index stays where it is"
+                        );
+                    }
+                }
+            }
             // A file FFmpeg cannot read still sends; the other side just
             // learns its length when it plays.
             if let Ok(found) = probe(path) {
@@ -430,6 +454,75 @@ mod tests {
         assert_eq!(&outgoing.bytes[4..8], b"ftyp");
         assert_eq!((outgoing.width, outgoing.height), (Some(64), Some(48)));
         assert!(outgoing.thumbnail.is_some());
+        Ok(())
+    }
+
+    /// A synthetic MP4 with its index after its media: `ftyp`, `mdat`,
+    /// then `moov` holding one chunk offset into the `mdat`.
+    fn synthetic_mp4() -> Vec<u8> {
+        fn bx(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(
+                &u32::try_from(payload.len() + 8)
+                    .unwrap_or(u32::MAX)
+                    .to_be_bytes(),
+            );
+            out.extend_from_slice(&kind);
+            out.extend_from_slice(payload);
+            out
+        }
+        let head = bx(*b"ftyp", b"isom\0\0\0\0isomiso2");
+        let media = bx(*b"mdat", b"CHUNK-DATA");
+        let chunk = u32::try_from(head.len() + 8).unwrap_or(u32::MAX);
+        let mut table = vec![0, 0, 0, 0];
+        table.extend_from_slice(&1_u32.to_be_bytes());
+        table.extend_from_slice(&chunk.to_be_bytes());
+        let index = bx(
+            *b"moov",
+            &bx(
+                *b"trak",
+                &bx(
+                    *b"mdia",
+                    &bx(*b"minf", &bx(*b"stbl", &bx(*b"stco", &table))),
+                ),
+            ),
+        );
+        [head, media, index].concat()
+    }
+
+    #[test]
+    fn a_picked_video_gets_its_index_moved_first() -> TestResult {
+        let dir =
+            std::env::temp_dir().join(format!("natizap-outbox-faststart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let picked = synthetic_mp4();
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, &picked)?;
+
+        let outgoing = prepare(&path, None, false)?;
+        assert_eq!(outgoing.kind, ContentKind::Video);
+        assert_eq!(outgoing.bytes.len(), picked.len());
+        let moov_at = outgoing
+            .bytes
+            .windows(4)
+            .position(|window| window == b"moov")
+            .ok_or("no moov")?;
+        let mdat_at = outgoing
+            .bytes
+            .windows(4)
+            .position(|window| window == b"mdat")
+            .ok_or("no mdat")?;
+        assert!(moov_at < mdat_at, "index still after media");
+
+        // The same file as a document, and as audio, keeps its bytes.
+        let document = prepare(&path, None, true)?;
+        assert_eq!(document.bytes, picked);
+        let sound = dir.join("clip.m4a");
+        std::fs::write(&sound, &picked)?;
+        let audio = prepare(&sound, None, false)?;
+        assert_eq!(audio.kind, ContentKind::Audio);
+        assert_eq!(audio.bytes, picked);
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
