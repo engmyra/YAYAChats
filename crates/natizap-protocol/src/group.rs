@@ -10,6 +10,7 @@ use whatsapp_rust::wacore::iq::groups::{
 };
 
 use crate::actions;
+use crate::group_notice::{GroupNotice, NoticeKind, NoticePerson};
 use crate::{ActionError, ChatId};
 
 /// A group as its conversation shows it.
@@ -283,5 +284,319 @@ pub(crate) async fn join_by_invite(
             Ok(JoinOutcome::Pending(ChatId::new(&group.to_string())))
         }
         Err(error) => Err(ActionError::refused(&error)),
+    }
+}
+
+impl GroupInfo {
+    /// Applies one change WhatsApp reported to this group, so the roster
+    /// and the settings read as the phone reads them while the group is
+    /// on screen: a member added, removed or let in from the phone shows
+    /// in the header, the member list and the mention list at once,
+    /// without the chat or its profile being closed and opened again
+    /// (fix449). `is_own` says whether an address is this account's.
+    /// Returns whether anything changed.
+    #[must_use]
+    pub fn apply(&mut self, notice: &GroupNotice, is_own: &dyn Fn(&ChatId) -> bool) -> bool {
+        let before = self.clone();
+        match notice.kind {
+            NoticeKind::Add | NoticeKind::Join => {
+                for person in &notice.people {
+                    self.add_member(person);
+                }
+            }
+            NoticeKind::Remove | NoticeKind::Leave => {
+                for person in &notice.people {
+                    self.forget_member(person);
+                }
+            }
+            NoticeKind::Promote => {
+                for person in &notice.people {
+                    self.set_role(person, Role::Admin);
+                }
+            }
+            NoticeKind::Demote => {
+                for person in &notice.people {
+                    self.set_role(person, Role::Member);
+                }
+            }
+            NoticeKind::Subject => {
+                if let Some(name) = notice
+                    .new
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                {
+                    self.subject = name.to_owned();
+                }
+            }
+            NoticeKind::Description => {
+                self.description = notice
+                    .new
+                    .clone()
+                    .filter(|description| !description.trim().is_empty());
+            }
+            NoticeKind::Settings => self.apply_setting(notice.setting),
+            NoticeKind::Deleted => {
+                self.members.clear();
+                self.admins.clear();
+                self.phones.clear();
+                self.usernames.clear();
+                self.own_admin = false;
+            }
+            NoticeKind::Created => {}
+        }
+        // Only a change of roles can move the admin mark: a roster read
+        // that never named the admins must not lose it to an add. Being
+        // removed or leaving takes it away with the membership, though
+        // (fix449b): the header must not keep offering admin tools to
+        // an account no longer in the group.
+        if matches!(notice.kind, NoticeKind::Promote | NoticeKind::Demote) {
+            self.own_admin = self.admins.iter().any(|admin| is_own(admin));
+        }
+        if matches!(notice.kind, NoticeKind::Remove | NoticeKind::Leave)
+            && notice.people.iter().any(|person| {
+                is_own(&person.address) || person.phone.as_ref().is_some_and(|phone| is_own(phone))
+            })
+        {
+            self.own_admin = false;
+        }
+        *self != before
+    }
+
+    /// Whether `address` is one of the addresses `person` goes by.
+    fn names(person: &NoticePerson, address: &ChatId) -> bool {
+        *address == person.address || person.phone.as_ref().is_some_and(|phone| phone == address)
+    }
+
+    /// Whether `member` is `person`, whichever of their addresses each
+    /// side was written under: the roster may list the number where
+    /// the notification names the LID, or the other way round
+    /// (fix449b).
+    fn same_member(member: &Member, person: &NoticePerson) -> bool {
+        Self::names(person, &member.address)
+            || member
+                .phone
+                .as_ref()
+                .is_some_and(|phone| Self::names(person, phone))
+    }
+
+    /// Whether `person` is listed, by either address they go by.
+    fn listed(&self, person: &NoticePerson) -> bool {
+        self.members
+            .iter()
+            .any(|member| Self::same_member(member, person))
+    }
+
+    /// Lists `person` as a member, once.
+    fn add_member(&mut self, person: &NoticePerson) {
+        if self.listed(person) {
+            return;
+        }
+        self.members.push(Member {
+            address: person.address.clone(),
+            phone: person.phone.clone(),
+            username: None,
+            role: Role::Member,
+        });
+        if let Some(phone) = &person.phone {
+            self.phones.push((person.address.clone(), phone.clone()));
+        }
+    }
+
+    /// Drops `person` from the roster and from the admins.
+    fn forget_member(&mut self, person: &NoticePerson) {
+        self.members
+            .retain(|member| !Self::same_member(member, person));
+        self.admins.retain(|admin| !Self::names(person, admin));
+        self.phones.retain(|(address, listed)| {
+            !Self::names(person, address) && !Self::names(person, listed)
+        });
+        self.usernames
+            .retain(|(address, _)| !Self::names(person, address));
+    }
+
+    /// Gives `person` `role`, listing them first when they were not.
+    fn set_role(&mut self, person: &NoticePerson, role: Role) {
+        self.add_member(person);
+        let phone = person.phone.as_ref();
+        for member in &mut self.members {
+            if Self::same_member(member, person) {
+                member.role = role;
+            }
+        }
+        let addresses = [Some(&person.address), phone];
+        match role {
+            Role::Member => self.admins.retain(|admin| !Self::names(person, admin)),
+            Role::Admin | Role::Owner => {
+                for address in addresses.into_iter().flatten() {
+                    if !self.admins.contains(address) {
+                        self.admins.push(address.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Follows one setting the notification named, by the words
+    /// [`crate::group_notice`] writes for it.
+    fn apply_setting(&mut self, setting: Option<&str>) {
+        match setting {
+            Some("locked") => self.locked = true,
+            Some("unlocked") => self.locked = false,
+            Some("announce") => self.admins_only = true,
+            Some("not_announce") => self.admins_only = false,
+            Some("approval_on") => self.approval = true,
+            Some("approval_off") => self.approval = false,
+            Some("add_admins") => self.add_members = Some(Who::Admins),
+            Some("add_everyone") => self.add_members = Some(Who::Everyone),
+            Some("history_admins") => self.share_history = Some(Who::Admins),
+            Some("history_everyone") => self.share_history = Some(Who::Everyone),
+            Some("invite_admins") => self.share_invite = Some(Who::Admins),
+            Some("invite_everyone") => self.share_invite = Some(Who::Everyone),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(address: &str) -> NoticePerson {
+        NoticePerson {
+            address: ChatId::new(address),
+            phone: None,
+            name: None,
+        }
+    }
+
+    fn change(kind: NoticeKind, people: Vec<NoticePerson>) -> GroupNotice {
+        GroupNotice {
+            chat: ChatId::new("120363000000000000@g.us"),
+            id: "notice-1".to_owned(),
+            at: 0,
+            kind,
+            actor: None,
+            actor_name: None,
+            people,
+            old: None,
+            new: None,
+            setting: None,
+        }
+    }
+
+    #[test]
+    fn a_member_added_on_the_phone_joins_the_roster_once() {
+        let mut group = GroupInfo::default();
+        let added = change(NoticeKind::Add, vec![person("5511@s.whatsapp.net")]);
+        assert!(group.apply(&added, &|_| false));
+        assert_eq!(group.members.len(), 1);
+        assert_eq!(group.members[0].role, Role::Member);
+        // WhatsApp reports the same add twice often enough: once listed.
+        assert!(!group.apply(&added, &|_| false));
+        assert_eq!(group.members.len(), 1);
+    }
+
+    #[test]
+    fn a_member_removed_on_the_phone_leaves_the_roster_and_the_admins() {
+        let admin = person("5511@s.whatsapp.net");
+        let mut group = GroupInfo {
+            members: vec![Member {
+                address: admin.address.clone(),
+                phone: None,
+                username: None,
+                role: Role::Admin,
+            }],
+            admins: vec![admin.address.clone()],
+            own_admin: true,
+            ..GroupInfo::default()
+        };
+        assert!(group.apply(
+            &change(NoticeKind::Remove, vec![admin.clone()]),
+            &|address| *address == admin.address
+        ));
+        assert!(group.members.is_empty());
+        assert!(group.admins.is_empty());
+        // It was this account removed: the admin mark goes with it.
+        assert!(!group.own_admin);
+    }
+
+    #[test]
+    fn a_member_listed_by_number_is_not_added_again_by_lid() {
+        let mut group = GroupInfo {
+            members: vec![Member {
+                address: ChatId::new("5511@s.whatsapp.net"),
+                phone: None,
+                username: None,
+                role: Role::Member,
+            }],
+            ..GroupInfo::default()
+        };
+        let added = NoticePerson {
+            address: ChatId::new("123456@lid"),
+            phone: Some(ChatId::new("5511@s.whatsapp.net")),
+            name: None,
+        };
+        assert!(!group.apply(&change(NoticeKind::Add, vec![added]), &|_| false));
+        assert_eq!(group.members.len(), 1);
+    }
+
+    #[test]
+    fn a_deleted_group_keeps_no_roster_or_admin_mark() {
+        let mut group = GroupInfo {
+            members: vec![Member {
+                address: ChatId::new("5511@s.whatsapp.net"),
+                phone: None,
+                username: None,
+                role: Role::Admin,
+            }],
+            admins: vec![ChatId::new("5511@s.whatsapp.net")],
+            own_admin: true,
+            phones: vec![(
+                ChatId::new("123456@lid"),
+                ChatId::new("5511@s.whatsapp.net"),
+            )],
+            usernames: vec![(ChatId::new("123456@lid"), "someone".to_owned())],
+            ..GroupInfo::default()
+        };
+        assert!(group.apply(&change(NoticeKind::Deleted, Vec::new()), &|_| true));
+        assert!(group.members.is_empty());
+        assert!(group.admins.is_empty());
+        assert!(group.phones.is_empty());
+        assert!(group.usernames.is_empty());
+        assert!(!group.own_admin);
+    }
+
+    #[test]
+    fn an_admin_promoted_on_the_phone_becomes_admin() {
+        let mut group = GroupInfo {
+            members: vec![Member {
+                address: ChatId::new("5511@s.whatsapp.net"),
+                phone: None,
+                username: None,
+                role: Role::Member,
+            }],
+            ..GroupInfo::default()
+        };
+        assert!(group.apply(
+            &change(NoticeKind::Promote, vec![person("5511@s.whatsapp.net")]),
+            &|_| false
+        ));
+        assert_eq!(group.members[0].role, Role::Admin);
+        assert_eq!(group.admins, [ChatId::new("5511@s.whatsapp.net")]);
+        assert!(!group.own_admin);
+    }
+
+    #[test]
+    fn a_setting_changed_on_the_phone_reads_as_the_phone_sets_it() {
+        let mut group = GroupInfo::default();
+        let mut locked = change(NoticeKind::Settings, Vec::new());
+        locked.setting = Some("locked");
+        assert!(group.apply(&locked, &|_| false));
+        assert!(group.locked);
+        let mut announcement = change(NoticeKind::Settings, Vec::new());
+        announcement.setting = Some("announce");
+        assert!(group.apply(&announcement, &|_| false));
+        assert!(group.admins_only);
     }
 }

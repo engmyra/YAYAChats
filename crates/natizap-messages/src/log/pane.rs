@@ -103,6 +103,9 @@ impl MessageLog {
     /// open. Nothing is counted unread, nothing rings, and the chat's
     /// preview keeps saying what was last said.
     pub fn note(&mut self, notice: GroupNotice, old: Option<String>, cx: &mut Context<Self>) {
+        // The roster follows the change while the chat is open (fix449):
+        // the line below consumes the notice, so it is kept here.
+        let change = notice.clone();
         let note = self.system_note(notice, old, cx);
         // WhatsApp echoes a rename made here back as a notification, a
         // moment later and under its own id: the line is written once.
@@ -128,15 +131,27 @@ impl MessageLog {
         })
         .detach();
         let mut shown = false;
-        for thread in self.threads.values_mut() {
-            if !thread.open.addresses.contains(&note.chat) {
-                continue;
+        {
+            let protocol = self.protocol.clone();
+            let is_own = |address: &ChatId| protocol.read(cx).is_own(address);
+            for thread in self.threads.values_mut() {
+                if !thread.open.addresses.contains(&note.chat) {
+                    continue;
+                }
+                // A member added, removed, promoted or demoted on the
+                // phone shows in the header, the member list and the
+                // mention list at once, without the chat reopened
+                // (fix449): the same change is applied to the roster
+                // this pane holds.
+                if let Some(group) = thread.group.as_mut() {
+                    group.apply(&change, &is_own);
+                }
+                // It happened now, so it stands after what is already shown.
+                let mut items: Vec<Item> = thread.items.to_vec();
+                items.push(Item::Note(Box::new(note.clone())));
+                thread.items = items.into();
+                shown = true;
             }
-            // It happened now, so it stands after what is already shown.
-            let mut items: Vec<Item> = thread.items.to_vec();
-            items.push(Item::Note(Box::new(note.clone())));
-            thread.items = items.into();
-            shown = true;
         }
         if shown {
             cx.notify();

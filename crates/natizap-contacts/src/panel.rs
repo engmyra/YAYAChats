@@ -209,6 +209,45 @@ impl ProfilePanel {
             cx.notify();
         })
         .detach();
+        // A member added, removed, promoted or demoted on the phone shows
+        // in an open group's profile at once, without the profile being
+        // closed and opened again (fix449): the change WhatsApp reports is
+        // applied to the roster this panel holds, as the conversation
+        // applies it to its own.
+        if chat.is_group() {
+            let changes = protocol
+                .read(cx)
+                .subscribe(natizap_protocol::group_notice::EVENTS);
+            cx.spawn(async move |this, cx| {
+                while let Ok(event) = changes.recv().await {
+                    let Some(notice) = natizap_protocol::group_notice::notice(&event) else {
+                        continue;
+                    };
+                    // The panel is asked on every group change, not only
+                    // its own group's: once the profile is closed the
+                    // update fails and the following ends, instead of a
+                    // detached task holding the subscription for the
+                    // life of the app (fix449b).
+                    let alive = this.update(cx, |panel, cx| {
+                        if notice.chat != panel.chat {
+                            return;
+                        }
+                        let protocol = panel.protocol.clone();
+                        let is_own = |address: &ChatId| protocol.read(cx).is_own(address);
+                        let Some(group) = panel.group.as_mut() else {
+                            return;
+                        };
+                        if group.apply(&notice, &is_own) {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let mut panel = Self {
             own: protocol.read(cx).is_own(&chat),
             chat,
