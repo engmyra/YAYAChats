@@ -620,6 +620,9 @@ pub struct TopicsPane {
     delete_for: Option<i64>,
     /// The topic whose colors show.
     colors_for: Option<i64>,
+    /// The topic whose Rename/Color/Delete/Archive menu stands
+    /// open under its three dots (fix504).
+    actions_for: Option<i64>,
     /// The saved post asking to be removed: chat and message id.
     /// Removing asks first (fix476); the post stays in its chat.
     remove_for: Option<(ChatId, String)>,
@@ -750,6 +753,7 @@ impl TopicsPane {
             rename_for: None,
             delete_for: None,
             colors_for: None,
+            actions_for: None,
             remove_for: None,
             selecting: false,
             exporting: false,
@@ -951,6 +955,19 @@ impl TopicsPane {
                             .text_size(px(12.0))
                             .text_color(rgb(theme.muted))
                             .child(topic.count.to_string()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("topic-actions-{id}")))
+                            .icon(Icon::More)
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .selected(self.actions_for == Some(id))
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                cx.stop_propagation();
+                                pane.actions_for =
+                                    (pane.actions_for != Some(id)).then_some(id);
+                                cx.notify();
+                            })),
                     ),
             )
             .when(topic.last_received.is_some(), |row| {
@@ -997,8 +1014,9 @@ impl TopicsPane {
                     ),
             );
         }
-        // Rename, color and delete stand under the name, always
-        // reachable without a right click.
+        // Rename, color, delete and archive stand under the
+        // row's three dots (fix504), not on the row itself.
+        if self.actions_for == Some(id) {
         row = row.child(
             div()
                 .pl(px(18.0))
@@ -1014,6 +1032,7 @@ impl TopicsPane {
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             cx.stop_propagation();
+                            pane.actions_for = None;
                             pane.rename_for = Some(id);
                             let name = pane
                                 .book
@@ -1036,6 +1055,7 @@ impl TopicsPane {
                         .selected(self.colors_for == Some(id))
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             cx.stop_propagation();
+                            pane.actions_for = None;
                             pane.colors_for = (pane.colors_for != Some(id)).then_some(id);
                             cx.notify();
                         })),
@@ -1048,6 +1068,7 @@ impl TopicsPane {
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             cx.stop_propagation();
+                            pane.actions_for = None;
                             pane.delete_for = Some(id);
                             cx.notify();
                         })),
@@ -1063,6 +1084,7 @@ impl TopicsPane {
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             cx.stop_propagation();
+                            pane.actions_for = None;
                             let archived = pane
                                 .book
                                 .read(cx)
@@ -1076,6 +1098,7 @@ impl TopicsPane {
                         })),
                 ),
         );
+        }
         if self.colors_for == Some(id) {
             let mut colors = div().pl(px(20.0)).flex().items_center().gap_2().py_1();
             for (key, value) in LABEL_COLORS {
