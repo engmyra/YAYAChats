@@ -398,7 +398,15 @@ flyout panel — a short grace lets a diagonal move into the flyout
 land, hovering another parent swaps to it, and a row opening no
 submenu or leaving the menu counts as away — while Escape or a press
 outside both panels closes them; clearing or deleting it emits `ChatForgotten`, which the binary
-answers with `MessageLog::forget`, closing the chat if it was open. Photos and videos open in the
+answers with `MessageLog::forget`, closing the chat if it was open. A deleted chat leaves a
+tombstone in `chats.db` (`deleted_chats`, fix444), even when no row was here: the connect-time
+replay of its mute, pin, lock, read, unarchive, disappearing, snooze, download, blur, clear and
+accepted indexes makes no empty stub row again, and neither does a message, call, history snapshot
+or subject no newer than the deletion; activity newer than the deletion is the chat come back and
+clears the tombstone, a stale delete replay never re-deletes a resurrected chat, and the tombstone
+sweeps onto the surviving address when a LID and number merge or heal, while restore drops empty
+stub rows an earlier run persisted and reconciles a row against its tombstone by activity.
+Photos and videos open in the
 conversation's carousel (what opens and the downloaded photo each side of it are decoded into
 the full-size picture cache ahead of drawing, `preload_picture`, so opening and stepping next
 or previous show at once; nothing downloads for the preload), whose bar offers Scan text on a photo: the

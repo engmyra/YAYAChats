@@ -104,12 +104,21 @@ const MIGRATIONS: &[&str] = &[
     // chosen name the message carried. Older previews leave it
     // empty and keep that name until a newer message lands.
     "ALTER TABLE chats ADD COLUMN preview_author_id TEXT;",
+    // Deleted chats and when they were deleted (fix444): the
+    // tombstone that keeps the connect-time replay of a
+    // deleted chat's mute, pin, archive and read indexes from
+    // recreating it as an empty stub, while activity newer
+    // than the deletion brings the chat back and clears it.
+    "CREATE TABLE IF NOT EXISTS deleted_chats (
+        id TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
+    );",
 ];
 
 /// Every table holding one account's chats: what a different
 /// account's pairing clears and what counts as non-empty. The
 /// `owner`/`owner_blocked` tables are not account data.
-const ACCOUNT_TABLES: &[&str] = &["chats", "aliases", "people", "lid_asks"];
+const ACCOUNT_TABLES: &[&str] = &["chats", "aliases", "people", "lid_asks", "deleted_chats"];
 
 /// How claiming the cache for a paired account went.
 #[derive(Debug)]
@@ -177,6 +186,10 @@ impl ChatStore {
                  asks INTEGER NOT NULL,
                  asked_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS deleted_chats (
+                 id TEXT PRIMARY KEY,
+                 deleted_at INTEGER NOT NULL
+             );
              DELETE FROM aliases WHERE alias = chat;",
         )?;
         // Same skew guard for the read marker: a cache whose
@@ -238,7 +251,14 @@ impl ChatStore {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(ChatBook::restore(chats, aliases, people))
+        let deleted = self
+            .connection
+            .prepare("SELECT id, deleted_at FROM deleted_chats")?
+            .query_map([], |row| {
+                Ok((ChatId::new(&row.get::<_, String>(0)?), row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ChatBook::restore(chats, aliases, people, deleted))
     }
 
     /// The phone JID of the account whose chats this holds.
@@ -492,6 +512,26 @@ impl ChatStore {
                         names.looked_up,
                         names.username,
                     ])?;
+                }
+            }
+            // Tombstones in the same transaction as the rows
+            // they answer: a delete whose row went but whose
+            // tombstone did not would let the next connect's
+            // setting replays make the stub again, and a
+            // resurrection whose tombstone stayed would block
+            // the chat that just came back.
+            let mut tombstone =
+                tx.prepare_cached("INSERT OR REPLACE INTO deleted_chats VALUES (?1, ?2)")?;
+            let mut remove_tombstone =
+                tx.prepare_cached("DELETE FROM deleted_chats WHERE id = ?1")?;
+            for id in &dirty.deleted_chats {
+                match book.deleted_at(id) {
+                    Some(deleted_at) => {
+                        tombstone.execute(params![id.as_str(), deleted_at])?;
+                    }
+                    None => {
+                        remove_tombstone.execute(params![id.as_str()])?;
+                    }
                 }
             }
         }
@@ -887,6 +927,93 @@ mod tests {
         assert!(store.seed_owner("1@s.whatsapp.net")?);
         assert!(store.has_account_data()?, "seeding clears nothing");
         assert!(!store.seed_owner("2@s.whatsapp.net")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tombstone_round_trips_and_a_resurrection_clears_it() -> rusqlite::Result<()> {
+        let mut store = ChatStore::in_memory()?;
+        let mut book = ChatBook::default();
+        let chat = ChatId::new("a@s.whatsapp.net");
+        let preview = |text: &str, sent_at: i64| Preview {
+            kind: ContentKind::Text,
+            text: text.into(),
+            sent_at,
+            from_me: false,
+            author: None,
+            author_id: None,
+            id: None,
+            delivery: None,
+        };
+        book.apply(ChatChange::Message(chat.clone(), preview("hi", 50)));
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        let dirty = book.take_dirty();
+        store.save(&book, &dirty)?;
+        assert_eq!(store.chat_count()?, 0);
+
+        // Across a restart the tombstone still blocks the
+        // setting replay, and an old message besides.
+        let mut restored = store.load()?;
+        assert_eq!(restored.deleted_at(&chat), Some(100));
+        restored.apply(ChatChange::Muted(chat.clone(), Some(Mute::Forever)));
+        restored.apply(ChatChange::Message(chat.clone(), preview("old", 90)));
+        assert!(restored.get(&chat).is_none());
+
+        // Newer activity brings the chat back, and saving
+        // that clears the persisted tombstone with it.
+        restored.apply(ChatChange::Message(chat.clone(), preview("new", 101)));
+        assert!(restored.get(&chat).is_some());
+        assert_eq!(restored.deleted_at(&chat), None);
+        let dirty = restored.take_dirty();
+        store.save(&restored, &dirty)?;
+        let reloaded = store.load()?;
+        assert!(reloaded.get(&chat).is_some());
+        assert_eq!(reloaded.deleted_at(&chat), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lone_tombstone_is_account_data_and_clears_with_it() -> rusqlite::Result<()> {
+        let mut store = ChatStore::in_memory()?;
+        let mut book = ChatBook::default();
+        // Deleted before it was ever listed: no row, only the
+        // tombstone, and it is the account's data all the
+        // same — a different account's pairing must back it
+        // up and clear it, not inherit the deletion.
+        book.apply(ChatChange::Deleted(
+            ChatId::new("a@s.whatsapp.net"),
+            CoveredAction::local(100),
+        ));
+        let dirty = book.take_dirty();
+        store.save(&book, &dirty)?;
+        assert!(store.has_account_data()?);
+        store.clear()?;
+        assert!(!store.has_account_data()?);
+        assert_eq!(
+            store.load()?.deleted_at(&ChatId::new("a@s.whatsapp.net")),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_chats_survives_version_skew() -> rusqlite::Result<()> {
+        // A cache from a build with differently numbered
+        // migrations: user_version past ours, the tombstone
+        // table absent. Opening creates it, and the cache
+        // loads and saves tombstones as usual.
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(&format!(
+            "{} PRAGMA user_version = 99;",
+            MIGRATIONS[..MIGRATIONS.len() - 1].join(" ")
+        ))?;
+        let mut store = ChatStore::init(connection)?;
+        let mut book = store.load()?;
+        let chat = ChatId::new("a@s.whatsapp.net");
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        let dirty = book.take_dirty();
+        store.save(&book, &dirty)?;
+        assert_eq!(store.load()?.deleted_at(&chat), Some(100));
         Ok(())
     }
 }

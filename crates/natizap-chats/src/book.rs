@@ -205,6 +205,34 @@ impl Chat {
         self.snoozed_until.is_some_and(|until| until > now)
     }
 
+    /// Latest activity the row itself evidences: its ordering
+    /// time or its preview's, whichever is newer. This is what
+    /// a deleted-chat tombstone is judged against (fix444): a
+    /// row evidencing nothing after the deletion is the stub a
+    /// setting replay made, not the chat come back.
+    fn activity(&self) -> i64 {
+        self.active_at
+            .max(self.preview.as_ref().map_or(0, |preview| preview.sent_at))
+    }
+
+    /// A row no message or subject ever made: no preview, no
+    /// activity, and none of the state kept only on this
+    /// computer (lock, blur, snooze, download choice) or the
+    /// phone's favorites, which no replay here can restore.
+    /// What is left — a pin, a mute, an archive, a read mark —
+    /// is exactly what a connect-time setting replay creates
+    /// for a chat deleted before tombstones were kept, and the
+    /// phone replays it again if the chat truly stands.
+    fn is_empty_stub(&self) -> bool {
+        self.preview.is_none()
+            && self.active_at == 0
+            && !self.locked
+            && !self.blurred
+            && self.snoozed_until.is_none()
+            && self.auto_download.is_none()
+            && !self.favorite
+    }
+
     /// Notes messages up to `at` as read, never moving backwards.
     fn read_up_to(&mut self, at: i64) {
         if at > 0 {
@@ -508,6 +536,9 @@ pub(crate) struct Dirty {
     pub(crate) removed_aliases: Vec<ChatId>,
     /// People whose names changed.
     pub(crate) people: HashSet<ChatId>,
+    /// Deleted-chat tombstones added, moved or cleared; look
+    /// each up in the book to tell which, as with `chats`.
+    pub(crate) deleted_chats: HashSet<ChatId>,
 }
 
 /// Every known chat, and the rules for folding changes into them.
@@ -515,6 +546,18 @@ pub(crate) struct Dirty {
 pub(crate) struct ChatBook {
     chats: HashMap<ChatId, Chat>,
     aliases: HashMap<ChatId, ChatId>,
+    /// Deleted chats and when they were deleted (fix444),
+    /// keyed by the address the chat is resolved to. The row
+    /// going was not enough: app-state full sync replays the
+    /// chat's mute, pin, archive and read indexes at every
+    /// connect, and each replay created the row again as an
+    /// empty stub. A tombstone blocks those setting replays
+    /// and any history or message no newer than the deletion;
+    /// activity newer than it is the chat come back, and
+    /// clears the tombstone. Persisted in `deleted_chats`, so
+    /// it holds across restarts, and swept onto the surviving
+    /// address whenever addresses merge.
+    deleted: HashMap<ChatId, i64>,
     /// Names by the address they arrived under; a chat finds them through any
     /// of its addresses.
     people: HashMap<ChatId, Person>,
@@ -557,11 +600,13 @@ pub(crate) struct ChatBook {
 }
 
 impl ChatBook {
-    /// Rebuilds a book from persisted chats, aliases and people.
+    /// Rebuilds a book from persisted chats, aliases, people
+    /// and deleted-chat tombstones.
     pub(crate) fn restore(
         chats: impl IntoIterator<Item = Chat>,
         aliases: impl IntoIterator<Item = (ChatId, ChatId)>,
         people: impl IntoIterator<Item = (ChatId, Person)>,
+        deleted: impl IntoIterator<Item = (ChatId, i64)>,
     ) -> Self {
         // A `@call` pseudo-chat an earlier run filed a missed
         // call under (fix412) heals away on restore: it named
@@ -579,14 +624,7 @@ impl ChatBook {
                 keep
             })
             .collect();
-        // Until the phone's whole list next arrives, the
-        // persisted favorite chats are the best list there is.
-        let favorites = chats
-            .iter()
-            .filter(|chat| chat.favorite)
-            .map(|chat| chat.id.clone())
-            .collect();
-        Self {
+        let mut book = Self {
             chats: chats
                 .into_iter()
                 .map(|chat| (chat.id.clone(), chat))
@@ -605,18 +643,52 @@ impl ChatBook {
                     alias != chat && alias.is_conversation() && chat.is_conversation()
                 })
                 .collect(),
+            // Tombstones as persisted, before the sweep below
+            // moves each onto the address its chat resolves
+            // to: a delete filed under the LID and a row under
+            // the number (or the other way round) are one chat.
+            deleted: deleted.into_iter().collect(),
             people: people.into_iter().collect(),
             open: None,
             pin_action_at: HashMap::new(),
             archive_action_at: HashMap::new(),
             archive_skip_logged: HashSet::new(),
             pin_counts: (0, 0, 0),
-            favorites,
+            favorites: Vec::new(),
             dirty: Dirty {
                 chats: phantom.into_iter().collect(),
                 ..Dirty::default()
             },
+        };
+        // Empty stubs an earlier run persisted — a setting
+        // replay resurrecting a chat deleted before
+        // tombstones were kept — heal away here, marked dirty
+        // so persistence drops them, as the phantom above.
+        let stubs: Vec<ChatId> = book
+            .chats
+            .values()
+            .filter(|chat| chat.is_empty_stub())
+            .map(|chat| chat.id.clone())
+            .collect();
+        for stub in stubs {
+            book.chats.remove(&stub);
+            book.dirty.chats.insert(stub);
         }
+        // A row and a tombstone for one chat, however they
+        // came to stand together: activity newer than the
+        // deletion is the chat come back and clears the
+        // tombstone; anything older is the stub the deletion
+        // already answered, and the row goes.
+        book.sweep_deleted();
+        // Until the phone's whole list next arrives, the
+        // persisted favorite chats are the best list there is.
+        book.favorites = book
+            .chats
+            .values()
+            .filter(|chat| chat.favorite)
+            .map(|chat| chat.id.clone())
+            .collect();
+        book
     }
 
     /// Moves chats an earlier run merged under a LID address onto the
@@ -735,6 +807,11 @@ impl ChatBook {
             self.aliases.insert(alias.clone(), survivor.clone());
             self.dirty.aliases.push((alias, survivor));
         }
+        // A tombstone filed under the address a chat moved
+        // away from follows it onto the survivor, and a row
+        // the heal just moved onto a tombstoned address is
+        // judged against the deletion, as at restore.
+        self.sweep_deleted();
         moved
     }
 
@@ -794,26 +871,121 @@ impl ChatBook {
                 // live row while its messages stayed in the store,
                 // so search found the chat and the list did not.
                 // A delete covering the latest message is the
-                // phone deleting this chat, alias or not.
-                if resolved != id && !self.alias_action_current(&resolved, action) {
+                // phone deleting this chat, alias or not. The
+                // stale alias delete leaves no tombstone either:
+                // the chat lives, and one would block its
+                // settings and drop its row at the next sweep.
+                if !resolved.is_conversation() {
+                    // Status, a channel, a call pseudo-address:
+                    // never a chat row, never a tombstone.
+                } else if resolved != id && !self.alias_action_current(&resolved, action) {
                     natizap_ui::log_note(&format!(
                         "chat delete for alias {} ignored as stale, chat lives at {}",
                         id.as_str(),
                         resolved.as_str()
                     ));
-                } else if self.chats.remove(&resolved).is_some() {
-                    natizap_ui::log_note(&format!(
-                        "chat deleted from the list: {}",
-                        resolved.as_str()
-                    ));
-                    self.dirty.chats.insert(resolved);
+                } else {
+                    // When the deletion was made, as the source
+                    // says it: the action's own time, else the
+                    // last message it covered. A live action
+                    // saying neither is about the chat now.
+                    let known_at = if action.action_at > 0 {
+                        Some(action.action_at)
+                    } else {
+                        action.covered_until.filter(|at| *at > 0)
+                    };
+                    let row_activity = self.chats.get(&resolved).map(Chat::activity);
+                    // A replayed delete older than the activity
+                    // the row evidences is the connect replay
+                    // of the deletion the chat has since come
+                    // back from — a newer message resurrected
+                    // it — and replaying it must not delete the
+                    // resurrected chat again. A replay saying
+                    // no time at all proves nothing either, as
+                    // with an alias. A live delete always
+                    // lands, here or on the phone, even over a
+                    // future-dated latest message: it is about
+                    // the chat as it stands now, as a live
+                    // archive or pin is.
+                    let stale_replay = action.full_sync
+                        && match (known_at, row_activity) {
+                            (Some(at), Some(activity)) => activity > at,
+                            (None, Some(activity)) => activity > 0,
+                            _ => false,
+                        };
+                    if stale_replay {
+                        natizap_ui::log_note(&format!(
+                            "chat delete for {} ignored as stale, chat has newer activity",
+                            resolved.as_str()
+                        ));
+                        // The row outlived any tombstone standing
+                        // beside it; the resurrection clears it.
+                        if self.deleted.remove(&resolved).is_some() {
+                            self.dirty.deleted_chats.insert(resolved);
+                        }
+                    } else {
+                        // The tombstone covers everything the
+                        // row evidenced, not only when the
+                        // delete was made: a future-dated latest
+                        // message replayed from history after a
+                        // local delete is still the deleted
+                        // chat's past, not its return.
+                        let deleted_at = known_at
+                            .unwrap_or_else(now_seconds)
+                            .max(row_activity.unwrap_or(0));
+                        let removed = self.chats.remove(&resolved).is_some();
+                        if removed {
+                            self.dirty.chats.insert(resolved.clone());
+                            if self.open.as_ref() == Some(&resolved) {
+                                self.open = None;
+                            }
+                        }
+                        // The tombstone stands even when no row
+                        // was here — deleted on the phone before
+                        // this run ever listed it, say — or the
+                        // setting replays that follow at connect
+                        // would make the stub the delete was
+                        // meant to prevent. It only ever moves
+                        // forward: an older replay of an earlier
+                        // deletion must not lower it and let
+                        // activity between the two resurrect
+                        // the chat. The same deletion replayed
+                        // at every connect changes nothing and
+                        // says nothing.
+                        let standing = self.deleted.get(&resolved).copied();
+                        if standing.is_none_or(|at| deleted_at > at) {
+                            self.deleted.insert(resolved.clone(), deleted_at);
+                            self.dirty.deleted_chats.insert(resolved.clone());
+                            natizap_ui::log_note(&format!(
+                                "chat deleted from the list: {}",
+                                resolved.as_str()
+                            ));
+                        } else if removed {
+                            natizap_ui::log_note(&format!(
+                                "chat deleted from the list: {}",
+                                resolved.as_str()
+                            ));
+                        }
+                    }
                 }
             }
             ChatChange::History(id, history) => {
                 let own_address = self.resolve(&id) == &id;
                 let pin_before = self.get(&id).and_then(|chat| chat.pinned_at);
                 let history_pin = (history.pinned_known, history.pinned_at);
-                self.update(&id, |chat| {
+                // A snapshot no newer than the chat's deletion
+                // is the history of a deleted chat, replayed:
+                // folding it would resurrect the row with its
+                // old preview, pin and archive. One evidencing
+                // activity after the deletion is the chat come
+                // back and clears the tombstone.
+                let activity = history.active_at.max(
+                    history
+                        .preview
+                        .as_ref()
+                        .map_or(0, |preview| preview.sent_at),
+                );
+                if !self.update_activity(&id, activity, |chat| {
                     chat.subject = chat.subject.take().or(history.name);
                     // A snapshot older than the latest message already
                     // known says nothing about what is unread now:
@@ -958,7 +1130,9 @@ impl ChatBook {
                         chat.archived = false;
                     }
                     chat.disappearing = chat.disappearing.or(history.disappearing);
-                });
+                }) {
+                    return;
+                }
                 // Only a snapshot that pins, or unpins a chat
                 // pinned here, is news worth a log line: every
                 // other conversation carries `pinned=0` too.
@@ -982,7 +1156,10 @@ impl ChatBook {
             }
             ChatChange::Message(id, preview) => {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
-                self.update(&id, |chat| {
+                // No newer than the deletion: an old message
+                // delivered or replayed late, not the chat
+                // come back. Newer clears the tombstone.
+                self.update_activity(&id, preview.sent_at, |chat| {
                     // Only a message at least as new as the
                     // latest known one can read the chat: an
                     // older one delivered late (an own reply
@@ -1033,7 +1210,11 @@ impl ChatBook {
             }
             ChatChange::Call(id, preview) => {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
-                self.update(&id, |chat| {
+                // As a message: a call no newer than the
+                // deletion — the call history re-files every
+                // kept call at startup — must not resurrect
+                // the deleted chat; a newer one does.
+                self.update_activity(&id, preview.sent_at, |chat| {
                     let current = chat.preview.as_ref();
                     let same_call = current
                         .is_some_and(|current| current.id.is_some() && current.id == preview.id);
@@ -1077,18 +1258,26 @@ impl ChatBook {
                     chat.show(preview);
                 });
             }
-            ChatChange::Subject(id, subject, at) => self.update(&id, |chat| {
-                if !subject.trim().is_empty() {
-                    chat.subject = Some(subject);
-                }
-                chat.active_at = chat.active_at.max(at);
-            }),
+            // A subject learned after the deletion — a group
+            // made or remade here — is activity and resurrects
+            // the chat; one learned no later than it does not.
+            ChatChange::Subject(id, subject, at) => {
+                self.update_activity(&id, at, |chat| {
+                    if !subject.trim().is_empty() {
+                        chat.subject = Some(subject);
+                    }
+                    chat.active_at = chat.active_at.max(at);
+                });
+            }
             ChatChange::Renamed(id, subject) => {
                 // The row has to be here to be renamed: a rename for an
                 // address with no row makes no empty stub, as an archive
                 // does not. `update` would make one.
                 let resolved = self.resolve(&id).clone();
-                if !subject.trim().is_empty()
+                // A rename is not activity: it must not keep
+                // or revive a deleted chat's row.
+                if !self.tombstone_blocks(&resolved, None)
+                    && !subject.trim().is_empty()
                     && let Some(chat) = self.chats.get_mut(&resolved)
                 {
                     chat.subject = Some(subject);
@@ -1196,14 +1385,17 @@ impl ChatBook {
                             id.as_str()
                         ),
                     );
-                } else {
+                } else if self.update_landed(&id, |chat| chat.archived = archived) {
+                    // An unarchive replayed for a deleted chat
+                    // is blocked in `update` and lands nowhere:
+                    // no stub row, no archive decision noted
+                    // against a chat that is not here.
                     if archived {
                         natizap_ui::log_note(&format!(
                             "chat archived out of the list: {}",
                             resolved.as_str()
                         ));
                     }
-                    self.update(&id, |chat| chat.archived = archived);
                     self.note_archive_action(&resolved, action.action_at);
                 }
             }
@@ -1439,12 +1631,18 @@ impl ChatBook {
         }
         let was_archived = self.chats.get(&resolved).is_some_and(|chat| chat.archived);
         let is_new = !self.chats.contains_key(&resolved);
-        self.update(id, |chat| {
+        if !self.update_landed(id, |chat| {
             chat.pinned_at = pin.pinned_at;
             if pin.pinned_at.is_some() {
                 chat.archived = false;
             }
-        });
+        }) {
+            // The pin index of a deleted chat, replayed at
+            // connect: blocked in `update`, no stub row, and
+            // no pin/archive decision noted against it.
+            self.log_pin(pin.pinned_at.is_some(), source, false, "deleted");
+            return;
+        }
         if pin.pinned_at.is_some() {
             // Pinning takes the chat out of the archive, as on
             // the phone: that is the newest archive decision
@@ -1829,18 +2027,143 @@ impl ChatBook {
         }
     }
 
-    /// Applies `f` to the chat, creating it on first sight. Changes for chats
-    /// that do not belong in the list are dropped.
+    /// When the chat at `id` was deleted, if its tombstone
+    /// stands: what persistence writes for a dirty tombstone.
+    pub(crate) fn deleted_at(&self, id: &ChatId) -> Option<i64> {
+        self.deleted.get(id).copied()
+    }
+
+    /// Whether a tombstone blocks a change to the chat at
+    /// `resolved`, reconciling the tombstone with the row as
+    /// it stands. `activity` is the time the change itself
+    /// evidences — a message, a call, a history snapshot, a
+    /// subject — or `None` for a setting, which evidences
+    /// nothing: a mute, pin, lock, read, unarchive or kin
+    /// replayed at connect must not recreate a deleted chat,
+    /// however new the replay claims to be, because on the
+    /// phone there is no chat left to set anything on until
+    /// activity makes one again. Activity newer than the
+    /// deletion, the change's own or the row's, is that chat
+    /// come back and clears the tombstone. A row evidencing
+    /// nothing newer beside its tombstone is the stub a
+    /// replay made before this guard, and goes.
+    fn tombstone_blocks(&mut self, resolved: &ChatId, activity: Option<i64>) -> bool {
+        let Some(deleted_at) = self.deleted.get(resolved).copied() else {
+            return false;
+        };
+        let row_activity = self.chats.get(resolved).map(Chat::activity);
+        if activity.is_some_and(|at| at > deleted_at)
+            || row_activity.is_some_and(|at| at > deleted_at)
+        {
+            self.deleted.remove(resolved);
+            self.dirty.deleted_chats.insert(resolved.clone());
+            return false;
+        }
+        if self.chats.remove(resolved).is_some() {
+            self.dirty.chats.insert(resolved.clone());
+            if self.open.as_ref() == Some(resolved) {
+                self.open = None;
+            }
+        }
+        true
+    }
+
+    /// Moves every tombstone onto the address its chat now
+    /// resolves to — a delete filed under the LID, the row
+    /// healed onto the number, or the other way round — and
+    /// reconciles each with the row standing there, as
+    /// `tombstone_blocks` does for one change. Whole-map: for
+    /// restore and the startup heal, once a start. A merge
+    /// during the run sweeps only the addresses it touched
+    /// (`sweep_deleted_for`), so a message arriving under a
+    /// known pairing never walks every deleted chat.
+    fn sweep_deleted(&mut self) {
+        let ids: Vec<ChatId> = self.deleted.keys().cloned().collect();
+        self.sweep_deleted_for(&ids);
+    }
+
+    /// `sweep_deleted` for the tombstones filed under `ids`,
+    /// and any row standing where they resolve to. A
+    /// tombstone for a status, channel or call pseudo-address
+    /// is dropped outright: it was never a chat.
+    fn sweep_deleted_for(&mut self, ids: &[ChatId]) {
+        let mut resolved_ids: Vec<ChatId> = Vec::new();
+        for id in ids {
+            let Some(deleted_at) = self.deleted.remove(id) else {
+                continue;
+            };
+            let resolved = final_chat(&self.aliases, id);
+            if !resolved.is_conversation() {
+                self.dirty.deleted_chats.insert(id.clone());
+                continue;
+            }
+            if resolved != *id {
+                self.dirty.deleted_chats.insert(id.clone());
+                self.dirty.deleted_chats.insert(resolved.clone());
+            }
+            let standing = self.deleted.entry(resolved.clone()).or_insert(deleted_at);
+            if deleted_at > *standing {
+                *standing = deleted_at;
+                self.dirty.deleted_chats.insert(resolved.clone());
+            }
+            if !resolved_ids.contains(&resolved) {
+                resolved_ids.push(resolved);
+            }
+        }
+        for resolved in resolved_ids {
+            // Reconcile with the row there, if any: newer
+            // activity clears the tombstone, older drops
+            // the row. No row is the ordinary deleted chat.
+            self.tombstone_blocks(&resolved, None);
+        }
+    }
+
+    /// Applies a setting `f` to the chat, creating it on
+    /// first sight. A setting
+    /// for a deleted chat never lands and makes no row: the
+    /// connect-time replay of its mute, pin, lock, read,
+    /// unarchive, disappearing, snooze, download, blur,
+    /// clear or accepted indexes is what used to resurrect
+    /// it as an empty stub at every start (fix444). Changes
+    /// for chats that do not belong in the list are dropped.
     fn update(&mut self, id: &ChatId, f: impl FnOnce(&mut Chat)) {
+        self.update_gated(id, None, f);
+    }
+
+    /// `update`, answering whether the setting landed: for
+    /// the pin and archive paths, which log and note their
+    /// decision only when it did.
+    fn update_landed(&mut self, id: &ChatId, f: impl FnOnce(&mut Chat)) -> bool {
+        self.update_gated(id, None, f)
+    }
+
+    /// Applies activity at Unix time `activity` — a message,
+    /// a call, a history snapshot, a subject — creating the
+    /// chat on first sight, and answers whether it landed.
+    /// Activity no newer than the chat's deletion is the
+    /// deleted chat's own past arriving late and lands
+    /// nowhere; newer activity is the chat come back, clears
+    /// its tombstone, and lands as it always did.
+    fn update_activity(&mut self, id: &ChatId, activity: i64, f: impl FnOnce(&mut Chat)) -> bool {
+        self.update_gated(id, Some(activity), f)
+    }
+
+    fn update_gated(
+        &mut self,
+        id: &ChatId,
+        activity: Option<i64>,
+        f: impl FnOnce(&mut Chat),
+    ) -> bool {
         let id = self.resolve(id).clone();
-        if !id.is_conversation() {
-            return;
+        if !id.is_conversation() || self.tombstone_blocks(&id, activity) {
+            return false;
         }
         f(self
             .chats
             .entry(id.clone())
             .or_insert_with(|| Chat::new(id.clone())));
         self.dirty.chats.insert(id);
+        true
     }
 
     /// Records that `a` and `b` are the same chat, keeping whichever already
@@ -1855,6 +2178,9 @@ impl ChatBook {
         let a = self.resolve(a).clone();
         let b = self.resolve(b).clone();
         if a == b {
+            // Already one chat; a tombstone filed under it
+            // still reconciles with the row standing there.
+            self.sweep_deleted_for(std::slice::from_ref(&a));
             return;
         }
         // The row that survives is the one a phone number can name: the
@@ -1903,6 +2229,9 @@ impl ChatBook {
             })
             .map(|(address, _)| address.clone())
             .collect();
+        let mut sweep: Vec<ChatId> = leading.clone();
+        sweep.push(alias.clone());
+        sweep.push(keep.clone());
         for address in leading {
             if address == keep {
                 if self.aliases.remove(&address).is_some()
@@ -1923,13 +2252,23 @@ impl ChatBook {
         if let Some(at) = self.archive_action_at.remove(&alias) {
             self.note_archive_action(&keep, at);
         }
+        // A tombstone filed under either address, or one
+        // that led to the alias, now names the kept chat:
+        // left under the alias, a setting replay addressed
+        // to the kept address would miss it and make the
+        // stub again, and a row merged in from the alias
+        // evidencing nothing after the deletion would stand
+        // as the deleted chat come back. Newer activity in
+        // the merged row clears the tombstone instead.
+        self.sweep_deleted_for(&sweep);
         // The chat on screen follows the merge: left naming
         // the alias, it matched nothing that arrives under
         // the kept address, and the open chat counted its
         // arrivals unread (or, once left, kept a stale name
-        // the next open had to undo).
+        // the next open had to undo). A merge the tombstone
+        // sweep just dropped leaves nothing open.
         if self.open.as_ref() == Some(&alias) {
-            self.open = Some(keep);
+            self.open = self.chats.contains_key(&keep).then_some(keep);
         }
     }
 }
@@ -2130,6 +2469,7 @@ mod tests {
                 (id("123@bot"), id("123@bot")),
                 (id("13135550002@s.whatsapp.net"), id("123@bot")),
             ],
+            [],
             [],
         );
         assert!(!book.aliases.contains_key(&id("123@bot")));
@@ -3332,5 +3672,426 @@ mod tests {
             })
         );
         assert_eq!(names.len(), 1);
+    }
+    #[test]
+    fn a_deleted_chats_setting_replays_make_no_stub() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 50, false)));
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        assert!(book.get(&chat).is_none());
+        assert_eq!(book.deleted_at(&chat), Some(100));
+        book.take_dirty();
+
+        // Every setting index app-state full sync replays at
+        // connect, and every local-only setting besides: none
+        // recreates the row, however new it claims to be.
+        for change in [
+            ChatChange::Muted(chat.clone(), Some(Mute::Forever)),
+            ChatChange::Muted(chat.clone(), None),
+            ChatChange::Locked(chat.clone(), true),
+            ChatChange::Read(chat.clone(), true, None),
+            ChatChange::Read(chat.clone(), false, Some(50)),
+            ChatChange::Pinned(chat.clone(), PinChange::local(Some(110), 110)),
+            ChatChange::Pinned(chat.clone(), PinChange::local(None, 110)),
+            ChatChange::Archived(chat.clone(), false, CoveredAction::local(110)),
+            ChatChange::Archived(chat.clone(), true, CoveredAction::local(110)),
+            ChatChange::Disappearing(chat.clone(), Some(60)),
+            ChatChange::Snoozed(chat.clone(), Some(9_999)),
+            ChatChange::AutoDownload(chat.clone(), Some(true)),
+            ChatChange::Blurred(chat.clone(), true),
+            ChatChange::ReadMessages(chat.clone(), vec!["M1".into()]),
+            ChatChange::RecoverUnread(chat.clone(), 3),
+            ChatChange::Cleared(chat.clone(), CoveredAction::local(110)),
+            ChatChange::Accepted(chat.clone(), "local".into(), "real".into()),
+            ChatChange::Renamed(chat.clone(), "New name".into()),
+            ChatChange::PreviewDelivery(chat.clone(), vec!["M1".into()], PreviewDelivery::Read),
+        ] {
+            book.apply(change);
+            assert!(book.get(&chat).is_none(), "setting replay made a stub");
+        }
+        assert!(book.listed(0).is_empty());
+        assert!(book.archived().is_empty());
+        assert!(book.locked().is_empty());
+        assert!(book.snoozed(0).is_empty());
+        assert_eq!(book.deleted_at(&chat), Some(100));
+        assert!(book.take_dirty().chats.is_empty());
+    }
+
+    #[test]
+    fn a_delete_for_a_chat_with_no_row_still_tombstones_it() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        // Deleted on the phone before this run listed it; the
+        // setting replays that follow at connect make no stub.
+        book.apply(ChatChange::Deleted(
+            chat.clone(),
+            CoveredAction {
+                covered_until: Some(50),
+                action_at: 100,
+                full_sync: true,
+            },
+        ));
+        assert_eq!(book.deleted_at(&chat), Some(100));
+        assert!(book.take_dirty().deleted_chats.contains(&chat));
+        book.apply(ChatChange::Muted(chat.clone(), Some(Mute::Forever)));
+        assert!(book.get(&chat).is_none());
+        // The same deletion replayed at the next connect
+        // changes nothing and dirties nothing.
+        book.apply(ChatChange::Deleted(
+            chat.clone(),
+            CoveredAction {
+                covered_until: Some(50),
+                action_at: 100,
+                full_sync: true,
+            },
+        ));
+        assert!(book.take_dirty().deleted_chats.is_empty());
+    }
+
+    #[test]
+    fn activity_newer_than_the_delete_resurrects_and_clears_the_tombstone() {
+        // A message: no newer than the deletion is its past
+        // arriving late; newer is the chat come back, and
+        // settings land on it again.
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("old", 100, false),
+        ));
+        assert!(book.get(&chat).is_none());
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("new", 101, false),
+        ));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|c| c.preview.as_ref())
+                .map(|p| p.text.as_str()),
+            Some("new")
+        );
+        assert_eq!(book.deleted_at(&chat), None);
+        book.apply(ChatChange::Muted(chat.clone(), Some(Mute::Forever)));
+        assert_eq!(book.get(&chat).and_then(|c| c.mute), Some(Mute::Forever));
+
+        // A call: the call history re-files every kept call at
+        // startup, so an old one must not resurrect the chat.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        let mut call = message("", 90, false);
+        call.kind = ContentKind::MissedVoiceCall;
+        call.id = Some("C1".into());
+        book.apply(ChatChange::Call(chat.clone(), call.clone()));
+        assert!(book.get(&chat).is_none());
+        call.sent_at = 101;
+        call.id = Some("C2".into());
+        book.apply(ChatChange::Call(chat.clone(), call));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        assert_eq!(book.deleted_at(&chat), None);
+
+        // A history snapshot: the deleted chat's own history
+        // replayed folds nowhere; one evidencing activity
+        // after the deletion brings the chat back.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("old", 90, false)),
+                active_at: 90,
+                pinned_at: Some(90),
+                pinned_known: true,
+                archived: true,
+                ..HistoryChat::default()
+            },
+        ));
+        assert!(book.get(&chat).is_none());
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("new", 101, false)),
+                active_at: 101,
+                ..HistoryChat::default()
+            },
+        ));
+        assert!(book.get(&chat).is_some());
+        assert_eq!(book.deleted_at(&chat), None);
+
+        // A subject: a group made or remade after the
+        // deletion stands; one learned no later does not.
+        let mut book = ChatBook::default();
+        let group = id("1@g.us");
+        book.apply(ChatChange::Deleted(
+            group.clone(),
+            CoveredAction::local(100),
+        ));
+        book.apply(ChatChange::Subject(group.clone(), "Old".into(), 100));
+        assert!(book.get(&group).is_none());
+        book.apply(ChatChange::Subject(group.clone(), "New".into(), 101));
+        assert_eq!(
+            book.get(&group).and_then(|c| c.subject.as_deref()),
+            Some("New")
+        );
+        assert_eq!(book.deleted_at(&group), None);
+    }
+
+    #[test]
+    fn a_stale_delete_replay_does_not_redelete_a_resurrected_chat() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 50, false)));
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("back", 110, false),
+        ));
+        assert!(book.get(&chat).is_some());
+
+        // The original deletion replayed at connect, and a
+        // replay saying no time at all: neither deletes the
+        // resurrected chat nor tombstones it again.
+        for action in [
+            CoveredAction {
+                covered_until: Some(50),
+                action_at: 100,
+                full_sync: true,
+            },
+            CoveredAction {
+                covered_until: None,
+                action_at: 0,
+                full_sync: true,
+            },
+        ] {
+            book.apply(ChatChange::Deleted(chat.clone(), action));
+            assert!(book.get(&chat).is_some());
+            assert_eq!(book.deleted_at(&chat), None);
+        }
+
+        // A genuine delete after the resurrection still
+        // deletes, and an older replay after it must not
+        // lower the tombstone.
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(120)));
+        assert!(book.get(&chat).is_none());
+        book.apply(ChatChange::Deleted(
+            chat.clone(),
+            CoveredAction {
+                covered_until: Some(50),
+                action_at: 100,
+                full_sync: true,
+            },
+        ));
+        assert_eq!(book.deleted_at(&chat), Some(120));
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("between", 115, false),
+        ));
+        assert!(book.get(&chat).is_none());
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("back again", 121, false),
+        ));
+        assert!(book.get(&chat).is_some());
+
+        // A live delete over a future-dated latest message
+        // still deletes, and the tombstone covers that
+        // message: replayed, it does not resurrect the chat.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("future", 200, false),
+        ));
+        book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(150)));
+        assert!(book.get(&chat).is_none());
+        assert_eq!(book.deleted_at(&chat), Some(200));
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("future", 200, false),
+        ));
+        assert!(book.get(&chat).is_none());
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("after", 201, false),
+        ));
+        assert!(book.get(&chat).is_some());
+    }
+
+    #[test]
+    fn the_tombstone_sweeps_across_the_lid_phone_link() {
+        let phone = id("5511999@s.whatsapp.net");
+        let lid = id("123456@lid");
+
+        // Deleted under the LID before the pairing was known:
+        // linking sweeps the tombstone onto the number, so a
+        // setting replay or old message under either address
+        // is blocked, and newer activity under either brings
+        // the chat back under the number.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Deleted(lid.clone(), CoveredAction::local(100)));
+        book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
+        assert_eq!(book.deleted_at(&phone), Some(100));
+        assert_eq!(book.deleted_at(&lid), None);
+        book.apply(ChatChange::Muted(phone.clone(), Some(Mute::Forever)));
+        book.apply(ChatChange::Message(lid.clone(), message("old", 90, false)));
+        assert!(book.get(&phone).is_none());
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("new", 101, false),
+        ));
+        assert_eq!(book.get(&lid).map(|c| &c.id), Some(&phone));
+        assert_eq!(book.deleted_at(&phone), None);
+
+        // An old row filed under the number before the link
+        // is judged against the LID's tombstone when they
+        // merge, and goes; the tombstone stands on the number.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Deleted(lid.clone(), CoveredAction::local(100)));
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("old", 90, false),
+        ));
+        assert!(book.get(&phone).is_some());
+        book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
+        assert!(book.get(&phone).is_none());
+        assert_eq!(book.deleted_at(&phone), Some(100));
+
+        // A row with activity newer than the deletion is the
+        // chat come back under its other address: the merge
+        // keeps it and clears the tombstone.
+        let mut book = ChatBook::default();
+        book.apply(ChatChange::Deleted(lid.clone(), CoveredAction::local(100)));
+        book.apply(ChatChange::Message(
+            phone.clone(),
+            message("new", 110, false),
+        ));
+        book.apply(ChatChange::SameChat(lid, phone.clone()));
+        assert!(book.get(&phone).is_some());
+        assert_eq!(book.deleted_at(&phone), None);
+    }
+
+    #[test]
+    fn heal_sweeps_the_tombstone_onto_the_survivor() {
+        let phone = id("5511999@s.whatsapp.net");
+        let lid = id("123456@lid");
+
+        // The row heals from the LID onto the number, where a
+        // tombstone newer than its activity stands: the row
+        // goes and the tombstone stays on the survivor.
+        let mut book = book_with(&[], &[("5511999@s.whatsapp.net", "123456@lid")]);
+        let mut row = Chat::new(lid.clone());
+        row.preview = Some(message("old", 50, false));
+        row.active_at = 50;
+        book.chats.insert(lid.clone(), row);
+        book.deleted.insert(phone.clone(), 100);
+        assert_eq!(book.heal_lid_rows(), [(lid.clone(), phone.clone())]);
+        assert!(book.get(&phone).is_none());
+        assert_eq!(book.deleted_at(&phone), Some(100));
+
+        // Activity newer than the tombstone: the healed row
+        // stands and the tombstone clears.
+        let mut book = book_with(&[], &[("5511999@s.whatsapp.net", "123456@lid")]);
+        let mut row = Chat::new(lid.clone());
+        row.preview = Some(message("new", 110, false));
+        row.active_at = 110;
+        book.chats.insert(lid.clone(), row);
+        book.deleted.insert(phone.clone(), 100);
+        book.heal_lid_rows();
+        assert!(book.get(&phone).is_some());
+        assert_eq!(book.deleted_at(&phone), None);
+
+        // No row at all: a tombstone under the LID moves onto
+        // the number the alias resolves to, so a setting
+        // replay addressed to the number is blocked.
+        let mut book = book_with(&[], &[("123456@lid", "5511999@s.whatsapp.net")]);
+        book.deleted.insert(lid.clone(), 100);
+        book.heal_lid_rows();
+        assert_eq!(book.deleted_at(&phone), Some(100));
+        assert_eq!(book.deleted_at(&lid), None);
+        book.apply(ChatChange::Muted(phone.clone(), Some(Mute::Forever)));
+        assert!(book.get(&phone).is_none());
+    }
+
+    #[test]
+    fn restore_drops_empty_stubs_and_reconciles_tombstones() {
+        let stub_muted = {
+            let mut chat = Chat::new(id("a@s.whatsapp.net"));
+            chat.mute = Some(Mute::Forever);
+            chat
+        };
+        let stub_pinned = {
+            let mut chat = Chat::new(id("b@s.whatsapp.net"));
+            chat.pinned_at = Some(90);
+            chat
+        };
+        // Local-only state no replay can restore keeps its row.
+        let locked = {
+            let mut chat = Chat::new(id("c@s.whatsapp.net"));
+            chat.locked = true;
+            chat
+        };
+        // A row older than its tombstone goes; one newer
+        // stands and clears it. A tombstone under the LID
+        // answers the row under the number.
+        let deleted_row = {
+            let mut chat = Chat::new(id("d@s.whatsapp.net"));
+            chat.preview = Some(message("old", 50, false));
+            chat.active_at = 50;
+            chat
+        };
+        let resurrected_row = {
+            let mut chat = Chat::new(id("e@s.whatsapp.net"));
+            chat.preview = Some(message("new", 110, false));
+            chat.active_at = 110;
+            chat
+        };
+        let aliased_row = {
+            let mut chat = Chat::new(id("5511999@s.whatsapp.net"));
+            chat.preview = Some(message("old", 50, false));
+            chat.active_at = 50;
+            chat
+        };
+        let mut book = ChatBook::restore(
+            [
+                stub_muted,
+                stub_pinned,
+                locked,
+                deleted_row,
+                resurrected_row,
+                aliased_row,
+            ],
+            [(id("123456@lid"), id("5511999@s.whatsapp.net"))],
+            [],
+            [
+                (id("d@s.whatsapp.net"), 100),
+                (id("e@s.whatsapp.net"), 100),
+                (id("123456@lid"), 100),
+            ],
+        );
+        assert!(book.get(&id("a@s.whatsapp.net")).is_none());
+        assert!(book.get(&id("b@s.whatsapp.net")).is_none());
+        assert!(book.get(&id("c@s.whatsapp.net")).is_some());
+        assert!(book.get(&id("d@s.whatsapp.net")).is_none());
+        assert_eq!(book.deleted_at(&id("d@s.whatsapp.net")), Some(100));
+        assert!(book.get(&id("e@s.whatsapp.net")).is_some());
+        assert_eq!(book.deleted_at(&id("e@s.whatsapp.net")), None);
+        assert!(book.get(&id("5511999@s.whatsapp.net")).is_none());
+        assert_eq!(book.deleted_at(&id("5511999@s.whatsapp.net")), Some(100));
+        assert_eq!(book.deleted_at(&id("123456@lid")), None);
+        // Persistence is told to drop the stubs and the
+        // deleted rows, clear the resurrected tombstone, and
+        // move the aliased one onto the number.
+        let dirty = book.take_dirty();
+        for gone in [
+            "a@s.whatsapp.net",
+            "b@s.whatsapp.net",
+            "d@s.whatsapp.net",
+            "5511999@s.whatsapp.net",
+        ] {
+            assert!(dirty.chats.contains(&id(gone)), "{gone}");
+        }
+        assert!(dirty.deleted_chats.contains(&id("e@s.whatsapp.net")));
+        assert!(dirty.deleted_chats.contains(&id("123456@lid")));
+        assert!(dirty.deleted_chats.contains(&id("5511999@s.whatsapp.net")));
     }
 }
