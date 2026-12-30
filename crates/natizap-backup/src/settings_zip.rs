@@ -91,6 +91,37 @@ struct AccountState {
     reminders: Vec<Reminder>,
     quick_replies: Vec<(String, String)>,
     channels: Vec<(String, String)>,
+    /// Local notes beside messages (fix471); absent in older zips.
+    #[serde(default)]
+    message_notes: Vec<MessageNote>,
+    /// Topics and their saved messages (fix471).
+    #[serde(default)]
+    topics: Vec<TopicState>,
+    #[serde(default)]
+    topic_messages: Vec<TopicMessageState>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MessageNote {
+    chat: String,
+    message_id: String,
+    note: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TopicState {
+    id: i64,
+    name: String,
+    color: String,
+    created_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TopicMessageState {
+    topic_id: i64,
+    chat: String,
+    message_id: String,
+    saved_at: i64,
 }
 
 /// One chat's local-only marks.
@@ -300,6 +331,45 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
             account.reminders = rows.filter_map(Result::ok).collect();
         }
         account.quick_replies = pairs(&db, "SELECT word, text FROM quick_replies");
+        // Local message notes and topics ride too (fix471): the
+        // chat/contact notes already travel in crm.conf, these
+        // lived only in messages.db and a settings move lost them.
+        if let Ok(mut statement) = db.prepare(
+            "SELECT chat, id, local_note FROM messages WHERE local_note IS NOT NULL",
+        ) && let Ok(rows) = statement.query_map([], |row| {
+            Ok(MessageNote {
+                chat: row.get(0)?,
+                message_id: row.get(1)?,
+                note: row.get(2)?,
+            })
+        }) {
+            account.message_notes = rows.filter_map(Result::ok).collect();
+        }
+        if let Ok(mut statement) =
+            db.prepare("SELECT id, name, color, created_at FROM topics")
+            && let Ok(rows) = statement.query_map([], |row| {
+                Ok(TopicState {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+        {
+            account.topics = rows.filter_map(Result::ok).collect();
+        }
+        if let Ok(mut statement) = db.prepare(
+            "SELECT topic_id, chat, message_id, saved_at FROM topic_messages",
+        ) && let Ok(rows) = statement.query_map([], |row| {
+            Ok(TopicMessageState {
+                topic_id: row.get(0)?,
+                chat: row.get(1)?,
+                message_id: row.get(2)?,
+                saved_at: row.get(3)?,
+            })
+        }) {
+            account.topic_messages = rows.filter_map(Result::ok).collect();
+        }
     }
     if let Ok(db) = open_read_only(&dir.join("channels.db")) {
         account.channels = pairs(
@@ -484,6 +554,57 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     ],
                 );
             }
+            for note in &account.message_notes {
+                let _ = db.execute(
+                    "UPDATE messages SET local_note = ?3 WHERE chat = ?1 AND id = ?2",
+                    rusqlite::params![note.chat, note.message_id, note.note],
+                );
+            }
+            // Topics by name: an id here may already be another
+            // topic's, so a restored topic joins the same-named
+            // one or is made, and its messages follow that id.
+            let _ = db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS topics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL, color TEXT NOT NULL,
+                    created_at INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS topic_messages (
+                    topic_id INTEGER NOT NULL, chat TEXT NOT NULL,
+                    message_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
+                    PRIMARY KEY (topic_id, chat, message_id));",
+            );
+            let mut restored: std::collections::HashMap<i64, i64> =
+                std::collections::HashMap::new();
+            for topic in &account.topics {
+                let existing: Option<i64> = db
+                    .query_row(
+                        "SELECT id FROM topics WHERE lower(name) = lower(?1)",
+                        [&topic.name],
+                        |row| row.get(0),
+                    )
+                    .ok();
+                let id = match existing {
+                    Some(id) => id,
+                    None => {
+                        let _ = db.execute(
+                            "INSERT INTO topics (name, color, created_at) VALUES (?1, ?2, ?3)",
+                            rusqlite::params![topic.name, topic.color, topic.created_at],
+                        );
+                        db.last_insert_rowid()
+                    }
+                };
+                restored.insert(topic.id, id);
+            }
+            for saved in &account.topic_messages {
+                if let Some(id) = restored.get(&saved.topic_id) {
+                    let _ = db.execute(
+                        "INSERT OR IGNORE INTO topic_messages
+                            (topic_id, chat, message_id, saved_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![id, saved.chat, saved.message_id, saved.saved_at],
+                    );
+                }
+            }
             for (word, text) in &account.quick_replies {
                 let _ = db.execute(
                     "INSERT OR REPLACE INTO quick_replies (word, text) VALUES (?1, ?2)",
@@ -537,7 +658,13 @@ mod tests {
              INSERT INTO scheduled VALUES ('s1', '1@s.whatsapp.net', 'hi\nthere', 7, 'daily');\
              CREATE TABLE reminders (message_id TEXT PRIMARY KEY, chat TEXT, \
              summary TEXT, at INTEGER, repeat TEXT);\
-             CREATE TABLE quick_replies (word TEXT PRIMARY KEY, text TEXT);",
+             CREATE TABLE quick_replies (word TEXT PRIMARY KEY, text TEXT);\
+             CREATE TABLE messages (chat TEXT, id TEXT, local_note TEXT);\
+             INSERT INTO messages VALUES ('1@s.whatsapp.net', 'M1', 'site checked');\
+             CREATE TABLE topics (id INTEGER PRIMARY KEY, name TEXT, color TEXT, created_at INTEGER);\
+             INSERT INTO topics VALUES (7, 'Sites', 'blue', 5);\
+             CREATE TABLE topic_messages (topic_id INTEGER, chat TEXT, message_id TEXT, saved_at INTEGER);\
+             INSERT INTO topic_messages VALUES (7, '1@s.whatsapp.net', 'M1', 9);",
         )?;
         drop(messages);
 
@@ -586,7 +713,9 @@ mod tests {
              at INTEGER, repeat TEXT);\
              CREATE TABLE reminders (message_id TEXT PRIMARY KEY, chat TEXT, \
              summary TEXT, at INTEGER, repeat TEXT);\
-             CREATE TABLE quick_replies (word TEXT PRIMARY KEY, text TEXT);",
+             CREATE TABLE quick_replies (word TEXT PRIMARY KEY, text TEXT);\
+             CREATE TABLE messages (chat TEXT, id TEXT, local_note TEXT);\
+             INSERT INTO messages VALUES ('1@s.whatsapp.net', 'M1', NULL);",
         )?;
         drop(messages);
         stage(&new, &entries)?;
@@ -606,6 +735,18 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(text, "hi\nthere");
+        let restored = rusqlite::Connection::open(new.join("messages.db"))?;
+        let note: Option<String> =
+            restored.query_row("SELECT local_note FROM messages", [], |row| row.get(0))?;
+        assert_eq!(note.as_deref(), Some("site checked"));
+        let topic: String = restored.query_row(
+            "SELECT topics.name FROM topics \
+             JOIN topic_messages ON topic_messages.topic_id = topics.id \
+             WHERE topic_messages.message_id = 'M1'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(topic, "Sites");
         assert!(!new.join(STATE).exists());
         let _ = fs::remove_dir_all(&root);
         Ok(())
