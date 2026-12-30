@@ -746,7 +746,7 @@ impl ConversationView {
                     .gap_2()
                     .rounded(px(10.0))
                     .border_1()
-                    .border_color(rgb(theme.border))
+                    .border_color(rgb(theme.line))
                     .cursor_pointer()
                     .hover(|row| row.bg(theme.hover))
                     .on_click({

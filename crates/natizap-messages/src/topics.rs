@@ -1880,6 +1880,7 @@ impl TopicsPane {
             );
         }
         let (topic, entry) = (topic.clone(), entry.clone());
+        let cancel_id = entry.message_id.clone();
         row.child(self.remind_picker.clone())
             .child(
                 Button::new(SharedString::from(format!(
@@ -1903,8 +1904,7 @@ impl TopicsPane {
             )
             .child(
                 Button::new(SharedString::from(format!(
-                    "topic-remind-cancel-{}",
-                    entry.message_id
+                    "topic-remind-cancel-{cancel_id}"
                 )))
                 .label(cx.tr("Cancel"))
                 .size(ButtonSize::Small)
