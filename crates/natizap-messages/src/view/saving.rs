@@ -58,6 +58,17 @@ impl ConversationView {
             .update(cx, |log, cx| log.open_external(fetch, file.as_deref(), cx));
     }
 
+    /// Redownloads the original of `media`, replacing the copy on
+    /// disk only after a verified temp download (fix479).
+    pub(crate) fn redownload_media(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        if self.media_refused(media, cx) {
+            return;
+        }
+        let (fetch, file) = (media.fetch.clone(), media.file.clone());
+        self.log
+            .update(cx, |log, cx| log.redownload(fetch, file.as_deref(), cx));
+    }
+
     /// Downloads `media`, as its bubble's download button asked: a
     /// manual press, whatever the automatic rules say.
     pub(crate) fn download_media(&mut self, media: &MediaView, cx: &mut Context<Self>) {

@@ -966,6 +966,13 @@ fn with_saving(
         });
     });
     if !media.fetch.view_once && media.file.as_deref().is_some_and(Path::exists) {
+        let (redownloading, redownloaded) = (view.clone(), media.clone());
+        menu = menu.action(Icon::Download, cx.tr("Redownload file"), move |_, cx| {
+            let _ = redownloading.update(cx, |view, cx| {
+                view.close_message_popup(cx);
+                view.redownload_media(&redownloaded, cx);
+            });
+        });
         let (renaming, renamed) = (view.clone(), media.clone());
         menu = menu.action(Icon::Edit, cx.tr("Rename file"), move |_, cx| {
             let _ = renaming.update(cx, |view, cx| {

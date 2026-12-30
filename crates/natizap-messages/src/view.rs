@@ -28,7 +28,9 @@ use crate::emoji::EmojiPicker;
 use crate::extra_view::InviteJoin;
 use crate::items::{Bubble, Item, MediaView};
 use crate::keys::{FindInChat, SumUpChat};
-use crate::log::{DocumentReady, MessageLog, OpenChat, Pane, SendFailed, SoundFailed, SoundReady};
+use crate::log::{
+    DocumentReady, MessageLog, OpenChat, Pane, RedownloadDone, SendFailed, SoundFailed, SoundReady,
+};
 use crate::media_browser::MediaBrowser;
 use crate::poll::Ballot;
 use crate::poll_composer::PollComposer;
@@ -616,6 +618,17 @@ impl ConversationView {
         .detach();
         // A document the reader reads, here or just downloaded, opens
         // in a reader tab rather than the system's app.
+        cx.subscribe(&log, |this, _, done: &RedownloadDone, cx| {
+            this.show_media_notice(
+                if done.ok {
+                    "Original file restored"
+                } else {
+                    "Redownload failed — your file was kept as it is"
+                },
+                cx,
+            );
+        })
+        .detach();
         cx.subscribe(&log, |this, _, ready: &DocumentReady, cx| {
             let name = ready
                 .file

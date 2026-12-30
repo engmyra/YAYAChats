@@ -581,6 +581,7 @@ impl EventEmitter<SendFailed> for MessageLog {}
 impl EventEmitter<SoundReady> for MessageLog {}
 impl EventEmitter<SoundFailed> for MessageLog {}
 impl EventEmitter<DocumentReady> for MessageLog {}
+impl EventEmitter<RedownloadDone> for MessageLog {}
 impl EventEmitter<ForwardRequested> for MessageLog {}
 impl EventEmitter<FileSendRequested> for MessageLog {}
 impl EventEmitter<ReminderDue> for MessageLog {}
@@ -718,6 +719,15 @@ pub(crate) struct SoundFailed {
 /// A document that is on disk and opens in the app: a PDF, which the viewer
 /// shows rather than the system's own app.
 #[derive(Debug, Clone)]
+/// A redownload (fix479) ended: `ok` true when the verified
+/// original replaced the copy on disk, false when it failed and
+/// the old (possibly modified) copy was kept untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RedownloadDone {
+    pub(crate) message_id: String,
+    pub(crate) ok: bool,
+}
+
 pub(crate) struct DocumentReady {
     /// The message it came with.
     pub(crate) message_id: String,

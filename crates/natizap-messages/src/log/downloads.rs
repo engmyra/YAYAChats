@@ -10,7 +10,9 @@ use natizap_playback::save_poster;
 use natizap_protocol::{ActionError, ChatId, ContentKind, Media, Received};
 
 use super::jobs::DownloadState;
-use super::{DocumentReady, Input, MessageLog, OpenChat, SoundFailed, SoundReady};
+use super::{
+    DocumentReady, Input, MessageLog, OpenChat, RedownloadDone, SoundFailed, SoundReady,
+};
 use crate::first_page;
 use crate::media::{Fetch, PosterJob, PosterSource};
 use crate::message::{Delivery, Message, MessageChange};
@@ -39,6 +41,13 @@ pub(super) enum Then {
     OpenExternal(String),
     /// Play a sticker's sound in its bubble once both are on disk.
     PlaySound,
+    /// Redownload the original (fix479): the download lands in a
+    /// temp file beside `old`, is size-verified, and only then
+    /// replaces `old`. Any failure keeps `old` untouched.
+    Redownload {
+        old: PathBuf,
+        expected_size: Option<u64>,
+    },
 }
 
 impl MessageLog {
@@ -315,6 +324,32 @@ impl MessageLog {
         self.when_on_disk(fetch, file, Then::OpenExternal(name), cx);
     }
 
+    /// Redownloads the original of `fetch`, replacing its copy on
+    /// disk only after the fresh download lands in a temp file
+    /// beside it and verifies (fix479). A failure keeps the old
+    /// copy, modified or not, and says so.
+    pub(crate) fn redownload(
+        &mut self,
+        fetch: Fetch,
+        file: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fetching.contains_key(&fetch.message_id) {
+            cx.emit(RedownloadDone {
+                message_id: fetch.message_id.clone(),
+                ok: false,
+            });
+            return;
+        }
+        let old = file
+            .filter(|file| file.exists())
+            .map(Path::to_owned)
+            .or_else(|| self.saved_file(&fetch))
+            .unwrap_or_else(|| self.download_target(&fetch));
+        let expected_size = fetch.media.size.filter(|size| *size > 0);
+        self.fetch(fetch, Then::Redownload { old, expected_size }, cx);
+    }
+
     /// Puts a picture on the clipboard, downloading it first if needed.
     pub(crate) fn copy_image(&mut self, fetch: Fetch, file: Option<&Path>, cx: &mut Context<Self>) {
         self.when_on_disk(fetch, file, Then::CopyImage, cx);
@@ -349,7 +384,7 @@ impl MessageLog {
         cx: &mut Context<Self>,
     ) {
         match then {
-            Then::Keep | Then::Manual => {}
+            Then::Keep | Then::Manual | Then::Redownload { .. } => {}
             Then::PlaySound => {
                 if let Some(file) = sound.filter(|file| file.exists()) {
                     cx.emit(SoundReady { message_id, file });
@@ -519,6 +554,12 @@ impl MessageLog {
         // WhatsApp's servers, so a refresh, a reconnect or a press
         // starts nothing for it. Only a new message brings it back.
         if self.is_gone(&fetch.message_id) {
+            if matches!(then, Then::Redownload { .. }) {
+                cx.emit(RedownloadDone {
+                    message_id: fetch.message_id.clone(),
+                    ok: false,
+                });
+            }
             if then == Then::PlaySound {
                 cx.emit(SoundFailed {
                     message_id: fetch.message_id.clone(),
@@ -539,6 +580,12 @@ impl MessageLog {
                 "own media left alone: no usable sha256: {}",
                 super::tag(&fetch.message_id)
             ));
+            if matches!(then, Then::Redownload { .. }) {
+                cx.emit(RedownloadDone {
+                    message_id: fetch.message_id.clone(),
+                    ok: false,
+                });
+            }
             if then == Then::PlaySound {
                 cx.emit(SoundFailed {
                     message_id: fetch.message_id.clone(),
@@ -597,7 +644,8 @@ impl MessageLog {
                 .reconcile_miss
                 .get(&fetch.message_id)
                 .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60));
-        if !sound_missing
+        if !matches!(then, Then::Redownload { .. })
+            && !sound_missing
             && !looked_recently
             && !self.fetching.contains_key(&fetch.message_id)
             && let Some(file) = self.saved_file(&fetch)
@@ -717,7 +765,15 @@ impl MessageLog {
         self.note_job(&fetch, &then, DownloadState::Active);
         self.fetching.insert(fetch.message_id.clone(), vec![then]);
         let retry = background.then(|| fetch.clone());
-        let path = self.download_target(&fetch);
+        let path = match &then {
+            // Beside the old copy, never over it (fix479).
+            Then::Redownload { old, .. } => {
+                let mut temp = old.clone().into_os_string();
+                temp.push(".yayachats-redownload");
+                PathBuf::from(temp)
+            }
+            _ => self.download_target(&fetch),
+        };
         let protocol = self.protocol.read(cx);
         // A sticker's sound travels with it: fetched beside the sticker
         // in its Stickers folder so the badge plays at once, and never holding the sticker up
@@ -822,7 +878,19 @@ impl MessageLog {
                 }
                 match saved {
                     Ok(direct_path) => {
-                        log.index_media(&index_fetch, &path, cx);
+                        // A redownload's temp file is never indexed
+                        // (fix479); saved() records the old copy.
+                        let redownloading = log
+                            .fetching
+                            .get(&message_id)
+                            .is_some_and(|waiting| {
+                                waiting
+                                    .iter()
+                                    .any(|then| matches!(then, Then::Redownload { .. }))
+                            });
+                        if !redownloading {
+                            log.index_media(&index_fetch, &path, cx);
+                        }
                         log.saved(kind, &message_id, &path, sound_path, direct_path, cx)
                     }
                     // Stays in `fetching` so a failing file is not retried on
@@ -847,6 +915,19 @@ impl MessageLog {
                             }
                             cx.notify();
                             return;
+                        }
+                        if let Some(waiting) = log.fetching.get(&message_id) {
+                            for then in waiting {
+                                if let Then::Redownload { old, .. } = then {
+                                    let mut temp = old.clone().into_os_string();
+                                    temp.push(".yayachats-redownload");
+                                    let _ = std::fs::remove_file(PathBuf::from(temp));
+                                    cx.emit(RedownloadDone {
+                                        message_id: message_id.clone(),
+                                        ok: false,
+                                    });
+                                }
+                            }
                         }
                         tracing::warn!(%refusal, "could not download an attachment");
                         // The view shows this refusal instead of
@@ -1438,12 +1519,50 @@ impl MessageLog {
         self.failed.gone.remove(message_id);
         self.failed.resting.remove(message_id);
         self.failed.offline.remove(message_id);
+        let waiting = self.fetching.remove(message_id).unwrap_or_default();
+        // Redownload (fix479): `path` is the temp file. Verify it,
+        // then replace the old copy; on any failure delete the
+        // temp, keep the old copy untouched, and say so. The
+        // recorded path is the old copy either way.
+        let mut path = path.to_owned();
+        for then in &waiting {
+            if let Then::Redownload {
+                old,
+                expected_size,
+            } = then
+            {
+                let verified = std::fs::metadata(&path).is_ok_and(|meta| {
+                    meta.len() > 0
+                        && expected_size.is_none_or(|size| meta.len() == size)
+                });
+                let replaced = verified
+                    && (path == *old || std::fs::rename(&path, old).is_ok());
+                if replaced {
+                    path = old.clone();
+                    cx.emit(RedownloadDone {
+                        message_id: message_id.to_owned(),
+                        ok: true,
+                    });
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                    path = old.clone();
+                    natizap_ui::log_note(&format!(
+                        "redownload failed, old file kept: {}",
+                        super::tag(message_id)
+                    ));
+                    cx.emit(RedownloadDone {
+                        message_id: message_id.to_owned(),
+                        ok: false,
+                    });
+                }
+            }
+        }
+        let path = &path;
         if self.saved_files.len() > 512 {
             self.saved_files.clear();
         }
         self.saved_files
             .insert(message_id.to_owned(), path.to_owned());
-        let waiting = self.fetching.remove(message_id).unwrap_or_default();
         self.forget_job(message_id);
         self.send_input(Input::from(MessageChange::MediaSaved {
             message_id: message_id.to_owned(),
