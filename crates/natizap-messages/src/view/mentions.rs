@@ -333,12 +333,15 @@ fn typing_mention(text: &str, caret: usize) -> Option<(usize, String)> {
 }
 
 /// Whether `text` holds `@all` or `@everyone` standing as its own
-/// word, as a mention of the whole group is written.
+/// word outside any link, as a mention of the whole group is written.
 pub(crate) fn typed_all(text: &str) -> bool {
     !all_ranges(text).is_empty()
 }
 
-/// Where `@all` and `@everyone` stand in `text` as their own word.
+/// Where `@all` and `@everyone` stand in `text` as their own word,
+/// outside any link: the `@all` in `https://site/@all/page` is part of
+/// the address, not a mention of the whole group, and rewriting it
+/// would break the link.
 fn all_ranges(text: &str) -> Vec<Range<usize>> {
     let lower = text.to_lowercase();
     let mut ranges = Vec::new();
@@ -352,13 +355,57 @@ fn all_ranges(text: &str) -> Vec<Range<usize>> {
                 .chars()
                 .next()
                 .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-            if before_ok && after_ok {
+            if before_ok && after_ok && !inside_link(&lower, at) {
                 ranges.push(at..at + found.len());
             }
         }
     }
     ranges.sort_by_key(|range| range.start);
     ranges
+}
+
+/// Whether the `@` at `at` in `lower` (already lowercased) falls inside
+/// a link: the unspaced run it sits in carries a scheme (`https://…`),
+/// starts `www.`, or is a bare domain (`site.com/…`) whose path, query
+/// or fragment holds the `@`. Leading punctuation a link is wrapped in
+/// — `(https://…)`, `[text](https://…)` — does not hide it.
+fn inside_link(lower: &str, at: usize) -> bool {
+    let before = &lower[..at];
+    let token_start = before.rfind(char::is_whitespace).map_or(0, |space| {
+        space + before[space..].chars().next().map_or(1, char::len_utf8)
+    });
+    let prefix = &before[token_start..];
+    if prefix.contains("://")
+        || prefix
+            .trim_start_matches(|c: char| matches!(c, '(' | '[' | '{' | '<' | '"' | '\''))
+            .starts_with("//")
+    {
+        return true;
+    }
+    let prefix = prefix.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if prefix.starts_with("www.") {
+        return true;
+    }
+    // A bare domain: a dotted host, then the `/`, `?` or `#` that opens
+    // the part of the address the `@` stands in.
+    let Some(host_end) = prefix.find(['/', '?', '#']) else {
+        return false;
+    };
+    // The host alone, a `:port` after it left out.
+    let host = prefix[..host_end].split(':').next().unwrap_or_default();
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        })
+        && labels.last().is_some_and(|tld| {
+            // A named domain, or an address written as numbers.
+            tld.len() >= 2 && tld.chars().all(char::is_alphabetic)
+                || labels.len() == 4
+                    && labels
+                        .iter()
+                        .all(|label| label.chars().all(|c| c.is_ascii_digit()))
+        })
 }
 
 /// `text` with each whole-group mention written as WhatsApp reads it:
@@ -430,6 +477,31 @@ mod tests {
         assert!(!typed_all("mail@all.com"));
         assert!(!typed_all("@alloy"));
         assert_eq!(written_all("@everyone and @ALL"), "@all and @all");
+    }
+
+    #[test]
+    fn all_inside_a_link_is_part_of_the_address_not_a_mention() {
+        assert!(!typed_all("see https://site/@all/page"));
+        assert!(!typed_all("see https://site/@everyone/page"));
+        assert!(!typed_all("see http://site/page?u=@all"));
+        assert!(!typed_all("see https://site/page#@everyone"));
+        assert!(!typed_all("see www.site.com/@all"));
+        assert!(!typed_all("see site.com/@all/page"));
+        assert!(!typed_all("see site.com:8080/@all"));
+        assert!(!typed_all("(https://site/@all/page)"));
+        // The address is sent as written, never rewritten.
+        assert_eq!(
+            written_all("see https://site/@everyone/page"),
+            "see https://site/@everyone/page"
+        );
+        // A real mention beside a link still counts, and only it is
+        // written as WhatsApp reads it.
+        assert!(typed_all("https://site/@all/page @everyone"));
+        assert_eq!(
+            written_all("https://site/@everyone/page @everyone"),
+            "https://site/@everyone/page @all"
+        );
+        assert_eq!(all_ranges("https://site/@all/page @all").len(), 1);
     }
 
     #[test]
