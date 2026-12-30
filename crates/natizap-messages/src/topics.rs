@@ -14,7 +14,9 @@ use gpui::{
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
-use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, Tr as _};
+use natizap_ui::{
+    Button, ButtonSize, ButtonVariant, DateTimePicker, Icon, Submitted, TextInput, Tr as _,
+};
 use rusqlite::{Connection, params};
 
 /// One topic: its name and color, how many messages it holds, and
@@ -575,6 +577,11 @@ pub struct TopicsPane {
     sender_input: Entity<TextInput>,
     /// Archived topics shown in the list (fix490).
     show_archived: bool,
+    /// Date filter beside the search box (fix492): whole days,
+    /// both included, only while `date_filter` is on.
+    date_filter: bool,
+    date_from: Entity<DateTimePicker>,
+    date_to: Entity<DateTimePicker>,
     /// True for the right pane: it shows the open topic's saved
     /// messages; the left pane always shows the topic list.
     detail_only: bool,
@@ -645,6 +652,11 @@ impl TopicsPane {
             pane.submit_rename(text.clone(), window, cx);
         })
         .detach();
+        let today = chrono::Local::now().date_naive();
+        let date_from = cx.new(|_| DateTimePicker::small_date(today - chrono::Duration::days(30)));
+        let date_to = cx.new(|_| DateTimePicker::small_date(today));
+        cx.observe(&date_from, |_, _, cx| cx.notify()).detach();
+        cx.observe(&date_to, |_, _, cx| cx.notify()).detach();
         let sender_input = cx.new(|cx| TextInput::new("Sender", cx));
         cx.observe(&sender_input, |_, _, cx| cx.notify()).detach();
         let remind_input = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
@@ -673,6 +685,9 @@ impl TopicsPane {
             filter_days: None,
             sender_input,
             show_archived: false,
+            date_filter: false,
+            date_from,
+            date_to,
             detail_only,
             rename_for: None,
             delete_for: None,
@@ -1783,7 +1798,17 @@ impl TopicsPane {
         };
         let date_ok = self.filter_days.is_none_or(|days| {
             entry.sent_at >= chrono::Local::now().timestamp() - days * 86_400
-        });
+        }) && (!self.date_filter
+            || (self
+                .date_from
+                .read(cx)
+                .day_start_timestamp()
+                .is_none_or(|from| entry.sent_at >= from)
+                && self
+                    .date_to
+                    .read(cx)
+                    .day_end_timestamp()
+                    .is_none_or(|to| entry.sent_at <= to)));
         let sender = self.sender_input.read(cx).text().trim().to_lowercase();
         let sender_ok = sender.is_empty()
             || entry
@@ -1846,6 +1871,7 @@ impl TopicsPane {
         }
         let _ = theme;
         row.child(div().w(px(150.0)).child(self.sender_input.clone()))
+            .child(self.date_filter_row(cx))
     }
 
     /// Builds the summary text (selected items, else all) and
@@ -1900,6 +1926,35 @@ impl TopicsPane {
             format!("{}: {sent}, {}: {failed}", cx.tr("Sent"), cx.tr("Failed"))
         });
         cx.notify();
+    }
+
+    fn date_filter_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("topic-date-filter")
+                    .label(cx.tr("Date filter"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .selected(self.date_filter)
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.date_filter = !pane.date_filter;
+                        cx.notify();
+                    })),
+            )
+            .when(self.date_filter, |row| {
+                row.child(
+                    div()
+                        .text_size(px(12.5))
+                        .child(cx.tr("From")),
+                )
+                .child(self.date_from.clone())
+                .child(div().text_size(px(12.5)).child(cx.tr("To")))
+                .child(self.date_to.clone())
+            })
     }
 
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
