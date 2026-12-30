@@ -389,6 +389,11 @@ pub struct TopicsPane {
     /// The saved post asking to be removed: chat and message id.
     /// Removing asks first (fix476); the post stays in its chat.
     remove_for: Option<(ChatId, String)>,
+    /// Multi-select in the open topic (fix477): marked posts,
+    /// and whether removing them all is being confirmed.
+    selecting: bool,
+    selected: std::collections::HashSet<(ChatId, String)>,
+    remove_selected: bool,
     /// Chat titles, for a saved message's card.
     titles: std::collections::HashMap<ChatId, SharedString>,
 }
@@ -447,6 +452,9 @@ impl TopicsPane {
             delete_for: None,
             colors_for: None,
             remove_for: None,
+            selecting: false,
+            selected: std::collections::HashSet::new(),
+            remove_selected: false,
             titles: std::collections::HashMap::new(),
         }
     }
@@ -769,6 +777,30 @@ impl TopicsPane {
                             .rounded_full()
                             .bg(rgb(topic.color_value())),
                     )
+                    .when(self.selecting, |head| {
+                        let key = (entry.chat.clone(), entry.message_id.clone());
+                        let marked = self.selected.contains(&key);
+                        head.child(
+                            Button::new(SharedString::from(format!(
+                                "topic-entry-mark-{}",
+                                entry.message_id
+                            )))
+                            .icon(if marked { Icon::Check } else { Icon::Plus })
+                            .variant(if marked {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .round()
+                            .tooltip(cx.tr("Select"))
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                if !pane.selected.remove(&key) {
+                                    pane.selected.insert(key.clone());
+                                }
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -1013,6 +1045,24 @@ impl TopicsPane {
                                     .text_size(px(12.5))
                                     .text_color(rgb(theme.muted))
                                     .child(topic.count.to_string()),
+                            )
+                            .child(
+                                Button::new("topic-select-toggle")
+                                    .label(if self.selecting {
+                                        cx.tr("Done")
+                                    } else {
+                                        cx.tr("Select")
+                                    })
+                                    .size(ButtonSize::Small)
+                                    .variant(ButtonVariant::Secondary)
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.selecting = !pane.selecting;
+                                        if !pane.selecting {
+                                            pane.selected.clear();
+                                            pane.remove_selected = false;
+                                        }
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     .child(
@@ -1034,6 +1084,152 @@ impl TopicsPane {
                             .child(div().flex_1().min_w_0().child(self.search.clone())),
                     ),
             )
+            .when(self.selecting, |pane| {
+                let count = self.selected.len();
+                let others: Vec<Topic> = self
+                    .book
+                    .read(cx)
+                    .topics()
+                    .iter()
+                    .filter(|other| other.id != topic.id)
+                    .cloned()
+                    .collect();
+                pane.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(13.0))
+                                        .text_color(rgb(theme.text))
+                                        .child(format!("{count} {}", cx.tr("selected"))),
+                                )
+                                .child(
+                                    Button::new("topic-selected-remove")
+                                        .label(cx.tr("Remove selected"))
+                                        .size(ButtonSize::Small)
+                                        .variant(ButtonVariant::Danger)
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            if !pane.selected.is_empty() {
+                                                pane.remove_selected = true;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("topic-selected-clear")
+                                        .label(cx.tr("Clear"))
+                                        .size(ButtonSize::Small)
+                                        .variant(ButtonVariant::Ghost)
+                                        .on_click(cx.listener(|pane, _, _, cx| {
+                                            pane.selected.clear();
+                                            pane.remove_selected = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .when(!others.is_empty() && count > 0, |bar| {
+                            bar.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(theme.muted))
+                                            .child(cx.tr("Copy selected to:")),
+                                    )
+                                    .children(others.iter().map(|other| {
+                                        let other_id = other.id;
+                                        Button::new(SharedString::from(format!(
+                                            "topic-copy-selected-{other_id}"
+                                        )))
+                                        .label(other.name.clone())
+                                        .size(ButtonSize::Small)
+                                        .variant(ButtonVariant::Secondary)
+                                        .on_click(cx.listener(move |pane, _, _, cx| {
+                                            let marked: Vec<(ChatId, String)> =
+                                                pane.selected.iter().cloned().collect();
+                                            pane.book.update(cx, |book, cx| {
+                                                for (chat, id) in &marked {
+                                                    book.save(
+                                                        other_id,
+                                                        chat,
+                                                        std::slice::from_ref(id),
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                            pane.selected.clear();
+                                            cx.notify();
+                                        }))
+                                    })),
+                            )
+                        })
+                        .when(self.remove_selected, |bar| {
+                            let topic_id = topic.id;
+                            bar.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(theme.alert))
+                                            .child(cx.tr(
+                                                "Remove the selected posts from this topic? They stay in their chats.",
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("topic-selected-remove-yes")
+                                            .label(cx.tr("Remove"))
+                                            .size(ButtonSize::Small)
+                                            .variant(ButtonVariant::Danger)
+                                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                                let marked: Vec<(ChatId, String)> =
+                                                    pane.selected.iter().cloned().collect();
+                                                pane.book.update(cx, |book, cx| {
+                                                    for (chat, id) in &marked {
+                                                        book.remove(
+                                                            topic_id,
+                                                            chat,
+                                                            std::slice::from_ref(id),
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                                pane.selected.clear();
+                                                pane.remove_selected = false;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("topic-selected-remove-no")
+                                            .label(cx.tr("Cancel"))
+                                            .size(ButtonSize::Small)
+                                            .variant(ButtonVariant::Ghost)
+                                            .on_click(cx.listener(|pane, _, _, cx| {
+                                                pane.remove_selected = false;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .id("topic-entries")
