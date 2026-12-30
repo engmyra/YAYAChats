@@ -151,6 +151,8 @@ pub enum Extra {
     Place(Place),
     /// A scheduled-call invitation (fix382).
     ScheduledCall(ScheduledCall),
+    /// A private group invitation (fix445).
+    GroupInvite(GroupInvite),
 }
 
 /// A scheduled call someone invited this account to, or this account
@@ -265,6 +267,55 @@ impl ScheduledCall {
     }
 }
 
+/// A private group invitation (fix445): WhatsApp's group invite message,
+/// which someone sends from the group's own screen, naming the group and
+/// carrying the code that joins it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupInvite {
+    /// The group's address, when the invitation names it.
+    pub group: Option<ChatId>,
+    /// The code joining the group, as WhatsApp sent it.
+    pub code: String,
+    /// When the code stops working, in Unix seconds, when it says.
+    pub expiration: Option<i64>,
+    /// The group's name.
+    pub name: String,
+    /// What the inviter wrote with it.
+    pub caption: Option<String>,
+    /// The group belongs to a community, so joining it joins the
+    /// community too.
+    pub community: bool,
+}
+
+impl GroupInvite {
+    /// Reads a group invitation out of `message`: `None` when it is not
+    /// one, or carries no code to join with -- the card is the code.
+    fn of(message: &wa::Message) -> Option<Self> {
+        let invite = message.group_invite_message.as_option()?;
+        let code = invite
+            .invite_code
+            .clone()
+            .map(|code| code.trim().to_owned())
+            .filter(|code| !code.is_empty())?;
+        Some(Self {
+            // Only a group address joins by V4; anything else the
+            // field carried is no group, and the code joins alone.
+            group: invite
+                .group_jid
+                .as_deref()
+                .map(str::trim)
+                .filter(|group| group.ends_with("@g.us"))
+                .map(ChatId::new),
+            code,
+            expiration: invite.invite_expiration.filter(|when| *when > 0),
+            name: invite.group_name.clone().unwrap_or_default(),
+            caption: invite.caption.clone().filter(|text| !text.is_empty()),
+            community: invite.group_type
+                == Some(wa::message::group_invite_message::GroupType::PARENT),
+        })
+    }
+}
+
 /// How a call went, as its chat shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallDetails {
@@ -370,6 +421,9 @@ impl Extra {
         if let Some(scheduled) = ScheduledCall::of(message) {
             return Some(Self::ScheduledCall(scheduled));
         }
+        if let Some(invite) = GroupInvite::of(message) {
+            return Some(Self::GroupInvite(invite));
+        }
         let poll = [
             &message.poll_creation_message,
             &message.poll_creation_message_v2,
@@ -450,6 +504,10 @@ pub(crate) fn context_info(message: &wa::Message) -> Option<&wa::ContextInfo> {
             .as_option()
             .map(|m| &m.context_info),
         message
+            .group_invite_message
+            .as_option()
+            .map(|m| &m.context_info),
+        message
             .poll_creation_message
             .as_option()
             .map(|m| &m.context_info),
@@ -496,10 +554,29 @@ impl Content {
         let outer = message;
         let message = unwrapped(message);
         let scheduled = ScheduledCall::of(message);
+        let invite = GroupInvite::of(message);
         let text = scheduled
             .as_ref()
             .map(|call| call.title.clone())
             .filter(|title| !title.is_empty())
+            // A group invitation's card is the whole bubble (fix445),
+            // but its line is kept as its text, as a scheduled call's
+            // title is: search, export, the quote and the preview
+            // name the group instead of an empty message. What the
+            // inviter wrote rides under it.
+            .or_else(|| {
+                invite.as_ref().map(|invite| {
+                    let line = if invite.name.is_empty() {
+                        "Group invite".to_owned()
+                    } else {
+                        format!("Group invite: {}", invite.name)
+                    };
+                    match &invite.caption {
+                        Some(caption) => format!("{line}\n{caption}"),
+                        None => line,
+                    }
+                })
+            })
             .or_else(|| {
                 message
                     .text_content()
@@ -546,7 +623,7 @@ impl Content {
             || attached.poll_creation_message_v3.is_set()
         {
             ContentKind::Poll
-        } else if text.is_some() || scheduled.is_some() {
+        } else if text.is_some() || scheduled.is_some() || invite.is_some() {
             ContentKind::Text
         } else {
             return None;
@@ -577,6 +654,13 @@ impl Content {
     /// One line describing the content: its text, or what kind it is.
     #[must_use]
     pub fn summary(&self) -> String {
+        if let Some(Extra::GroupInvite(invite)) = &self.extra {
+            return if invite.name.is_empty() {
+                "Group invite".to_owned()
+            } else {
+                format!("Group invite: {}", invite.name)
+            };
+        }
         if let Some(Extra::ScheduledCall(call)) = &self.extra {
             let kind = if call.video {
                 "Scheduled video call"
@@ -905,6 +989,41 @@ mod tests {
         let content = Content::of(&message).expect("the event shows");
         assert_eq!(content.text.as_deref(), Some("Picnic"));
         assert!(content.extra.is_none());
+    }
+
+    #[test]
+    fn reads_a_private_group_invitation() {
+        let mut invite = wa::message::GroupInviteMessage::default();
+        invite.group_jid = Some("120363000000000001@g.us".into());
+        invite.invite_code = Some("AbC123xyz".into());
+        invite.invite_expiration = Some(1_800_000_000);
+        invite.group_name = Some("Parents".into());
+        invite.caption = Some("join us".into());
+        let mut message = wa::Message::default();
+        message.group_invite_message = MessageField::some(invite);
+        let content = Content::of(&message).expect("the invitation shows");
+        assert_eq!(content.summary(), "Group invite: Parents");
+        assert_eq!(
+            content.text.as_deref(),
+            Some("Group invite: Parents\njoin us")
+        );
+        assert!(matches!(
+            content.extra,
+            Some(Extra::GroupInvite(invite))
+                if invite.code == "AbC123xyz"
+                    && invite.expiration == Some(1_800_000_000)
+                    && invite.group.as_ref().map(ChatId::as_str)
+                        == Some("120363000000000001@g.us")
+                    && !invite.community
+        ));
+
+        // Without a code there is nothing to join with: the phone
+        // shows nothing for it either.
+        let mut bare = wa::message::GroupInviteMessage::default();
+        bare.group_name = Some("Parents".into());
+        let mut message = wa::Message::default();
+        message.group_invite_message = MessageField::some(bare);
+        assert_eq!(Content::of(&message), None);
     }
 
     #[test]

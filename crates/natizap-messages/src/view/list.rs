@@ -72,6 +72,7 @@ impl ConversationView {
             reminded: Arc::clone(log.reminded()),
             translations: Arc::clone(log.translations()),
             maps: Arc::clone(log.maps_dir()),
+            invites: Arc::clone(&self.invite_joins),
         }
     }
 

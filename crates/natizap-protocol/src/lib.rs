@@ -56,12 +56,13 @@ pub use chat::{ChatId, PersonName};
 pub use chat_actions::ChatAction;
 pub use communities::{Community, CommunityGroup};
 pub use content::{
-    CallDetails, Card, Content, ContentKind, Extra, Forwarding, Poll, Quote, ScheduledCall,
+    CallDetails, Card, Content, ContentKind, Extra, Forwarding, GroupInvite, Poll, Quote,
+    ScheduledCall,
 };
 pub use edit::EDITABLE_FOR_SECONDS;
 pub use encryption::SecurityCode;
 pub use fanout::ON_DEMAND_HISTORY_SYNC;
-pub use group::{GroupInfo, Member, Role, Who};
+pub use group::{GroupInfo, JoinOutcome, Member, Role, Who};
 pub use group_admin::{
     GROUP_DESCRIPTION_LIMIT, GROUP_NAME_LIMIT, GroupRule, HistoryShareResult, HistoryText,
     MemberChange, RefusedMember,

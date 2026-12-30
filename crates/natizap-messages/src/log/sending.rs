@@ -195,6 +195,8 @@ impl MessageLog {
             Extra::Poll(_) => ContentKind::Poll,
             Extra::Buttons(_) => ContentKind::Text,
             Extra::ScheduledCall(_) => ContentKind::Text,
+            // Never sent: an invitation comes from the phone.
+            Extra::GroupInvite(_) => ContentKind::Text,
             Extra::Place(_) => ContentKind::Location,
             // Never sent: a call in a chat is natizap's record of it.
             Extra::Call(_) => ContentKind::VoiceCall,

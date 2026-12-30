@@ -247,6 +247,13 @@ pub(crate) async fn send_extra(
                 "a call is not a message to send".into(),
             ));
         }
+        // An invitation to a group is the group's own, sent from the
+        // phone (fix445); this app only receives one and offers Join.
+        Extra::GroupInvite(_) => {
+            return Err(ActionError::Rejected(
+                "a group invitation is sent from the phone".into(),
+            ));
+        }
         Extra::Poll(poll) => {
             // How many answers one person may choose: all of them, or one.
             let selectable = if poll.multiple {

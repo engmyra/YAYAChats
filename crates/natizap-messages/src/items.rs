@@ -239,9 +239,18 @@ impl Bubble {
 
     /// Whether it can be sent on: only content is; a deleted message or a
     /// call has nothing to send, and WhatsApp never lets what opens only
-    /// once go further.
+    /// once go further. A private group invitation (fix445) is the
+    /// group's own, sent from the phone: forwarding it here would
+    /// file an empty bubble WhatsApp refuses.
     pub(crate) fn forwardable(&self) -> bool {
         matches!(self.body, Body::Content { .. })
+            && !matches!(
+                self.body,
+                Body::Content {
+                    extra: Some(Extra::GroupInvite(_)),
+                    ..
+                }
+            )
     }
 
     /// Whether message `id` shows in this bubble: it is the bubble's own,
@@ -449,14 +458,17 @@ fn bubble(
                 .then(|| message.kind.label()),
                 // A scheduled call's card carries its title; the
                 // text kept for previews would repeat it (fix382).
-                text: (!matches!(message.extra, Some(Extra::ScheduledCall(_))))
-                    .then(|| {
-                        message
-                            .text
-                            .as_deref()
-                            .map(|text| Text::parse(text, senders))
-                    })
-                    .flatten(),
+                text: (!matches!(
+                    message.extra,
+                    Some(Extra::ScheduledCall(_) | Extra::GroupInvite(_))
+                ))
+                .then(|| {
+                    message
+                        .text
+                        .as_deref()
+                        .map(|text| Text::parse(text, senders))
+                })
+                .flatten(),
                 extra: message.extra.clone(),
                 edited: message.edited,
             }

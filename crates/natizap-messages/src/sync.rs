@@ -385,6 +385,21 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
         ));
     }
     let content = content?;
+    // fix445: one line per private group invitation received, with the
+    // group it names and whether its card was built -- the same
+    // separation of "never arrived" from "arrived, mapped or not" the
+    // scheduled invitations get.
+    if let Some(Extra::GroupInvite(invite)) = &content.extra {
+        natizap_ui::log_note(&format!(
+            "group invite received: group={} code_len={} expires={} from_me={}",
+            invite.group.as_ref().map_or("-", ChatId::as_str),
+            invite.code.len(),
+            invite
+                .expiration
+                .map_or_else(|| "-".to_owned(), |when| when.to_string()),
+            source.is_from_me,
+        ));
+    }
     // Remapped from a broadcast list, it is a direct message
     // from the organiser: no group sender label in their chat.
     let in_group = source.is_group && !source.is_from_me && !broadcast;

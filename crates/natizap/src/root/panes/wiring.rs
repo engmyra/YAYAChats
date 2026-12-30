@@ -8,13 +8,14 @@ use natizap_calendar::{CallInvite, NewEvent, When};
 use natizap_chats::{ChatList, ChatListView, ChatPicker, ChatRow, ChatsPicked, PickerDismissed};
 use natizap_messages::{
     CallRequested, ChatClosed, ChatRequested, ContactsRequested, ConversationView,
-    DocumentTabClosed, DocumentTabRequested, MaximizeToggled, MediaBrowserChanged, MessageLog,
-    MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken, PlayRequested,
-    RecordingReturnRequested, ScheduledCallCalendarRequested, ScheduledCallJoinRequested,
+    DocumentTabClosed, DocumentTabRequested, GroupInviteJoinRequested, MaximizeToggled,
+    MediaBrowserChanged, MessageLog, MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken,
+    PlayRequested, RecordingReturnRequested, ScheduledCallCalendarRequested,
+    ScheduledCallJoinRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
-use natizap_protocol::{Card, Extra};
+use natizap_protocol::{Card, Extra, JoinOutcome};
 use natizap_stickers::StickerShelf;
 use natizap_ui::Tr as _;
 
@@ -223,6 +224,105 @@ impl Root {
                 root.desk.update(cx, |desk, cx| {
                     desk.join_link(peer.clone(), link.clone(), *video, *approval_required, cx);
                 });
+            },
+        )
+        .detach();
+        // Join on a private group invitation (fix445): the card reads
+        // Joining while WhatsApp is asked, then the group opens as
+        // the phone opens it (the card, back in its chat, says
+        // Joined), or it says an admin must let this account in, or
+        // what WhatsApp refused with; yayachats.log keeps the same
+        // account of it.
+        cx.subscribe(
+            conversation,
+            |root,
+             view,
+             GroupInviteJoinRequested {
+                 message_id,
+                 inviter,
+                 group,
+                 code,
+                 expiration,
+                 name,
+             },
+             cx| {
+                let joining = root.protocol.read(cx).join_group_by_private_invite(
+                    group.as_ref(),
+                    code.clone(),
+                    *expiration,
+                    inviter,
+                    cx,
+                );
+                natizap_ui::log_note(&format!(
+                    "group invite: stage=join chat={} group={}",
+                    inviter.as_str(),
+                    group.as_ref().map_or("-", |group| group.as_str()),
+                ));
+                let (view, message_id, inviter, name) = (
+                    view.clone(),
+                    message_id.clone(),
+                    inviter.clone(),
+                    name.clone(),
+                );
+                cx.spawn(async move |root, cx| {
+                    let joined = joining.await;
+                    let opened = match &joined {
+                        Ok(JoinOutcome::Joined(group)) => {
+                            natizap_ui::log_note(&format!(
+                                "group invite: stage=joined group={}",
+                                group.as_str()
+                            ));
+                            Some(group.clone())
+                        }
+                        Ok(JoinOutcome::Pending(group)) => {
+                            natizap_ui::log_note(&format!(
+                                "group invite: stage=pending_approval group={}",
+                                group.as_str()
+                            ));
+                            None
+                        }
+                        Err(error) => {
+                            natizap_ui::log_note(&format!(
+                                "group invite: stage=join_failed chat={} error={error}",
+                                inviter.as_str()
+                            ));
+                            None
+                        }
+                    };
+                    view.update(cx, |view, cx| view.invite_joined(&message_id, joined, cx));
+                    // Joined: open the group, as fix441's link join
+                    // opens it and the phone does -- a card saying
+                    // "You are in this group" in another chat is
+                    // where a join that worked reads as one that
+                    // did nothing. The invitation's name seeds the
+                    // row, which may land unnamed first.
+                    if let Some(group) = opened {
+                        let _ = root.update(cx, |root, cx| {
+                            root.close_own_profile(cx);
+                            root.place = crate::root::Place::Chats;
+                            if !name.trim().is_empty() {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+                                root.chats.read(cx).note_group_subject(
+                                    group.clone(),
+                                    name.clone(),
+                                    now,
+                                );
+                            }
+                            root.pictures
+                                .update(cx, |pictures, cx| pictures.refresh(&group, cx));
+                            let title = if name.trim().is_empty() {
+                                cx.tr("Group").into()
+                            } else {
+                                name.into()
+                            };
+                            root.chat_with(&group, title, cx);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
             },
         )
         .detach();

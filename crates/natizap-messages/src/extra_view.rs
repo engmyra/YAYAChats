@@ -7,9 +7,11 @@ use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, FontWeight, SharedString, WeakEntity, div, px,
     rgb, svg,
 };
-use natizap_protocol::{ButtonAction, Buttons, Card, ChatId, Extra, Reply, ScheduledCall};
+use natizap_protocol::{
+    ButtonAction, Buttons, Card, ChatId, Extra, GroupInvite, Reply, ScheduledCall,
+};
 use natizap_ui::theme::Theme;
-use natizap_ui::{Icon, Tr as _, avatar, separator};
+use natizap_ui::{Icon, Tr as _, avatar, fill, separator};
 
 use crate::bubble::Attachments;
 use crate::map::map_card;
@@ -27,6 +29,7 @@ pub(crate) fn render_extra(
     extra: &Extra,
     poll: Option<&PollState>,
     delivery: Delivery,
+    inviter: Option<&ChatId>,
     shown: &Attachments,
     view: &WeakEntity<ConversationView>,
     cx: &App,
@@ -51,6 +54,17 @@ pub(crate) fn render_extra(
         Extra::ScheduledCall(call) => {
             scheduled_card(id, call, delivery, view, theme, cx).into_any_element()
         }
+        Extra::GroupInvite(invite) => group_invite_card(
+            id,
+            invite,
+            shown.invites.get(id),
+            delivery,
+            inviter,
+            view,
+            theme,
+            cx,
+        )
+        .into_any_element(),
         // Buttons sit under the text, and a call's bubble draws it whole.
         Extra::Buttons(_) | Extra::Call(_) => return None,
     })
@@ -217,6 +231,181 @@ fn contact(
                     .child(cx.tr("Message")),
             )
         }))
+}
+
+/// How joining a group from its invitation went, for the card that
+/// offers Join (fix445).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InviteJoin {
+    /// Asked for; WhatsApp has not answered yet.
+    Joining,
+    /// In the group now.
+    Joined,
+    /// The group asks an admin first, so this account waits.
+    Pending,
+    /// WhatsApp refused, in its own words.
+    Failed(String),
+}
+
+/// A private group invitation as the phone draws it (fix445): the
+/// group's picture and name, what the inviter wrote, and a full-width
+/// Join row. While WhatsApp is asked the card reads Joining, then
+/// Joined, or that an admin must let this account in, or what
+/// WhatsApp refused with -- and a refusal offers Join again, as a
+/// refusal may be the network, not the invitation. An invitation
+/// past its expiry, this account's own, and one whose inviter is not
+/// known (WhatsApp's V4 join joins with the admin who sent it)
+/// offer no Join.
+fn group_invite_card(
+    id: &str,
+    invite: &GroupInvite,
+    join: Option<&InviteJoin>,
+    delivery: Delivery,
+    inviter: Option<&ChatId>,
+    view: &WeakEntity<ConversationView>,
+    theme: Theme,
+    cx: &App,
+) -> Div {
+    let name = if invite.name.is_empty() {
+        cx.tr("Group invite").to_owned()
+    } else {
+        invite.name.clone()
+    };
+    let mut card = div().min_w(px(240.0)).flex().flex_col().gap_1().child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(avatar(
+                invite.group.as_ref().map_or(id, ChatId::as_str),
+                &name,
+                None,
+                px(40.0),
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
+                    .when(invite.community, |details| {
+                        details.child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr("Community")),
+                        )
+                    }),
+            ),
+    );
+    if let Some(caption) = &invite.caption {
+        card = card.child(div().text_size(px(13.0)).child(caption.clone()));
+    }
+    if matches!(join, Some(InviteJoin::Joining)) {
+        return card.child(
+            div()
+                .pt_1()
+                .text_size(px(13.0))
+                .text_color(rgb(theme.muted))
+                .child(cx.tr("Joining…")),
+        );
+    }
+    let status = |icon: Icon, colour: u32, said: String| {
+        div()
+            .pt_1()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(px(13.0))
+            .text_color(rgb(colour))
+            .child(
+                svg()
+                    .path(icon.path())
+                    .size(px(15.0))
+                    .flex_none()
+                    .text_color(rgb(colour)),
+            )
+            .child(said)
+    };
+    match join {
+        Some(InviteJoin::Joined) => {
+            return card.child(status(
+                Icon::Check,
+                theme.muted,
+                cx.tr("You are in this group").to_owned(),
+            ));
+        }
+        Some(InviteJoin::Pending) => {
+            return card.child(status(
+                Icon::Check,
+                theme.muted,
+                cx.tr("Waiting for an admin to let you in").to_owned(),
+            ));
+        }
+        _ => {}
+    }
+    // Past its expiry the code joins nothing, however often it is
+    // pressed: say so instead of asking WhatsApp and showing its
+    // refusal in its own words.
+    if invite
+        .expiration
+        .is_some_and(|when| when <= Local::now().timestamp())
+    {
+        return card.child(status(
+            Icon::Alert,
+            theme.alert,
+            cx.tr("This invite has expired").to_owned(),
+        ));
+    }
+    if let Some(InviteJoin::Failed(problem)) = join {
+        card = card.child(status(
+            Icon::Alert,
+            theme.alert,
+            fill(cx.tr("Could not join: {error}"), &[("error", problem)]),
+        ));
+    }
+    // An invitation WhatsApp has not taken (fix394's rule for the
+    // scheduled card): joining from it would join a group the invited
+    // phone never heard of. The same for one with no inviter to join
+    // with: this account's own, or a group message whose sender is
+    // not known, or a channel post.
+    let Some(inviter) = inviter.filter(|inviter| inviter.is_conversation() && !inviter.is_group())
+    else {
+        return card;
+    };
+    if delivery == Delivery::Failed || delivery == Delivery::Sending {
+        return card;
+    }
+    let (view, invite, message_id, inviter) =
+        (view.clone(), invite.clone(), id.to_owned(), inviter.clone());
+    card.child(
+        div()
+            .id(SharedString::from(format!("{id}-join-group")))
+            .w_full()
+            .py_2()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .text_size(px(14.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme.link))
+            .cursor_pointer()
+            .hover(|row| row.bg(theme.hover))
+            .on_click(move |_, _, cx| {
+                let invite = invite.clone();
+                let _ = view.update(cx, |view, cx| {
+                    view.join_invite(&message_id, &invite, &inviter, cx);
+                });
+            })
+            .child(cx.tr("Join")),
+    )
 }
 
 /// A scheduled-call invitation as the phone draws it (fix382):

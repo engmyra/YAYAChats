@@ -10,7 +10,9 @@ use gpui::{
 };
 use natizap_playback::Recorder;
 use natizap_profiles::ProfilePictures;
-use natizap_protocol::{ChatId, ContentKind, Extra, Reply, ScheduledCall};
+use natizap_protocol::{
+    ActionError, ChatId, ContentKind, Extra, GroupInvite, JoinOutcome, Reply, ScheduledCall,
+};
 use natizap_spelling::Spelling;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
@@ -23,6 +25,7 @@ use crate::authors::Tint;
 
 use crate::carousel::Carousel;
 use crate::emoji::EmojiPicker;
+use crate::extra_view::InviteJoin;
 use crate::items::{Bubble, Item, MediaView};
 use crate::keys::{FindInChat, SumUpChat};
 use crate::log::{DocumentReady, MessageLog, OpenChat, Pane, SendFailed, SoundFailed, SoundReady};
@@ -197,6 +200,11 @@ pub struct ConversationView {
     pinned_index: usize,
     /// The list of every pin in the chat shows under the bar.
     pinned_list: bool,
+    /// How joining from a group invitation went, by message id
+    /// (fix445): its card says how it ended, and a refusal offers
+    /// Join again. Kept for the view's life only; the invitation
+    /// itself, code and expiry, is kept with the message.
+    invite_joins: Arc<HashMap<String, InviteJoin>>,
     /// The message being reacted to from the full picker, and where.
     reaction_picker: Option<(SharedString, Point<Pixels>)>,
     reaction_emojis: Entity<EmojiPicker>,
@@ -436,6 +444,28 @@ pub struct ScheduledCallJoinRequested {
 
 impl EventEmitter<ScheduledCallJoinRequested> for ConversationView {}
 
+/// The user pressed Join on a private group invitation (fix445): join
+/// the group it names, with the code it carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupInviteJoinRequested {
+    /// The invitation message, so its card can say how the join ended.
+    pub message_id: String,
+    /// Who sent it: the admin WhatsApp's V4 invite joins with.
+    pub inviter: ChatId,
+    /// The group the invitation names, when it names one.
+    pub group: Option<ChatId>,
+    /// The code that joins it.
+    pub code: String,
+    /// When the code stops working, in Unix seconds, when the
+    /// invitation says.
+    pub expiration: Option<i64>,
+    /// The group's name as the invitation spells it, to open the
+    /// group under once joined.
+    pub name: String,
+}
+
+impl EventEmitter<GroupInviteJoinRequested> for ConversationView {}
+
 /// The user pressed Add to calendar on a scheduled-call invitation
 /// (fix382).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -608,6 +638,7 @@ impl ConversationView {
             pending_prefill: None,
             agents: HashMap::new(),
             header_notes: None,
+            invite_joins: Arc::new(HashMap::new()),
             plans: Vec::new(),
             pictures,
             composer,
@@ -1468,6 +1499,54 @@ impl ConversationView {
             video: call.video,
             approval_required: call.approval_required,
         });
+    }
+
+    /// Asks to join the group `invite` names, as its card's Join row
+    /// does (fix445), with `inviter` -- who sent it, the admin
+    /// WhatsApp's V4 join joins with, never the chat it arrived in
+    /// when that is a group. The card says Joining until the answer
+    /// comes back through [`ConversationView::invite_joined`].
+    pub fn join_invite(
+        &mut self,
+        message_id: &str,
+        invite: &GroupInvite,
+        inviter: &ChatId,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.invite_joins.get(message_id),
+            Some(InviteJoin::Joining | InviteJoin::Joined | InviteJoin::Pending)
+        ) {
+            return;
+        }
+        Arc::make_mut(&mut self.invite_joins).insert(message_id.to_owned(), InviteJoin::Joining);
+        cx.notify();
+        cx.emit(GroupInviteJoinRequested {
+            message_id: message_id.to_owned(),
+            inviter: inviter.clone(),
+            group: invite.group.clone(),
+            code: invite.code.clone(),
+            expiration: invite.expiration,
+            name: invite.name.clone(),
+        });
+    }
+
+    /// How joining from the invitation in `message_id` ended, as the
+    /// app found it (fix445): the card says so, and a refusal stays
+    /// on it above a fresh Join row.
+    pub fn invite_joined(
+        &mut self,
+        message_id: &str,
+        joined: Result<JoinOutcome, ActionError>,
+        cx: &mut Context<Self>,
+    ) {
+        let join = match joined {
+            Ok(JoinOutcome::Joined(_)) => InviteJoin::Joined,
+            Ok(JoinOutcome::Pending(_)) => InviteJoin::Pending,
+            Err(error) => InviteJoin::Failed(error.to_string()),
+        };
+        Arc::make_mut(&mut self.invite_joins).insert(message_id.to_owned(), join);
+        cx.notify();
     }
 
     /// Sends a failed scheduled-call invitation again as itself,

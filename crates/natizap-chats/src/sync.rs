@@ -506,11 +506,15 @@ fn preview_of(content: &Content) -> (ContentKind, String) {
         .clone()
         .filter(|text| !text.is_empty())
         // A scheduled invitation previews as itself even with
-        // no title (fix397).
+        // no title (fix397), and a private group invitation as its
+        // group (fix445).
         .or_else(|| {
             matches!(
                 content.extra,
-                Some(natizap_protocol::Extra::ScheduledCall(_))
+                Some(
+                    natizap_protocol::Extra::ScheduledCall(_)
+                        | natizap_protocol::Extra::GroupInvite(_)
+                )
             )
             .then(|| content.summary())
         })

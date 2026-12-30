@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::authors::Author;
 use crate::call_bubble::call_body;
 use crate::day::day_pill;
-use crate::extra_view::{render_buttons, render_extra};
+use crate::extra_view::{InviteJoin, render_buttons, render_extra};
 use crate::items::{Body, Bubble, Item, MediaView, QuotePreview};
 use crate::log::Download;
 use crate::log::{Transcript, Translation};
@@ -64,6 +64,9 @@ pub(crate) struct Attachments {
     pub(crate) translations: Arc<HashMap<String, Translation>>,
     /// The folder the maps of shared places are kept in.
     pub(crate) maps: Arc<Path>,
+    /// How joining from a group invitation went, by message id
+    /// (fix445).
+    pub(crate) invites: Arc<HashMap<String, InviteJoin>>,
 }
 
 impl Attachments {
@@ -681,6 +684,7 @@ fn body(
                     extra,
                     bubble.poll.as_ref(),
                     bubble.delivery,
+                    bubble.reply.sender.as_ref(),
                     shown,
                     view,
                     cx,

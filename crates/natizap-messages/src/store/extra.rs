@@ -4,8 +4,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use natizap_protocol::{
-    Answer, Button, ButtonAction, Buttons, CallDetails, CallOutcome, Card, Extra, Place, Poll,
-    ScheduledCall,
+    Answer, Button, ButtonAction, Buttons, CallDetails, CallOutcome, Card, ChatId, Extra,
+    GroupInvite, Place, Poll, ScheduledCall,
 };
 
 pub(super) fn encode(extra: &Extra) -> String {
@@ -70,6 +70,19 @@ pub(super) fn encode(extra: &Extra) -> String {
             clean(call.join_link.as_deref().unwrap_or_default()),
             u8::from(call.canceled),
             u8::from(call.approval_required),
+        ),
+        // fix445: the code, the group it names and when it stops
+        // working, so a kept invitation still offers Join.
+        Extra::GroupInvite(invite) => format!(
+            "invite\t{}\t{}\t{}\t{}\t{}\t{}",
+            clean(&invite.name),
+            invite.group.as_ref().map_or("", ChatId::as_str),
+            clean(&invite.code),
+            invite
+                .expiration
+                .map_or_else(String::new, |when| when.to_string()),
+            u8::from(invite.community),
+            clean(invite.caption.as_deref().unwrap_or_default()),
         ),
         Extra::Buttons(buttons) => std::iter::once(format!(
             "buttons\t{}",
@@ -160,6 +173,16 @@ pub(super) fn decode(stored: &str) -> Option<Extra> {
             // Absent in rows kept before fix400.
             approval_required: rest.first() == Some(&"1"),
         })),
+        ["invite", name, group, code, expiration, community, caption] => {
+            Some(Extra::GroupInvite(GroupInvite {
+                name: (*name).to_owned(),
+                group: filled(group).map(|group| ChatId::new(&group)),
+                code: (*code).to_owned(),
+                expiration: expiration.parse().ok(),
+                community: *community == "1",
+                caption: filled(caption),
+            }))
+        }
         ["buttons", footer] => Some(Extra::Buttons(Buttons {
             footer: Some((*footer).to_owned()).filter(|footer| !footer.is_empty()),
             buttons: lines
@@ -202,6 +225,30 @@ pub(super) fn decode(stored: &str) -> Option<Extra> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_invitation_keeps_its_group_and_code() {
+        // fix445: a kept invitation still offers Join after a restart,
+        // so the code, the group it names and its expiry survive.
+        let invite = Extra::GroupInvite(GroupInvite {
+            group: Some(ChatId::new("120363000000000001@g.us")),
+            code: "AbC123xyz".into(),
+            expiration: Some(1_800_000_000),
+            name: "Parents".into(),
+            caption: Some("join us".into()),
+            community: true,
+        });
+        assert_eq!(decode(&encode(&invite)), Some(invite.clone()));
+        let bare = Extra::GroupInvite(GroupInvite {
+            group: None,
+            code: "AbC123xyz".into(),
+            expiration: None,
+            name: String::new(),
+            caption: None,
+            community: false,
+        });
+        assert_eq!(decode(&encode(&bare)), Some(bare));
+    }
 
     #[test]
     fn keeps_cards_and_polls_as_they_were() {

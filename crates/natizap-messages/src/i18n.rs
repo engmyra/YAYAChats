@@ -664,6 +664,21 @@ pub const PT_BR: Catalog = &[
     ("Video", "Vídeo"),
     ("File", "Arquivo"),
     ("Add to calendar", "Adicionar à agenda"),
+    // A private group invitation (fix445).
+    ("Join", "Entrar"),
+    ("Joining…", "Entrando…"),
+    ("Group invite", "Convite para grupo"),
+    ("Community", "Comunidade"),
+    ("You are in this group", "Você está neste grupo"),
+    (
+        "Waiting for an admin to let you in",
+        "Aguardando um administrador deixar você entrar",
+    ),
+    (
+        "Could not join: {error}",
+        "Não foi possível entrar: {error}",
+    ),
+    ("This invite has expired", "Este convite expirou"),
     ("Dismiss", "Dispensar"),
     ("Clear failed", "Limpar falhas"),
     ("Ask a question", "Faça uma pergunta"),

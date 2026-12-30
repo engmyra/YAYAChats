@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{App, Image, SharedString};
-use natizap_protocol::{ChatId, ContentKind, Marked};
+use natizap_protocol::{ChatId, ContentKind, Extra, Marked};
 use natizap_ui::Tr as _;
 
 use crate::authors::{Author, Senders, Tint};
@@ -154,7 +154,16 @@ impl Summary {
     pub(crate) fn of(message: &Message) -> Self {
         Self {
             kind: message.kind,
-            text: message.text.as_deref().map(|text| Marked::parse(text).text),
+            // A private group invitation (fix445) is named as its
+            // preview names it, never as plain "Text" -- a row kept
+            // without its text line still says which group.
+            text: match &message.extra {
+                Some(Extra::GroupInvite(invite)) if !invite.name.is_empty() => {
+                    Some(format!("Group invite: {}", invite.name))
+                }
+                Some(Extra::GroupInvite(_)) => Some("Group invite".to_owned()),
+                _ => message.text.as_deref().map(|text| Marked::parse(text).text),
+            },
         }
     }
 

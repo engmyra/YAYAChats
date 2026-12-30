@@ -6,7 +6,7 @@ use std::sync::Arc;
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::Client;
 use whatsapp_rust::wacore::iq::groups::{
-    MemberAddMode, MemberLinkMode, MemberShareHistoryMode, ParticipantType,
+    JoinGroupResult, MemberAddMode, MemberLinkMode, MemberShareHistoryMode, ParticipantType,
 };
 
 use crate::actions;
@@ -244,4 +244,44 @@ pub(crate) async fn info(client: Arc<Client>, group: Jid) -> Result<GroupInfo, A
             .and_then(|seconds| i64::try_from(seconds).ok()),
         community: metadata.parent_group_jid.as_ref().map(address),
     })
+}
+
+/// How joining a group from an invitation ended (fix445).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinOutcome {
+    /// In the group now.
+    Joined(ChatId),
+    /// Waiting for an admin to let this account in: the group asks first.
+    Pending(ChatId),
+}
+
+pub(crate) async fn join_by_invite(
+    client: Arc<Client>,
+    group: Option<Jid>,
+    code: String,
+    expiration: Option<i64>,
+    inviter: Jid,
+) -> Result<JoinOutcome, ActionError> {
+    let groups = client.groups();
+    let joined = match group {
+        // A private invitation names the group and the admin who sent
+        // it: WhatsApp's V4 invite joins with both, and refuses a code
+        // that ran out on the way here rather than asking the server.
+        Some(group) => {
+            groups
+                .join_with_invite_v4(group, &code, expiration.unwrap_or(0), inviter)
+                .await
+        }
+        // An invitation that names no group is joined by its code.
+        None => groups.join_with_invite_code(&code).await,
+    };
+    match joined {
+        Ok(JoinGroupResult::Joined(group)) => {
+            Ok(JoinOutcome::Joined(ChatId::new(&group.to_string())))
+        }
+        Ok(JoinGroupResult::PendingApproval(group)) => {
+            Ok(JoinOutcome::Pending(ChatId::new(&group.to_string())))
+        }
+        Err(error) => Err(ActionError::refused(&error)),
+    }
 }

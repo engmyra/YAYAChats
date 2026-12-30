@@ -20,7 +20,7 @@ use whatsapp_rust::wacore::appstate::hash::HashState;
 use crate::answer::{self, Answer};
 use crate::content::Extra;
 use crate::fanout::Fanout;
-use crate::group::{self, GroupInfo};
+use crate::group::{self, GroupInfo, JoinOutcome};
 use crate::live_call::AnsweredHere;
 use crate::media::{self, Media, MediaOrigin, Received};
 use crate::outgoing::{self, Forward, Outgoing, SentMedia};
@@ -502,6 +502,31 @@ impl Protocol {
         };
         self.connection
             .run(cx, move |client| group::info(client, jid))
+    }
+
+    /// Joins the group a private invitation names (fix445): WhatsApp's
+    /// V4 invite, which the inviter's own address joins with, or a plain
+    /// invite code when the invitation names no group. Not
+    /// `join_group_by_invite`: fix441's link join took that name.
+    pub fn join_group_by_private_invite(
+        &self,
+        group: Option<&ChatId>,
+        code: String,
+        expiration: Option<i64>,
+        inviter: &ChatId,
+        cx: &App,
+    ) -> Task<Result<JoinOutcome, ActionError>> {
+        let group = match group.map(actions::jid).transpose() {
+            Ok(group) => group,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let inviter = match actions::jid(inviter) {
+            Ok(inviter) => inviter,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        self.connection.run(cx, move |client| {
+            group::join_by_invite(client, group, code, expiration, inviter)
+        })
     }
 
     /// Downloads the profile picture of `chat`, a person or a group, small
