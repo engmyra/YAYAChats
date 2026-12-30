@@ -131,6 +131,11 @@ pub(crate) struct Admin {
     pub(crate) confirm_reset_link: bool,
     /// The group link QR code is shown inside Group link.
     pub(crate) show_link_qr: bool,
+    /// Result of the last Group link action, shown inside the
+    /// drop list where it was pressed (fix455): the admin note
+    /// at the profile's foot was out of sight, so Share read
+    /// as doing nothing.
+    pub(crate) link_note: Option<SharedString>,
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
@@ -672,6 +677,9 @@ impl ProfilePanel {
                 if copy {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                     panel.admin.note = Some(cx.tr("Link copied").into());
+                    panel.admin.link_note =
+                        Some(cx.tr("Link copied — paste it anywhere to share").into());
+                    natizap_ui::log_note("group link copied");
                 }
                 panel.admin.invite = Some(link);
             },
@@ -708,8 +716,12 @@ impl ProfilePanel {
         if let Some(link) = self.admin.invite.clone() {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
             self.admin.note = Some(cx.tr("Link copied — paste it anywhere to share").into());
+            self.admin.link_note = self.admin.note.clone();
+            natizap_ui::log_note("group link share copied");
             cx.notify();
         } else {
+            self.admin.link_note = Some(cx.tr("Loading link…").into());
+            cx.notify();
             self.invite_link(false, cx);
         }
     }
@@ -730,6 +742,7 @@ impl ProfilePanel {
         natizap_ui::log_note(&format!(
             "group link forward done sent={sent} failed={failed}"
         ));
+        self.admin.link_note = None;
         self.admin.note = Some(if failed == 0 {
             fill(
                 cx.tr("Group link sent to {count} chats."),
@@ -743,6 +756,7 @@ impl ProfilePanel {
             )
             .into()
         });
+        self.admin.link_note = self.admin.note.clone();
         cx.notify();
     }
 
@@ -880,8 +894,12 @@ impl ProfilePanel {
         if let Some(link) = self.admin.invite.clone() {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
             self.admin.note = Some(cx.tr("Link copied").into());
+            self.admin.link_note = self.admin.note.clone();
+            natizap_ui::log_note("group link copied");
             cx.notify();
         } else {
+            self.admin.link_note = Some(cx.tr("Loading link…").into());
+            cx.notify();
             self.invite_link(false, cx);
         }
     }

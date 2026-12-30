@@ -212,6 +212,31 @@ impl ProfilePanel {
         }
         // Inside the drop list, indented under its title.
         let mut inside = div().w_full().flex().flex_col().pl(px(20.0));
+        // The result of Copy/Share/Forward where it was pressed
+        // (fix455), not only at the profile's foot.
+        if let Some(note) = self.admin.link_note.clone() {
+            inside = inside.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(note),
+            );
+        } else if let Some(note) = self.admin.note.clone() {
+            // A fetch failure lands in the admin note; show it
+            // here too while the drop list is open.
+            inside = inside.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(note),
+            );
+        }
         if !can_invite {
             inside = inside.child(note_line(
                 cx.tr("Only admins have access to this link here."),
