@@ -18,6 +18,11 @@ pub(super) struct GoingTo {
     chats: Vec<ChatId>,
     /// Whether the chat was asked to show back to it.
     reached: bool,
+    /// Rows shown when last asked, and asks made: a window that
+    /// grew without the message in it is asked again (fix464),
+    /// a window that stands still is not asked in a loop.
+    rows_at_reach: usize,
+    reaches: u8,
     /// Reply to it once it shows: Reply in a viewer opened
     /// from the all-chats window, whose message is in a chat
     /// that is not open yet.
@@ -78,11 +83,20 @@ impl ConversationView {
                 phone: chat.clone(),
             });
         }
+        // A contact filter narrowing this chat would keep the
+        // message out of the rows however far back it loads
+        // (fix464): going to a message shows everyone again.
+        if self.contact_filter.take().is_some() && self.showing_chat(&chats, cx) {
+            let items = self.log.read(cx).shared_items(self.pane);
+            self.refill(items, true);
+        }
         self.going_to = Some(GoingTo {
             id,
             sent_at,
             chats,
             reached: false,
+            rows_at_reach: 0,
+            reaches: 0,
             then_reply: None,
         });
         self.keep_going(cx);
@@ -143,6 +157,29 @@ impl ConversationView {
             return;
         }
         let (id, sent_at, reached) = (going.id.clone(), going.sent_at, going.reached);
+        // A date filter standing over this chat reads only its
+        // span (fix464): a message outside it can never show,
+        // however far back the chat is asked to reach, so the
+        // filter goes before the ask. One holding the message
+        // stays.
+        if self
+            .log
+            .read(cx)
+            .date_filter(self.pane)
+            .is_some_and(|filter| !filter.holds(sent_at))
+        {
+            let pane = self.pane;
+            self.log
+                .update(cx, |log, cx| log.set_date_filter(pane, None, cx));
+            if let Some(going) = self.going_to.as_mut() {
+                going.reached = false;
+                going.reaches = 0;
+            }
+            natizap_ui::log_note(&format!(
+                "go to message: date filter cleared for id={id}"
+            ));
+            return;
+        }
         if let Some(index) = self.position_of(&id) {
             let then_reply = self.going_to.take().and_then(|going| going.then_reply);
             self.reveal(index, &id, cx);
@@ -158,9 +195,25 @@ impl ConversationView {
                     .unwrap_or(bubble);
                 self.set_replying(&bubble, cx);
             }
-        } else if !reached {
+        } else if !reached
+            || (self.shown_items.len() != going.rows_at_reach && going.reaches < 4)
+        {
+            // Ask the chat to show back to it, with the messages
+            // around it (the reach window carries context before
+            // it and everything after). Asked again only when
+            // the window grew without it -- a first ask made
+            // before the chat finished opening, or under a
+            // filter since cleared, used to strand the press
+            // with the chat open at its latest message (fix464).
             if let Some(going) = self.going_to.as_mut() {
                 going.reached = true;
+                going.rows_at_reach = self.shown_items.len();
+                going.reaches += 1;
+                natizap_ui::log_note(&format!(
+                    "go to message: reach {} id={id} rows={}",
+                    going.reaches,
+                    self.shown_items.len()
+                ));
             }
             self.log.read(cx).reach(self.pane, sent_at);
         }

@@ -73,11 +73,18 @@ impl Root {
 
         let rows = chats.clone();
         cx.subscribe(&search, move |root, _, hit: &SearchHitOpened, cx| {
+            // Every address the chat goes by, from whichever
+            // list it stands in (fix464): archived, snoozed and
+            // locked chats were missed here, so their hits
+            // opened by the one address the hit carried and the
+            // message filed under the other never showed.
             let addresses = rows
                 .read(cx)
                 .rows()
                 .iter()
                 .chain(rows.read(cx).archived().iter())
+                .chain(rows.read(cx).snoozed().iter())
+                .chain(rows.read(cx).locked().iter())
                 .find(|row| row.id == hit.chat || row.addresses.contains(&hit.chat))
                 .map_or_else(|| vec![hit.chat.clone()], |row| row.addresses.to_vec());
             root.focused_view().update(cx, |conversation, cx| {

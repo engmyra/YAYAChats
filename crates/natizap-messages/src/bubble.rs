@@ -94,7 +94,7 @@ const SENDER_PICTURE: f32 = 28.0;
 pub(crate) const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 /// How long a message gone to stays lit up.
-pub(crate) const LIT_FOR: Duration = Duration::from_millis(1600);
+pub(crate) const LIT_FOR: Duration = Duration::from_millis(3000);
 
 /// A bubble just gone to: its rim glows in the accent and fades back,
 /// marking where the eye should land without moving anything around it.
@@ -108,7 +108,12 @@ fn lit_up(id: &str, shape: Div, theme: Theme) -> AnyElement {
                 rim.a = 1.0 - delta;
                 let mut glow = rim;
                 glow.a = 0.5 * (1.0 - delta);
-                shape.border_color(rim).shadow(vec![BoxShadow {
+                // A wash over the bubble too (fix464): the rim
+                // alone was easy to miss on a picture or a long
+                // message, which is where a search press lands.
+                let mut wash = rim;
+                wash.a = 0.22 * (1.0 - delta);
+                shape.bg(wash).border_color(rim).shadow(vec![BoxShadow {
                     color: glow,
                     offset: point(px(0.0), px(0.0)),
                     blur_radius: px(16.0),
