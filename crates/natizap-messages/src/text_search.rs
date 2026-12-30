@@ -72,7 +72,11 @@ impl Kind {
             Self::Media => "messages.kind IN ('Photo', 'Video')",
             Self::Documents => "messages.kind = 'Document'",
             Self::Links => "(messages.link_url IS NOT NULL OR instr(messages.text, 'http') > 0)",
-            Self::Notes => "messages.local_note IS NOT NULL",
+            Self::Notes => "(messages.local_note IS NOT NULL OR EXISTS \
+                (SELECT 1 FROM topic_messages \
+                 WHERE topic_messages.chat = messages.chat \
+                 AND topic_messages.message_id = messages.id \
+                 AND topic_messages.note IS NOT NULL))",
             Self::Topics => "EXISTS (SELECT 1 FROM topic_messages \
                 WHERE topic_messages.chat = messages.chat \
                 AND topic_messages.message_id = messages.id)",

@@ -122,6 +122,9 @@ struct TopicMessageState {
     chat: String,
     message_id: String,
     saved_at: i64,
+    /// The note on this saved item (fix482); absent in older zips.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// One chat's local-only marks.
@@ -358,17 +361,40 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
         {
             account.topics = rows.filter_map(Result::ok).collect();
         }
-        if let Ok(mut statement) = db.prepare(
-            "SELECT topic_id, chat, message_id, saved_at FROM topic_messages",
-        ) && let Ok(rows) = statement.query_map([], |row| {
-            Ok(TopicMessageState {
-                topic_id: row.get(0)?,
-                chat: row.get(1)?,
-                message_id: row.get(2)?,
-                saved_at: row.get(3)?,
-            })
-        }) {
-            account.topic_messages = rows.filter_map(Result::ok).collect();
+        // fix482: item notes ride; a store from before them has
+        // no note column, so fall back to the plain list.
+        let with_notes = db
+            .prepare("SELECT topic_id, chat, message_id, saved_at, note FROM topic_messages")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| {
+                        Ok(TopicMessageState {
+                            topic_id: row.get(0)?,
+                            chat: row.get(1)?,
+                            message_id: row.get(2)?,
+                            saved_at: row.get(3)?,
+                            note: row.get(4)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        match with_notes {
+            Ok(rows) => account.topic_messages = rows,
+            Err(_) => {
+                if let Ok(mut statement) = db.prepare(
+                    "SELECT topic_id, chat, message_id, saved_at FROM topic_messages",
+                ) && let Ok(rows) = statement.query_map([], |row| {
+                    Ok(TopicMessageState {
+                        topic_id: row.get(0)?,
+                        chat: row.get(1)?,
+                        message_id: row.get(2)?,
+                        saved_at: row.get(3)?,
+                        note: None,
+                    })
+                }) {
+                    account.topic_messages = rows.filter_map(Result::ok).collect();
+                }
+            }
         }
     }
     if let Ok(db) = open_read_only(&dir.join("channels.db")) {
@@ -571,8 +597,11 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                  CREATE TABLE IF NOT EXISTS topic_messages (
                     topic_id INTEGER NOT NULL, chat TEXT NOT NULL,
                     message_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
+                    note TEXT,
                     PRIMARY KEY (topic_id, chat, message_id));",
             );
+            // An older store's table may lack the note column.
+            let _ = db.execute("ALTER TABLE topic_messages ADD COLUMN note TEXT", []);
             let mut restored: std::collections::HashMap<i64, i64> =
                 std::collections::HashMap::new();
             for topic in &account.topics {
@@ -597,11 +626,21 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
             }
             for saved in &account.topic_messages {
                 if let Some(id) = restored.get(&saved.topic_id) {
+                    // fix482: the item note rides; an item already
+                    // here takes the zip's note when it has one.
                     let _ = db.execute(
-                        "INSERT OR IGNORE INTO topic_messages
-                            (topic_id, chat, message_id, saved_at)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        rusqlite::params![id, saved.chat, saved.message_id, saved.saved_at],
+                        "INSERT INTO topic_messages
+                            (topic_id, chat, message_id, saved_at, note)
+                         VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(topic_id, chat, message_id)
+                         DO UPDATE SET note = COALESCE(excluded.note, topic_messages.note)",
+                        rusqlite::params![
+                            id,
+                            saved.chat,
+                            saved.message_id,
+                            saved.saved_at,
+                            saved.note
+                        ],
                     );
                 }
             }
@@ -663,8 +702,8 @@ mod tests {
              INSERT INTO messages VALUES ('1@s.whatsapp.net', 'M1', 'site checked');\
              CREATE TABLE topics (id INTEGER PRIMARY KEY, name TEXT, color TEXT, created_at INTEGER);\
              INSERT INTO topics VALUES (7, 'Sites', 'blue', 5);\
-             CREATE TABLE topic_messages (topic_id INTEGER, chat TEXT, message_id TEXT, saved_at INTEGER);\
-             INSERT INTO topic_messages VALUES (7, '1@s.whatsapp.net', 'M1', 9);",
+             CREATE TABLE topic_messages (topic_id INTEGER, chat TEXT, message_id TEXT, saved_at INTEGER, note TEXT);\
+             INSERT INTO topic_messages VALUES (7, '1@s.whatsapp.net', 'M1', 9, 'pole photo');",
         )?;
         drop(messages);
 
@@ -747,6 +786,12 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(topic, "Sites");
+        let item_note: Option<String> = restored.query_row(
+            "SELECT note FROM topic_messages WHERE message_id = 'M1'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(item_note.as_deref(), Some("pole photo"));
         assert!(!new.join(STATE).exists());
         let _ = fs::remove_dir_all(&root);
         Ok(())

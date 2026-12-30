@@ -53,6 +53,9 @@ pub struct TopicEntry {
     pub kind: String,
     pub text: Option<String>,
     pub local_note: Option<String>,
+    /// The note written on this saved item in this topic (fix482):
+    /// the same message in another topic carries its own.
+    pub topic_note: Option<String>,
     pub deleted: bool,
     /// A file post's name and its copy on disk, when downloaded
     /// (fix475): the card opens it direct, no trip to the post.
@@ -93,12 +96,26 @@ fn open(path: &Path) -> Option<Connection> {
             chat TEXT NOT NULL,
             message_id TEXT NOT NULL,
             saved_at INTEGER NOT NULL,
+            note TEXT,
             PRIMARY KEY (topic_id, chat, message_id)
          );
          CREATE INDEX IF NOT EXISTS topic_messages_by_message
             ON topic_messages (chat, message_id);",
     )
     .ok()?;
+    // fix482: topic items gained their own note; older stores
+    // add the column once, keeping every saved item.
+    let has_note = db
+        .prepare("PRAGMA table_info(topic_messages)")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .is_ok_and(|columns| columns.iter().any(|column| column == "note"));
+    if !has_note {
+        let _ = db.execute("ALTER TABLE topic_messages ADD COLUMN note TEXT", []);
+    }
     Some(db)
 }
 
@@ -296,6 +313,28 @@ impl TopicBook {
         cx.notify();
     }
 
+    /// Writes, changes or clears (empty/`None`) the note on one
+    /// saved item in one topic (fix482).
+    pub fn set_entry_note(
+        &mut self,
+        topic_id: i64,
+        chat: &ChatId,
+        message_id: &str,
+        note: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let note = note.map(str::trim).filter(|note| !note.is_empty());
+        if let Some(db) = open(&self.path) {
+            let _ = db.execute(
+                "UPDATE topic_messages SET note = ?4
+                 WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                params![topic_id, chat.as_str(), message_id, note],
+            );
+        }
+        self.reload();
+        cx.notify();
+    }
+
     /// Which topics hold every one of `message_ids` in `chat`.
     #[must_use]
     pub fn holding(&self, chat: &ChatId, message_ids: &[String]) -> Vec<i64> {
@@ -331,7 +370,8 @@ impl TopicBook {
         };
         let Ok(mut statement) = db.prepare(
             "SELECT tm.chat, tm.message_id, m.sent_at, m.from_me, m.sender,
-                    m.author, m.kind, m.text, m.local_note, m.deleted, m.media_name, m.media_file
+                    m.author, m.kind, m.text, m.local_note, m.deleted, m.media_name, m.media_file,
+                    tm.note
              FROM topic_messages tm
              JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
              WHERE tm.topic_id = ?1
@@ -354,6 +394,7 @@ impl TopicBook {
                 deleted: row.get(9)?,
                 file_name: row.get(10)?,
                 file_path: row.get(11)?,
+                topic_note: row.get(12)?,
             })
         }) else {
             return Vec::new();
@@ -377,6 +418,10 @@ pub struct TopicsPane {
     search: Entity<TextInput>,
     adding: Entity<TextInput>,
     renaming: Entity<TextInput>,
+    /// The topic item note being written (fix482), and which
+    /// saved item it belongs to: chat and message id.
+    note_input: Entity<TextInput>,
+    note_for: Option<(ChatId, String)>,
     /// True for the right pane: it shows the open topic's saved
     /// messages; the left pane always shows the topic list.
     detail_only: bool,
@@ -442,11 +487,18 @@ impl TopicsPane {
             pane.submit_rename(text.clone(), window, cx);
         })
         .detach();
+        let note_input = cx.new(|cx| TextInput::new("Note on this item", cx));
+        cx.subscribe_in(&note_input, window, |pane, _, Submitted(text), window, cx| {
+            pane.submit_note(text.clone(), window, cx);
+        })
+        .detach();
         Self {
             book,
             search,
             adding,
             renaming,
+            note_input,
+            note_for: None,
             detail_only,
             rename_for: None,
             delete_for: None,
@@ -489,6 +541,20 @@ impl TopicsPane {
             self.renaming
                 .update(cx, |input, cx| input.clear(window, cx));
         }
+        cx.notify();
+    }
+
+    fn submit_note(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(topic_id), Some((chat, message_id))) =
+            (self.book.read(cx).open_topic(), self.note_for.clone())
+        {
+            self.book.update(cx, |book, cx| {
+                book.set_entry_note(topic_id, &chat, &message_id, Some(&text), cx)
+            });
+        }
+        self.note_for = None;
+        self.note_input
+            .update(cx, |input, cx| input.clear(window, cx));
         cx.notify();
     }
 
@@ -958,12 +1024,116 @@ impl TopicsPane {
                         .child(format!("{}: {note}", cx.tr("Note"))),
                 )
             })
+            // The note on this item in this topic (fix482):
+            // shown with Edit/Remove, or Add note when none.
+            .child(self.entry_note_row(topic, entry, theme, cx))
             .child(
                 div()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.muted))
                     .child(format!("{chat_title} · {}", stamp(entry.sent_at))),
             )
+    }
+
+    fn entry_note_row(
+        &self,
+        topic: &Topic,
+        entry: &TopicEntry,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let editing = self
+            .note_for
+            .as_ref()
+            .is_some_and(|(chat, id)| *chat == entry.chat && *id == entry.message_id);
+        if editing {
+            return div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(self.note_input.clone()))
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "topic-note-save-{}",
+                        entry.message_id
+                    )))
+                    .label(cx.tr("Save"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        let text = pane.note_input.read(cx).text().to_owned();
+                        pane.submit_note(text, window, cx);
+                    })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "topic-note-cancel-{}",
+                        entry.message_id
+                    )))
+                    .label(cx.tr("Cancel"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.note_for = None;
+                        cx.notify();
+                    })),
+                );
+        }
+        let (topic_id, chat, message_id) = (topic.id, entry.chat.clone(), entry.message_id.clone());
+        let existing = entry.topic_note.clone();
+        let mut row = div().flex().items_center().gap_2();
+        if let Some(note) = &existing {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.text))
+                    .child(format!("{}: {note}", cx.tr("Topic note"))),
+            );
+        } else {
+            row = row.child(div().flex_1());
+        }
+        let edit_chat = chat.clone();
+        let edit_id = message_id.clone();
+        let edit_note = existing.clone().unwrap_or_default();
+        row = row.child(
+            Button::new(SharedString::from(format!(
+                "topic-note-edit-{message_id}"
+            )))
+            .icon(Icon::Edit)
+            .label(if existing.is_some() {
+                cx.tr("Edit note")
+            } else {
+                cx.tr("Add note")
+            })
+            .size(ButtonSize::Small)
+            .variant(ButtonVariant::Ghost)
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                pane.note_for = Some((edit_chat.clone(), edit_id.clone()));
+                pane.note_input
+                    .update(cx, |input, cx| input.set_text(&edit_note, window, cx));
+                cx.notify();
+            })),
+        );
+        if existing.is_some() {
+            row = row.child(
+                Button::new(SharedString::from(format!(
+                    "topic-note-remove-{message_id}"
+                )))
+                .icon(Icon::Trash)
+                .label(cx.tr("Remove note"))
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.book.update(cx, |book, cx| {
+                        book.set_entry_note(topic_id, &chat, &message_id, None, cx)
+                    });
+                    cx.notify();
+                })),
+            );
+        }
+        row
     }
 
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -983,6 +1153,18 @@ impl TopicsPane {
                         .contains(&query)
                     || entry
                         .author
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query)
+                    || entry
+                        .topic_note
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query)
+                    || entry
+                        .local_note
                         .as_deref()
                         .unwrap_or_default()
                         .to_lowercase()
@@ -1321,6 +1503,18 @@ impl Render for TopicsPane {
                                 .unwrap_or_default()
                                 .to_lowercase()
                                 .contains(&query)
+                            || entry
+                                .topic_note
+                                .as_deref()
+                                .unwrap_or_default()
+                                .to_lowercase()
+                                .contains(&query)
+                            || entry
+                                .local_note
+                                .as_deref()
+                                .unwrap_or_default()
+                                .to_lowercase()
+                                .contains(&query)
                             || self
                                 .titles
                                 .get(&entry.chat)
@@ -1449,8 +1643,9 @@ mod tests {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO topic_messages VALUES (1,'1@s.whatsapp.net','A',999),
-             (2,'1@s.whatsapp.net','B',1)",
+            "INSERT INTO topic_messages (topic_id, chat, message_id, saved_at, note)
+             VALUES (1,'1@s.whatsapp.net','A',999,'check the pole'),
+             (2,'1@s.whatsapp.net','B',1,NULL)",
             [],
         )
         .unwrap();
@@ -1459,6 +1654,11 @@ mod tests {
         let names: Vec<&str> = book.topics().iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["New", "Old"], "received time, not saved time");
         assert_eq!(book.entries(2)[0].text.as_deref(), Some("new"));
+        assert_eq!(
+            book.entries(1)[0].topic_note.as_deref(),
+            Some("check the pole"),
+            "the item note rides on its saved item (fix482)"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

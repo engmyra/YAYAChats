@@ -64,10 +64,12 @@ impl MessageStore {
                 .note_matches(chats, query, Kind::Any, limit.saturating_mul(4))?
                 .into_iter()
                 .filter(|message| {
-                    message
-                        .local_note
-                        .as_deref()
-                        .is_some_and(|note| case.finds_words(note, query))
+                    // A topic item note (fix482) is not on the
+                    // message row; its SQL word test already ran.
+                    message.local_note.as_deref().is_none_or(|note| {
+                        case.finds_words(note, query)
+                            || matches!(case, Case::Insensitive)
+                    })
                 })
                 .collect();
             found.sort_by_key(|message| std::cmp::Reverse(message.sent_at));
@@ -179,6 +181,7 @@ impl MessageStore {
         let tests = vec![
             "(instr(lower(messages.text), ?) > 0 \
               OR instr(lower(messages.local_note), ?) > 0 \
+              OR instr(lower(topic_messages.note), ?) > 0 \
               OR instr(lower(topics.name), ?) > 0)";
             words.len()
         ]
@@ -187,6 +190,7 @@ impl MessageStore {
             .into_iter()
             .flat_map(|word| {
                 [
+                    Value::from(word.clone()),
                     Value::from(word.clone()),
                     Value::from(word.clone()),
                     Value::from(word),
@@ -231,15 +235,25 @@ impl MessageStore {
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let tests = vec!["instr(lower(messages.local_note), ?) > 0"; words.len()].join(" AND ");
-        let mut values: Vec<Value> = words.into_iter().map(Value::from).collect();
+        let tests = vec![
+            "(instr(lower(messages.local_note), ?) > 0 \
+              OR EXISTS (SELECT 1 FROM topic_messages \
+                WHERE topic_messages.chat = messages.chat \
+                AND topic_messages.message_id = messages.id \
+                AND instr(lower(topic_messages.note), ?) > 0))";
+            words.len()
+        ]
+        .join(" AND ");
+        let mut values: Vec<Value> = words
+            .into_iter()
+            .flat_map(|word| [Value::from(word.clone()), Value::from(word)])
+            .collect();
         let scope = scope(chats, &mut values);
         values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
         self.connection
             .prepare(&format!(
                 "SELECT messages.* FROM messages
-                 WHERE messages.local_note IS NOT NULL
-                   AND {tests}
+                 WHERE {tests}
                    AND {scope} AND {kind} AND messages.deleted = 0
                  ORDER BY messages.sent_at DESC LIMIT ?",
                 kind = kind.sql()
