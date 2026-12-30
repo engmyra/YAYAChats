@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, EventEmitter, PathPromptOptions, SharedString, Window, div, px, rgb, svg,
+    Context, Entity, EventEmitter, ObjectFit, PathPromptOptions, SharedString, Window, div, img,
+    px, rgb, svg,
 };
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
@@ -526,6 +527,10 @@ pub struct TopicsPane {
     remind_for: Option<(ChatId, String)>,
     remind_input: Entity<TextInput>,
     remind_bad: bool,
+    /// The item whose file preview shows (fix487), and the
+    /// PDF/Excel text read for it.
+    preview_for: Option<(ChatId, String)>,
+    preview_text: Option<String>,
     /// True for the right pane: it shows the open topic's saved
     /// messages; the left pane always shows the topic list.
     detail_only: bool,
@@ -615,6 +620,8 @@ impl TopicsPane {
             remind_for: None,
             remind_input,
             remind_bad: false,
+            preview_for: None,
+            preview_text: None,
             detail_only,
             rename_for: None,
             delete_for: None,
@@ -1174,6 +1181,31 @@ impl TopicsPane {
                                 .text_color(rgb(theme.text))
                                 .child(name),
                         )
+                        .when(
+                            entry.file_path.is_some()
+                                && preview_kind(entry).is_some(),
+                            |row| {
+                                let (chat, message_id) =
+                                    (entry.chat.clone(), entry.message_id.clone());
+                                let entry = entry.clone();
+                                row.child(
+                                    Button::new(SharedString::from(format!(
+                                        "topic-entry-preview-{message_id}"
+                                    )))
+                                    .label(cx.tr("Preview"))
+                                    .size(ButtonSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .selected(
+                                        self.preview_for
+                                            .as_ref()
+                                            .is_some_and(|(c, id)| *c == chat && *id == message_id),
+                                    )
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.toggle_preview(&entry, cx);
+                                    })),
+                                )
+                            },
+                        )
                         .when_some(path, |row, path| {
                             row.child(
                                 Button::new(SharedString::from(format!(
@@ -1199,6 +1231,12 @@ impl TopicsPane {
                         }),
                 )
             })
+            .when(
+                self.preview_for
+                    .as_ref()
+                    .is_some_and(|(chat, id)| *chat == entry.chat && *id == entry.message_id),
+                |card| card.child(self.preview_body(entry, theme, cx)),
+            )
             .when_some(entry.local_note.clone(), |card, note| {
                 card.child(
                     div()
@@ -1582,6 +1620,78 @@ impl TopicsPane {
                         )),
                 )
             })
+    }
+
+    fn toggle_preview(&mut self, entry: &TopicEntry, cx: &mut Context<Self>) {
+        let key = (entry.chat.clone(), entry.message_id.clone());
+        if self.preview_for.as_ref() == Some(&key) {
+            self.preview_for = None;
+            self.preview_text = None;
+            cx.notify();
+            return;
+        }
+        self.preview_for = Some(key);
+        self.preview_text = None;
+        let Some(path) = entry.file_path.clone().map(PathBuf::from) else {
+            cx.notify();
+            return;
+        };
+        if preview_kind(entry) == Some("photo") {
+            cx.notify();
+            return;
+        }
+        // PDF/Excel text is read off the UI thread (fix487).
+        cx.spawn(async move |pane, cx| {
+            let text = cx
+                .background_spawn(async move { read_preview_text(&path) })
+                .await;
+            let _ = pane.update(cx, |pane, cx| {
+                pane.preview_text = Some(text);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn preview_body(
+        &self,
+        entry: &TopicEntry,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        if preview_kind(entry) == Some("photo")
+            && let Some(path) = entry
+                .file_path
+                .clone()
+                .map(PathBuf::from)
+                .filter(|path| path.exists())
+        {
+            return div().child(
+                img(path)
+                    .id(SharedString::from(format!(
+                        "topic-preview-photo-{}",
+                        entry.message_id
+                    )))
+                    .w_full()
+                    .h(px(220.0))
+                    .rounded(px(10.0))
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(10.0))
+            .bg(rgb(theme.panel))
+            .text_size(px(13.0))
+            .line_height(px(18.0))
+            .text_color(rgb(theme.text))
+            .child(
+                self.preview_text
+                    .clone()
+                    .unwrap_or_else(|| cx.tr("Reading preview…").to_owned()),
+            )
     }
 
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -2668,4 +2778,50 @@ fn parse_reminder_time(typed: &str) -> Option<i64> {
         .earliest()?
         .timestamp();
     (at > chrono::Local::now().timestamp()).then_some(at)
+}
+
+
+/// What preview a saved file gets (fix487): a photo shows
+/// itself, a PDF or Excel sheet shows its first text.
+fn preview_kind(entry: &TopicEntry) -> Option<&'static str> {
+    let name = entry
+        .file_name
+        .as_deref()
+        .or(entry.file_path.as_deref())
+        .unwrap_or_default()
+        .to_lowercase();
+    if entry.kind == "Photo"
+        || [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+    {
+        Some("photo")
+    } else if name.ends_with(".pdf") {
+        Some("pdf")
+    } else if name.ends_with(".xlsx") {
+        Some("excel")
+    } else {
+        None
+    }
+}
+
+fn read_preview_text(path: &Path) -> String {
+    let text = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        crate::pdf::PdfDocument::open(path)
+            .and_then(|doc| doc.page_text(0))
+            .unwrap_or_default()
+    } else {
+        crate::office::read_text_document(path, crate::office::DocumentKind::Xlsx)
+            .map(|doc| doc.plain_text())
+            .unwrap_or_default()
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        "No readable text in the first page or sheet. Open the file to see it whole.".to_owned()
+    } else {
+        text.chars().take(1200).collect()
+    }
 }
