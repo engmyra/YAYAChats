@@ -66,7 +66,7 @@ impl MessageLog {
         ) {
             return;
         }
-        natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
+        natizap_ui::log_note(&format!("download press: {}", super::tag(&fetch.message_id)));
         self.fetch(fetch, Then::Manual, cx);
     }
 
@@ -88,7 +88,7 @@ impl MessageLog {
         if self.saved_file(&fetch).is_some() || under_way || self.is_gone(&fetch.message_id) {
             return;
         }
-        natizap_ui::log_note(&format!("download press: {}", fetch.message_id));
+        natizap_ui::log_note(&format!("download press: {}", super::tag(&fetch.message_id)));
         self.fetch(fetch, Then::Manual, cx);
     }
 
@@ -526,6 +526,26 @@ impl MessageLog {
             }
             return;
         }
+        // A message this account sent whose file_sha256 is not the 32
+        // bytes a download needs can never download: every open of its
+        // chat asked again and wrote the same refusal into the log
+        // (fix451). It is gone the first time it is asked for, with one
+        // line, and nothing asks again.
+        if fetch.origin.from_me && fetch.media.file_sha256.len() != 32 {
+            self.failed.gone.insert(fetch.message_id.clone());
+            self.failed.fetches.remove(&fetch.message_id);
+            self.failed.resting.remove(&fetch.message_id);
+            natizap_ui::log_note(&format!(
+                "own media left alone: no usable sha256: {}",
+                super::tag(&fetch.message_id)
+            ));
+            if then == Then::PlaySound {
+                cx.emit(SoundFailed {
+                    message_id: fetch.message_id.clone(),
+                });
+            }
+            return;
+        }
         // One the user asked for is tried again even if it failed before,
         // as a tap on it does on the phone.
         if then != Then::Keep && self.failed.fetches.remove(&fetch.message_id) {
@@ -876,7 +896,11 @@ impl MessageLog {
                             log.send_input(Input::from(MessageChange::MediaGone {
                                 message_id: message_id.clone(),
                             }));
-                            natizap_ui::log_note(&format!("media gone: {message_id}: {refusal}"));
+                            natizap_ui::log_note(&format!(
+                                "media gone: {}: {}",
+                                super::tag(&message_id),
+                                super::without_links(&refusal.to_string())
+                            ));
                         } else {
                             // Rest, remembered in the store: no
                             // scan, refresh, reconnect or restart
@@ -903,12 +927,14 @@ impl MessageLog {
                             }));
                             log.schedule_rest_wake(cx);
                             natizap_ui::log_note(&format!(
-                                "media {}: {message_id}: {refusal}",
+                                "media {}: {}: {}",
                                 if refusal == Refusal::Refused {
                                     "refused"
                                 } else {
                                     "download failed"
-                                }
+                                },
+                                super::tag(&message_id),
+                                super::without_links(&refusal.to_string())
                             ));
                         }
                         if let Some(waiting) = log.fetching.get_mut(&message_id) {
@@ -976,7 +1002,7 @@ impl MessageLog {
             if let Some(waiting) = self.fetching.get_mut(&id) {
                 waiting.clear();
             }
-            natizap_ui::log_note(&format!("download stalled, giving up: {id}"));
+            natizap_ui::log_note(&format!("download stalled, giving up: {}", super::tag(&id)));
             self.fail_job(&id, "the download stalled");
             self.failed.fetches.insert(id);
             self.schedule_failed_expiry(cx);
@@ -1203,7 +1229,7 @@ impl MessageLog {
             })
             .detach();
         }
-        natizap_ui::log_note(&format!("media renamed: {} -> {name}", file.display()));
+        natizap_ui::log_note(&format!("media renamed: {} -> {name}", super::tag(&file.display().to_string())));
         cx.notify();
         Ok(new_file)
     }
@@ -1388,7 +1414,7 @@ impl MessageLog {
             natizap_ui::log_note(&format!(
                 "history recovery: {} indexed media bubbles rebuilt from disk for chat={}",
                 changes.len(),
-                chat.id.as_str()
+                super::tag(chat.id.as_str())
             ));
             // Bulk lane, one transaction: filing these ahead of
             // the chat's own Open, one transaction each, blanked

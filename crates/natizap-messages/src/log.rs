@@ -1607,3 +1607,60 @@ mod forward_tests {
         assert_eq!(blank.note, None);
     }
 }
+
+/// A short, stable tag for a message id or an address, for a log line:
+/// the same one reads the same in every line, and no raw id — with the
+/// chat, the number or the link behind it — lands in a log the user may
+/// send on (fix451).
+pub(crate) fn tag(id: &str) -> String {
+    // FNV-1a, 64-bit: cheap, and not the id back again.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:08x}", hash >> 32)
+}
+
+/// `words` with every link taken out: a client's refusal can quote the
+/// address it refused, and the log is a file the user sends to someone
+/// (fix451).
+pub(crate) fn without_links(words: &str) -> String {
+    words
+        .split_whitespace()
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                "<link>"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod log_line_tests {
+    use super::{tag, without_links};
+
+    #[test]
+    fn a_tag_names_the_same_id_the_same_way_and_never_shows_it() {
+        let id = "3EB0A1B2C3D4E5F6A7B8@s.whatsapp.net";
+        assert_eq!(tag(id), tag(id));
+        assert_ne!(tag(id), tag("3EB0A1B2C3D4E5F6A7B9@s.whatsapp.net"));
+        assert!(!tag(id).contains('@'));
+        assert!(!tag(id).contains("3EB0"));
+        assert_eq!(tag(id).len(), 8);
+    }
+
+    #[test]
+    fn a_link_never_reaches_the_log() {
+        let said = "GET https://mmg.whatsapp.net/v/t62/x failed";
+        let line = without_links(said);
+        assert!(!line.contains("https://"));
+        assert!(line.contains("<link>"));
+        assert!(line.contains("failed"));
+        assert_eq!(without_links("plain refusal"), "plain refusal");
+    }
+}
