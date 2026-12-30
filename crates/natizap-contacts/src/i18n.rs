@@ -160,6 +160,52 @@ pub const PT_BR: Catalog = &[
     ("Add members", "Adicionar membros"),
     ("Invite via link", "Convidar por link"),
     ("Reset link", "Redefinir link"),
+    ("Group link", "Link do grupo"),
+    ("Copy link", "Copiar link"),
+    ("Forward link via WhatsApp", "Encaminhar link pelo WhatsApp"),
+    ("Share link", "Compartilhar link"),
+    ("QR code", "Código QR"),
+    ("Get link", "Obter link"),
+    ("Loading link…", "Carregando link…"),
+    ("Manage permissions", "Gerenciar permissões"),
+    ("Done", "Concluído"),
+    (
+        "Only admins have access to this link here.",
+        "Somente admins têm acesso a este link aqui.",
+    ),
+    (
+        "Any member can share this link here.",
+        "Qualquer membro pode compartilhar este link aqui.",
+    ),
+    (
+        "People need admin approval to join this group.",
+        "As pessoas precisam de aprovação de um admin para entrar neste grupo.",
+    ),
+    (
+        "People do not need admin approval to join this group.",
+        "As pessoas não precisam de aprovação de um admin para entrar neste grupo.",
+    ),
+    ("Reset group link?", "Redefinir o link do grupo?"),
+    (
+        "The old link will stop working. Anyone with it will no longer be able to join; the new link is copied for you.",
+        "O link antigo deixará de funcionar. Quem o tiver não poderá mais entrar; o novo link é copiado para você.",
+    ),
+    (
+        "Link copied — paste it anywhere to share",
+        "Link copiado — cole em qualquer lugar para compartilhar",
+    ),
+    (
+        "QR code could not be made for this link.",
+        "Não foi possível criar o código QR deste link.",
+    ),
+    (
+        "Group link sent to {count} chats.",
+        "Link do grupo enviado para {count} conversas.",
+    ),
+    (
+        "Group link sent to {sent}; {failed} could not be reached.",
+        "Link do grupo enviado para {sent}; {failed} não puderam ser alcançados.",
+    ),
     ("Link copied", "Link copiado"),
     (
         "Only admins can send messages",
@@ -199,12 +245,12 @@ pub const PT_BR: Catalog = &[
         "Link de convite enviado para {count}. Eles entram tocando nele; compartilhe mensagens recentes somente depois que entrarem.",
     ),
     (
-        "The invite link could not be sent. Copy it from Invite via link and send it to them yourself.",
-        "Não foi possível enviar o link de convite. Copie em Convidar por link e envie você mesmo.",
+        "The invite link could not be sent. Copy it from Group link and send it to them yourself.",
+        "Não foi possível enviar o link de convite. Copie em Link do grupo e envie você mesmo.",
     ),
     (
-        "Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.",
-        "Link de convite enviado para {sent}; {failed} não puderam ser alcançados. Copie em Convidar por link para eles.",
+        "Invite link sent to {sent}; {failed} could not be reached. Copy it from Group link for them.",
+        "Link de convite enviado para {sent}; {failed} não puderam ser alcançados. Copie em Link do grupo para eles.",
     ),
     (
         "{count} could not be added: their privacy settings do not allow being added. They are not in the group and received nothing. Invite link copied: send it to them, and share recent messages only after they join.",

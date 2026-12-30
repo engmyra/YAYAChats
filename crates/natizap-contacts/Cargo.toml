@@ -13,6 +13,7 @@ natizap-profiles.workspace = true
 natizap-protocol.workspace = true
 natizap-ui.workspace = true
 chrono.workspace = true
+qrcode.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 

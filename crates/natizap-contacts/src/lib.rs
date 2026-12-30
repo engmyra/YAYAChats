@@ -24,7 +24,8 @@ mod upcoming;
 pub use add_contact::ContactSaveRequested;
 pub use crm::{ContactNotes, ContactNotesChanged, ContactNotesExportRequested, ContactTag};
 pub use group_admin::{
-    GroupRenamed, HistoryShareRequested, InviteLinkSendRequested, MembersAddRequested,
+    GroupLinkForwardRequested, GroupRenamed, HistoryShareRequested, InviteLinkSendRequested,
+    MembersAddRequested,
 };
 pub use groups_in_common::GroupsInCommon;
 pub use i18n::PT_BR;

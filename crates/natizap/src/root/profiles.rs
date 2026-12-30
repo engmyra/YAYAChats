@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, SharedString, Window};
-use natizap_chats::{CrmEntry, CrmTag};
+use natizap_chats::{ChatPicker, ChatsPicked, CrmEntry, CrmTag, PickerDismissed};
 use natizap_contacts::{
     BubbleToggled, BusinessNamed, ChatSettings, ChatSummary, ChatWanted, ContactNotes,
     ContactNotesChanged, ContactNotesExportRequested, ContactSaveRequested, ContactTag,
-    DisappearingChosen, FavouriteToggled, GroupRenamed, HistoryShareRequested,
-    InviteLinkSendRequested, MediaRequested, MuteToggled, PersonOpened, ProfileClosed,
-    ProfilePanel, StarredRequested, Tile, TileOpened,
+    DisappearingChosen, FavouriteToggled, GroupLinkForwardRequested, GroupRenamed,
+    HistoryShareRequested, InviteLinkSendRequested, MediaRequested, MuteToggled, PersonOpened,
+    ProfileClosed, ProfilePanel, StarredRequested, Tile, TileOpened,
 };
 use natizap_messages::{ConversationView, HeaderNotes, HeaderTag, OpenChat, ProfileRequested};
 use natizap_protocol::{ActionError, ChatId};
@@ -566,6 +566,54 @@ impl Root {
                             shown.update(cx, |panel, cx| panel.invite_link_done(sent, failed, cx));
                     })
                     .detach();
+                },
+            )
+            .detach();
+            // Forward link via WhatsApp, from the Group link drop
+            // list: the chat picker chooses, the message log sends.
+            cx.subscribe_in(
+                panel,
+                window,
+                move |root, panel, request: &GroupLinkForwardRequested, window, cx| {
+                    let text = request.text.clone();
+                    let (chats, pictures) = (root.chats.clone(), root.pictures.clone());
+                    let picker = cx.new(|cx| {
+                        ChatPicker::new(cx.tr("Forward to"), chats, pictures, window, cx)
+                    });
+                    let (messages, shown) = (root.messages.clone(), panel.clone());
+                    cx.subscribe(&picker, move |root, _, picked: &ChatsPicked, cx| {
+                        root.picker = None;
+                        let (messages, shown, text) =
+                            (messages.clone(), shown.clone(), text.clone());
+                        let picked_chats = picked.chats.clone();
+                        cx.spawn(async move |_, cx| {
+                            let (mut sent, mut failed) = (0_usize, 0_usize);
+                            for chat in picked_chats {
+                                let sending = cx.update(|cx| {
+                                    messages.update(cx, |log, cx| {
+                                        log.send_to(chat.clone(), text.clone(), cx)
+                                    })
+                                });
+                                match sending.await {
+                                    Ok(_) => sent += 1,
+                                    Err(_) => failed += 1,
+                                }
+                            }
+                            let _ = shown.update(cx, |panel, cx| {
+                                panel.group_link_forward_done(sent, failed, cx)
+                            });
+                        })
+                        .detach();
+                        cx.notify();
+                    })
+                    .detach();
+                    cx.subscribe(&picker, |root, _, _: &PickerDismissed, cx| {
+                        root.picker = None;
+                        cx.notify();
+                    })
+                    .detach();
+                    root.picker = Some(picker);
+                    cx.notify();
                 },
             )
             .detach();

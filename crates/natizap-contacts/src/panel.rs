@@ -339,6 +339,7 @@ impl Render for ProfilePanel {
                             })
                             .child(self.picture(cx))
                             .child(self.identity(theme, cx))
+                            .children(self.group_link_section(cx))
                             .children(self.message_button(cx))
                             .children(self.copy_actions(theme, cx))
                             .children(self.add_contact_section(cx))

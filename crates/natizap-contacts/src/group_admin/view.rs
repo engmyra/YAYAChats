@@ -36,8 +36,6 @@ impl ProfilePanel {
         if group.own_admin || self.is_member(cx) {
             section = section.children(self.joining_rows(
                 can_add_members(group.own_admin, group.add_members),
-                can_share_invite(group.own_admin, group.share_invite),
-                group.own_admin,
                 theme,
                 cx,
             ));
@@ -178,17 +176,200 @@ impl ProfilePanel {
         })))
     }
 
-    /// The rows bringing people in, as far as this account may use them:
-    /// adding people, and the invite link once shown. Resetting the link
-    /// stays an admin's, even where sharing it is everyone's.
-    fn joining_rows(
-        &self,
-        can_add: bool,
-        can_invite: bool,
-        own_admin: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// The collapsed Group link drop list, directly under the group
+    /// name and member count, before Description: every link option
+    /// inside it, nothing loose. Collapsed until pressed.
+    pub(crate) fn group_link_section(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let group = self.group.clone()?;
+        if !group.own_admin && !self.is_member(cx) {
+            return None;
+        }
+        let theme = *cx.theme();
+        let can_invite = can_share_invite(group.own_admin, group.share_invite);
+        let open = self.admin.link_open;
+        let mut section = div().w_full().flex().flex_col().child(
+            clickable(
+                row(Icon::Link, cx.tr("Group link"), theme).child(
+                    div().flex_none().text_color(rgb(theme.muted)).child(
+                        svg()
+                            .path(if open {
+                                Icon::ChevronUp.path()
+                            } else {
+                                Icon::ChevronDown.path()
+                            })
+                            .size(px(16.0)),
+                    ),
+                ),
+                "group-link",
+                theme,
+            )
+            .on_click(cx.listener(move |panel, _, _, cx| {
+                panel.toggle_group_link(can_invite, cx);
+            })),
+        );
+        if !open {
+            return Some(section);
+        }
+        // Inside the drop list, indented under its title.
+        let mut inside = div().w_full().flex().flex_col().pl(px(20.0));
+        if !can_invite {
+            inside = inside.child(note_line(
+                cx.tr("Only admins have access to this link here."),
+                theme,
+            ));
+        } else if let Some(link) = self.admin.invite.clone() {
+            inside = inside.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.link))
+                    .child(link.clone()),
+            );
+            inside = inside
+                .child(link_row(
+                    Icon::Copy,
+                    "Copy link",
+                    "group-link-copy",
+                    theme,
+                    cx,
+                    |panel, cx| panel.copy_group_link(cx),
+                ))
+                .child(link_row(
+                    Icon::Forward,
+                    "Forward link via WhatsApp",
+                    "group-link-forward",
+                    theme,
+                    cx,
+                    |panel, cx| panel.forward_group_link(cx),
+                ))
+                .child(link_row(
+                    Icon::Link,
+                    "Share link",
+                    "group-link-share",
+                    theme,
+                    cx,
+                    |panel, cx| panel.share_group_link(cx),
+                ))
+                .child(link_row(
+                    Icon::Camera,
+                    "QR code",
+                    "group-link-qr",
+                    theme,
+                    cx,
+                    |panel, cx| {
+                        panel.admin.show_link_qr = !panel.admin.show_link_qr;
+                        natizap_ui::log_note(&format!(
+                            "group link qr shown={}",
+                            panel.admin.show_link_qr
+                        ));
+                        cx.notify();
+                    },
+                ));
+            if self.admin.show_link_qr {
+                inside = inside.child(qr_block(&link, theme, cx));
+            }
+            if group.own_admin {
+                inside = inside.child(
+                    clickable(
+                        row(Icon::Block, cx.tr("Reset link"), theme),
+                        "group-link-reset",
+                        theme,
+                    )
+                    .text_color(rgb(theme.alert))
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.admin.confirm_reset_link = true;
+                        cx.notify();
+                    })),
+                );
+            }
+        } else if self.admin.busy {
+            inside = inside.child(note_line(cx.tr("Loading link…"), theme));
+        } else {
+            inside = inside.child(link_row(
+                Icon::Link,
+                "Get link",
+                "group-link-get",
+                theme,
+                cx,
+                |panel, cx| panel.invite_link_copy(false, false, cx),
+            ));
+        }
+        // Manage permissions, inside the same drop list.
+        let approval = group.approval;
+        let admins_only_link = group.share_invite != Some(Who::Everyone);
+        let mut manage = div()
+            .w_full()
+            .px_2()
+            .pt_3()
+            .pb_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(14.5))
+                    .text_color(rgb(theme.text))
+                    .child(cx.tr("Manage permissions")),
+            );
+        if group.own_admin {
+            manage = manage.child(
+                Button::new("group-link-permissions-edit")
+                    .label(cx.tr(if self.admin.link_permissions_edit {
+                        "Done"
+                    } else {
+                        "Edit"
+                    }))
+                    .variant(ButtonVariant::Secondary)
+                    .size(ButtonSize::Small)
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.admin.link_permissions_edit = !panel.admin.link_permissions_edit;
+                        cx.notify();
+                    })),
+            );
+        }
+        inside = inside.child(manage);
+        if self.admin.link_permissions_edit && group.own_admin {
+            inside =
+                inside
+                    .child(Self::approval_row(approval, true, cx))
+                    .child(Self::permission_row(
+                        GroupRule::AdminsOnlyInvite,
+                        "Share group invite",
+                        Icon::Link,
+                        group.share_invite,
+                        true,
+                        cx,
+                    ));
+        } else {
+            inside = inside
+                .child(note_line(
+                    cx.tr(if approval {
+                        "People need admin approval to join this group."
+                    } else {
+                        "People do not need admin approval to join this group."
+                    }),
+                    theme,
+                ))
+                .child(note_line(
+                    cx.tr(if admins_only_link {
+                        "Only admins have access to this link here."
+                    } else {
+                        "Any member can share this link here."
+                    }),
+                    theme,
+                ));
+        }
+        section = section.child(inside);
+        Some(section)
+    }
+
+    /// The row bringing people in directly. The invite link lives
+    /// in the collapsed Group link drop list under the group name,
+    /// not as loose rows here.
+    fn joining_rows(&self, can_add: bool, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         if can_add {
             rows.push(
@@ -199,49 +380,6 @@ impl ProfilePanel {
                 )
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(MembersAddRequested)))
                 .into_any_element(),
-            );
-        }
-        if can_invite {
-            rows.push(
-                clickable(
-                    row(Icon::Link, cx.tr("Invite via link"), theme),
-                    "invite",
-                    theme,
-                )
-                .on_click(cx.listener(|panel, _, _, cx| panel.invite_link(false, cx)))
-                .into_any_element(),
-            );
-        }
-        if let Some(link) = self.admin.invite.clone() {
-            rows.push(
-                div()
-                    .w_full()
-                    .pl(px(44.0))
-                    .pb_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.0))
-                            .text_color(rgb(theme.link))
-                            .child(link),
-                    )
-                    .when(own_admin, |row| {
-                        row.child(
-                            Button::new("reset-invite")
-                                .label(cx.tr("Reset link"))
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Small)
-                                .on_click(cx.listener(|panel, _, _, cx| {
-                                    panel.invite_link(true, cx);
-                                })),
-                        )
-                    })
-                    .into_any_element(),
             );
         }
         rows
@@ -258,14 +396,12 @@ impl ProfilePanel {
         let can_change = group.own_admin;
         let open = self.admin.permissions;
         let who = |admins: bool| Some(if admins { Who::Admins } else { Who::Everyone });
-        let (add, invite, send, history, edit) = (
+        let (add, send, history, edit) = (
             group.add_members,
-            group.share_invite,
             who(group.admins_only),
             group.share_history,
             who(group.locked),
         );
-        let approval = group.approval;
         let mut section = div().w_full().flex().flex_col().child(
             clickable(
                 row(Icon::Settings, cx.tr("Group permissions"), theme).child(
@@ -297,15 +433,6 @@ impl ProfilePanel {
                 can_change,
                 cx,
             ))
-            .child(Self::permission_row(
-                GroupRule::AdminsOnlyInvite,
-                "Share group invite",
-                Icon::Link,
-                invite,
-                can_change,
-                cx,
-            ))
-            .child(Self::approval_row(approval, can_change, cx))
             .child(Self::heading("Messaging", theme, cx))
             .child(Self::permission_row(
                 GroupRule::AdminsOnlySend,
@@ -586,6 +713,31 @@ impl ProfilePanel {
         if let Some(position) = self.admin.picture_menu {
             shown.push(self.picture_menu(position, cx));
         }
+        if self.admin.confirm_reset_link {
+            let (stay, reset) = (cx.weak_entity(), cx.weak_entity());
+            let close = move |_: &mut Window, cx: &mut App| {
+                let _ = stay.update(cx, |panel, cx| {
+                    panel.admin.confirm_reset_link = false;
+                    cx.notify();
+                });
+            };
+            shown.push(
+                AlertDialog::new(cx.tr("Reset group link?"), close.clone())
+                    .description(cx.tr(
+                        "The old link will stop working. Anyone with it will no longer be able to join; the new link is copied for you.",
+                    ))
+                    .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)
+                    .action(cx.tr("Reset link"), ButtonVariant::Danger, move |_, cx| {
+                        let _ = reset.update(cx, |panel, cx| {
+                            panel.admin.confirm_reset_link = false;
+                            panel.admin.show_link_qr = false;
+                            natizap_ui::log_note("group link reset confirmed");
+                            panel.invite_link(true, cx);
+                        });
+                    })
+                    .into_any_element(),
+            );
+        }
         if self.admin.confirm_leave {
             let (stay, leave) = (cx.weak_entity(), cx.weak_entity());
             let close = move |_: &mut Window, cx: &mut App| {
@@ -632,6 +784,66 @@ impl ProfilePanel {
         }
         menu.at(position).into_any_element()
     }
+}
+
+/// A muted line inside the Group link drop list.
+fn note_line(text: &'static str, theme: Theme) -> Div {
+    div()
+        .w_full()
+        .px_2()
+        .py_1()
+        .text_size(px(13.0))
+        .text_color(rgb(theme.muted))
+        .child(text)
+}
+
+/// One option row inside the Group link drop list.
+fn link_row(
+    icon: Icon,
+    label: &'static str,
+    id: &'static str,
+    theme: Theme,
+    cx: &mut Context<ProfilePanel>,
+    action: impl Fn(&mut ProfilePanel, &mut Context<ProfilePanel>) + 'static,
+) -> gpui::Stateful<Div> {
+    clickable(row(icon, cx.tr(label), theme), id, theme)
+        .on_click(cx.listener(move |panel, _, _, cx| action(panel, cx)))
+}
+
+/// The group link as a QR code, dark on white so phones read it.
+fn qr_block(link: &str, theme: Theme, cx: &mut Context<ProfilePanel>) -> Div {
+    let Ok(code) = qrcode::QrCode::new(link.as_bytes()) else {
+        return note_line(cx.tr("QR code could not be made for this link."), theme);
+    };
+    let width = code.width();
+    let dark: Vec<bool> = code
+        .to_colors()
+        .into_iter()
+        .map(|color| color == qrcode::Color::Dark)
+        .collect();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "QR codes are at most 177 modules wide, exactly representable in f32"
+    )]
+    let module = px(196.0 / width as f32);
+    let ink = if theme.is_light() {
+        theme.text
+    } else {
+        theme.deep
+    };
+    div().w_full().px_2().py_2().flex().justify_center().child(
+        div()
+            .flex_none()
+            .p(px(12.0))
+            .bg(rgb(0xff_ff_ff))
+            .rounded_2xl()
+            .children(dark.chunks(width).map(|row| {
+                div().flex().children(
+                    row.iter()
+                        .map(|&is_dark| div().size(module).when(is_dark, |m| m.bg(rgb(ink)))),
+                )
+            })),
+    )
 }
 
 /// Whether this account may add people, as zapfast gates it

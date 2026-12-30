@@ -5477,6 +5477,7 @@ dependencies = [
  "natizap-profiles",
  "natizap-protocol",
  "natizap-ui",
+ "qrcode",
  "tracing",
 ]
 

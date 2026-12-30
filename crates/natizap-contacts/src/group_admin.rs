@@ -50,6 +50,15 @@ pub struct InviteLinkSendRequested {
     pub text: String,
 }
 
+/// The user wants the group link forwarded through the chat picker:
+/// the app asks which chats, sends `text` to each, then answers with
+/// [`ProfilePanel::group_link_forward_done`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupLinkForwardRequested {
+    /// The message carrying the link.
+    pub text: String,
+}
+
 /// The group was renamed here and WhatsApp took it: the chat list, the
 /// header and every tab showing the group have to say the new name
 /// without being reopened.
@@ -114,11 +123,20 @@ pub(crate) struct Admin {
     pub(crate) confirm_leave: bool,
     /// The group's permissions are open in its profile.
     pub(crate) permissions: bool,
+    /// The collapsed Group link drop list under the group name is open.
+    pub(crate) link_open: bool,
+    /// Manage permissions inside Group link is being edited.
+    pub(crate) link_permissions_edit: bool,
+    /// Resetting the group link is being confirmed.
+    pub(crate) confirm_reset_link: bool,
+    /// The group link QR code is shown inside Group link.
+    pub(crate) show_link_qr: bool,
 }
 
 impl EventEmitter<MembersAddRequested> for ProfilePanel {}
 impl EventEmitter<HistoryShareRequested> for ProfilePanel {}
 impl EventEmitter<InviteLinkSendRequested> for ProfilePanel {}
+impl EventEmitter<GroupLinkForwardRequested> for ProfilePanel {}
 impl EventEmitter<GroupRenamed> for ProfilePanel {}
 
 impl ProfilePanel {
@@ -634,6 +652,14 @@ impl ProfilePanel {
 
     /// Shows the invite link, a new one when `reset`, and copies it.
     pub(crate) fn invite_link(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.invite_link_copy(reset, true, cx);
+    }
+
+    /// Fetches the invite link, copying it only when `copy` asks:
+    /// opening the Group link drop list shows it without touching
+    /// the clipboard. The link itself is never logged.
+    pub(crate) fn invite_link_copy(&mut self, reset: bool, copy: bool, cx: &mut Context<Self>) {
+        natizap_ui::log_note(&format!("group link fetch reset={reset} copy={copy}"));
         let asking = self
             .protocol
             .read(cx)
@@ -641,14 +667,83 @@ impl ProfilePanel {
         self.run_change_reload(
             asking,
             "Could not get the invite link: {error}",
-            |panel, link: String, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+            move |panel, link: String, cx| {
+                natizap_ui::log_note(&format!("group link fetched reset={reset}"));
+                if copy {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                    panel.admin.note = Some(cx.tr("Link copied").into());
+                }
                 panel.admin.invite = Some(link);
-                panel.admin.note = Some(cx.tr("Link copied").into());
             },
             false,
             cx,
         );
+    }
+
+    /// Opens or closes the Group link drop list under the group
+    /// name, fetching the link the first time it opens where this
+    /// account may see it.
+    pub(crate) fn toggle_group_link(&mut self, can_invite: bool, cx: &mut Context<Self>) {
+        self.admin.link_open = !self.admin.link_open;
+        natizap_ui::log_note(&format!(
+            "group link section open={} can_invite={can_invite}",
+            self.admin.link_open
+        ));
+        if self.admin.link_open && can_invite && self.admin.invite.is_none() && !self.admin.busy {
+            self.invite_link_copy(false, false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Copies the group link, fetching it first when not held yet.
+    pub(crate) fn copy_group_link(&mut self, cx: &mut Context<Self>) {
+        natizap_ui::log_note("group link copy pressed");
+        self.copy_invite_link(cx);
+    }
+
+    /// Share link on this computer copies it, ready to paste
+    /// anywhere; there is no system share sheet to hand it to.
+    pub(crate) fn share_group_link(&mut self, cx: &mut Context<Self>) {
+        natizap_ui::log_note("group link share pressed");
+        if let Some(link) = self.admin.invite.clone() {
+            cx.write_to_clipboard(ClipboardItem::new_string(link));
+            self.admin.note = Some(cx.tr("Link copied — paste it anywhere to share").into());
+            cx.notify();
+        } else {
+            self.invite_link(false, cx);
+        }
+    }
+
+    /// Forwards the group link through the chat picker.
+    pub(crate) fn forward_group_link(&mut self, cx: &mut Context<Self>) {
+        let Some(link) = self.admin.invite.clone() else {
+            self.invite_link_copy(false, false, cx);
+            return;
+        };
+        natizap_ui::log_note("group link forward picker requested");
+        let text = format!("Join {}: {link}", self.title);
+        cx.emit(GroupLinkForwardRequested { text });
+    }
+
+    /// Forwarding the group link ended: say how many chats got it.
+    pub fn group_link_forward_done(&mut self, sent: usize, failed: usize, cx: &mut Context<Self>) {
+        natizap_ui::log_note(&format!(
+            "group link forward done sent={sent} failed={failed}"
+        ));
+        self.admin.note = Some(if failed == 0 {
+            fill(
+                cx.tr("Group link sent to {count} chats."),
+                &[("count", &sent.to_string())],
+            )
+            .into()
+        } else {
+            fill(
+                cx.tr("Group link sent to {sent}; {failed} could not be reached."),
+                &[("sent", &sent.to_string()), ("failed", &failed.to_string())],
+            )
+            .into()
+        });
+        cx.notify();
     }
 
     /// Who could not be added, by name and reason, as zapfast
@@ -761,13 +856,13 @@ impl ProfilePanel {
             .into()
         } else if sent.is_empty() {
             cx.tr(
-                "The invite link could not be sent. Copy it from Invite via link and send it to them yourself.",
+                "The invite link could not be sent. Copy it from Group link and send it to them yourself.",
             )
             .into()
         } else {
             fill(
                 cx.tr(
-                    "Invite link sent to {sent}; {failed} could not be reached. Copy it from Invite via link for them.",
+                    "Invite link sent to {sent}; {failed} could not be reached. Copy it from Group link for them.",
                 ),
                 &[
                     ("sent", &sent.len().to_string()),
