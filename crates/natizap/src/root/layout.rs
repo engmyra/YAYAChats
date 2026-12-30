@@ -55,6 +55,10 @@ impl Root {
             // Tasks: the list on the left, the picked task's details
             // docked as the fixed right panel in place of the empty
             // "pick a task" area.
+            _ if self.place == Place::Topics => match &self.places.topics_detail {
+                Some(detail) => area.child(div().flex_1().min_h_0().child(detail.clone())),
+                None => area.child(home(self.place, *cx.theme(), cx)),
+            },
             _ if self.place == Place::Tasks => match &self.places.tasks_detail {
                 Some(detail) => area.child(div().flex_1().min_h_0().child(detail.clone())),
                 None => area.child(home(self.place, *cx.theme(), cx)),

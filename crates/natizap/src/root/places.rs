@@ -20,6 +20,8 @@ pub(super) struct PlaceViews {
     pub(super) calendar: Option<Entity<CalendarPane>>,
     pub(super) tasks: Option<Entity<TasksPane>>,
     pub(super) topics: Option<Entity<TopicsPane>>,
+    /// The open topic's saved messages, in the right pane (fix474).
+    pub(super) topics_detail: Option<Entity<TopicsPane>>,
     /// The picked task's details, docked in the right panel.
     pub(super) tasks_detail: Option<Entity<TasksPane>>,
     /// The channels followed, and the open channel's posts.

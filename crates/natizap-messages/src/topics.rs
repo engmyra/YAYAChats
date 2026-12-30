@@ -60,6 +60,9 @@ pub struct TopicEntry {
 pub struct TopicBook {
     path: PathBuf,
     topics: Vec<Topic>,
+    /// The topic open in the right pane, shared by the list pane
+    /// and the detail pane (fix474).
+    open_topic: Option<i64>,
 }
 
 impl std::fmt::Debug for TopicBook {
@@ -108,6 +111,7 @@ impl TopicBook {
         let mut book = Self {
             path,
             topics: Vec::new(),
+            open_topic: None,
         };
         book.reload();
         book
@@ -118,6 +122,18 @@ impl TopicBook {
     #[must_use]
     pub fn topics(&self) -> &[Topic] {
         &self.topics
+    }
+
+    /// The topic open in the right pane, if one is.
+    #[must_use]
+    pub fn open_topic(&self) -> Option<i64> {
+        self.open_topic
+    }
+
+    /// Opens a topic in the right pane, or closes it with `None`.
+    pub fn set_open_topic(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        self.open_topic = id;
+        cx.notify();
     }
 
     fn reload(&mut self) {
@@ -355,8 +371,9 @@ pub struct TopicsPane {
     search: Entity<TextInput>,
     adding: Entity<TextInput>,
     renaming: Entity<TextInput>,
-    /// The topic open, showing its saved messages.
-    open: Option<i64>,
+    /// True for the right pane: it shows the open topic's saved
+    /// messages; the left pane always shows the topic list.
+    detail_only: bool,
     /// The topic being renamed, its name in `renaming`.
     rename_for: Option<i64>,
     /// The topic asking to be deleted.
@@ -370,7 +387,7 @@ pub struct TopicsPane {
 impl std::fmt::Debug for TopicsPane {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TopicsPane")
-            .field("open", &self.open)
+            .field("detail_only", &self.detail_only)
             .finish_non_exhaustive()
     }
 }
@@ -380,6 +397,24 @@ impl EventEmitter<TopicMessageOpened> for TopicsPane {}
 impl TopicsPane {
     /// Shows `book`'s topics.
     pub fn new(book: Entity<TopicBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_role(book, false, window, cx)
+    }
+
+    /// The right pane: the open topic's saved messages.
+    pub fn detail(
+        book: Entity<TopicBook>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_role(book, true, window, cx)
+    }
+
+    fn with_role(
+        book: Entity<TopicBook>,
+        detail_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&book, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| TextInput::new("Search topics and saved messages", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
@@ -398,7 +433,7 @@ impl TopicsPane {
             search,
             adding,
             renaming,
-            open: None,
+            detail_only,
             rename_for: None,
             delete_for: None,
             colors_for: None,
@@ -462,8 +497,12 @@ impl TopicsPane {
             .rounded(px(14.0))
             .cursor_pointer()
             .hover(|row| row.bg(theme.hover))
+            .when(self.book.read(cx).open_topic() == Some(id), |row| {
+                row.bg(theme.raised)
+            })
             .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.open = Some(id);
+                pane.book
+                    .update(cx, |book, cx| book.set_open_topic(Some(id), cx));
                 cx.notify();
             }))
             .child(
@@ -521,6 +560,7 @@ impl TopicsPane {
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Primary)
                             .on_click(cx.listener(move |pane, _, window, cx| {
+                                cx.stop_propagation();
                                 let name = pane.renaming.read(cx).text().to_owned();
                                 pane.submit_rename(name, window, cx);
                             })),
@@ -531,6 +571,7 @@ impl TopicsPane {
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Ghost)
                             .on_click(cx.listener(|pane, _, _, cx| {
+                                cx.stop_propagation();
                                 pane.rename_for = None;
                                 cx.notify();
                             })),
@@ -552,6 +593,7 @@ impl TopicsPane {
                         .size(ButtonSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(move |pane, _, window, cx| {
+                            cx.stop_propagation();
                             pane.rename_for = Some(id);
                             let name = pane
                                 .book
@@ -573,6 +615,7 @@ impl TopicsPane {
                         .variant(ButtonVariant::Ghost)
                         .selected(self.colors_for == Some(id))
                         .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
                             pane.colors_for = (pane.colors_for != Some(id)).then_some(id);
                             cx.notify();
                         })),
@@ -584,6 +627,7 @@ impl TopicsPane {
                         .size(ButtonSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
                             pane.delete_for = Some(id);
                             cx.notify();
                         })),
@@ -604,6 +648,7 @@ impl TopicsPane {
                             dot.border_2().border_color(rgb(theme.text))
                         })
                         .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
                             pane.book.update(cx, |book, cx| book.set_color(id, key, cx));
                             pane.colors_for = None;
                             cx.notify();
@@ -632,10 +677,12 @@ impl TopicsPane {
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Danger)
                             .on_click(cx.listener(move |pane, _, _, cx| {
+                                cx.stop_propagation();
                                 pane.book.update(cx, |book, cx| book.delete(id, cx));
                                 pane.delete_for = None;
-                                if pane.open == Some(id) {
-                                    pane.open = None;
+                                if pane.book.read(cx).open_topic() == Some(id) {
+                                    pane.book
+                                        .update(cx, |book, cx| book.set_open_topic(None, cx));
                                 }
                                 cx.notify();
                             })),
@@ -646,6 +693,7 @@ impl TopicsPane {
                             .size(ButtonSize::Small)
                             .variant(ButtonVariant::Ghost)
                             .on_click(cx.listener(|pane, _, _, cx| {
+                                cx.stop_propagation();
                                 pane.delete_for = None;
                                 cx.notify();
                             })),
@@ -825,7 +873,8 @@ impl TopicsPane {
                                     .round()
                                     .tooltip(cx.tr("Topics"))
                                     .on_click(cx.listener(|pane, _, _, cx| {
-                                        pane.open = None;
+                                        pane.book
+                                            .update(cx, |book, cx| book.set_open_topic(None, cx));
                                         cx.notify();
                                     })),
                             )
@@ -915,15 +964,31 @@ fn stamp(at: i64) -> String {
 impl Render for TopicsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        if let Some(topic) = self.open.and_then(|id| {
-            self.book
-                .read(cx)
-                .topics()
-                .iter()
-                .find(|topic| topic.id == id)
-                .cloned()
-        }) {
-            return self.detail(&topic, theme, cx).into_any_element();
+        if self.detail_only {
+            if let Some(topic) = self.book.read(cx).open_topic().and_then(|id| {
+                self.book
+                    .read(cx)
+                    .topics()
+                    .iter()
+                    .find(|topic| topic.id == id)
+                    .cloned()
+            }) {
+                return self.detail(&topic, theme, cx).into_any_element();
+            }
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(theme.panel))
+                .child(
+                    div()
+                        .px_4()
+                        .text_size(px(14.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Pick a topic on the left to see its saved messages.")),
+                )
+                .into_any_element();
         }
         let query = self.query(cx);
         let topics: Vec<Topic> = self
