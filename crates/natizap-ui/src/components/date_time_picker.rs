@@ -29,6 +29,9 @@ pub struct DateTimePicker {
     /// From/To), and one fits a small filter panel (Global
     /// Media dates).
     compact: bool,
+    /// Show the hour/minute steppers even when compact
+    /// (fix497: a small reminder calendar with minutes).
+    show_time: bool,
 }
 
 impl std::fmt::Debug for DateTimePicker {
@@ -48,6 +51,7 @@ impl DateTimePicker {
             hour: at.time().hour(),
             minute: at.time().minute(),
             compact: false,
+            show_time: true,
         }
     }
 
@@ -60,7 +64,19 @@ impl DateTimePicker {
             hour: 0,
             minute: 0,
             compact: true,
+            show_time: false,
         }
+    }
+
+    /// A small calendar with hour and minute steppers
+    /// (fix497), starting an hour from now rounded to the
+    /// next minute. Tiny day cells like `small_date`, but
+    /// the picked moment carries its minutes.
+    pub fn small_datetime() -> Self {
+        let at = Local::now().naive_local() + Duration::hours(1);
+        let mut picker = Self::new(at);
+        picker.compact = true;
+        picker
     }
 
     /// The day picked.
@@ -123,8 +139,10 @@ impl DateTimePicker {
     /// Picks `at` instead, showing its month.
     pub fn set(&mut self, at: NaiveDateTime, cx: &mut Context<Self>) {
         let compact = self.compact;
+        let show_time = self.show_time;
         *self = Self::new(at);
         self.compact = compact;
+        self.show_time = show_time;
         cx.notify();
     }
 
@@ -261,11 +279,13 @@ impl DateTimePicker {
                 cx.tr("Minute"),
                 theme,
                 cx.listener(|this, _, _, cx| {
-                    this.minute = (this.minute + 55) % 60;
+                    let step = if this.compact { 1 } else { 5 };
+                    this.minute = (this.minute + 60 - step) % 60;
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
-                    this.minute = (this.minute + 5) % 60;
+                    let step = if this.compact { 1 } else { 5 };
+                    this.minute = (this.minute + step) % 60;
                     cx.notify();
                 }),
             ))
@@ -364,7 +384,7 @@ impl Render for DateTimePicker {
             .text_color(rgb(theme.text))
             .child(self.header(theme, cx))
             .child(self.grid(theme, cx))
-            .when(!self.compact, |picker| picker.child(self.time(theme, cx)))
+            .when(self.show_time, |picker| picker.child(self.time(theme, cx)))
     }
 }
 

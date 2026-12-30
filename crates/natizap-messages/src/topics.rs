@@ -583,6 +583,8 @@ pub struct TopicsPane {
     /// typed custom date/time for it.
     remind_for: Option<(ChatId, String)>,
     remind_input: Entity<TextInput>,
+    /// Small calendar with minutes for the reminder (fix497).
+    remind_picker: Entity<DateTimePicker>,
     remind_bad: bool,
     /// The item whose file preview shows (fix487), and the
     /// PDF/Excel text read for it.
@@ -701,6 +703,8 @@ impl TopicsPane {
         let sender_input = cx.new(|cx| TextInput::new("Sender", cx));
         cx.observe(&sender_input, |_, _, cx| cx.notify()).detach();
         let remind_input = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
+        let remind_picker = cx.new(|_| DateTimePicker::small_datetime());
+        cx.observe(&remind_picker, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&remind_input, window, |pane, _, Submitted(text), window, cx| {
             pane.submit_reminder(text.clone(), window, cx);
         })
@@ -719,6 +723,7 @@ impl TopicsPane {
             note_for: None,
             remind_for: None,
             remind_input,
+            remind_picker,
             remind_bad: false,
             preview_for: None,
             preview_text: None,
@@ -1795,7 +1800,8 @@ impl TopicsPane {
                 })),
             );
         }
-        row.child(div().w(px(170.0)).child(self.remind_input.clone()))
+        let (topic, entry) = (topic.clone(), entry.clone());
+        row.child(self.remind_picker.clone())
             .child(
                 Button::new(SharedString::from(format!(
                     "topic-remind-custom-{}",
@@ -1804,9 +1810,16 @@ impl TopicsPane {
                 .label(cx.tr("Set"))
                 .size(ButtonSize::Small)
                 .variant(ButtonVariant::Primary)
-                .on_click(cx.listener(|pane, _, window, cx| {
-                    let text = pane.remind_input.read(cx).text().to_owned();
-                    pane.submit_reminder(text, window, cx);
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    match pane.remind_picker.read(cx).timestamp() {
+                        Some(at) if at > chrono::Local::now().timestamp() => {
+                            pane.set_reminder(&topic, &entry, Some(at), cx);
+                        }
+                        _ => {
+                            pane.remind_bad = true;
+                            cx.notify();
+                        }
+                    }
                 })),
             )
             .child(
@@ -1829,7 +1842,7 @@ impl TopicsPane {
                         .text_size(px(12.5))
                         .text_color(rgb(theme.alert))
                         .child(cx.tr(
-                            "That is not a future date and time. Write it like 2026-12-31 09:00.",
+                            "Pick a future date and time on the calendar.",
                         )),
                 )
             })
