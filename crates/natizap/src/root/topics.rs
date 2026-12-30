@@ -33,7 +33,7 @@ impl Root {
                     .map_or_else(|| vec![opened.chat.clone()], |row| row.addresses.to_vec());
                 root.place = Place::Chats;
                 root.focused_view().update(cx, |conversation, cx| {
-                    conversation.go_to(opened.message_id.clone(), opened.sent_at, addresses, cx);
+                    conversation.go_to(opened.message_id.clone().into(), opened.sent_at, addresses, cx);
                 });
                 cx.notify();
             })
