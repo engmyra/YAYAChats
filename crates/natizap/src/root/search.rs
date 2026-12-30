@@ -30,9 +30,11 @@ impl Root {
             // every incoming message (fix409).
             if !query.trim().is_empty() {
                 let titles = typed_chats.read(cx).titles();
+                let names = typed_chats.read(cx).names().clone();
                 let hidden = typed_chats.read(cx).locked_addresses();
                 typed.update(cx, |search, cx| {
                     search.set_titles(titles, cx);
+                    search.set_names(names, cx);
                     search.set_hidden(hidden, cx);
                 });
             }
@@ -48,9 +50,11 @@ impl Root {
                 return;
             }
             let titles = chats.read(cx).titles();
+            let names = chats.read(cx).names().clone();
             let hidden = chats.read(cx).locked_addresses();
             naming.update(cx, |search, cx| {
                 search.set_titles(titles, cx);
+                search.set_names(names, cx);
                 search.set_hidden(hidden, cx);
             });
         })

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Local, TimeZone as _};
@@ -12,9 +13,9 @@ use gpui::{
     Window, div, px, rgb, uniform_list,
 };
 use natizap_chats::{ChatHit, HitChatsChanged};
-use natizap_protocol::{ChatId, ContentKind, Marked};
+use natizap_protocol::{ChatId, ContentKind, Marked, PersonName};
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{Button, ButtonVariant, Tr as _, fill, found_line, scrollbar};
+use natizap_ui::{Button, ButtonVariant, Tr as _, fill, found_line, name_color, scrollbar};
 
 use crate::log::MessageLog;
 use crate::message::Message;
@@ -43,6 +44,9 @@ pub struct SearchHitOpened {
 pub struct MessageSearch {
     log: Entity<MessageLog>,
     titles: HashMap<ChatId, SharedString>,
+    /// Everyone's names, for naming a group hit's writer as
+    /// their bubble and the chat list's preview do (fix437).
+    names: Arc<HashMap<ChatId, PersonName>>,
     /// Chats kept out of the hits, by every address they go by.
     hidden: HashSet<ChatId>,
     query: String,
@@ -81,6 +85,7 @@ impl MessageSearch {
         Self {
             log,
             titles: HashMap::new(),
+            names: Arc::default(),
             hidden: HashSet::new(),
             query: String::new(),
             case: Case::Insensitive,
@@ -107,6 +112,18 @@ impl MessageSearch {
         cx.notify();
     }
 
+    /// Names everyone, so a group hit's writer reads saved,
+    /// username or number, not only the chosen name the
+    /// message carried (fix437).
+    pub fn set_names(&mut self, names: Arc<HashMap<ChatId, PersonName>>, cx: &mut Context<Self>) {
+        if Arc::ptr_eq(&names, &self.names) {
+            return;
+        }
+        self.names = names;
+        self.refresh_chat_hits(cx);
+        cx.notify();
+    }
+
     /// Whether a search is typed, so callers skip title work
     /// while nobody is searching (fix409).
     #[must_use]
@@ -122,7 +139,14 @@ impl MessageSearch {
             .iter()
             .filter(|message| !self.hidden.contains(&message.chat))
             .map(|message| {
-                HitRow::of(message, &self.title(&message.chat), &self.query, self.case, cx)
+                HitRow::of(
+                    message,
+                    &self.title(&message.chat),
+                    &self.names,
+                    &self.query,
+                    self.case,
+                    cx,
+                )
             })
             .collect();
     }
@@ -150,7 +174,14 @@ impl MessageSearch {
     /// the chat list they changed.
     fn refresh_chat_hits(&mut self, cx: &mut Context<Self>) {
         self.rebuild_rows(cx);
-        self.chat_hits = chat_hits(&self.hits, &self.hidden, &self.query, self.case, cx);
+        self.chat_hits = chat_hits(
+            &self.hits,
+            &self.hidden,
+            &self.names,
+            &self.query,
+            self.case,
+            cx,
+        );
         cx.emit(HitChatsChanged {
             query: self.query.clone(),
             chats: self.chat_hits.clone(),
@@ -336,14 +367,24 @@ struct HitRow {
     when: SharedString,
     /// Who wrote it, in groups, or "You".
     by: Option<SharedString>,
+    by_seed: Option<SharedString>,
+    by_me: bool,
     /// The line around the match, and where the match is in it.
     line: SharedString,
     found: Vec<Range<usize>>,
 }
 
 impl HitRow {
-    fn of(message: &Message, title: &SharedString, query: &str, case: Case, cx: &App) -> Self {
+    fn of(
+        message: &Message,
+        title: &SharedString,
+        names: &HashMap<ChatId, PersonName>,
+        query: &str,
+        case: Case,
+        cx: &App,
+    ) -> Self {
         let (line, found) = snippet(message, query, case, cx);
+        let (by, by_seed, by_me) = writer(message, names, cx);
         Self {
             opened: SearchHitOpened {
                 chat: message.chat.clone(),
@@ -352,7 +393,9 @@ impl HitRow {
             },
             title: title.clone(),
             when: when(message.sent_at).into(),
-            by: writer(message, cx),
+            by,
+            by_seed,
+            by_me,
             line,
             found,
         }
@@ -402,11 +445,18 @@ impl HitRow {
                         .min_w_0()
                         .text_size(px(13.5))
                         .text_color(rgb(theme.muted))
-                        .children(
-                            self.by
-                                .clone()
-                                .map(|by| div().flex_none().child(format!("{by}: "))),
-                        )
+                        .children(self.by.clone().map(|by| {
+                            let name = div()
+                                .flex_none()
+                                .max_w(px(140.0))
+                                .truncate()
+                                .child(format!("{by}: "));
+                            match &self.by_seed {
+                                Some(seed) => name.text_color(rgb(name_color(seed, theme))),
+                                None if self.by_me => name.text_color(rgb(theme.accent)),
+                                None => name,
+                            }
+                        }))
                         .child(div().min_w_0().truncate().child(line)),
                 ),
         )
@@ -418,6 +468,7 @@ impl HitRow {
 fn chat_hits(
     hits: &[Message],
     hidden: &HashSet<ChatId>,
+    names: &HashMap<ChatId, PersonName>,
     query: &str,
     case: Case,
     cx: &App,
@@ -428,13 +479,16 @@ fn chat_hits(
         .filter(|message| seen.insert(&message.chat))
         .map(|message| {
             let (line, found) = snippet(message, query, case, cx);
+            let (by, by_seed, by_me) = writer(message, names, cx);
             ChatHit {
                 chat: message.chat.clone(),
                 id: (!message.id.is_empty()).then(|| SharedString::from(message.id.clone())),
                 sent_at: message.sent_at,
                 line,
                 found,
-                by: writer(message, cx),
+                by,
+                by_seed,
+                by_me,
             }
         })
         .collect()
@@ -502,13 +556,46 @@ fn word_occurrences(text: &str, query: &str, case: Case) -> Vec<Range<usize>> {
     kept
 }
 
-/// Who wrote `message`, in groups, or "You".
-fn writer(message: &Message, cx: &App) -> Option<SharedString> {
+/// Who wrote a hit, in groups, or "You", with the seed their
+/// colour is picked by: saved, business, `~ chosen`,
+/// `@username`, number, as the bubble and the chat list's
+/// preview name them (fix437) — an unsaved sender with no
+/// chosen name showed nothing here either.
+fn writer(
+    message: &Message,
+    names: &HashMap<ChatId, PersonName>,
+    cx: &App,
+) -> (Option<SharedString>, Option<SharedString>, bool) {
     if message.from_me {
-        Some(cx.tr("You").into())
-    } else {
-        message.author.clone().map(Into::into)
+        return (Some(cx.tr("You").into()), None, true);
     }
+    let Some(sender) = &message.sender else {
+        return (message.author.clone().map(Into::into), None, false);
+    };
+    if !message.chat.is_group() {
+        return (None, None, false);
+    }
+    let phone_address = message.sender_phone.as_ref().unwrap_or(sender);
+    let known = PersonName::among(names, [sender, phone_address]);
+    let name = known
+        .saved
+        .or(known.business)
+        .or_else(|| {
+            message
+                .author
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or(known.chosen)
+                .map(|chosen| format!("~ {chosen}"))
+        })
+        .or_else(|| known.username.map(|username| format!("@{username}")))
+        .or_else(|| phone_address.phone_number())
+        .unwrap_or_else(|| sender.as_str().to_owned());
+    (
+        Some(name.into()),
+        Some(sender.as_str().to_owned().into()),
+        false,
+    )
 }
 
 /// When a hit was sent: the time today, else the date.

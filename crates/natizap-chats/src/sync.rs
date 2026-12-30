@@ -373,7 +373,9 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
     if let Some((kind, text)) = Content::of(&inbound.message).map(|content| preview_of(&content)) {
         let author = (is_group && !source.is_from_me)
             .then(|| inbound.info.push_name.to_string())
-            .filter(|name| !name.is_empty());
+            .filter(|name| !name.trim().is_empty());
+        let author_id =
+            (is_group && !source.is_from_me).then(|| ChatId::new(&source.sender.to_string()));
         changes.push(ChatChange::Message(
             chat,
             Preview {
@@ -382,6 +384,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
                 sent_at: inbound.info.timestamp.as_secs(),
                 from_me: source.is_from_me,
                 author,
+                author_id,
                 id: Some(inbound.info.id.to_string()),
                 delivery: source.is_from_me.then_some(PreviewDelivery::Sent),
             },
@@ -535,6 +538,19 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
                 .unwrap_or(false);
             let author = (is_group && !from_me)
                 .then(|| info.push_name.clone())
+                .flatten()
+                .filter(|name| !name.trim().is_empty());
+            let author_id = (is_group && !from_me)
+                .then(|| {
+                    info.participant
+                        .as_ref()
+                        .or_else(|| {
+                            info.key
+                                .as_option()
+                                .and_then(|key| key.participant.as_ref())
+                        })
+                        .map(|jid| ChatId::new(jid))
+                })
                 .flatten();
             Some(Preview {
                 kind,
@@ -542,6 +558,7 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
                 sent_at: timestamp(info.message_timestamp),
                 from_me,
                 author,
+                author_id,
                 id: info.key.as_option().and_then(|key| key.id.clone()),
                 delivery: from_me.then(|| history_delivery(info)),
             })

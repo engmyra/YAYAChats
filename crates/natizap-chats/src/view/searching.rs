@@ -44,6 +44,11 @@ pub struct ChatHit {
     pub found: Vec<Range<usize>>,
     /// Who wrote it, in groups, or "You".
     pub by: Option<SharedString>,
+    /// The seed the writer's colour is picked by, when the
+    /// writer is a group sender (fix437).
+    pub by_seed: Option<SharedString>,
+    /// The writer is this account: "You" in the accent colour.
+    pub by_me: bool,
 }
 
 /// The chats holding what is typed changed: the list merges them into its

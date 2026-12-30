@@ -663,6 +663,8 @@ impl ChatListView {
                                     || Some(cx.tr("No message to open").into()),
                                     |_| hit.by.clone(),
                                 ),
+                                by_seed: hit.id.as_ref().and_then(|_| hit.by_seed.clone()),
+                                by_me: hit.id.is_some() && hit.by_me,
                             })
                         } else {
                             match agent {

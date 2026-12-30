@@ -175,11 +175,26 @@ impl ChatRow {
     ) -> Self {
         let said = chat.preview.as_ref().map(|preview| Said {
             // A call reads as what it was, never "You: Voice call".
-            by: match (&preview.author, preview.from_me) {
+            by: match (&preview.author_id, &preview.author, preview.from_me) {
                 _ if is_call(preview.kind) => None,
-                (_, true) => Some(By::Me),
-                (Some(author), false) => Some(By::Author(author.clone().into())),
-                (None, false) => None,
+                (_, _, true) => Some(By::Me),
+                (Some(author_id), author, false) => Some(By::Author {
+                    name: author_label(
+                        names,
+                        author_id,
+                        author.as_deref(),
+                        book.phone_of(author_id),
+                    )
+                    .into(),
+                    seed: author_id.as_str().to_owned().into(),
+                }),
+                // A preview stored before the sender's address
+                // was kept (fix437): its chosen name still shows.
+                (None, Some(author), false) => Some(By::Author {
+                    name: author.clone().into(),
+                    seed: author.clone().into(),
+                }),
+                (None, None, false) => None,
             },
             // Media without a caption reads as what it is.
             text: (!preview.text.is_empty()).then(|| {
@@ -245,7 +260,48 @@ pub(crate) struct Said {
 #[derive(Debug, Clone)]
 enum By {
     Me,
-    Author(SharedString),
+    /// A group sender: the name shown, and the seed its colour
+    /// is picked by — the sender's address, as their bubble
+    /// colours it, so preview and bubble agree.
+    Author {
+        name: SharedString,
+        seed: SharedString,
+    },
+}
+
+/// What a group preview calls its sender, as their bubble does
+/// (fix437): the saved name, else the verified business name,
+/// else the chosen name after a `~`, else `@username`, else
+/// the number — an unsaved sender with no chosen name used to
+/// show nothing at all, and a saved name never replaced the
+/// chosen one the message carried.
+fn author_label(
+    names: &HashMap<ChatId, PersonName>,
+    author_id: &ChatId,
+    chosen: Option<&str>,
+    phone: Option<String>,
+) -> String {
+    let known = PersonName::among(names, [author_id]);
+    if let Some(saved) = known.saved {
+        return saved;
+    }
+    if let Some(business) = known.business {
+        return business;
+    }
+    if let Some(chosen) = chosen
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or(known.chosen)
+    {
+        return format!("~ {chosen}");
+    }
+    if let Some(username) = known.username {
+        return format!("@{username}");
+    }
+    phone
+        .or_else(|| author_id.phone_number())
+        .unwrap_or_else(|| author_id.as_str().to_owned())
 }
 
 impl Said {
@@ -256,6 +312,28 @@ impl Said {
         self.text
             .as_ref()
             .is_some_and(|text| is_right_to_left(text))
+    }
+
+    /// The group sender naming the line, with the seed their
+    /// colour is picked by, for the row to draw apart from the
+    /// message in that colour (fix437).
+    pub(crate) fn author(&self, cx: &App) -> Option<(SharedString, Option<SharedString>)> {
+        match &self.by {
+            Some(By::Author { name, seed }) => Some((name.clone(), Some(seed.clone()))),
+            // Own messages name themselves the same way, in the
+            // accent colour (no seed): "You:" blue, message in
+            // the normal preview colour, like other senders.
+            Some(By::Me) => Some((cx.tr("You").into(), None)),
+            None => None,
+        }
+    }
+
+    /// The message alone, without its sender: the row draws
+    /// the sender before it in their colour.
+    pub(crate) fn message(&self, cx: &App) -> SharedString {
+        self.text
+            .clone()
+            .unwrap_or_else(|| cx.tr(self.kind.label()).into())
     }
 
     /// The line in the interface's language.
@@ -271,7 +349,7 @@ impl Said {
             .unwrap_or_else(|| tr(self.kind.label()).into());
         match &self.by {
             Some(By::Me) => fill(tr("You: {message}"), &[("message", &text)]).into(),
-            Some(By::Author(author)) => format!("{author}: {text}").into(),
+            Some(By::Author { name, .. }) => format!("{name}: {text}").into(),
             None => text,
         }
     }
@@ -924,6 +1002,7 @@ impl ChatList {
             sent_at,
             from_me: true,
             author: None,
+            author_id: None,
             id: Some(local_id),
             delivery: Some(PreviewDelivery::Sending),
         };
@@ -966,6 +1045,7 @@ impl ChatList {
                 sent_at: call.at,
                 from_me: !call.incoming,
                 author: None,
+                author_id: None,
                 id: Some(call.id.clone()),
                 delivery: None,
             };
@@ -2005,13 +2085,31 @@ mod tests {
         // Latin, so deciding from the drawn line would read left to
         // right and the preview would not right-align.
         assert!(said(Some(By::Me), Some("مرحبا، كيف حالك؟")).is_rtl());
-        assert!(said(Some(By::Author("Ana".into())), Some("مرحبا Hello 123")).is_rtl());
+        assert!(
+            said(
+                Some(By::Author {
+                    name: "Ana".into(),
+                    seed: "ana".into()
+                }),
+                Some("مرحبا Hello 123")
+            )
+            .is_rtl()
+        );
     }
 
     #[test]
     fn an_english_message_reads_left_to_right_whatever_its_author() {
         assert!(!said(Some(By::Me), Some("Hello")).is_rtl());
-        assert!(!said(Some(By::Author("أحمد".into())), Some("Hello")).is_rtl());
+        assert!(
+            !said(
+                Some(By::Author {
+                    name: "أحمد".into(),
+                    seed: "ahmad".into()
+                }),
+                Some("Hello")
+            )
+            .is_rtl()
+        );
         assert!(!said(None, Some("Hello مرحبا")).is_rtl());
     }
 
@@ -2040,6 +2138,44 @@ mod tests {
         assert_eq!(
             named_preview("@260977000001 @75595853598825 @123456789 please go", &names),
             "@Christopher Rollout LTS @Gift TL @123456789 please go"
+        );
+    }
+
+    #[test]
+    fn a_group_preview_names_its_sender_saved_username_or_number() {
+        let lid = ChatId::new("75595853598825@lid");
+        let names = HashMap::from([(
+            lid.clone(),
+            PersonName {
+                saved: Some("QORIX-store".to_owned()),
+                chosen: Some("qorix".to_owned()),
+                business: None,
+                username: Some("qorixstore".to_owned()),
+            },
+        )]);
+        // Saved wins over the chosen name the message carried.
+        assert_eq!(
+            author_label(&names, &lid, Some("qorix"), Some("+260 977 000001".into())),
+            "QORIX-store"
+        );
+        // Unsaved, no chosen name: the username, then the number.
+        let bare = HashMap::from([(
+            lid.clone(),
+            PersonName {
+                saved: None,
+                chosen: None,
+                business: None,
+                username: Some("qorixstore".to_owned()),
+            },
+        )]);
+        assert_eq!(author_label(&bare, &lid, None, None), "@qorixstore");
+        assert_eq!(
+            author_label(&HashMap::new(), &lid, None, Some("+260 977 000001".into())),
+            "+260 977 000001"
+        );
+        assert_eq!(
+            author_label(&HashMap::new(), &lid, Some("qorix"), None),
+            "~ qorix"
         );
     }
 

@@ -354,7 +354,12 @@ message this account sent shows its delivery ticks at the left of
 the preview, as in its bubble (clock sending, one check sent, two
 delivered, tinted read; a group follows the bubble's first receipt),
 kept in `chats.preview_delivery` and moved only forward by receipts
-and history. `ConversationView` emits
+and history. A group's preview names its sender before the message
+in that sender's own colour, as their bubble does (fix437): the
+saved name, else the verified business name, else the chosen name
+after a `~`, else `@username`, else the number, resolved from the
+sender's address kept in `chats.preview_author_id`; search hits
+name their writer the same way. `ConversationView` emits
 `DraftsChanged` (what a chat holds unsent with when it last changed:
 draft text, kept in the store's `drafts.updated_at`, and media drafts,
 kept in `photo_drafts.updated_at`, previewed by their first caption

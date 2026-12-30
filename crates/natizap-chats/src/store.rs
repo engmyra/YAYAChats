@@ -99,6 +99,11 @@ const MIGRATIONS: &[&str] = &[
         asks INTEGER NOT NULL,
         asked_at INTEGER NOT NULL
     );",
+    // The group preview sender's address (fix437), so the row
+    // can name them saved, username or number, not only by the
+    // chosen name the message carried. Older previews leave it
+    // empty and keep that name until a newer message lands.
+    "ALTER TABLE chats ADD COLUMN preview_author_id TEXT;",
 ];
 
 /// Every table holding one account's chats: what a different
@@ -413,9 +418,9 @@ impl ChatStore {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO chats (id, subject, preview_text, preview_sent_at,
-                 preview_from_me, preview_author, active_at, unread, marked_unread, pinned_at,
+                 preview_from_me, preview_author, preview_author_id, active_at, unread, marked_unread, pinned_at,
                  muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id, preview_delivery, read_until, read_here_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             )?;
             let mut delete = tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?;
             for id in &dirty.chats {
@@ -429,6 +434,9 @@ impl ChatStore {
                             preview.map(|p| p.sent_at),
                             preview.map(|p| p.from_me),
                             preview.and_then(|p| p.author.as_ref()),
+                            preview
+                                .and_then(|p| p.author_id.as_ref())
+                                .map(ChatId::as_str),
                             chat.active_at,
                             chat.unread,
                             chat.marked_unread,
@@ -547,6 +555,9 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
                 sent_at: row.get("preview_sent_at")?,
                 from_me: row.get("preview_from_me")?,
                 author: row.get("preview_author")?,
+                author_id: row
+                    .get::<_, Option<String>>("preview_author_id")?
+                    .map(|id| ChatId::new(&id)),
                 id: row.get("preview_id")?,
                 delivery: row
                     .get::<_, Option<String>>("preview_delivery")?
@@ -641,6 +652,7 @@ mod tests {
             sent_at: 7,
             from_me: false,
             author: None,
+            author_id: None,
             id: None,
             delivery: None,
         };
@@ -749,6 +761,7 @@ mod tests {
                 sent_at: 7,
                 from_me: false,
                 author: None,
+                author_id: None,
                 delivery: None,
             },
         ));

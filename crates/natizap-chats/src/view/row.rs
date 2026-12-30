@@ -18,7 +18,8 @@ use natizap_ui::i18n::weekday_name;
 use natizap_ui::theme::LABEL_COLORS;
 use natizap_ui::theme::Theme;
 use natizap_ui::{
-    BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, found_line, verified_seal,
+    BadgeTone, Icon, Tooltip, Tr as _, badge, blur_bar, count_label, found_line, name_color,
+    verified_seal,
 };
 
 use super::row_height;
@@ -42,6 +43,10 @@ pub(super) enum Line {
         line: SharedString,
         found: Vec<Range<usize>>,
         by: Option<SharedString>,
+        /// The seed the writer's colour is picked by, when the
+        /// writer is a group sender (fix437).
+        by_seed: Option<SharedString>,
+        by_me: bool,
     },
 }
 
@@ -330,8 +335,25 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
                     .text_color(rgb(theme.accent)),
             )
             .child(text.text_color(rgb(theme.accent)).child(said)),
-        Some(Line::Found { line, found, by }) => shown
-            .children(by.map(|by| div().flex_none().child(format!("{by}: "))))
+        Some(Line::Found {
+            line,
+            found,
+            by,
+            by_seed,
+            by_me,
+        }) => shown
+            .children(by.map(|by| {
+                let name = div()
+                    .flex_none()
+                    .max_w(px(140.0))
+                    .truncate()
+                    .child(format!("{by}: "));
+                match by_seed {
+                    Some(seed) => name.text_color(rgb(name_color(&seed, theme))),
+                    None if by_me => name.text_color(rgb(theme.accent)),
+                    None => name,
+                }
+            }))
             .child(
                 div()
                     .flex_1()
@@ -359,11 +381,33 @@ fn preview_text(row: &ChatRow, line: Option<Line>, theme: Theme, cx: &App) -> Di
                 row.preview_kind,
                 Some(ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall)
             );
-            shown.child(
-                text.when(rtl, Styled::text_right)
-                    .when(missed, |text| text.text_color(rgb(theme.alert)))
-                    .children(row.said.as_ref().map(|said| said.read(cx))),
-            )
+            // A group sender names the preview in their own
+            // colour, apart from the message (fix437), as in
+            // their bubble; the message keeps the muted colour.
+            match row.said.as_ref().and_then(|said| said.author(cx)) {
+                Some((name, seed)) => shown
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(140.0))
+                            .truncate()
+                            .text_color(rgb(match &seed {
+                                Some(seed) => name_color(seed, theme),
+                                None => theme.accent,
+                            }))
+                            .child(format!("{name}: ")),
+                    )
+                    .child(
+                        text.when(rtl, Styled::text_right)
+                            .when(missed, |text| text.text_color(rgb(theme.alert)))
+                            .children(row.said.as_ref().map(|said| said.message(cx))),
+                    ),
+                None => shown.child(
+                    text.when(rtl, Styled::text_right)
+                        .when(missed, |text| text.text_color(rgb(theme.alert)))
+                        .children(row.said.as_ref().map(|said| said.read(cx))),
+                ),
+            }
         }
     }
 }

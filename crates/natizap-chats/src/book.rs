@@ -52,8 +52,16 @@ pub(crate) struct Preview {
     pub(crate) sent_at: i64,
     /// Whether this account sent it.
     pub(crate) from_me: bool,
-    /// Who sent it, for group chats.
+    /// Who sent it, for group chats: the name they chose, as the
+    /// message carried it. The row resolves the shown name from
+    /// `author_id` (saved, business, username, number); this is
+    /// the fallback for a preview stored before the address was.
     pub(crate) author: Option<String>,
+    /// The sender's address, for group chats (fix437): without
+    /// it an unsaved sender with no chosen name showed no name
+    /// at all in the preview, and a saved name never replaced
+    /// the chosen one.
+    pub(crate) author_id: Option<ChatId>,
     /// Its message id: the exact anchor a history ask counts back from.
     pub(crate) id: Option<String>,
     /// How far it has gone, when this account sent it.
@@ -1642,6 +1650,24 @@ impl ChatBook {
             })
     }
 
+    /// The phone number the person at `id` is known by, through
+    /// any of their addresses: a group sender filed under a LID
+    /// whose pairing is known reads as their number, never the
+    /// LID's digits.
+    #[must_use]
+    pub(crate) fn phone_of(&self, id: &ChatId) -> Option<String> {
+        let end = final_chat(&self.aliases, id);
+        std::iter::once(id)
+            .chain(std::iter::once(&end))
+            .chain(
+                self.aliases
+                    .iter()
+                    .filter(|(_, target)| final_chat(&self.aliases, target) == end)
+                    .map(|(alias, _)| alias),
+            )
+            .find_map(ChatId::phone_number)
+    }
+
     /// Whether `chat` is known to be a business.
     #[must_use]
     pub(crate) fn business(&self, chat: &Chat, aliases: &[&ChatId]) -> bool {
@@ -1942,6 +1968,7 @@ mod tests {
             sent_at,
             from_me,
             author: None,
+            author_id: None,
             id: None,
             delivery: from_me.then_some(PreviewDelivery::Sent),
         }
@@ -2552,6 +2579,7 @@ mod tests {
             sent_at: at,
             from_me: false,
             author: None,
+            author_id: None,
             id: Some(call.into()),
             delivery: None,
         };
