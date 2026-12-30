@@ -464,6 +464,22 @@ impl CrmBook {
             })
     }
 
+    /// Every chat/contact whose notes answer `query` (fix463),
+    /// for the Messages search's Notes filter: the record's own
+    /// address and what answered, as `search_hit` labels it.
+    pub(crate) fn hits(&self, query: &str) -> Vec<(ChatId, CrmHit)> {
+        let mut hits: Vec<(ChatId, CrmHit)> = self
+            .records
+            .keys()
+            .filter_map(|chat| {
+                self.search_hit(std::slice::from_ref(chat), query)
+                    .map(|hit| (chat.clone(), hit))
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        hits
+    }
+
     /// Every entry as CSV, named by `titles` where it knows a chat.
     pub(crate) fn csv(&self, titles: &HashMap<ChatId, String>) -> String {
         let mut text =

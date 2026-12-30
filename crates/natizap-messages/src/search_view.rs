@@ -12,7 +12,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FontWeight, SharedString, Task, UniformListScrollHandle,
     Window, div, px, rgb, uniform_list,
 };
-use natizap_chats::{ChatHit, HitChatsChanged};
+use natizap_chats::{ChatHit, ChatList, HitChatsChanged};
 use natizap_protocol::{ChatId, ContentKind, Marked, PersonName};
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{Button, ButtonVariant, Tr as _, fill, found_line, scrollbar};
@@ -43,6 +43,9 @@ pub struct SearchHitOpened {
 /// The messages holding a query, in every chat.
 pub struct MessageSearch {
     log: Entity<MessageLog>,
+    /// The chats, for their notes and tags under the Notes
+    /// filter (fix463).
+    chats: Entity<ChatList>,
     titles: HashMap<ChatId, SharedString>,
     /// Everyone's names, for naming a group hit's writer as
     /// their bubble and the chat list's preview do (fix437).
@@ -75,15 +78,27 @@ impl std::fmt::Debug for MessageSearch {
     }
 }
 
+/// The user picked a chat/contact note or tag hit (fix463): it
+/// has no message to go to, so its chat opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteChatOpened {
+    /// The chat or contact the note is kept about.
+    pub chat: ChatId,
+    /// What it is called, for opening a chat with no row yet.
+    pub title: SharedString,
+}
+
 impl EventEmitter<SearchHitOpened> for MessageSearch {}
+impl EventEmitter<NoteChatOpened> for MessageSearch {}
 impl EventEmitter<HitChatsChanged> for MessageSearch {}
 
 impl MessageSearch {
     /// Searches the messages `log` keeps.
     #[must_use]
-    pub fn new(log: Entity<MessageLog>) -> Self {
+    pub fn new(log: Entity<MessageLog>, chats: Entity<ChatList>) -> Self {
         Self {
             log,
+            chats,
             titles: HashMap::new(),
             names: Arc::default(),
             hidden: HashSet::new(),
@@ -134,21 +149,47 @@ impl MessageSearch {
     /// Builds the shown hit rows once, from the hits, titles and
     /// hidden set at hand.
     fn rebuild_rows(&mut self, cx: &App) {
-        self.rows = self
-            .hits
-            .iter()
-            .filter(|message| !self.hidden.contains(&message.chat))
-            .map(|message| {
-                HitRow::of(
-                    message,
-                    &self.title(&message.chat),
-                    &self.names,
-                    &self.query,
-                    self.case,
-                    cx,
-                )
-            })
-            .collect();
+        let mut rows: Vec<HitRow> = Vec::new();
+        if self.kind == Kind::Notes && !self.query.is_empty() {
+            // Chat/contact notes and tags first (fix463), by
+            // name, labelled with the field that answered; a
+            // locked chat's notes stay behind its password.
+            let mut notes: Vec<(SharedString, ChatId, natizap_chats::CrmHit)> = self
+                .chats
+                .read(cx)
+                .crm_hits(&self.query)
+                .into_iter()
+                .filter(|(chat, _)| !self.hidden.contains(chat))
+                .map(|(chat, hit)| (self.title(&chat), chat, hit))
+                .collect();
+            notes.sort_by(|a, b| {
+                a.0.to_lowercase()
+                    .cmp(&b.0.to_lowercase())
+                    .then_with(|| a.1.as_str().cmp(b.1.as_str()))
+            });
+            rows.extend(
+                notes
+                    .into_iter()
+                    .map(|(title, chat, hit)| HitRow::note(title, chat, hit, &self.query, self.case, cx)),
+            );
+        }
+        rows.extend(
+            self.hits
+                .iter()
+                .filter(|message| !self.hidden.contains(&message.chat))
+                .map(|message| {
+                    HitRow::of(
+                        message,
+                        &self.title(&message.chat),
+                        &self.names,
+                        &self.query,
+                        self.case,
+                        self.kind,
+                        cx,
+                    )
+                }),
+        );
+        self.rows = rows;
     }
 
     /// Keeps the chats going by `hidden` out of the hits: locked ones,
@@ -180,6 +221,7 @@ impl MessageSearch {
             &self.names,
             &self.query,
             self.case,
+            self.kind,
             cx,
         );
         cx.emit(HitChatsChanged {
@@ -363,6 +405,9 @@ impl Render for MessageSearch {
 #[derive(Clone)]
 struct HitRow {
     opened: SearchHitOpened,
+    /// A chat/contact note hit (fix463): pressing it opens the
+    /// chat, there being no message to go to.
+    note_chat: Option<NoteChatOpened>,
     title: SharedString,
     when: SharedString,
     /// Who wrote it, in groups, or "You".
@@ -381,9 +426,10 @@ impl HitRow {
         names: &HashMap<ChatId, PersonName>,
         query: &str,
         case: Case,
+        kind: Kind,
         cx: &App,
     ) -> Self {
-        let (line, found) = snippet(message, query, case, cx);
+        let (line, found) = snippet(message, query, case, kind, cx);
         let (by, by_seed, by_me) = writer(message, names, cx);
         Self {
             opened: SearchHitOpened {
@@ -391,6 +437,7 @@ impl HitRow {
                 id: message.id.clone().into(),
                 sent_at: message.sent_at,
             },
+            note_chat: None,
             title: title.clone(),
             when: when(message.sent_at).into(),
             by,
@@ -401,13 +448,49 @@ impl HitRow {
         }
     }
 
+    /// A chat/contact note or tag hit (fix463): its name, and
+    /// the field that answered with its words, underlined.
+    fn note(
+        title: SharedString,
+        chat: ChatId,
+        hit: natizap_chats::CrmHit,
+        query: &str,
+        case: Case,
+        cx: &App,
+    ) -> Self {
+        let line = format!("{}: {}", cx.tr(hit.label), hit.line);
+        let found = word_occurrences(&line, query, case);
+        Self {
+            opened: SearchHitOpened {
+                chat: chat.clone(),
+                id: SharedString::default(),
+                sent_at: 0,
+            },
+            note_chat: Some(NoteChatOpened {
+                chat,
+                title: title.clone(),
+            }),
+            title,
+            when: SharedString::default(),
+            by: None,
+            by_seed: None,
+            by_me: false,
+            line: line.into(),
+            found,
+        }
+    }
+
     fn render(&self, cx: &mut Context<MessageSearch>) -> impl IntoElement + use<> {
         let theme = *cx.theme();
         let opened = self.opened.clone();
+        let note_chat = self.note_chat.clone();
         let line = found_line(self.line.clone(), &self.found, theme);
         div().w_full().px_2().child(
             div()
-                .id(SharedString::from(format!("hit-{}", self.opened.id)))
+                .id(SharedString::from(match &self.note_chat {
+                    Some(note) => format!("note-hit-{}", note.chat.as_str()),
+                    None => format!("hit-{}", self.opened.id),
+                }))
                 .h(px(ROW_HEIGHT))
                 .px_3()
                 .flex()
@@ -417,7 +500,10 @@ impl HitRow {
                 .rounded_lg()
                 .cursor_pointer()
                 .hover(|row| row.bg(theme.hover))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(opened.clone())))
+                .on_click(cx.listener(move |_, _, _, cx| match &note_chat {
+                    Some(note) => cx.emit(note.clone()),
+                    None => cx.emit(opened.clone()),
+                }))
                 .child(
                     div()
                         .flex()
@@ -473,6 +559,7 @@ fn chat_hits(
     names: &HashMap<ChatId, PersonName>,
     query: &str,
     case: Case,
+    kind: Kind,
     cx: &App,
 ) -> Vec<ChatHit> {
     let mut seen: HashSet<&ChatId> = HashSet::new();
@@ -480,7 +567,7 @@ fn chat_hits(
         .filter(|message| !hidden.contains(&message.chat))
         .filter(|message| seen.insert(&message.chat))
         .map(|message| {
-            let (line, found) = snippet(message, query, case, cx);
+            let (line, found) = snippet(message, query, case, kind, cx);
             let (by, by_seed, by_me) = writer(message, names, cx);
             ChatHit {
                 chat: message.chat.clone(),
@@ -502,6 +589,7 @@ fn snippet(
     message: &Message,
     query: &str,
     case: Case,
+    kind: Kind,
     cx: &App,
 ) -> (SharedString, Vec<Range<usize>>) {
     let text = Marked::parse(message.text.as_deref().unwrap_or_default()).text;
@@ -514,8 +602,11 @@ fn snippet(
     // A message found only by the local note beside it shows
     // the note, labelled, not its own text (fix458).
     let note = message.local_note.as_deref().filter(|note| {
-        !case.finds_words(&text, query)
-            && !name.is_some_and(|name| case.finds_words(name, query))
+        // Under Notes the note is why the row is here, even
+        // when the message's own words also match (fix463).
+        (kind == Kind::Notes
+            || (!case.finds_words(&text, query)
+                && !name.is_some_and(|name| case.finds_words(name, query))))
             && case.finds_words(note, query)
     });
     if let Some(note) = note {

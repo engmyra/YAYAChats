@@ -4,7 +4,7 @@
 
 use gpui::{AppContext as _, Context, Entity};
 use natizap_chats::{ChatList, ChatListView, HitChatsChanged, QueryChanged, SearchChatOpened};
-use natizap_messages::{MessageLog, MessageSearch, SearchHitOpened};
+use natizap_messages::{MessageLog, MessageSearch, NoteChatOpened, SearchHitOpened};
 
 use super::Root;
 
@@ -18,7 +18,7 @@ impl Root {
         messages: &Entity<MessageLog>,
         cx: &mut Context<Self>,
     ) {
-        let search = cx.new(|_| MessageSearch::new(messages.clone()));
+        let search = cx.new(|_| MessageSearch::new(messages.clone(), chats.clone()));
         chat_list.update(cx, |list, cx| {
             list.set_message_results(search.clone().into(), cx);
         });
@@ -83,6 +83,30 @@ impl Root {
             root.focused_view().update(cx, |conversation, cx| {
                 conversation.go_to(hit.id.clone(), hit.sent_at, addresses, cx);
             });
+        })
+        .detach();
+
+        // A chat/contact note or tag hit (fix463) has no message
+        // to go to: its chat opens, a contact with no row yet as
+        // a new chat with them.
+        let noted = chats.clone();
+        cx.subscribe(&search, move |root, _, hit: &NoteChatOpened, cx| {
+            let row = noted
+                .read(cx)
+                .rows()
+                .iter()
+                .chain(noted.read(cx).archived().iter())
+                .chain(noted.read(cx).snoozed().iter())
+                .chain(noted.read(cx).locked().iter())
+                .find(|row| row.id == hit.chat || row.addresses.contains(&hit.chat))
+                .cloned();
+            match row {
+                Some(row) => {
+                    root.history.visit(row.id.clone());
+                    root.open_chat(&row, cx);
+                }
+                None => root.chat_with(&hit.chat, hit.title.clone(), cx),
+            }
         })
         .detach();
 

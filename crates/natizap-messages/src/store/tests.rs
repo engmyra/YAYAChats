@@ -545,6 +545,24 @@ fn a_local_note_stays_searches_and_deletes() -> rusqlite::Result<()> {
         store.search(None, "t0053", Case::Insensitive, Kind::Any, 10)?[0].id,
         "d"
     );
+    // Notes filter (fix463): the note's words in any order find
+    // it; a word only in the message text does not.
+    assert_eq!(
+        store.search(None, "checked site", Case::Insensitive, Kind::Notes, 10)?[0].id,
+        "d"
+    );
+    store.apply(&[MessageChange::Received(message(
+        "1@lid",
+        "plain",
+        20,
+        "checked site in text",
+    ))])?;
+    let notes = store.search(None, "checked site", Case::Insensitive, Kind::Notes, 10)?;
+    assert_eq!(
+        notes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["d"],
+        "text-only hits stay out of Notes"
+    );
     store.apply(&[MessageChange::LocalNote {
         message_id: "d".into(),
         note: None,

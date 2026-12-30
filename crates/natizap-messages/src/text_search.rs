@@ -34,10 +34,20 @@ pub(crate) enum Kind {
     Documents,
     /// Messages holding a link.
     Links,
+    /// Only note hits (fix463): messages found by the local note
+    /// beside them. The chat/contact notes and tags beside them
+    /// in the results come from the notes book, not this search.
+    Notes,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Self; 4] = [Self::Any, Self::Media, Self::Documents, Self::Links];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Any,
+        Self::Media,
+        Self::Documents,
+        Self::Links,
+        Self::Notes,
+    ];
 
     /// How the search's chips name it.
     pub(crate) fn label(self) -> &'static str {
@@ -46,6 +56,7 @@ impl Kind {
             Self::Media => "Photos",
             Self::Documents => "Documents",
             Self::Links => "Links",
+            Self::Notes => "Notes",
         }
     }
 
@@ -56,6 +67,7 @@ impl Kind {
             Self::Media => "messages.kind IN ('Photo', 'Video')",
             Self::Documents => "messages.kind = 'Document'",
             Self::Links => "(messages.link_url IS NOT NULL OR instr(messages.text, 'http') > 0)",
+            Self::Notes => "messages.local_note IS NOT NULL",
         }
     }
 }

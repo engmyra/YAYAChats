@@ -746,6 +746,7 @@ pub const PT_BR: Catalog = &[
     ("Photos", "Fotos"),
     ("Documents", "Documentos"),
     ("Links", "Links"),
+    ("Notes", "Notas"),
     // Photos and videos, and the chat's media, links and docs.
     ("Previous (←)", "Anterior (←)"),
     ("Next (→)", "Próxima (→)"),

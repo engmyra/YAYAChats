@@ -82,6 +82,13 @@ impl ChatList {
         self.crm.borrow().search_hit(addresses, query)
     }
 
+    /// Every chat/contact whose notes or tags answer `query`
+    /// (fix463), for the Messages search's Notes filter.
+    #[must_use]
+    pub fn crm_hits(&self, query: &str) -> Vec<(ChatId, CrmHit)> {
+        self.crm.borrow().hits(query)
+    }
+
     /// Asks where to save every contact's notes as CSV, starting in the
     /// downloads folder as saving an attachment does, then writes it.
     pub fn export_crm_csv(&self, cx: &mut App) {

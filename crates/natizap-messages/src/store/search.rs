@@ -56,6 +56,25 @@ impl MessageStore {
         if query.is_empty() {
             return Ok(Vec::new());
         }
+        if kind == Kind::Notes {
+            // Only the local note beside a message answers
+            // (fix463): its text, file name and photo text are
+            // not looked at, however well they match.
+            let mut found: Vec<Message> = self
+                .note_matches(chats, query, Kind::Any, limit.saturating_mul(4))?
+                .into_iter()
+                .filter(|message| {
+                    message
+                        .local_note
+                        .as_deref()
+                        .is_some_and(|note| case.finds_words(note, query))
+                })
+                .collect();
+            found.sort_by_key(|message| std::cmp::Reverse(message.sent_at));
+            let mut found = dedupe_by_id(found);
+            found.truncate(limit);
+            return Ok(found);
+        }
         let mut values: Vec<Value> = Vec::new();
         let (source, matching) = if query.chars().count() >= TRIGRAM {
             // Quoted FTS5 phrases, one a word, all of them required.
@@ -145,14 +164,26 @@ impl MessageStore {
         kind: Kind,
         limit: usize,
     ) -> rusqlite::Result<Vec<Message>> {
-        let mut values = vec![Value::from(query.to_lowercase())];
+        // Every word, in any order (fix353d, fix463): the whole
+        // query as one phrase missed a note holding its words
+        // apart. Capitals fold for ASCII here; the caller checks
+        // the case rule on what this returns.
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tests = vec!["instr(lower(messages.local_note), ?) > 0"; words.len()].join(" AND ");
+        let mut values: Vec<Value> = words.into_iter().map(Value::from).collect();
         let scope = scope(chats, &mut values);
         values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
         self.connection
             .prepare(&format!(
                 "SELECT messages.* FROM messages
                  WHERE messages.local_note IS NOT NULL
-                   AND instr(lower(messages.local_note), ?) > 0
+                   AND {tests}
                    AND {scope} AND {kind} AND messages.deleted = 0
                  ORDER BY messages.sent_at DESC LIMIT ?",
                 kind = kind.sql()
