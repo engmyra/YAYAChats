@@ -381,6 +381,32 @@ impl ConversationView {
                 })
                 .when(!marked.is_empty(), |bar| {
                     bar.child(
+                        action(
+                            "marking-topic",
+                            Icon::Summary,
+                            cx.tr("Save to topic").into(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let marked = this.marked(cx);
+                            if let Some(first) = marked.first() {
+                                let chat = first.chat.clone();
+                                let ids: Vec<String> = marked
+                                    .iter()
+                                    .flat_map(|bubble| {
+                                        std::iter::once(bubble.id.to_string()).chain(
+                                            bubble
+                                                .album
+                                                .iter()
+                                                .map(|media| media.fetch.message_id.clone()),
+                                        )
+                                    })
+                                    .collect();
+                                this.marking = None;
+                                this.open_topic_picker(chat, ids, cx);
+                            }
+                        })),
+                    )
+                    .child(
                         action("marking-forward", Icon::Forward, cx.tr("Forward").into())
                             .on_click(cx.listener(|this, _, _, cx| this.forward_marked(cx))),
                     )

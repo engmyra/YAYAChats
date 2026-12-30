@@ -325,10 +325,18 @@ impl ConversationView {
                 menu = Self::with_live_actions(menu, bubble, pinned, &view, cx);
                 menu = Self::with_reminder(menu, bubble, reminder, &view, cx);
                 menu = Self::with_task(menu, bubble, &view, cx);
-                let (saving, id, chat) = (view.clone(), bubble.id.to_string(), bubble.chat.clone());
+                let (saving, chat) = (view.clone(), bubble.chat.clone());
+                let ids: Vec<String> = std::iter::once(bubble.id.to_string())
+                    .chain(
+                        bubble
+                            .album
+                            .iter()
+                            .map(|media| media.fetch.message_id.clone()),
+                    )
+                    .collect();
                 menu = menu.action(Icon::Summary, cx.tr("Save to topic"), move |_, cx| {
                     let _ = saving.update(cx, |view, cx| {
-                        view.open_topic_picker(chat.clone(), vec![id.clone()], cx);
+                        view.open_topic_picker(chat.clone(), ids.clone(), cx);
                     });
                 });
             }
