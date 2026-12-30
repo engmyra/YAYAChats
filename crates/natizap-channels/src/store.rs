@@ -248,6 +248,25 @@ impl Store {
             .collect()
     }
 
+    /// When each channel last posted, from the posts kept: the
+    /// list's order (fix462), so it opens arranged as it was left
+    /// even before WhatsApp answers. A channel with nothing kept
+    /// is absent, not zero.
+    pub(crate) fn last_posts(&self) -> rusqlite::Result<Vec<(ChatId, i64)>> {
+        self.connection
+            .prepare(
+                "SELECT channel, MAX(sent_at) FROM posts
+                 GROUP BY channel",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    ChatId::new(&row.get::<_, String>(0)?),
+                    row.get::<_, i64>(1)?,
+                ))
+            })?
+            .collect()
+    }
+
     /// Keeps `posts` of `channel`, the newer word replacing what was kept,
     /// and only its latest posts.
     pub(crate) fn keep(&mut self, channel: &ChatId, posts: &[Post]) -> rusqlite::Result<()> {
@@ -545,6 +564,11 @@ mod tests {
         );
 
         store.keep(&news.id, &[post(1), post(2)])?;
+        assert_eq!(
+            store.last_posts()?,
+            [(news.id.clone(), 1_700_000_002)],
+            "the newest kept post's time, per channel"
+        );
         store.keep(&news.id, &[post(3)])?;
         let posts = store.posts(&news.id)?;
         assert_eq!(posts, [post(3), post(2), post(1)]);

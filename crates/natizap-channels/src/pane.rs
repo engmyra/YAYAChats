@@ -3,6 +3,7 @@
 //! menu does, its automatic-download rule in a submenu flying out
 //! beside it.
 
+use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
     Context, Entity, FontWeight, MouseButton, Pixels, Point, SharedString, Window, div, point, px,
@@ -76,11 +77,27 @@ impl ChannelsPane {
         .detach();
     }
 
-    fn row(channel: &Channel, open: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        channel: &Channel,
+        last_post_at: Option<i64>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = *cx.theme();
         let id = channel.id.clone();
         let menu_id = channel.id.clone();
         let followers = followers(channel.followers, cx);
+        // When it last posted, as a chat row says (fix462): the
+        // time today, else the date. Nothing while unknown.
+        let when = last_post_at.and_then(|at| {
+            Local.timestamp_opt(at, 0).single().map(|sent| {
+                if sent.date_naive() == Local::now().date_naive() {
+                    sent.format("%H:%M").to_string()
+                } else {
+                    sent.format("%d/%m/%Y").to_string()
+                }
+            })
+        });
         div()
             .id(SharedString::from(format!(
                 "channel-{}",
@@ -140,6 +157,13 @@ impl ChannelsPane {
                             .child(followers)
                     })),
             )
+            .children(when.map(|when| {
+                div()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.muted))
+                    .child(when)
+            }))
             .when(channel.muted, |row| {
                 row.child(
                     svg()
@@ -344,7 +368,8 @@ impl Render for ChannelsPane {
             .iter()
             .map(|channel| {
                 let is_open = open.as_ref() == Some(&channel.id);
-                Self::row(channel, is_open, cx).into_any_element()
+                let last_post_at = self.book.read(cx).last_post_at(&channel.id);
+                Self::row(channel, last_post_at, is_open, cx).into_any_element()
             })
             .collect();
         let empty = rows.is_empty();

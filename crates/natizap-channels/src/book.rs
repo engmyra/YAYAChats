@@ -2,12 +2,12 @@
 //! from `channels.db` at once and fetched again from WhatsApp, which does
 //! not push channel posts the way it pushes chat messages.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{AppContext as _, Context, Entity, SharedString, Task};
-use natizap_protocol::whatsapp_rust::prelude::EventKind;
+use natizap_protocol::whatsapp_rust::prelude::{Event, EventKind};
 use natizap_protocol::{Channel, ChatId, Protocol, channel_invite};
 
 use crate::media::{AutoRule, Downloads};
@@ -55,6 +55,17 @@ pub struct ChannelBook {
     pub(crate) store: Option<Arc<Mutex<Store>>>,
     notice: Option<SharedString>,
     channels: Vec<Channel>,
+    /// When each channel last posted (fix462), from the posts
+    /// kept and the latest post read on refresh: the list stands
+    /// in this order, newest first, as chats do. WhatsApp's
+    /// subscribed list carries no last-post time, unread count
+    /// or pin for a channel, so none is invented: a channel
+    /// whose last post is not known yet stands after the known
+    /// ones, by name, until its latest post is read.
+    last_post_at: HashMap<ChatId, i64>,
+    /// Channels whose latest post is being read, so a refresh
+    /// and a live update together ask once.
+    fetching_last: HashSet<ChatId>,
     pub(crate) open: Option<ChatId>,
     /// The open channel's posts, newest first.
     pub(crate) posts: Vec<Post>,
@@ -169,16 +180,21 @@ impl ChannelBook {
                         channels.len(),
                         path.display()
                     ));
+                    let last_posts: HashMap<ChatId, i64> = lock(store.as_ref())
+                        .and_then(|store| store.last_posts().ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
                     let auto_rules: HashMap<ChatId, AutoRule> = lock(store.as_ref())
                         .and_then(|store| store.auto_rules().ok())
                         .unwrap_or_default()
                         .into_iter()
                         .map(|(id, key)| (id, AutoRule::of(&key)))
                         .collect();
-                    (store, notice, channels, auto_rules)
+                    (store, notice, channels, auto_rules, last_posts)
                 })
                 .await;
-            let (store, notice, channels, auto_rules) = opened;
+            let (store, notice, channels, auto_rules, last_posts) = opened;
             let _ = this.update(cx, |book, cx| {
                 book.store = store;
                 book.notice = notice;
@@ -187,6 +203,10 @@ impl ChannelBook {
                 // refresh-first list was never kept (there was no
                 // store to keep it in), so it is kept now, before
                 // queued rules replay onto its rows.
+                for (channel, at) in last_posts {
+                    let known = book.last_post_at.entry(channel).or_insert(at);
+                    *known = (*known).max(at);
+                }
                 let refreshed_first = !book.channels.is_empty();
                 if !refreshed_first {
                     book.channels = channels;
@@ -272,6 +292,7 @@ impl ChannelBook {
                     }
                 })
                 .detach();
+                sort_channels(&mut book.channels, &book.last_post_at);
                 cx.notify();
             });
         });
@@ -282,6 +303,29 @@ impl ChannelBook {
         let follow = cx.spawn(async move |this, cx| {
             while connected.recv().await.is_ok() {
                 if this.update(cx, ChannelBook::refresh).is_err() {
+                    break;
+                }
+            }
+        });
+        // A channel's live update carries only counters, never a
+        // new post's time (fix462): it still names the channel
+        // that just moved, so its latest post is read again and
+        // the list re-arranges around it without waiting for the
+        // next refresh. A reaction on an old post reads the same
+        // latest post back and nothing moves.
+        let live = protocol
+            .read(cx)
+            .subscribe(&[EventKind::NewsletterLiveUpdate]);
+        let watching = cx.spawn(async move |this, cx| {
+            while let Ok(event) = live.recv().await {
+                let Event::NewsletterLiveUpdate(update) = &*event else {
+                    continue;
+                };
+                let channel = ChatId::new(&update.newsletter_jid.to_string());
+                if this
+                    .update(cx, |book, cx| book.fetch_last_posts(vec![channel], cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -300,13 +344,15 @@ impl ChannelBook {
             store: None,
             notice: None,
             channels: Vec::new(),
+            last_post_at: HashMap::new(),
+            fetching_last: HashSet::new(),
             open: None,
             posts: Vec::new(),
             fetching: false,
             refreshing: false,
             refresh_retries: 0,
             reached_start: false,
-            _tasks: vec![follow, loading],
+            _tasks: vec![follow, loading, watching],
         }
     }
 
@@ -316,10 +362,84 @@ impl ChannelBook {
         self.notice.clone()
     }
 
-    /// The channels followed, by name.
+    /// The channels followed, newest post first (fix462), as
+    /// chats stand; a channel whose last post is not known yet
+    /// stands after the known ones, by name.
     #[must_use]
     pub fn channels(&self) -> &[Channel] {
         &self.channels
+    }
+
+    /// When `channel` last posted, when that is known.
+    #[must_use]
+    pub fn last_post_at(&self, channel: &ChatId) -> Option<i64> {
+        self.last_post_at.get(channel).copied()
+    }
+
+    /// Notes `channel` posted at `at`, re-arranging the list
+    /// around it. An older time never moves a channel back: an
+    /// earlier page fetched is not the channel going quiet.
+    fn note_last_post(&mut self, channel: &ChatId, at: i64) {
+        let known = self.last_post_at.entry(channel.clone()).or_insert(at);
+        if at > *known {
+            *known = at;
+        }
+        sort_channels(&mut self.channels, &self.last_post_at);
+    }
+
+    /// Reads the latest post of each channel in `ids`, one at a
+    /// time, keeping it and re-arranging the list as each lands
+    /// (fix462): the subscribed list carries no last-post time,
+    /// so this is where the order comes from, and a channel
+    /// never opened still takes its place. One ask per channel
+    /// already being read is skipped, never stacked.
+    fn fetch_last_posts(&mut self, ids: Vec<ChatId>, cx: &mut Context<Self>) {
+        let ids: Vec<ChatId> = ids
+            .into_iter()
+            .filter(|id| self.fetching_last.insert(id.clone()))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let protocol = self.protocol.clone();
+        cx.spawn(async move |this, cx| {
+            for id in ids {
+                let reading = cx.update(|cx| {
+                    protocol.read(cx).channel_posts(&id, None, 1, cx)
+                });
+                let posts = reading.await.ok().map(|posts| {
+                    posts.into_iter().map(Post::of).collect::<Vec<Post>>()
+                });
+                let store = this
+                    .update(cx, |book, cx| {
+                        book.fetching_last.remove(&id);
+                        if let Some(at) = posts
+                            .as_ref()
+                            .and_then(|posts| posts.iter().map(|post| post.sent_at).max())
+                        {
+                            book.note_last_post(&id, at);
+                            cx.notify();
+                        }
+                        book.store.clone()
+                    })
+                    .unwrap_or_default();
+                if let Some(posts) = posts.filter(|posts| !posts.is_empty()) {
+                    let id = id.clone();
+                    cx.background_spawn(async move {
+                        if let Some(mut store) = lock(store.as_ref())
+                            && let Err(error) = store.keep(&id, &posts)
+                        {
+                            tracing::error!(
+                                %error,
+                                "could not keep a channel's latest post"
+                            );
+                        }
+                    })
+                    .await;
+                }
+            }
+        })
+        .detach();
     }
 
     /// The channel open, if any.
@@ -449,7 +569,7 @@ impl ChannelBook {
                 }
                 book.refreshing = false;
                 book.refresh_retries = 0;
-                channels.sort_by_key(|channel| channel.name.to_lowercase());
+                sort_channels(&mut channels, &book.last_post_at);
                 let ids: Vec<ChatId> = channels.iter().map(|channel| channel.id.clone()).collect();
                 book.channels = channels;
                 cx.notify();
@@ -457,7 +577,8 @@ impl ChannelBook {
                 // read each one now the list is shown, so the
                 // count under each name, and in the open
                 // channel's header, fills in as answers land.
-                book.fetch_followers(ids, cx);
+                book.fetch_followers(ids.clone(), cx);
+                book.fetch_last_posts(ids, cx);
             });
         })
         .detach();
@@ -508,6 +629,9 @@ impl ChannelBook {
         self.posts = lock(self.store.as_ref())
             .and_then(|store| store.posts(&channel).ok())
             .unwrap_or_default();
+        if let Some(at) = self.posts.iter().map(|post| post.sent_at).max() {
+            self.note_last_post(&channel, at);
+        }
         // Its header names the follower count: read it now,
         // even when the list refresh has not run since linking.
         self.fetch_followers(vec![channel.clone()], cx);
@@ -591,6 +715,9 @@ impl ChannelBook {
                     }
                     if posts.len() < PAGE as usize && before.is_some() {
                         book.reached_start = true;
+                    }
+                    if let Some(at) = posts.iter().map(|post| post.sent_at).max() {
+                        book.note_last_post(&channel, at);
                     }
                     merge(&mut book.posts, posts);
                     book.refresh_me(cx);
@@ -680,8 +807,7 @@ impl ChannelBook {
                 let id = channel.id.clone();
                 if !book.channels.iter().any(|known| known.id == id) {
                     book.channels.push(channel);
-                    book.channels
-                        .sort_by_key(|channel| channel.name.to_lowercase());
+                    sort_channels(&mut book.channels, &book.last_post_at);
                 }
                 book.open(id, cx);
                 book.refresh(cx);
@@ -722,6 +848,22 @@ impl ChannelBook {
         })
         .detach();
     }
+}
+
+/// Arranges `channels` as chats stand (fix462): last post
+/// newest first, a channel whose last post is not known yet
+/// after the known ones, then by name, then by address so equal
+/// times never trade places between refreshes. Channels carry
+/// no pin or unread count from WhatsApp, so neither is sorted
+/// by; muted channels keep their place and their muted mark.
+fn sort_channels(channels: &mut [Channel], last_post_at: &HashMap<ChatId, i64>) {
+    channels.sort_by(|a, b| {
+        last_post_at
+            .get(&b.id)
+            .cmp(&last_post_at.get(&a.id))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
 }
 
 /// Adds `fetched` to `posts`, newest first, a post fetched again taking the
@@ -769,6 +911,32 @@ mod tests {
             forwarding: None,
             album: None,
         }
+    }
+
+    #[test]
+    fn channels_stand_by_last_post_newest_first_unknown_last_by_name() {
+        let channel = |id: &str, name: &str| Channel {
+            id: ChatId::new(id),
+            name: name.into(),
+            description: None,
+            followers: None,
+            verified: false,
+            invite: None,
+            muted: false,
+        };
+        let mut channels = vec![
+            channel("1@newsletter", "Alpha"),
+            channel("2@newsletter", "beta"),
+            channel("3@newsletter", "Gamma"),
+            channel("4@newsletter", "delta"),
+        ];
+        let last = HashMap::from([
+            (ChatId::new("1@newsletter"), 100),
+            (ChatId::new("3@newsletter"), 300),
+        ]);
+        sort_channels(&mut channels, &last);
+        let names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Gamma", "Alpha", "beta", "delta"]);
     }
 
     #[test]
