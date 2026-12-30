@@ -763,8 +763,7 @@ impl MessageLog {
             return;
         }
         self.note_job(&fetch, &then, DownloadState::Active);
-        self.fetching.insert(fetch.message_id.clone(), vec![then]);
-        let retry = background.then(|| fetch.clone());
+        // Path before `then` moves into fetching (fix481).
         let path = match &then {
             // Beside the old copy, never over it (fix479).
             Then::Redownload { old, .. } => {
@@ -774,6 +773,8 @@ impl MessageLog {
             }
             _ => self.download_target(&fetch),
         };
+        self.fetching.insert(fetch.message_id.clone(), vec![then]);
+        let retry = background.then(|| fetch.clone());
         let protocol = self.protocol.read(cx);
         // A sticker's sound travels with it: fetched beside the sticker
         // in its Stickers folder so the badge plays at once, and never holding the sticker up
