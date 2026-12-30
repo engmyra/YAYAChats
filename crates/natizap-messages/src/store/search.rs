@@ -75,6 +75,15 @@ impl MessageStore {
             found.truncate(limit);
             return Ok(found);
         }
+        if kind == Kind::Topics {
+            // Only saved messages answer (fix470), by their own
+            // words or their topic's name.
+            let mut found = self.topic_matches(chats, query, limit.saturating_mul(4))?;
+            found.sort_by_key(|message| std::cmp::Reverse(message.sent_at));
+            let mut found = dedupe_by_id(found);
+            found.truncate(limit);
+            return Ok(found);
+        }
         let mut values: Vec<Value> = Vec::new();
         let (source, matching) = if query.chars().count() >= TRIGRAM {
             // Quoted FTS5 phrases, one a word, all of them required.
@@ -150,6 +159,53 @@ impl MessageStore {
         let mut found = dedupe_by_id(found);
         found.truncate(limit);
         Ok(found)
+    }
+
+    /// Messages saved to a topic whose words or topic name hold
+    /// every word of `query`, newest first (fix470).
+    fn topic_matches(
+        &self,
+        chats: Option<&[ChatId]>,
+        query: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Message>> {
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tests = vec![
+            "(instr(lower(messages.text), ?) > 0 \
+              OR instr(lower(messages.local_note), ?) > 0 \
+              OR instr(lower(topics.name), ?) > 0)";
+            words.len()
+        ]
+        .join(" AND ");
+        let mut values: Vec<Value> = words
+            .into_iter()
+            .flat_map(|word| {
+                [
+                    Value::from(word.clone()),
+                    Value::from(word.clone()),
+                    Value::from(word),
+                ]
+            })
+            .collect();
+        let scope = scope(chats, &mut values);
+        values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
+        self.connection
+            .prepare(&format!(
+                "SELECT messages.* FROM topic_messages
+                 JOIN topics ON topics.id = topic_messages.topic_id
+                 JOIN messages ON messages.chat = topic_messages.chat
+                    AND messages.id = topic_messages.message_id
+                 WHERE {tests} AND {scope} AND messages.deleted = 0
+                 ORDER BY messages.sent_at DESC LIMIT ?"
+            ))?
+            .query_map(params_from_iter(values), message_from_row)?
+            .collect()
     }
 
     /// The messages whose local note (fix263) holds `query`,

@@ -38,15 +38,19 @@ pub(crate) enum Kind {
     /// beside them. The chat/contact notes and tags beside them
     /// in the results come from the notes book, not this search.
     Notes,
+    /// Only messages saved to a topic (fix470), found by their
+    /// words or their topic's name.
+    Topics,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Any,
         Self::Media,
         Self::Documents,
         Self::Links,
         Self::Notes,
+        Self::Topics,
     ];
 
     /// How the search's chips name it.
@@ -57,6 +61,7 @@ impl Kind {
             Self::Documents => "Documents",
             Self::Links => "Links",
             Self::Notes => "Notes",
+            Self::Topics => "Topic",
         }
     }
 
@@ -68,6 +73,9 @@ impl Kind {
             Self::Documents => "messages.kind = 'Document'",
             Self::Links => "(messages.link_url IS NOT NULL OR instr(messages.text, 'http') > 0)",
             Self::Notes => "messages.local_note IS NOT NULL",
+            Self::Topics => "EXISTS (SELECT 1 FROM topic_messages \
+                WHERE topic_messages.chat = messages.chat \
+                AND topic_messages.message_id = messages.id)",
         }
     }
 }
