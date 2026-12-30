@@ -1104,6 +1104,7 @@ impl TopicsPane {
             sent_at: entry.sent_at,
         };
         let (topic_id, chat, message_id) = (topic.id, entry.chat.clone(), entry.message_id.clone());
+        let query = self.query(cx);
         div()
             .mx_2()
             .px(px(10.0))
@@ -1343,9 +1344,11 @@ impl TopicsPane {
             .when_some(entry.local_note.clone(), |card, note| {
                 card.child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(theme.muted))
-                        .child(format!("{}: {note}", cx.tr("Note"))),
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .child(note_chip(cx.tr("Note"), theme))
+                        .child(highlighted_note(&note, &query, theme)),
                 )
             })
             // The note on this item in this topic (fix482):
@@ -1419,14 +1422,16 @@ impl TopicsPane {
         let existing = entry.topic_note.clone();
         let mut row = div().flex().items_center().gap_2();
         if let Some(note) = &existing {
+            let query = self.query(cx);
             row = row.child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .text_color(rgb(theme.text))
-                    .child(format!("{}: {note}", cx.tr("Topic note"))),
+                    .flex()
+                    .items_start()
+                    .gap_1()
+                    .child(note_chip(cx.tr("Topic note"), theme))
+                    .child(highlighted_note(note, &query, theme)),
             );
         } else {
             row = row.child(div().flex_1());
@@ -2349,6 +2354,52 @@ impl TopicsPane {
                     ),
             )
     }
+}
+
+/// The visible label on a saved item's note (fix494), so a
+/// note never reads as part of the message itself.
+fn note_chip(label: &'static str, theme: Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme.accent))
+        .text_size(px(10.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.accent))
+        .child(label)
+}
+
+/// A note's words, the ones the search asked for lit (fix494):
+/// searching a note word shows exactly where it matched, on the
+/// topic card as in the main search's Note snippet.
+fn highlighted_note(note: &str, query: &str, theme: Theme) -> gpui::Div {
+    let wanted: Vec<&str> = query.split_whitespace().collect();
+    let mut row = div().flex_1().min_w_0().flex().flex_wrap().gap_1();
+    for word in note.split_whitespace() {
+        let plain = word
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        let lit = wanted
+            .iter()
+            .any(|want| !want.is_empty() && plain.contains(want));
+        row = row.child(
+            div()
+                .px(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(12.5))
+                .when(lit, |word| {
+                    word.bg(rgb(theme.accent))
+                        .text_color(rgb(theme.accent_ink))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when(!lit, |word| word.text_color(rgb(theme.text)))
+                .child(word.to_owned()),
+        );
+    }
+    row
 }
 
 fn stamp(at: i64) -> String {
