@@ -30,6 +30,8 @@ pub struct Topic {
     pub count: usize,
     pub last_received: Option<i64>,
     pub created_at: i64,
+    /// Archived topics hide from the list (fix490) until shown.
+    pub archived: bool,
 }
 
 impl Topic {
@@ -94,7 +96,8 @@ fn open(path: &Path) -> Option<Connection> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             color TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS topic_messages (
             topic_id INTEGER NOT NULL,
@@ -130,6 +133,20 @@ fn open(path: &Path) -> Option<Connection> {
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .is_ok_and(|columns| columns.iter().any(|column| column == "remind_at"));
+    let has_archived = db
+        .prepare("PRAGMA table_info(topics)")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .is_ok_and(|columns| columns.iter().any(|column| column == "archived"));
+    if !has_archived {
+        let _ = db.execute(
+            "ALTER TABLE topics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+    }
     if !has_remind {
         let _ = db.execute(
             "ALTER TABLE topic_messages ADD COLUMN remind_at INTEGER",
@@ -183,7 +200,7 @@ impl TopicBook {
         };
         let Ok(mut statement) = db.prepare(
             "SELECT t.id, t.name, t.color, t.created_at,
-                    COUNT(tm.message_id), MAX(m.sent_at)
+                    COUNT(tm.message_id), MAX(m.sent_at), t.archived
              FROM topics t
              LEFT JOIN topic_messages tm ON tm.topic_id = t.id
              LEFT JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
@@ -201,6 +218,7 @@ impl TopicBook {
                 created_at: row.get(3)?,
                 count: usize::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
                 last_received: row.get(5)?,
+                archived: row.get::<_, i64>(6)? != 0,
             })
         }) {
             self.topics = rows.filter_map(Result::ok).collect();
@@ -264,6 +282,19 @@ impl TopicBook {
             let _ = db.execute(
                 "UPDATE topics SET color = ?2 WHERE id = ?1",
                 params![id, color],
+            );
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Archives or unarchives a topic (fix490): it hides from
+    /// the list, nothing is deleted.
+    pub fn set_archived(&mut self, id: i64, archived: bool, cx: &mut Context<Self>) {
+        if let Some(db) = open(&self.path) {
+            let _ = db.execute(
+                "UPDATE topics SET archived = ?2 WHERE id = ?1",
+                params![id, i64::from(archived)],
             );
         }
         self.reload();
@@ -542,6 +573,8 @@ pub struct TopicsPane {
     filter_kind: &'static str,
     filter_days: Option<i64>,
     sender_input: Entity<TextInput>,
+    /// Archived topics shown in the list (fix490).
+    show_archived: bool,
     /// True for the right pane: it shows the open topic's saved
     /// messages; the left pane always shows the topic list.
     detail_only: bool,
@@ -639,6 +672,7 @@ impl TopicsPane {
             filter_kind: "All",
             filter_days: None,
             sender_input,
+            show_archived: false,
             detail_only,
             rename_for: None,
             delete_for: None,
@@ -923,6 +957,31 @@ impl TopicsPane {
                             cx.notify();
                         })),
                 ),
+        );
+        row = row.child(
+            div().pl(px(20.0)).child(
+                Button::new(SharedString::from(format!("topic-archive-{id}")))
+                    .label(if topic.archived {
+                        cx.tr("Unarchive")
+                    } else {
+                        cx.tr("Archive")
+                    })
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        cx.stop_propagation();
+                        let archived = pane
+                            .book
+                            .read(cx)
+                            .topics()
+                            .iter()
+                            .find(|topic| topic.id == id)
+                            .is_some_and(|topic| topic.archived);
+                        pane.book
+                            .update(cx, |book, cx| book.set_archived(id, !archived, cx));
+                        cx.notify();
+                    })),
+            ),
         );
         if self.colors_for == Some(id) {
             let mut colors = div().pl(px(20.0)).flex().items_center().gap_2().py_1();
@@ -2256,7 +2315,8 @@ impl Render for TopicsPane {
             .topics()
             .iter()
             .filter(|topic| {
-                query.is_empty()
+                (self.show_archived || !topic.archived || !query.is_empty())
+                    && (query.is_empty()
                     || topic.name.to_lowercase().contains(&query)
                     || self.book.read(cx).entries(topic.id).iter().any(|entry| {
                         entry
@@ -2287,7 +2347,7 @@ impl Render for TopicsPane {
                                 .titles
                                 .get(&entry.chat)
                                 .is_some_and(|title| title.to_lowercase().contains(&query))
-                    })
+                    }))
             })
             .cloned()
             .collect();
@@ -2347,6 +2407,19 @@ impl Render for TopicsPane {
                                     })),
                             ),
                     ),
+            )
+            .child(
+                div().px_3().pb_1().child(
+                    Button::new("topics-show-archived")
+                        .label(cx.tr("Show archived"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .selected(self.show_archived)
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.show_archived = !pane.show_archived;
+                            cx.notify();
+                        })),
+                ),
             )
             .child(
                 div()
@@ -2863,6 +2936,7 @@ mod export_tests {
             count: 1,
             last_received: Some(100),
             created_at: 1,
+            archived: false,
         };
         let entry = TopicEntry {
             topic_id: 1,

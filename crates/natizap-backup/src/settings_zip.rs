@@ -114,6 +114,8 @@ struct TopicState {
     name: String,
     color: String,
     created_at: i64,
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -351,18 +353,39 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
         }) {
             account.message_notes = rows.filter_map(Result::ok).collect();
         }
-        if let Ok(mut statement) =
-            db.prepare("SELECT id, name, color, created_at FROM topics")
-            && let Ok(rows) = statement.query_map([], |row| {
-                Ok(TopicState {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    color: row.get(2)?,
-                    created_at: row.get(3)?,
-                })
+        let topics = db
+            .prepare("SELECT id, name, color, created_at, archived FROM topics")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| {
+                        Ok(TopicState {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            color: row.get(2)?,
+                            created_at: row.get(3)?,
+                            archived: row.get::<_, i64>(4)? != 0,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
             })
-        {
-            account.topics = rows.filter_map(Result::ok).collect();
+            .or_else(|_| {
+                db.prepare("SELECT id, name, color, created_at FROM topics")
+                    .and_then(|mut statement| {
+                        statement
+                            .query_map([], |row| {
+                                Ok(TopicState {
+                                    id: row.get(0)?,
+                                    name: row.get(1)?,
+                                    color: row.get(2)?,
+                                    created_at: row.get(3)?,
+                                    archived: false,
+                                })
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })
+            });
+        if let Ok(rows) = topics {
+            account.topics = rows;
         }
         // fix482: item notes ride; a store from before them has
         // no note column, so fall back to the plain list.
@@ -598,7 +621,8 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                 "CREATE TABLE IF NOT EXISTS topics (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL, color TEXT NOT NULL,
-                    created_at INTEGER NOT NULL);
+                    created_at INTEGER NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE IF NOT EXISTS topic_messages (
                     topic_id INTEGER NOT NULL, chat TEXT NOT NULL,
                     message_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
@@ -609,6 +633,10 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
             let _ = db.execute("ALTER TABLE topic_messages ADD COLUMN note TEXT", []);
             let _ = db.execute(
                 "ALTER TABLE topic_messages ADD COLUMN remind_at INTEGER",
+                [],
+            );
+            let _ = db.execute(
+                "ALTER TABLE topics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
                 [],
             );
             let mut restored: std::collections::HashMap<i64, i64> =
@@ -625,8 +653,14 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     Some(id) => id,
                     None => {
                         let _ = db.execute(
-                            "INSERT INTO topics (name, color, created_at) VALUES (?1, ?2, ?3)",
-                            rusqlite::params![topic.name, topic.color, topic.created_at],
+                            "INSERT INTO topics (name, color, created_at, archived)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            rusqlite::params![
+                                topic.name,
+                                topic.color,
+                                topic.created_at,
+                                i64::from(topic.archived)
+                            ],
                         );
                         db.last_insert_rowid()
                     }
