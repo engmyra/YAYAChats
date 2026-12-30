@@ -54,6 +54,10 @@ pub struct TopicEntry {
     pub text: Option<String>,
     pub local_note: Option<String>,
     pub deleted: bool,
+    /// A file post's name and its copy on disk, when downloaded
+    /// (fix475): the card opens it direct, no trip to the post.
+    pub file_name: Option<String>,
+    pub file_path: Option<String>,
 }
 
 /// The topics of one account, in `messages.db`.
@@ -327,7 +331,7 @@ impl TopicBook {
         };
         let Ok(mut statement) = db.prepare(
             "SELECT tm.chat, tm.message_id, m.sent_at, m.from_me, m.sender,
-                    m.author, m.kind, m.text, m.local_note, m.deleted
+                    m.author, m.kind, m.text, m.local_note, m.deleted, m.media_name, m.media_file
              FROM topic_messages tm
              JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
              WHERE tm.topic_id = ?1
@@ -348,6 +352,8 @@ impl TopicBook {
                 text: row.get(7)?,
                 local_note: row.get(8)?,
                 deleted: row.get(9)?,
+                file_name: row.get(10)?,
+                file_path: row.get(11)?,
             })
         }) else {
             return Vec::new();
@@ -805,6 +811,58 @@ impl TopicsPane {
                     .text_color(rgb(theme.text))
                     .child(body),
             )
+            .when_some(entry.file_name.clone(), |card, name| {
+                let path = entry
+                    .file_path
+                    .clone()
+                    .map(PathBuf::from)
+                    .filter(|path| path.exists());
+                card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            svg()
+                                .path(Icon::File.path())
+                                .size(px(16.0))
+                                .flex_none()
+                                .text_color(rgb(theme.accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.5))
+                                .text_color(rgb(theme.text))
+                                .child(name),
+                        )
+                        .when_some(path, |row, path| {
+                            row.child(
+                                Button::new(SharedString::from(format!(
+                                    "topic-entry-open-file-{}",
+                                    entry.message_id
+                                )))
+                                .icon(Icon::PopOut)
+                                .label(cx.tr("Open file"))
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(move |_, _, cx| {
+                                    cx.open_with_system(&path);
+                                }),
+                            )
+                        })
+                        .when(entry.file_path.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.muted))
+                                    .child(cx.tr("Not downloaded yet")),
+                            )
+                        }),
+                )
+            })
             .when_some(entry.local_note.clone(), |card, note| {
                 card.child(
                     div()
@@ -1123,10 +1181,10 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE messages (chat TEXT, id TEXT, from_me INTEGER,
                 sender TEXT, author TEXT, sent_at INTEGER, kind TEXT,
-                text TEXT, local_note TEXT, deleted INTEGER);
+                text TEXT, local_note TEXT, deleted INTEGER, media_name TEXT, media_file TEXT);
              INSERT INTO messages VALUES
-                ('1@s.whatsapp.net','A',0,NULL,'Ann',100,'text','old',NULL,0),
-                ('1@s.whatsapp.net','B',0,NULL,'Ann',300,'text','new',NULL,0);",
+                ('1@s.whatsapp.net','A',0,NULL,'Ann',100,'text','old',NULL,0,NULL,NULL),
+                ('1@s.whatsapp.net','B',0,NULL,'Ann',300,'text','new',NULL,0,NULL,NULL);",
         )
         .unwrap();
         drop(db);
