@@ -623,6 +623,9 @@ pub struct TopicsPane {
     /// The topic whose Rename/Color/Delete/Archive menu stands
     /// open under its three dots (fix504).
     actions_for: Option<i64>,
+    /// The saved item whose note Copy/Edit/Remove menu stands
+    /// open under its three dots (fix505).
+    note_actions_for: Option<(ChatId, String)>,
     /// The saved post asking to be removed: chat and message id.
     /// Removing asks first (fix476); the post stays in its chat.
     remove_for: Option<(ChatId, String)>,
@@ -754,6 +757,7 @@ impl TopicsPane {
             delete_for: None,
             colors_for: None,
             actions_for: None,
+            note_actions_for: None,
             remove_for: None,
             selecting: false,
             exporting: false,
@@ -1585,75 +1589,116 @@ impl TopicsPane {
         }
         let (topic_id, chat, message_id) = (topic.id, entry.chat.clone(), entry.message_id.clone());
         let existing = entry.topic_note.clone();
-        let mut row = div().flex().items_center().gap_2();
-        if let Some(note) = &existing {
-            let query = self.query(cx);
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_start()
-                    .child(note_box(note, &query, theme)),
-            );
-        } else {
-            row = row.child(div().flex_1());
-        }
-        if let Some(note) = &existing {
-            let copy = note.clone();
-            row = row.child(
+        if existing.is_none() {
+            // No note yet: Add note stands direct, nothing to hide.
+            let edit_chat = chat.clone();
+            let edit_id = message_id.clone();
+            return div().flex().items_center().child(
                 Button::new(SharedString::from(format!(
-                    "topic-note-copy-{message_id}"
+                    "topic-note-edit-{message_id}"
                 )))
-                .icon(Icon::Copy)
-                .label(cx.tr("Copy"))
+                .icon(Icon::Edit)
+                .label(cx.tr("Add note"))
                 .size(ButtonSize::Small)
                 .variant(ButtonVariant::Ghost)
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                }),
-            );
-        }
-        let edit_chat = chat.clone();
-        let edit_id = message_id.clone();
-        let edit_note = existing.clone().unwrap_or_default();
-        row = row.child(
-            Button::new(SharedString::from(format!(
-                "topic-note-edit-{message_id}"
-            )))
-            .icon(Icon::Edit)
-            .label(if existing.is_some() {
-                cx.tr("Edit note")
-            } else {
-                cx.tr("Add note")
-            })
-            .size(ButtonSize::Small)
-            .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(move |pane, _, window, cx| {
-                pane.note_for = Some((edit_chat.clone(), edit_id.clone()));
-                pane.note_input
-                    .update(cx, |input, cx| input.set_text(&edit_note, window, cx));
-                cx.notify();
-            })),
-        );
-        if existing.is_some() {
-            row = row.child(
-                Button::new(SharedString::from(format!(
-                    "topic-note-remove-{message_id}"
-                )))
-                .icon(Icon::Trash)
-                .label(cx.tr("Remove note"))
-                .size(ButtonSize::Small)
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.book.update(cx, |book, cx| {
-                        book.set_entry_note(topic_id, &chat, &message_id, None, cx)
-                    });
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.note_for = Some((edit_chat.clone(), edit_id.clone()));
+                    pane.note_input
+                        .update(cx, |input, cx| input.set_text("", window, cx));
                     cx.notify();
                 })),
             );
         }
-        row
+        let note = existing.unwrap_or_default();
+        let query = self.query(cx);
+        let menu_open = self
+            .note_actions_for
+            .as_ref()
+            .is_some_and(|(c, id)| *c == chat && *id == message_id);
+        let dots_chat = chat.clone();
+        let dots_id = message_id.clone();
+        let mut column = div().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .items_start()
+                .gap_1()
+                .child(note_box(&note, &query, theme))
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "topic-note-actions-{message_id}"
+                    )))
+                    .icon(Icon::More)
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .selected(menu_open)
+                    .tooltip(cx.tr("Note actions"))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        let key = (dots_chat.clone(), dots_id.clone());
+                        pane.note_actions_for =
+                            (pane.note_actions_for.as_ref() != Some(&key)).then_some(key);
+                        cx.notify();
+                    })),
+                ),
+        );
+        if menu_open {
+            let copy = note.clone();
+            let edit_chat = chat.clone();
+            let edit_id = message_id.clone();
+            let edit_note = note.clone();
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-note-copy-{message_id}"
+                        )))
+                        .icon(Icon::Copy)
+                        .label(cx.tr("Copy"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            pane.note_actions_for = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-note-edit-{message_id}"
+                        )))
+                        .icon(Icon::Edit)
+                        .label(cx.tr("Edit note"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.note_actions_for = None;
+                            pane.note_for = Some((edit_chat.clone(), edit_id.clone()));
+                            pane.note_input
+                                .update(cx, |input, cx| input.set_text(&edit_note, window, cx));
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-note-remove-{message_id}"
+                        )))
+                        .icon(Icon::Trash)
+                        .label(cx.tr("Remove note"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.note_actions_for = None;
+                            pane.book.update(cx, |book, cx| {
+                                book.set_entry_note(topic_id, &chat, &message_id, None, cx)
+                            });
+                            cx.notify();
+                        })),
+                    ),
+            );
+        }
+        column
     }
 
     fn export_row(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -2664,7 +2709,7 @@ fn note_box(note: &str, query: &str, theme: Theme) -> gpui::Div {
 /// topic card as in the main search's Note snippet.
 fn highlighted_note(note: &str, query: &str, theme: Theme) -> gpui::Div {
     let wanted: Vec<&str> = query.split_whitespace().collect();
-    let mut row = div().flex_1().min_w_0().flex().flex_wrap().gap_1();
+    let mut row = div().flex_1().min_w_0().flex().flex_wrap().gap(px(1.0));
     for word in note.split_whitespace() {
         let plain = word
             .trim_matches(|c: char| !c.is_alphanumeric())
@@ -2674,8 +2719,8 @@ fn highlighted_note(note: &str, query: &str, theme: Theme) -> gpui::Div {
             .any(|want| !want.is_empty() && plain.contains(want));
         row = row.child(
             div()
-                .px(px(2.0))
-                .rounded(px(4.0))
+                .px(px(1.0))
+                .rounded(px(3.0))
                 .text_size(px(12.5))
                 .when(lit, |word| {
                     word.bg(rgb(theme.accent))
