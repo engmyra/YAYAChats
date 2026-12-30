@@ -383,6 +383,44 @@ impl TopicBook {
         cx.notify();
     }
 
+    /// Moves saved items to another topic (fix485), carrying
+    /// each item's note and reminder with it.
+    pub fn move_entries(
+        &mut self,
+        from_topic: i64,
+        to_topic: i64,
+        marked: &[(ChatId, String)],
+        cx: &mut Context<Self>,
+    ) {
+        if from_topic != to_topic
+            && let Some(mut db) = open(&self.path)
+            && let Ok(tx) = db.transaction()
+        {
+            for (chat, id) in marked {
+                let _ = tx.execute(
+                    "INSERT INTO topic_messages
+                        (topic_id, chat, message_id, saved_at, note, remind_at)
+                     SELECT ?2, chat, message_id, saved_at, note, remind_at
+                     FROM topic_messages
+                     WHERE topic_id = ?1 AND chat = ?3 AND message_id = ?4
+                     ON CONFLICT(topic_id, chat, message_id)
+                     DO UPDATE SET
+                        note = COALESCE(excluded.note, topic_messages.note),
+                        remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at)",
+                    params![from_topic, to_topic, chat.as_str(), id],
+                );
+                let _ = tx.execute(
+                    "DELETE FROM topic_messages
+                     WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                    params![from_topic, chat.as_str(), id],
+                );
+            }
+            let _ = tx.commit();
+        }
+        self.reload();
+        cx.notify();
+    }
+
     /// Which topics hold every one of `message_ids` in `chat`.
     #[must_use]
     pub fn holding(&self, chat: &ChatId, message_ids: &[String]) -> Vec<i64> {
@@ -1776,6 +1814,42 @@ impl TopicsPane {
                                                         cx,
                                                     );
                                                 }
+                                            });
+                                            pane.selected.clear();
+                                            cx.notify();
+                                        }))
+                                    })),
+                            )
+                        })
+                        .when(!others.is_empty() && count > 0, |bar| {
+                            let from_id = topic.id;
+                            bar.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(theme.muted))
+                                            .child(cx.tr("Move selected to:")),
+                                    )
+                                    .children(others.iter().map(|other| {
+                                        let other_id = other.id;
+                                        Button::new(SharedString::from(format!(
+                                            "topic-move-selected-{other_id}"
+                                        )))
+                                        .label(other.name.clone())
+                                        .size(ButtonSize::Small)
+                                        .variant(ButtonVariant::Secondary)
+                                        .on_click(cx.listener(move |pane, _, _, cx| {
+                                            let marked: Vec<(ChatId, String)> =
+                                                pane.selected.iter().cloned().collect();
+                                            pane.book.update(cx, |book, cx| {
+                                                book.move_entries(
+                                                    from_id, other_id, &marked, cx,
+                                                )
                                             });
                                             pane.selected.clear();
                                             cx.notify();
