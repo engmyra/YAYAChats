@@ -829,16 +829,18 @@ impl TopicsPane {
         let mut row = div()
             .id(SharedString::from(format!("topic-{id}")))
             .mx_2()
-            .px_3()
-            .py_2()
+            .px(px(10.0))
+            .py(px(7.0))
             .flex()
             .flex_col()
-            .gap_1()
-            .rounded(px(14.0))
+            .gap(px(3.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(rgb(theme.line))
             .cursor_pointer()
             .hover(|row| row.bg(theme.hover))
             .when(self.book.read(cx).open_topic() == Some(id), |row| {
-                row.bg(rgb(theme.raised))
+                row.bg(theme.hover).border_color(rgb(theme.accent))
             })
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.book
@@ -852,7 +854,7 @@ impl TopicsPane {
                     .gap_2()
                     .child(
                         div()
-                            .size(px(12.0))
+                            .size(px(8.0))
                             .flex_none()
                             .rounded_full()
                             .bg(rgb(topic.color_value())),
@@ -862,7 +864,7 @@ impl TopicsPane {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(15.0))
+                            .text_size(px(14.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.text))
                             .child(topic.name.clone()),
@@ -922,8 +924,9 @@ impl TopicsPane {
         // reachable without a right click.
         row = row.child(
             div()
-                .pl(px(20.0))
+                .pl(px(18.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_1()
                 .child(
@@ -971,32 +974,30 @@ impl TopicsPane {
                             pane.delete_for = Some(id);
                             cx.notify();
                         })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("topic-archive-{id}")))
+                        .label(if topic.archived {
+                            cx.tr("Unarchive")
+                        } else {
+                            cx.tr("Archive")
+                        })
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
+                            let archived = pane
+                                .book
+                                .read(cx)
+                                .topics()
+                                .iter()
+                                .find(|topic| topic.id == id)
+                                .is_some_and(|topic| topic.archived);
+                            pane.book
+                                .update(cx, |book, cx| book.set_archived(id, !archived, cx));
+                            cx.notify();
+                        })),
                 ),
-        );
-        row = row.child(
-            div().pl(px(20.0)).child(
-                Button::new(SharedString::from(format!("topic-archive-{id}")))
-                    .label(if topic.archived {
-                        cx.tr("Unarchive")
-                    } else {
-                        cx.tr("Archive")
-                    })
-                    .size(ButtonSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        cx.stop_propagation();
-                        let archived = pane
-                            .book
-                            .read(cx)
-                            .topics()
-                            .iter()
-                            .find(|topic| topic.id == id)
-                            .is_some_and(|topic| topic.archived);
-                        pane.book
-                            .update(cx, |book, cx| book.set_archived(id, !archived, cx));
-                        cx.notify();
-                    })),
-            ),
         );
         if self.colors_for == Some(id) {
             let mut colors = div().pl(px(20.0)).flex().items_center().gap_2().py_1();
@@ -1105,13 +1106,15 @@ impl TopicsPane {
         let (topic_id, chat, message_id) = (topic.id, entry.chat.clone(), entry.message_id.clone());
         div()
             .mx_2()
-            .px_3()
-            .py_2()
+            .px(px(10.0))
+            .py(px(7.0))
             .flex()
             .flex_col()
-            .gap_1()
-            .rounded(px(14.0))
-            .bg(rgb(theme.raised))
+            .gap(px(3.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.deep))
             .child(
                 div()
                     .flex()
@@ -1153,7 +1156,7 @@ impl TopicsPane {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.5))
+                            .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.accent))
                             .child(sender),
@@ -1238,12 +1241,21 @@ impl TopicsPane {
                     )
                 },
             )
-            .child(
-                div()
-                    .text_size(px(14.5))
-                    .line_height(px(20.0))
-                    .text_color(rgb(theme.text))
-                    .child(body),
+            .when(
+                entry.file_name.is_none()
+                    || entry
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty()),
+                |card| {
+                    card.child(
+                        div()
+                            .text_size(px(13.5))
+                            .line_height(px(18.0))
+                            .text_color(rgb(theme.text))
+                            .child(body),
+                    )
+                },
             )
             .when_some(entry.file_name.clone(), |card, name| {
                 let path = entry
@@ -1259,7 +1271,7 @@ impl TopicsPane {
                         .child(
                             svg()
                                 .path(Icon::File.path())
-                                .size(px(16.0))
+                                .size(px(14.0))
                                 .flex_none()
                                 .text_color(rgb(theme.accent)),
                         )
@@ -1268,7 +1280,7 @@ impl TopicsPane {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.5))
+                                .text_size(px(13.0))
                                 .text_color(rgb(theme.text))
                                 .child(name),
                         )
@@ -1338,13 +1350,23 @@ impl TopicsPane {
             })
             // The note on this item in this topic (fix482):
             // shown with Edit/Remove, or Add note when none.
-            .child(self.entry_note_row(topic, entry, theme, cx))
-            .child(self.entry_reminder_row(topic, entry, theme, cx))
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.muted))
-                    .child(format!("{chat_title} · {}", stamp(entry.sent_at))),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(150.0))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.muted))
+                            .child(format!("{chat_title} · {}", stamp(entry.sent_at))),
+                    )
+                    .child(self.entry_note_row(topic, entry, theme, cx))
+                    .child(self.entry_reminder_row(topic, entry, theme, cx)),
             )
     }
 
@@ -1361,6 +1383,7 @@ impl TopicsPane {
             .is_some_and(|(chat, id)| *chat == entry.chat && *id == entry.message_id);
         if editing {
             return div()
+                .w_full()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -1400,7 +1423,8 @@ impl TopicsPane {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.0))
+                    .truncate()
+                    .text_size(px(12.5))
                     .text_color(rgb(theme.text))
                     .child(format!("{}: {note}", cx.tr("Topic note"))),
             );
@@ -1452,8 +1476,8 @@ impl TopicsPane {
     fn export_row(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let selected_count = self.selected.len();
         let mut row = div()
-            .px_3()
-            .pb_2()
+            .px_2()
+            .pb_1()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1657,7 +1681,7 @@ impl TopicsPane {
                 })),
             );
         }
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        let mut row = div().w_full().flex().flex_wrap().items_center().gap_1();
         for (label, at) in reminder_choices() {
             let (topic, entry) = (topic.clone(), entry.clone());
             row = row.child(
@@ -1765,18 +1789,18 @@ impl TopicsPane {
                         entry.message_id
                     )))
                     .w_full()
-                    .h(px(220.0))
-                    .rounded(px(10.0))
+                    .h(px(160.0))
+                    .rounded(px(8.0))
                     .object_fit(ObjectFit::Cover),
             );
         }
         div()
-            .px_3()
-            .py_2()
-            .rounded(px(10.0))
+            .px_2()
+            .py_1()
+            .rounded(px(8.0))
             .bg(rgb(theme.panel))
-            .text_size(px(13.0))
-            .line_height(px(18.0))
+            .text_size(px(12.5))
+            .line_height(px(17.0))
             .text_color(rgb(theme.text))
             .child(
                 self.preview_text
@@ -1832,8 +1856,8 @@ impl TopicsPane {
 
     fn filter_row(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let mut row = div()
-            .px_3()
-            .pb_2()
+            .px_2()
+            .pb_1()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1870,7 +1894,7 @@ impl TopicsPane {
             );
         }
         let _ = theme;
-        row.child(div().w(px(150.0)).child(self.sender_input.clone()))
+        row.child(div().w(px(130.0)).child(self.sender_input.clone()))
             .child(self.date_filter_row(cx))
     }
 
@@ -2004,12 +2028,12 @@ impl TopicsPane {
             .bg(rgb(theme.panel))
             .child(
                 div()
-                    .px_3()
-                    .pt_3()
-                    .pb_2()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .flex()
@@ -2029,7 +2053,7 @@ impl TopicsPane {
                             )
                             .child(
                                 div()
-                                    .size(px(14.0))
+                                    .size(px(10.0))
                                     .flex_none()
                                     .rounded_full()
                                     .bg(rgb(topic.color_value())),
@@ -2039,7 +2063,7 @@ impl TopicsPane {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(20.0))
+                                    .text_size(px(17.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(rgb(theme.text))
                                     .child(topic.name.clone()),
@@ -2091,17 +2115,19 @@ impl TopicsPane {
                     )
                     .child(
                         div()
-                            .px_3()
-                            .h(px(36.0))
+                            .px(px(10.0))
+                            .h(px(32.0))
                             .flex()
                             .items_center()
                             .gap_2()
-                            .rounded_full()
-                            .bg(rgb(theme.raised))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.deep))
                             .child(
                                 svg()
                                     .path(Icon::Search.path())
-                                    .size(px(16.0))
+                                    .size(px(14.0))
                                     .flex_none()
                                     .text_color(rgb(theme.muted)),
                             )
@@ -2124,11 +2150,11 @@ impl TopicsPane {
                     .collect();
                 pane.child(
                     div()
-                        .px_3()
-                        .pb_2()
+                        .px_2()
+                        .pb_1()
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_1()
                         .child(
                             div()
                                 .flex()
@@ -2302,14 +2328,14 @@ impl TopicsPane {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .pb_3()
+                    .gap_1()
+                    .pb_2()
                     .when(entries.is_empty(), |list| {
                         list.child(
                             div()
-                                .px_4()
-                                .py_3()
-                                .text_size(px(13.5))
+                                .px_3()
+                                .py_2()
+                                .text_size(px(13.0))
                                 .text_color(rgb(theme.muted))
                                 .child(cx.tr(
                                     "Nothing saved here yet. Right-click a bubble and choose Save to topic.",
@@ -2413,15 +2439,15 @@ impl Render for TopicsPane {
             .bg(rgb(theme.panel))
             .child(
                 div()
-                    .px_3()
-                    .pt_3()
-                    .pb_2()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
-                            .text_size(px(20.0))
+                            .text_size(px(17.0))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(theme.text))
                             .child(cx.tr("Topics")),
@@ -2429,17 +2455,19 @@ impl Render for TopicsPane {
                     // Search stands at the top, over the topics.
                     .child(
                         div()
-                            .px_3()
-                            .h(px(36.0))
+                            .px(px(10.0))
+                            .h(px(32.0))
                             .flex()
                             .items_center()
                             .gap_2()
-                            .rounded_full()
-                            .bg(rgb(theme.raised))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.deep))
                             .child(
                                 svg()
                                     .path(Icon::Search.path())
-                                    .size(px(16.0))
+                                    .size(px(14.0))
                                     .flex_none()
                                     .text_color(rgb(theme.muted)),
                             )
@@ -2455,6 +2483,7 @@ impl Render for TopicsPane {
                                 Button::new("topic-add")
                                     .icon(Icon::Plus)
                                     .label(cx.tr("Add topic"))
+                                    .size(ButtonSize::Small)
                                     .variant(ButtonVariant::Primary)
                                     .on_click(cx.listener(|pane, _, window, cx| {
                                         let name = pane.adding.read(cx).text().to_owned();
@@ -2464,7 +2493,7 @@ impl Render for TopicsPane {
                     ),
             )
             .child(
-                div().px_3().pb_1().child(
+                div().px_2().pb_1().child(
                     Button::new("topics-show-archived")
                         .label(cx.tr("Show archived"))
                         .size(ButtonSize::Small)
@@ -2485,13 +2514,13 @@ impl Render for TopicsPane {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .pb_3()
+                    .pb_2()
                     .when(topics.is_empty(), |list| {
                         list.child(
                             div()
-                                .px_4()
-                                .py_3()
-                                .text_size(px(13.5))
+                                .px_3()
+                                .py_2()
+                                .text_size(px(13.0))
                                 .text_color(rgb(theme.muted))
                                 .child(cx.tr(
                                     "No topics yet. Add one, then save messages to it from a bubble's right-click menu.",
