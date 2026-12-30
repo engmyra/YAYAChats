@@ -79,6 +79,55 @@ fn keep_downloaded(items: &mut Vec<Shelved>, current: &str) {
 }
 
 impl ConversationView {
+    /// Opens saved wallet messages in the normal viewer
+    /// (fix508): an album (`ids` several) as its own carousel
+    /// -- grid strip, reply, forward and go-to-message as in
+    /// a chat -- standing on `at`; one file as its bubble
+    /// would open it, a photo among its chat's media, a
+    /// document in the reader.
+    pub fn view_saved(
+        &mut self,
+        ids: Vec<String>,
+        at: String,
+        chats: Vec<ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        let library = self.log.read(cx).library(chats.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let library = library.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut shelf = library.media;
+                shelf.extend(library.docs);
+                let Some(open) = shelf
+                    .iter()
+                    .find(|item| item.media.fetch.message_id == at)
+                    .map(|item| item.media.clone())
+                else {
+                    return;
+                };
+                if ids.len() > 1 {
+                    // The album alone is the strip, in album
+                    // order, as its bubble's grid stands.
+                    let mut album: Vec<Shelved> = Vec::new();
+                    for id in &ids {
+                        if let Some(item) = shelf
+                            .iter()
+                            .find(|item| &item.media.fetch.message_id == id)
+                        {
+                            album.push(item.clone());
+                        }
+                    }
+                    this.open_carousel_on(&open, chats, album, cx);
+                } else if matches!(open.fetch.kind, ContentKind::Photo | ContentKind::Video) {
+                    this.open_carousel(&open, chats, cx);
+                } else {
+                    this.open_media(&open, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Opens `media` in the carousel, among the open chat's photos and
     /// videos.
     pub(crate) fn view_media(&mut self, media: &MediaView, cx: &mut Context<Self>) {

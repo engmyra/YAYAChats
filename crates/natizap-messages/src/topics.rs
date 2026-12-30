@@ -72,6 +72,39 @@ pub struct TopicEntry {
     /// (fix475): the card opens it direct, no trip to the post.
     pub file_name: Option<String>,
     pub file_path: Option<String>,
+    /// Every picture/video of the album this item heads
+    /// (fix508), oldest first; empty for a single message.
+    /// An album saved to a wallet is ONE item holding all
+    /// its photos, not one card per photo.
+    pub album: Vec<TopicAlbumItem>,
+}
+
+/// One picture or video inside a saved album item (fix508).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicAlbumItem {
+    pub message_id: String,
+    pub kind: String,
+    pub file_name: Option<String>,
+    pub file_path: Option<String>,
+}
+
+impl TopicEntry {
+    /// Whether this item is an album of several photos/videos.
+    #[must_use]
+    pub fn is_album(&self) -> bool {
+        self.album.len() > 1
+    }
+
+    /// Every message id this item stands for: the album's
+    /// photos, or just itself.
+    #[must_use]
+    pub fn message_ids(&self) -> Vec<String> {
+        if self.album.is_empty() {
+            vec![self.message_id.clone()]
+        } else {
+            self.album.iter().map(|item| item.message_id.clone()).collect()
+        }
+    }
 }
 
 /// Saved items being dragged from a topic card to a topic row
@@ -127,6 +160,7 @@ fn open(path: &Path) -> Option<Connection> {
             saved_at INTEGER NOT NULL,
             note TEXT,
             remind_at INTEGER,
+            album_group TEXT,
             PRIMARY KEY (topic_id, chat, message_id)
          );
          CREATE INDEX IF NOT EXISTS topic_messages_by_message
@@ -171,6 +205,22 @@ fn open(path: &Path) -> Option<Connection> {
     if !has_remind {
         let _ = db.execute(
             "ALTER TABLE topic_messages ADD COLUMN remind_at INTEGER",
+            [],
+        );
+    }
+    // fix508: an album saved as one wallet item marks every
+    // photo row with the album head's id in `album_group`.
+    let has_album = db
+        .prepare("PRAGMA table_info(topic_messages)")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .is_ok_and(|columns| columns.iter().any(|column| column == "album_group"));
+    if !has_album {
+        let _ = db.execute(
+            "ALTER TABLE topic_messages ADD COLUMN album_group TEXT",
             [],
         );
     }
@@ -221,7 +271,7 @@ impl TopicBook {
         };
         let Ok(mut statement) = db.prepare(
             "SELECT t.id, t.name, t.color, t.created_at,
-                    COUNT(tm.message_id), MAX(m.sent_at), t.archived
+                    COUNT(DISTINCT COALESCE(tm.album_group, tm.message_id)), MAX(m.sent_at), t.archived
              FROM topics t
              LEFT JOIN topic_messages tm ON tm.topic_id = t.id
              LEFT JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
@@ -344,16 +394,39 @@ impl TopicBook {
         message_ids: &[String],
         cx: &mut Context<Self>,
     ) {
+        let groups: Vec<Vec<String>> =
+            message_ids.iter().map(|id| vec![id.clone()]).collect();
+        self.save_groups(topic_id, chat, &groups, cx);
+    }
+
+    /// Saves groups of messages into a topic (fix508): a group
+    /// of several is one album bubble, saved as ONE wallet
+    /// item -- every photo row carries the head's id as its
+    /// album group, so the card, note, reminder, export and
+    /// forward all treat the album as one thing.
+    pub fn save_groups(
+        &mut self,
+        topic_id: i64,
+        chat: &ChatId,
+        groups: &[Vec<String>],
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mut db) = open(&self.path)
             && let Ok(tx) = db.transaction()
         {
-            for id in message_ids {
-                let _ = tx.execute(
-                    "INSERT OR IGNORE INTO topic_messages
-                        (topic_id, chat, message_id, saved_at)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![topic_id, chat.as_str(), id, now()],
-                );
+            for group in groups {
+                let album_group = (group.len() > 1).then(|| group[0].clone());
+                for id in group {
+                    let _ = tx.execute(
+                        "INSERT INTO topic_messages
+                            (topic_id, chat, message_id, saved_at, album_group)
+                         VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(topic_id, chat, message_id)
+                         DO UPDATE SET album_group =
+                            COALESCE(excluded.album_group, topic_messages.album_group)",
+                        params![topic_id, chat.as_str(), id, now(), album_group],
+                    );
+                }
             }
             let _ = tx.commit();
         }
@@ -373,9 +446,12 @@ impl TopicBook {
             && let Ok(tx) = db.transaction()
         {
             for id in message_ids {
+                // An album item's head id removes every photo
+                // of the album with it (fix508).
                 let _ = tx.execute(
                     "DELETE FROM topic_messages
-                     WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                     WHERE topic_id = ?1 AND chat = ?2
+                       AND (message_id = ?3 OR album_group = ?3)",
                     params![topic_id, chat.as_str(), id],
                 );
             }
@@ -450,25 +526,63 @@ impl TopicBook {
             && let Ok(tx) = db.transaction()
         {
             for (chat, id) in marked {
+                // An album moves whole (fix508): its head id
+                // carries every photo row, note and reminder.
                 let _ = tx.execute(
                     "INSERT INTO topic_messages
-                        (topic_id, chat, message_id, saved_at, note, remind_at)
-                     SELECT ?2, chat, message_id, saved_at, note, remind_at
+                        (topic_id, chat, message_id, saved_at, note, remind_at, album_group)
+                     SELECT ?2, chat, message_id, saved_at, note, remind_at, album_group
                      FROM topic_messages
-                     WHERE topic_id = ?1 AND chat = ?3 AND message_id = ?4
+                     WHERE topic_id = ?1 AND chat = ?3
+                       AND (message_id = ?4 OR album_group = ?4)
                      ON CONFLICT(topic_id, chat, message_id)
                      DO UPDATE SET
                         note = COALESCE(excluded.note, topic_messages.note),
-                        remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at)",
+                        remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at),
+                        album_group = COALESCE(excluded.album_group, topic_messages.album_group)",
                     params![from_topic, to_topic, chat.as_str(), id],
                 );
                 let _ = tx.execute(
                     "DELETE FROM topic_messages
-                     WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                     WHERE topic_id = ?1 AND chat = ?2
+                       AND (message_id = ?3 OR album_group = ?3)",
                     params![from_topic, chat.as_str(), id],
                 );
             }
             let _ = tx.commit();
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Copies saved items to another topic (fix508), albums
+    /// whole, carrying each item's note and reminder.
+    pub fn copy_entries(
+        &mut self,
+        from_topic: i64,
+        to_topic: i64,
+        marked: &[(ChatId, String)],
+        cx: &mut Context<Self>,
+    ) {
+        if from_topic != to_topic
+            && let Some(db) = open(&self.path)
+        {
+            for (chat, id) in marked {
+                let _ = db.execute(
+                    "INSERT INTO topic_messages
+                        (topic_id, chat, message_id, saved_at, note, remind_at, album_group)
+                     SELECT ?2, chat, message_id, saved_at, note, remind_at, album_group
+                     FROM topic_messages
+                     WHERE topic_id = ?1 AND chat = ?3
+                       AND (message_id = ?4 OR album_group = ?4)
+                     ON CONFLICT(topic_id, chat, message_id)
+                     DO UPDATE SET
+                        note = COALESCE(excluded.note, topic_messages.note),
+                        remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at),
+                        album_group = COALESCE(excluded.album_group, topic_messages.album_group)",
+                    params![from_topic, to_topic, chat.as_str(), id],
+                );
+            }
         }
         self.reload();
         cx.notify();
@@ -501,7 +615,12 @@ impl TopicBook {
     }
 
     /// A topic's saved messages, newest received first, with the
-    /// bubble's own data read from the message store.
+    /// bubble's own data read from the message store. An album
+    /// stands as ONE entry holding all its photos (fix508):
+    /// rows saved with an album group, and -- for albums saved
+    /// before grouping -- photo/video rows that fold together
+    /// in the chat (same sender, under a minute apart, caption
+    /// only on the last) fold here the same way.
     #[must_use]
     pub fn entries(&self, topic_id: i64) -> Vec<TopicEntry> {
         let Some(db) = open(&self.path) else {
@@ -510,7 +629,7 @@ impl TopicBook {
         let Ok(mut statement) = db.prepare(
             "SELECT tm.chat, tm.message_id, m.sent_at, m.from_me, m.sender,
                     m.author, m.kind, m.text, m.local_note, m.deleted, m.media_name, m.media_file,
-                    tm.note, tm.remind_at
+                    tm.note, tm.remind_at, tm.album_group
              FROM topic_messages tm
              JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
              WHERE tm.topic_id = ?1
@@ -519,28 +638,134 @@ impl TopicBook {
             return Vec::new();
         };
         let Ok(rows) = statement.query_map([topic_id], |row| {
-            Ok(TopicEntry {
-                topic_id,
-                chat: ChatId::new(&row.get::<_, String>(0)?),
-                message_id: row.get(1)?,
-                sent_at: row.get(2)?,
-                from_me: row.get(3)?,
-                sender: row.get(4)?,
-                author: row.get(5)?,
-                kind: row.get(6)?,
-                text: row.get(7)?,
-                local_note: row.get(8)?,
-                deleted: row.get(9)?,
-                file_name: row.get(10)?,
-                file_path: row.get(11)?,
-                topic_note: row.get(12)?,
-                remind_at: row.get(13)?,
-            })
+            Ok((
+                TopicEntry {
+                    topic_id,
+                    chat: ChatId::new(&row.get::<_, String>(0)?),
+                    message_id: row.get(1)?,
+                    sent_at: row.get(2)?,
+                    from_me: row.get(3)?,
+                    sender: row.get(4)?,
+                    author: row.get(5)?,
+                    kind: row.get(6)?,
+                    text: row.get(7)?,
+                    local_note: row.get(8)?,
+                    deleted: row.get(9)?,
+                    file_name: row.get(10)?,
+                    file_path: row.get(11)?,
+                    topic_note: row.get(12)?,
+                    remind_at: row.get(13)?,
+                    album: Vec::new(),
+                },
+                row.get::<_, Option<String>>(14)?,
+            ))
         }) else {
             return Vec::new();
         };
-        rows.filter_map(Result::ok).collect()
+        let rows: Vec<(TopicEntry, Option<String>)> = rows.filter_map(Result::ok).collect();
+        fold_albums(rows)
     }
+}
+
+/// Folds album rows into one entry each (fix508). Rows are
+/// newest first; a folded entry stands at its newest photo,
+/// heads with its oldest, and carries the caption, note and
+/// reminder found on any of its photos.
+fn fold_albums(rows: Vec<(TopicEntry, Option<String>)>) -> Vec<TopicEntry> {
+    // Oldest first, so an album run reads in sending order.
+    let mut oldest: Vec<(TopicEntry, Option<String>)> = rows.into_iter().rev().collect();
+    let mut groups: Vec<Vec<TopicEntry>> = Vec::new();
+    let mut index = 0;
+    while index < oldest.len() {
+        let group = oldest[index].1.clone();
+        if let Some(group) = group {
+            let chat = oldest[index].0.chat.clone();
+            let mut members = Vec::new();
+            let mut rest = Vec::new();
+            for (entry, entry_group) in oldest.drain(..) {
+                if entry.chat == chat && entry_group.as_deref() == Some(group.as_str()) {
+                    members.push(entry);
+                } else {
+                    rest.push((entry, entry_group));
+                }
+            }
+            oldest = rest;
+            groups.push(members);
+            continue;
+        }
+        // No group marked: fold a chat album run (fix508), the
+        // same rule the chat folds by -- photos/videos from one
+        // sender under a minute apart, caption only on the last.
+        let foldable = |entry: &TopicEntry| {
+            matches!(entry.kind.as_str(), "Photo" | "Video") && !entry.deleted
+        };
+        if foldable(&oldest[index].0) {
+            let mut end = index + 1;
+            while end < oldest.len()
+                && oldest[end].1.is_none()
+                && oldest[end - 1].0.text.as_deref().is_none_or(|t| t.trim().is_empty())
+                && foldable(&oldest[end].0)
+                && oldest[end].0.chat == oldest[index].0.chat
+                && oldest[end].0.from_me == oldest[index].0.from_me
+                && oldest[end].0.sender == oldest[index].0.sender
+                && (0..=60).contains(&(oldest[end].0.sent_at - oldest[end - 1].0.sent_at))
+            {
+                end += 1;
+            }
+            if end - index >= 2 {
+                let members: Vec<TopicEntry> =
+                    oldest.drain(index..end).map(|(entry, _)| entry).collect();
+                groups.push(members);
+                continue;
+            }
+        }
+        groups.push(vec![oldest.remove(index).0]);
+    }
+    let mut entries: Vec<TopicEntry> = groups
+        .into_iter()
+        .map(|members| {
+            if members.len() == 1 {
+                return members.into_iter().next().unwrap_or_else(|| unreachable!());
+            }
+            let mut head = members[0].clone();
+            head.sent_at = members.last().map_or(head.sent_at, |last| last.sent_at);
+            head.text = members
+                .iter()
+                .rev()
+                .find_map(|member| {
+                    member
+                        .text
+                        .clone()
+                        .filter(|text| !text.trim().is_empty())
+                })
+                .or(head.text);
+            head.topic_note = members
+                .iter()
+                .find_map(|member| member.topic_note.clone())
+                .or(head.topic_note);
+            head.local_note = members
+                .iter()
+                .find_map(|member| member.local_note.clone())
+                .or(head.local_note);
+            head.remind_at = members
+                .iter()
+                .find_map(|member| member.remind_at)
+                .or(head.remind_at);
+            head.kind = "Album".to_owned();
+            head.album = members
+                .iter()
+                .map(|member| TopicAlbumItem {
+                    message_id: member.message_id.clone(),
+                    kind: member.kind.clone(),
+                    file_name: member.file_name.clone(),
+                    file_path: member.file_path.clone(),
+                })
+                .collect();
+            head
+        })
+        .collect();
+    entries.sort_by(|a, b| b.sent_at.cmp(&a.sent_at).then(b.message_id.cmp(&a.message_id)));
+    entries
 }
 
 /// A topic item's reminder was set, snoozed or done (fix484):
@@ -568,7 +793,22 @@ pub struct TopicMessageOpened {
 #[derive(Debug, Clone)]
 pub struct TopicItemForward {
     pub chat: ChatId,
-    pub message_id: String,
+    /// Every message to forward: an album's photos all go in
+    /// one picker (fix508).
+    pub message_ids: Vec<String>,
+}
+
+/// A wallet item's Preview was pressed (fix508): open it in
+/// the same viewer a chat opens -- an album as its own
+/// carousel with strip, reply, forward and go-to-message, a
+/// file as its bubble would open it.
+#[derive(Debug, Clone)]
+pub struct TopicPreviewOpened {
+    pub chat: ChatId,
+    /// The album's photos, or the one file message.
+    pub message_ids: Vec<String>,
+    /// Which of them stands open first.
+    pub at: String,
 }
 
 /// Share a topic summary to chats the app picks (fix489).
@@ -597,8 +837,8 @@ pub struct TopicsPane {
     remind_bad: bool,
     /// The item whose file preview shows (fix487), and the
     /// PDF/Excel text read for it.
-    preview_for: Option<(ChatId, String)>,
-    preview_text: Option<String>,
+    /// (fix508: Preview opens the normal chat viewer, so no
+    /// inline preview state stands here any more.)
     /// Search filters in the open topic (fix488): kind, how
     /// recent, and a sender name typed beside the search.
     filter_kind: &'static str,
@@ -662,6 +902,7 @@ impl std::fmt::Debug for TopicsPane {
 impl EventEmitter<TopicMessageOpened> for TopicsPane {}
 impl EventEmitter<TopicSummaryShare> for TopicsPane {}
 impl EventEmitter<TopicItemForward> for TopicsPane {}
+impl EventEmitter<TopicPreviewOpened> for TopicsPane {}
 
 impl TopicsPane {
     /// Shows `book`'s topics.
@@ -747,8 +988,7 @@ impl TopicsPane {
             remind_input,
             remind_picker,
             remind_bad: false,
-            preview_for: None,
-            preview_text: None,
+
             filter_kind: "All",
             filter_days: None,
             sender_input,
@@ -1204,6 +1444,8 @@ impl TopicsPane {
             cx.tr("This message was deleted").to_owned()
         } else if let Some(text) = entry.text.as_deref().filter(|t| !t.trim().is_empty()) {
             text.to_owned()
+        } else if entry.is_album() {
+            format!("{} · {} {}", cx.tr("Album"), entry.album.len(), cx.tr("photos"))
         } else {
             entry.kind.clone()
         };
@@ -1356,7 +1598,7 @@ impl TopicsPane {
                         .on_click(cx.listener({
                             let forward = TopicItemForward {
                                 chat: entry.chat.clone(),
-                                message_id: entry.message_id.clone(),
+                                message_ids: entry.message_ids(),
                             };
                             move |_, _, _, cx| cx.emit(forward.clone())
                         })),
@@ -1464,7 +1706,8 @@ impl TopicsPane {
                 },
             )
             .when(
-                entry.file_name.is_none()
+                entry.is_album()
+                    || entry.file_name.is_none()
                     || entry
                         .text
                         .as_deref()
@@ -1479,7 +1722,7 @@ impl TopicsPane {
                     )
                 },
             )
-            .when_some(entry.file_name.clone(), |card, name| {
+            .when_some(entry.file_name.clone().filter(|_| !entry.is_album()), |card, name| {
                 let path = entry
                     .file_path
                     .clone()
@@ -1506,31 +1749,26 @@ impl TopicsPane {
                                 .text_color(rgb(theme.text))
                                 .child(name),
                         )
-                        .when(
-                            entry.file_path.is_some()
-                                && preview_kind(entry).is_some(),
-                            |row| {
-                                let (chat, message_id) =
-                                    (entry.chat.clone(), entry.message_id.clone());
-                                let entry = entry.clone();
-                                row.child(
-                                    Button::new(SharedString::from(format!(
-                                        "topic-entry-preview-{message_id}"
-                                    )))
-                                    .label(cx.tr("Preview"))
-                                    .size(ButtonSize::Small)
-                                    .variant(ButtonVariant::Ghost)
-                                    .selected(
-                                        self.preview_for
-                                            .as_ref()
-                                            .is_some_and(|(c, id)| *c == chat && *id == message_id),
-                                    )
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        pane.toggle_preview(&entry, cx);
-                                    })),
-                                )
-                            },
-                        )
+                        .child({
+                            // Preview opens the same viewer a
+                            // chat opens (fix508): carousel for
+                            // photo/video, reader for documents.
+                            let preview = TopicPreviewOpened {
+                                chat: entry.chat.clone(),
+                                message_ids: vec![entry.message_id.clone()],
+                                at: entry.message_id.clone(),
+                            };
+                            Button::new(SharedString::from(format!(
+                                "topic-entry-preview-{}",
+                                entry.message_id
+                            )))
+                            .label(cx.tr("Preview"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(preview.clone());
+                            }))
+                        })
                         .child(div().flex_1())
                         .when_some(path, |row, path| {
                             row.child(
@@ -1557,12 +1795,9 @@ impl TopicsPane {
                         }),
                 )
             })
-            .when(
-                self.preview_for
-                    .as_ref()
-                    .is_some_and(|(chat, id)| *chat == entry.chat && *id == entry.message_id),
-                |card| card.child(self.preview_body(entry, theme, cx)),
-            )
+            .when(entry.is_album(), |card| {
+                card.child(self.album_grid(entry, theme, cx))
+            })
             .when_some(entry.local_note.clone(), |card, note| {
                 let copy = note.clone();
                 card.child(
@@ -2092,83 +2327,139 @@ impl TopicsPane {
             })
     }
 
-    fn toggle_preview(&mut self, entry: &TopicEntry, cx: &mut Context<Self>) {
-        let key = (entry.chat.clone(), entry.message_id.clone());
-        if self.preview_for.as_ref() == Some(&key) {
-            self.preview_for = None;
-            self.preview_text = None;
-            cx.notify();
-            return;
-        }
-        self.preview_for = Some(key);
-        self.preview_text = None;
-        let Some(path) = entry.file_path.clone().map(PathBuf::from) else {
-            cx.notify();
-            return;
-        };
-        if preview_kind(entry) == Some("photo") {
-            cx.notify();
-            return;
-        }
-        // PDF/Excel text is read off the UI thread (fix487).
-        cx.spawn(async move |pane, cx| {
-            let text = cx
-                .background_spawn(async move { read_preview_text(&path) })
-                .await;
-            let _ = pane.update(cx, |pane, cx| {
-                pane.preview_text = Some(text);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn preview_body(
+    /// An album item's grid (fix508), as a chat bubble shows
+    /// it: up to four tiles, "+N" on the last when more stand
+    /// behind it, Preview beside the count. Pressing a tile
+    /// or Preview opens the normal chat viewer on that photo,
+    /// with the album as its strip.
+    fn album_grid(
         &self,
         entry: &TopicEntry,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        if preview_kind(entry) == Some("photo")
-            && let Some(path) = entry
+        let ids = entry.message_ids();
+        let shown = entry.album.len().min(4);
+        let mut tiles = div().flex().flex_wrap().gap(px(3.0));
+        for (index, item) in entry.album.iter().take(shown).enumerate() {
+            let preview = TopicPreviewOpened {
+                chat: entry.chat.clone(),
+                message_ids: ids.clone(),
+                at: item.message_id.clone(),
+            };
+            let path = item
                 .file_path
                 .clone()
                 .map(PathBuf::from)
-                .filter(|path| path.exists())
-        {
-            return div().child(
-                img(path)
-                    .id(SharedString::from(format!(
-                        "topic-preview-photo-{}",
-                        entry.message_id
-                    )))
-                    .w_full()
-                    .h(px(160.0))
-                    .rounded(px(8.0))
-                    .object_fit(ObjectFit::Cover),
-            );
+                .filter(|path| path.exists());
+            let photo = item.kind == "Photo"
+                || item
+                    .file_name
+                    .as_deref()
+                    .is_some_and(|name| {
+                        [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"]
+                            .iter()
+                            .any(|ext| name.to_lowercase().ends_with(ext))
+                    });
+            let mut tile = div()
+                .id(SharedString::from(format!(
+                    "topic-album-tile-{}",
+                    item.message_id
+                )))
+                .relative()
+                .w(px(118.0))
+                .h(px(88.0))
+                .rounded(px(8.0))
+                .overflow_hidden()
+                .bg(rgb(theme.panel))
+                .cursor_pointer()
+                .tooltip(Tooltip::text("Preview"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(preview.clone());
+                }));
+            tile = match (photo, path) {
+                (true, Some(path)) => tile.child(
+                    img(path)
+                        .id(SharedString::from(format!(
+                            "topic-album-photo-{}",
+                            item.message_id
+                        )))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                ),
+                _ => tile.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(20.0))
+                        .text_color(rgb(theme.muted))
+                        .child(if item.kind == "Video" { "▶" } else { "▦" }),
+                ),
+            };
+            if index == shown - 1 && entry.album.len() > shown {
+                tile = tile.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x00000088))
+                        .text_size(px(18.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xffffff))
+                        .child(format!("+{}", entry.album.len() - shown)),
+                );
+            }
+            tiles = tiles.child(tile);
         }
+        let preview = TopicPreviewOpened {
+            chat: entry.chat.clone(),
+            message_ids: ids,
+            at: entry.message_id.clone(),
+        };
         div()
-            .px_2()
-            .py_1()
-            .rounded(px(8.0))
-            .bg(rgb(theme.panel))
-            .text_size(px(12.5))
-            .line_height(px(17.0))
-            .text_color(rgb(theme.text))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(tiles)
             .child(
-                self.preview_text
-                    .clone()
-                    .unwrap_or_else(|| cx.tr("Reading preview…").to_owned()),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(format!(
+                                "{} {}",
+                                entry.album.len(),
+                                cx.tr("photos")
+                            )),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-album-preview-{}",
+                            entry.message_id
+                        )))
+                        .label(cx.tr("Preview"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(preview.clone());
+                        })),
+                    ),
             )
     }
 
     fn entry_matches_filters(&self, entry: &TopicEntry, cx: &Context<Self>) -> bool {
         let kind_ok = match self.filter_kind {
-            "Photos" => entry.kind == "Photo",
+            "Photos" => entry.kind == "Photo" || entry.is_album(),
             "Documents" => entry.kind == "Document",
-            "Files" => entry.file_name.is_some(),
+            "Files" => entry.file_name.is_some() || entry.is_album(),
             "Links" => entry
                 .text
                 .as_deref()
@@ -2283,6 +2574,8 @@ impl TopicsPane {
             ));
             if let Some(body) = entry.text.as_deref().filter(|t| !t.trim().is_empty()) {
                 text.push_str(&format!("\n{body}"));
+            } else if entry.is_album() {
+                text.push_str(&format!("\nAlbum: {} photos", entry.album.len()));
             } else if let Some(name) = &entry.file_name {
                 text.push_str(&format!("\nFile: {name}"));
             }
@@ -2432,14 +2725,7 @@ impl TopicsPane {
                                     if moving {
                                         book.move_entries(from_id, other_id, &marked, cx);
                                     } else {
-                                        for (chat, id) in &marked {
-                                            book.save(
-                                                other_id,
-                                                chat,
-                                                std::slice::from_ref(id),
-                                                cx,
-                                            );
-                                        }
+                                        book.copy_entries(from_id, other_id, &marked, cx);
                                     }
                                 });
                                 pane.selected.clear();
@@ -3090,6 +3376,44 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn album_rows_fold_into_one_item() {
+        let photo = |id: &str, sent_at: i64, text: Option<&str>| TopicEntry {
+            topic_id: 1,
+            chat: ChatId::new("1@s.whatsapp.net"),
+            message_id: id.to_owned(),
+            sent_at,
+            from_me: false,
+            sender: Some("1@s.whatsapp.net".to_owned()),
+            author: None,
+            kind: "Photo".to_owned(),
+            text: text.map(str::to_owned),
+            local_note: None,
+            topic_note: None,
+            remind_at: None,
+            deleted: false,
+            file_name: Some(format!("{id}.jpg")),
+            file_path: None,
+            album: Vec::new(),
+        };
+        // Newest first, as entries() reads them: a marked album
+        // of three and an older unmarked run of two.
+        let rows = vec![
+            (photo("C", 130, Some("caption")), Some("A".to_owned())),
+            (photo("B", 120, None), Some("A".to_owned())),
+            (photo("A", 110, None), Some("A".to_owned())),
+            (photo("Y", 60, None), None),
+            (photo("X", 50, None), None),
+        ];
+        let entries = fold_albums(rows);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].message_id, "A");
+        assert_eq!(entries[0].album.len(), 3);
+        assert_eq!(entries[0].text.as_deref(), Some("caption"));
+        assert_eq!(entries[0].message_ids(), vec!["A", "B", "C"]);
+        assert_eq!(entries[1].album.len(), 2);
+    }
 }
 
 // ---- Topic export (fix483) -------------------------------------------
@@ -3163,7 +3487,8 @@ fn topic_json(
         out.push_str(&format!(
             "\n    {{\"sender\": {}, \"chat\": {}, \"chat_id\": {}, \"date\": {}, \
              \"sent_at\": {}, \"kind\": {}, \"text\": {}, \"local_note\": {}, \
-             \"topic_note\": {}, \"file_name\": {}, \"message_id\": {}}}",
+                          \"topic_note\": {}, \"file_name\": {}, \"message_id\": {}, \
+             \"album_count\": {}, \"album_files\": [{}]}}",
             json_string(Some(&export_sender(entry, titles))),
             json_string(Some(&export_chat(entry, titles))),
             json_string(Some(entry.chat.as_str())),
@@ -3175,6 +3500,13 @@ fn topic_json(
             json_string(entry.topic_note.as_deref()),
             json_string(entry.file_name.as_deref()),
             json_string(Some(&entry.message_id)),
+            entry.album.len(),
+            entry
+                .album
+                .iter()
+                .map(|item| json_string(item.file_name.as_deref()))
+                .collect::<Vec<_>>()
+                .join(", "),
         ));
     }
     out.push_str("\n  ]\n}\n");
@@ -3225,7 +3557,16 @@ fn topic_xlsx(
                 entry.text.clone().unwrap_or_default(),
                 entry.local_note.clone().unwrap_or_default(),
                 entry.topic_note.clone().unwrap_or_default(),
-                entry.file_name.clone().unwrap_or_default(),
+                if entry.is_album() {
+                    entry
+                        .album
+                        .iter()
+                        .filter_map(|item| item.file_name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    entry.file_name.clone().unwrap_or_default()
+                },
             ],
         );
     }
@@ -3299,7 +3640,14 @@ fn topic_pdf(
         } else {
             lines.push(format!("[{}]", entry.kind));
         }
-        if let Some(name) = &entry.file_name {
+        if entry.is_album() {
+            lines.push(format!("Album: {} photos", entry.album.len()));
+            for item in &entry.album {
+                if let Some(name) = &item.file_name {
+                    lines.push(format!("File: {name}"));
+                }
+            }
+        } else if let Some(name) = &entry.file_name {
             lines.push(format!("File: {name}"));
         }
         if let Some(note) = &entry.local_note {
@@ -3459,20 +3807,32 @@ fn write_topic_export(
             zip.write_all(topic_json(topic, entries, titles).as_bytes())?;
             let mut taken = std::collections::HashSet::new();
             let mut missing = Vec::new();
+            // An album exports every photo file (fix508).
+            let mut files: Vec<(Option<String>, Option<String>)> = Vec::new();
             for entry in entries {
-                let Some(file_path) = entry
-                    .file_path
+                if entry.is_album() {
+                    files.extend(
+                        entry
+                            .album
+                            .iter()
+                            .map(|item| (item.file_name.clone(), item.file_path.clone())),
+                    );
+                } else {
+                    files.push((entry.file_name.clone(), entry.file_path.clone()));
+                }
+            }
+            for (file_name, file_path) in &files {
+                let Some(file_path) = file_path
                     .as_deref()
                     .map(Path::new)
                     .filter(|path| path.exists())
                 else {
-                    if let Some(name) = &entry.file_name {
+                    if let Some(name) = file_name {
                         missing.push(name.clone());
                     }
                     continue;
                 };
-                let name = entry
-                    .file_name
+                let name = file_name
                     .clone()
                     .or_else(|| {
                         file_path
@@ -3542,6 +3902,7 @@ mod export_tests {
             deleted: false,
             file_name: Some("pole.jpg".to_owned()),
             file_path: Some(file.to_string_lossy().into_owned()),
+            album: Vec::new(),
         };
         let titles = std::collections::HashMap::new();
         for format in [
@@ -3600,50 +3961,4 @@ fn parse_reminder_time(typed: &str) -> Option<i64> {
         .earliest()?
         .timestamp();
     (at > chrono::Local::now().timestamp()).then_some(at)
-}
-
-
-/// What preview a saved file gets (fix487): a photo shows
-/// itself, a PDF or Excel sheet shows its first text.
-fn preview_kind(entry: &TopicEntry) -> Option<&'static str> {
-    let name = entry
-        .file_name
-        .as_deref()
-        .or(entry.file_path.as_deref())
-        .unwrap_or_default()
-        .to_lowercase();
-    if entry.kind == "Photo"
-        || [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"]
-            .iter()
-            .any(|ext| name.ends_with(ext))
-    {
-        Some("photo")
-    } else if name.ends_with(".pdf") {
-        Some("pdf")
-    } else if name.ends_with(".xlsx") {
-        Some("excel")
-    } else {
-        None
-    }
-}
-
-fn read_preview_text(path: &Path) -> String {
-    let text = if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-    {
-        crate::pdf::PdfDocument::open(path)
-            .and_then(|doc| doc.page_text(0))
-            .unwrap_or_default()
-    } else {
-        crate::office::read_text_document(path, crate::office::DocumentKind::Xlsx)
-            .map(|doc| doc.plain_text())
-            .unwrap_or_default()
-    };
-    let text = text.trim();
-    if text.is_empty() {
-        "No readable text in the first page or sheet. Open the file to see it whole.".to_owned()
-    } else {
-        text.chars().take(1200).collect()
-    }
 }

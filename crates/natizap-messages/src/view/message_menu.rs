@@ -33,7 +33,7 @@ pub(super) enum MessagePopup {
     /// Adding or editing the local note beside this bubble (fix263).
     Noting(SharedString),
     /// Saving these messages to a topic (fix467, fix468).
-    Topics(ChatId, Vec<String>),
+    Topics(ChatId, Vec<Vec<String>>),
 }
 
 impl ConversationView {
@@ -326,14 +326,18 @@ impl ConversationView {
                 menu = Self::with_reminder(menu, bubble, reminder, &view, cx);
                 menu = Self::with_task(menu, bubble, &view, cx);
                 let (saving, chat) = (view.clone(), bubble.chat.clone());
-                let ids: Vec<String> = std::iter::once(bubble.id.to_string())
-                    .chain(
-                        bubble
-                            .album
-                            .iter()
-                            .map(|media| media.fetch.message_id.clone()),
-                    )
-                    .collect();
+                // One group: an album bubble saves as ONE
+                // wallet item holding all its photos (fix508).
+                let ids: Vec<Vec<String>> = vec![
+                    std::iter::once(bubble.id.to_string())
+                        .chain(
+                            bubble
+                                .album
+                                .iter()
+                                .map(|media| media.fetch.message_id.clone()),
+                        )
+                        .collect(),
+                ];
                 menu = menu.action(Icon::Summary, cx.tr("Save to wallet"), move |_, cx| {
                     let _ = saving.update(cx, |view, cx| {
                         view.open_topic_picker(chat.clone(), ids.clone(), cx);
@@ -672,9 +676,10 @@ impl ConversationView {
     pub(super) fn open_topic_picker(
         &mut self,
         chat: ChatId,
-        ids: Vec<String>,
+        groups: Vec<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
+        let ids: Vec<String> = groups.iter().flatten().cloned().collect();
         self.topic_warn = false;
         self.topic_dup = None;
         self.topic_drop = false;
@@ -683,14 +688,16 @@ impl ConversationView {
             .as_ref()
             .map(|topics| topics.read(cx).holding(&chat, &ids).into_iter().collect())
             .unwrap_or_default();
-        self.message_popup = Some(MessagePopup::Topics(chat, ids));
+        self.message_popup = Some(MessagePopup::Topics(chat, groups));
         cx.notify();
     }
 
     /// The picker: every topic with a tick where these messages
     /// already stand in it, pressing toggles, and a new topic can
     /// be made and saved to in the same step.
-    fn topic_dialog(&self, chat: &ChatId, ids: &[String], cx: &mut Context<Self>) -> AlertDialog {
+    fn topic_dialog(&self, chat: &ChatId, groups: &[Vec<String>], cx: &mut Context<Self>) -> AlertDialog {
+        let ids_owned: Vec<String> = groups.iter().flatten().cloned().collect();
+        let ids: &[String] = &ids_owned;
         let view = cx.weak_entity();
         let close = {
             let view = view.clone();
@@ -927,7 +934,7 @@ impl ConversationView {
             );
         }
         let ok = {
-            let (view, ids) = (view.clone(), ids.to_vec());
+            let (view, ids, groups) = (view.clone(), ids.to_vec(), groups.to_vec());
             move |_: &mut gpui::Window, cx: &mut App| {
                 let _ = view.update(cx, |view, cx| {
                     let chat = match &view.message_popup {
@@ -947,10 +954,13 @@ impl ConversationView {
                             for topic_id in all {
                                 if view.topic_chosen.contains(&topic_id) {
                                     topics.update(cx, |book, cx| {
-                                        book.save(topic_id, &chat, &ids, cx)
+                                        book.save_groups(topic_id, &chat, &groups, cx)
                                     });
                                     if !note.trim().is_empty() {
-                                        for id in &ids {
+                                        // The note stands on the
+                                        // item's head; an album
+                                        // shows it whole (fix508).
+                                        for id in groups.iter().filter_map(|g| g.first()) {
                                             topics.update(cx, |book, cx| {
                                                 book.set_entry_note(
                                                     topic_id,

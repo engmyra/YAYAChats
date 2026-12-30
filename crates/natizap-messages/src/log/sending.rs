@@ -334,15 +334,20 @@ impl MessageLog {
     /// wallet item's Forward button), through the same picker
     /// a bubble's Forward opens. The forward is rebuilt from
     /// the stored row, media and file included.
-    pub fn forward_saved(&mut self, chat: ChatId, message_id: String, cx: &mut Context<Self>) {
+    pub fn forward_saved(
+        &mut self,
+        chat: ChatId,
+        message_ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(store) = crate::store::MessageStore::open_reading(&self.store_path) else {
             return;
         };
-        let Some(message) = store.saved_message(&chat, &message_id) else {
-            return;
-        };
-        cx.emit(ForwardRequested {
-            messages: vec![Forwarded {
+        // An album forwards whole in one picker (fix508).
+        let messages: Vec<Forwarded> = message_ids
+            .iter()
+            .filter_map(|message_id| store.saved_message(&chat, message_id))
+            .map(|message| Forwarded {
                 forward: Forward {
                     kind: message.kind,
                     text: message.text,
@@ -351,7 +356,13 @@ impl MessageLog {
                 },
                 file: message.media_file,
                 view_once: false,
-            }],
+            })
+            .collect();
+        if messages.is_empty() {
+            return;
+        }
+        cx.emit(ForwardRequested {
+            messages,
             note: None,
         });
     }

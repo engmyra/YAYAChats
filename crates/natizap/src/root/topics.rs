@@ -6,7 +6,8 @@ use gpui::{AppContext as _, Context, Window};
 use natizap_chats::{ChatPicker, ChatsPicked, PickerDismissed};
 use natizap_ui::Tr as _;
 use natizap_messages::{
-    TopicItemForward, TopicMessageOpened, TopicReminderSet, TopicSummaryShare, TopicsPane,
+    TopicItemForward, TopicMessageOpened, TopicPreviewOpened, TopicReminderSet, TopicSummaryShare,
+    TopicsPane,
 };
 
 use super::{Place, Root};
@@ -67,8 +68,34 @@ impl Root {
             let forward_messages = self.messages.clone();
             cx.subscribe(&detail, move |_, _, forward: &TopicItemForward, cx| {
                 forward_messages.update(cx, |log, cx| {
-                    log.forward_saved(forward.chat.clone(), forward.message_id.clone(), cx);
+                    log.forward_saved(forward.chat.clone(), forward.message_ids.clone(), cx);
                 });
+            })
+            .detach();
+            // A wallet Preview (fix508) opens the normal chat
+            // viewer: album carousel with strip/reply/forward/
+            // go-to-message, file as its bubble opens it.
+            let preview_rows = self.chats.clone();
+            cx.subscribe(&detail, move |root, _, preview: &TopicPreviewOpened, cx| {
+                let addresses = preview_rows
+                    .read(cx)
+                    .rows()
+                    .iter()
+                    .chain(preview_rows.read(cx).archived().iter())
+                    .chain(preview_rows.read(cx).snoozed().iter())
+                    .chain(preview_rows.read(cx).locked().iter())
+                    .find(|row| row.id == preview.chat || row.addresses.contains(&preview.chat))
+                    .map_or_else(|| vec![preview.chat.clone()], |row| row.addresses.to_vec());
+                root.place = Place::Chats;
+                root.focused_view().update(cx, |conversation, cx| {
+                    conversation.view_saved(
+                        preview.message_ids.clone(),
+                        preview.at.clone(),
+                        addresses,
+                        cx,
+                    );
+                });
+                cx.notify();
             })
             .detach();
             // Share a topic summary through the chat picker

@@ -135,6 +135,10 @@ struct TopicMessageState {
     /// When this item's reminder rings (fix484).
     #[serde(default)]
     remind_at: Option<i64>,
+    /// The album this photo belongs to in the wallet
+    /// (fix508): the album head's message id.
+    #[serde(default)]
+    album_group: Option<String>,
 }
 
 /// One chat's local-only marks.
@@ -403,7 +407,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
         // fix482: item notes ride; a store from before them has
         // no note column, so fall back to the plain list.
         let with_notes = db
-            .prepare("SELECT topic_id, chat, message_id, saved_at, note, remind_at FROM topic_messages")
+            .prepare("SELECT topic_id, chat, message_id, saved_at, note, remind_at, album_group FROM topic_messages")
             .and_then(|mut statement| {
                 statement
                     .query_map([], |row| {
@@ -414,6 +418,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
                             saved_at: row.get(3)?,
                             note: row.get(4)?,
                             remind_at: row.get(5)?,
+                            album_group: row.get(6)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -431,6 +436,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
                         saved_at: row.get(3)?,
                         note: None,
                         remind_at: None,
+                        album_group: None,
                     })
                 }) {
                     account.topic_messages = rows.filter_map(Result::ok).collect();
@@ -656,7 +662,7 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                  CREATE TABLE IF NOT EXISTS topic_messages (
                     topic_id INTEGER NOT NULL, chat TEXT NOT NULL,
                     message_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
-                    note TEXT, remind_at INTEGER,
+                    note TEXT, remind_at INTEGER, album_group TEXT,
                     PRIMARY KEY (topic_id, chat, message_id));",
             );
             // An older store's table may lack the note column.
@@ -667,6 +673,10 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
             );
             let _ = db.execute(
                 "ALTER TABLE topics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = db.execute(
+                "ALTER TABLE topic_messages ADD COLUMN album_group TEXT",
                 [],
             );
             let mut restored: std::collections::HashMap<i64, i64> =
@@ -703,18 +713,20 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     // here takes the zip's note when it has one.
                     let _ = db.execute(
                         "INSERT INTO topic_messages
-                            (topic_id, chat, message_id, saved_at, note, remind_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                            (topic_id, chat, message_id, saved_at, note, remind_at, album_group)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                          ON CONFLICT(topic_id, chat, message_id)
                          DO UPDATE SET note = COALESCE(excluded.note, topic_messages.note),
-                            remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at)",
+                            remind_at = COALESCE(excluded.remind_at, topic_messages.remind_at),
+                            album_group = COALESCE(excluded.album_group, topic_messages.album_group)",
                         rusqlite::params![
                             id,
                             saved.chat,
                             saved.message_id,
                             saved.saved_at,
                             saved.note,
-                            saved.remind_at
+                            saved.remind_at,
+                            saved.album_group
                         ],
                     );
                 }

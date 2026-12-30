@@ -390,15 +390,22 @@ impl ConversationView {
                             let marked = this.marked(cx);
                             if let Some(first) = marked.first() {
                                 let chat = first.chat.clone();
-                                let ids: Vec<String> = marked
+                                // Each marked bubble is one
+                                // group: an album saves as one
+                                // wallet item (fix508).
+                                let ids: Vec<Vec<String>> = marked
                                     .iter()
-                                    .flat_map(|bubble| {
-                                        std::iter::once(bubble.id.to_string()).chain(
-                                            bubble
-                                                .album
-                                                .iter()
-                                                .map(|media| media.fetch.message_id.clone()),
-                                        )
+                                    .map(|bubble| {
+                                        std::iter::once(bubble.id.to_string())
+                                            .chain(
+                                                bubble
+                                                    .album
+                                                    .iter()
+                                                    .map(|media| {
+                                                        media.fetch.message_id.clone()
+                                                    }),
+                                            )
+                                            .collect()
                                     })
                                     .collect();
                                 this.marking = None;
