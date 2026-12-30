@@ -516,7 +516,7 @@ impl TopicsPane {
             .cursor_pointer()
             .hover(|row| row.bg(theme.hover))
             .when(self.book.read(cx).open_topic() == Some(id), |row| {
-                row.bg(theme.raised)
+                row.bg(rgb(theme.raised))
             })
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.book
@@ -966,7 +966,7 @@ impl TopicsPane {
             )
     }
 
-    fn detail(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+    fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let query = self.query(cx);
         let entries: Vec<TopicEntry> = self
             .book
@@ -1282,7 +1282,7 @@ impl Render for TopicsPane {
                     .find(|topic| topic.id == id)
                     .cloned()
             }) {
-                return self.detail(&topic, theme, cx).into_any_element();
+                return self.detail_panel(&topic, theme, cx).into_any_element();
             }
             return div()
                 .size_full()

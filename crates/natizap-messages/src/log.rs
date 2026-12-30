@@ -716,9 +716,6 @@ pub(crate) struct SoundFailed {
     pub(crate) message_id: String,
 }
 
-/// A document that is on disk and opens in the app: a PDF, which the viewer
-/// shows rather than the system's own app.
-#[derive(Debug, Clone)]
 /// A redownload (fix479) ended: `ok` true when the verified
 /// original replaced the copy on disk, false when it failed and
 /// the old (possibly modified) copy was kept untouched.
@@ -728,6 +725,9 @@ pub(crate) struct RedownloadDone {
     pub(crate) ok: bool,
 }
 
+/// A document that is on disk and opens in the app: a PDF, which the viewer
+/// shows rather than the system's own app.
+#[derive(Debug, Clone)]
 pub(crate) struct DocumentReady {
     /// The message it came with.
     pub(crate) message_id: String,
