@@ -1302,11 +1302,33 @@ impl TopicsPane {
                     )
                     .child(
                         Button::new(SharedString::from(format!(
+                            "topic-entry-copy-{}",
+                            entry.message_id
+                        )))
+                        .icon(Icon::Copy)
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .tooltip(cx.tr("Copy"))
+                        .on_click({
+                            let copied = entry
+                                .text
+                                .clone()
+                                .filter(|text| !text.trim().is_empty())
+                                .or_else(|| entry.file_name.clone())
+                                .unwrap_or_else(|| entry.kind.clone());
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copied.clone(),
+                                ));
+                            }
+                        }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
                             "topic-entry-forward-{}",
                             entry.message_id
                         )))
                         .icon(Icon::Forward)
-                        .label(cx.tr("Forward"))
                         .size(ButtonSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .tooltip(cx.tr("Forward"))
