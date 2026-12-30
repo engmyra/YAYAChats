@@ -531,6 +531,11 @@ pub struct TopicsPane {
     /// PDF/Excel text read for it.
     preview_for: Option<(ChatId, String)>,
     preview_text: Option<String>,
+    /// Search filters in the open topic (fix488): kind, how
+    /// recent, and a sender name typed beside the search.
+    filter_kind: &'static str,
+    filter_days: Option<i64>,
+    sender_input: Entity<TextInput>,
     /// True for the right pane: it shows the open topic's saved
     /// messages; the left pane always shows the topic list.
     detail_only: bool,
@@ -600,6 +605,8 @@ impl TopicsPane {
             pane.submit_rename(text.clone(), window, cx);
         })
         .detach();
+        let sender_input = cx.new(|cx| TextInput::new("Sender", cx));
+        cx.observe(&sender_input, |_, _, cx| cx.notify()).detach();
         let remind_input = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         cx.subscribe_in(&remind_input, window, |pane, _, Submitted(text), window, cx| {
             pane.submit_reminder(text.clone(), window, cx);
@@ -622,6 +629,9 @@ impl TopicsPane {
             remind_bad: false,
             preview_for: None,
             preview_text: None,
+            filter_kind: "All",
+            filter_days: None,
+            sender_input,
             detail_only,
             rename_for: None,
             delete_for: None,
@@ -1694,6 +1704,84 @@ impl TopicsPane {
             )
     }
 
+    fn entry_matches_filters(&self, entry: &TopicEntry, cx: &Context<Self>) -> bool {
+        let kind_ok = match self.filter_kind {
+            "Photos" => entry.kind == "Photo",
+            "Documents" => entry.kind == "Document",
+            "Files" => entry.file_name.is_some(),
+            "Links" => entry
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("http")),
+            _ => true,
+        };
+        let date_ok = self.filter_days.is_none_or(|days| {
+            entry.sent_at >= chrono::Local::now().timestamp() - days * 86_400
+        });
+        let sender = self.sender_input.read(cx).text().trim().to_lowercase();
+        let sender_ok = sender.is_empty()
+            || entry
+                .author
+                .as_deref()
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains(&sender)
+            || entry
+                .sender
+                .as_deref()
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains(&sender)
+            || self
+                .titles
+                .get(&entry.chat)
+                .is_some_and(|title| title.to_lowercase().contains(&sender));
+        kind_ok && date_ok && sender_ok
+    }
+
+    fn filter_row(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div()
+            .px_3()
+            .pb_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
+        for kind in ["All", "Photos", "Documents", "Files", "Links"] {
+            row = row.child(
+                Button::new(SharedString::from(format!("topic-filter-{kind}")))
+                    .label(cx.tr(kind))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .selected(self.filter_kind == kind)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.filter_kind = kind;
+                        cx.notify();
+                    })),
+            );
+        }
+        for (label, days) in [
+            ("Any date", None),
+            ("Today", Some(1)),
+            ("7 days", Some(7)),
+            ("30 days", Some(30)),
+        ] {
+            row = row.child(
+                Button::new(SharedString::from(format!("topic-filter-date-{label}")))
+                    .label(cx.tr(label))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .selected(self.filter_days == days)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.filter_days = days;
+                        cx.notify();
+                    })),
+            );
+        }
+        let _ = theme;
+        row.child(div().w(px(150.0)).child(self.sender_input.clone()))
+    }
+
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let query = self.query(cx);
         let entries: Vec<TopicEntry> = self
@@ -1732,6 +1820,7 @@ impl TopicsPane {
                         .get(&entry.chat)
                         .is_some_and(|title| title.to_lowercase().contains(&query))
             })
+            .filter(|entry| self.entry_matches_filters(entry, cx))
             .collect();
         div()
             .size_full()
@@ -1835,6 +1924,7 @@ impl TopicsPane {
                             .child(div().flex_1().min_w_0().child(self.search.clone())),
                     ),
             )
+            .child(self.filter_row(theme, cx))
             .when(self.exporting, |pane| {
                 pane.child(self.export_row(topic, theme, cx))
             })
