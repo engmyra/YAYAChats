@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, EventEmitter, ObjectFit, PathPromptOptions, Pixels, Point, SharedString,
+    App, ClipboardItem, Context, Entity, EventEmitter, ObjectFit, PathPromptOptions, Pixels, Point,
+    SharedString,
     Window, div, img, px, rgb, rgba, svg,
 };
 use natizap_protocol::ChatId;
@@ -1470,13 +1471,26 @@ impl TopicsPane {
                 |card| card.child(self.preview_body(entry, theme, cx)),
             )
             .when_some(entry.local_note.clone(), |card, note| {
+                let copy = note.clone();
                 card.child(
                     div()
                         .flex()
                         .items_start()
                         .gap_1()
-                        .child(note_chip(cx.tr("Note"), theme))
-                        .child(highlighted_note(&note, &query, theme)),
+                        .child(note_box(&note, &query, theme))
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "topic-local-note-copy-{}",
+                                entry.message_id
+                            )))
+                            .icon(Icon::Copy)
+                            .label(cx.tr("Copy"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            }),
+                        ),
                 )
             })
             // The note on this item in this topic (fix482):
@@ -1557,12 +1571,25 @@ impl TopicsPane {
                     .min_w_0()
                     .flex()
                     .items_start()
-                    .gap_1()
-                    .child(note_chip(cx.tr("Wallet note"), theme))
-                    .child(highlighted_note(note, &query, theme)),
+                    .child(note_box(note, &query, theme)),
             );
         } else {
             row = row.child(div().flex_1());
+        }
+        if let Some(note) = &existing {
+            let copy = note.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!(
+                    "topic-note-copy-{message_id}"
+                )))
+                .icon(Icon::Copy)
+                .label(cx.tr("Copy"))
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                }),
+            );
         }
         let edit_chat = chat.clone();
         let edit_id = message_id.clone();
@@ -2122,7 +2149,7 @@ impl TopicsPane {
                 text.push_str(&format!("\nFile: {name}"));
             }
             if let Some(note) = &entry.topic_note {
-                text.push_str(&format!("\nWallet note: {note}"));
+                text.push_str(&format!("\nNote: {note}"));
             }
             if let Some(note) = &entry.local_note {
                 text.push_str(&format!("\nNote: {note}"));
@@ -2593,20 +2620,20 @@ impl TopicsPane {
     }
 }
 
-/// The visible label on a saved item's note (fix494), so a
-/// note never reads as part of the message itself.
-fn note_chip(label: &'static str, theme: Theme) -> gpui::Div {
+/// A saved item's note as a yellow notepad box (fix503): no
+/// label word, just the note on yellow with dark writing, so it
+/// never reads as part of the message itself.
+fn note_box(note: &str, query: &str, theme: Theme) -> gpui::Div {
     div()
-        .flex_none()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded_full()
+        .flex_1()
+        .min_w_0()
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(6.0))
         .border_1()
-        .border_color(rgb(theme.accent))
-        .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(theme.accent))
-        .child(label)
+        .border_color(rgb(0xd9_a4_41))
+        .bg(rgb(0xf6_d8_60))
+        .child(highlighted_note(note, query, theme))
 }
 
 /// A note's words, the ones the search asked for lit (fix494):
@@ -2632,7 +2659,7 @@ fn highlighted_note(note: &str, query: &str, theme: Theme) -> gpui::Div {
                         .text_color(rgb(theme.accent_ink))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
-                .when(!lit, |word| word.text_color(rgb(theme.text)))
+                .when(!lit, |word| word.text_color(rgb(0x3a_2f_10)))
                 .child(word.to_owned()),
         );
     }
@@ -3029,7 +3056,7 @@ fn topic_xlsx(
     titles: &std::collections::HashMap<ChatId, SharedString>,
 ) -> std::io::Result<Vec<u8>> {
     let headers = [
-        "Wallet", "Sender", "Chat", "Date", "Kind", "Text", "Local note", "Wallet note",
+        "Wallet", "Sender", "Chat", "Date", "Kind", "Text", "Local note", "Note",
         "File name",
     ];
     let mut rows = String::new();
@@ -3141,7 +3168,7 @@ fn topic_pdf(
             lines.push(format!("Note: {note}"));
         }
         if let Some(note) = &entry.topic_note {
-            lines.push(format!("Wallet note: {note}"));
+            lines.push(format!("Note: {note}"));
         }
         lines.push(String::new());
     }
