@@ -61,7 +61,7 @@ impl Kind {
             Self::Documents => "Documents",
             Self::Links => "Links",
             Self::Notes => "Notes",
-            Self::Topics => "Topic",
+            Self::Topics => "Wallet",
         }
     }
 

@@ -334,7 +334,7 @@ impl ConversationView {
                             .map(|media| media.fetch.message_id.clone()),
                     )
                     .collect();
-                menu = menu.action(Icon::Summary, cx.tr("Save to topic"), move |_, cx| {
+                menu = menu.action(Icon::Summary, cx.tr("Save to wallet"), move |_, cx| {
                     let _ = saving.update(cx, |view, cx| {
                         view.open_topic_picker(chat.clone(), ids.clone(), cx);
                     });
@@ -769,7 +769,7 @@ impl ConversationView {
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(theme.alert))
-                                    .child(cx.tr("Already in this topic")),
+                                    .child(cx.tr("Already in this wallet")),
                             )
                             .child(
                                 gpui::svg()
@@ -817,7 +817,7 @@ impl ConversationView {
                                             view.topic_dup = Some(
                                                 format!(
                                                     "{}: {}",
-                                                    cx.tr("A topic with this name already exists"),
+                                                    cx.tr("A wallet with this name already exists"),
                                                     name.trim()
                                                 )
                                                 .into(),
@@ -853,7 +853,7 @@ impl ConversationView {
                     .pt_2()
                     .text_size(px(13.0))
                     .text_color(rgb(theme.alert))
-                    .child(cx.tr("Choose a topic first, or press Cancel.")),
+                    .child(cx.tr("Choose a wallet first, or press Cancel.")),
             );
         }
         let ok = {
@@ -881,7 +881,7 @@ impl ConversationView {
                 });
             }
         };
-        AlertDialog::new(cx.tr("Save to topic"), close.clone())
+        AlertDialog::new(cx.tr("Save to wallet"), close.clone())
             .description(cx.tr("Only on this computer. Nothing is sent."))
             .body(body)
             .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)

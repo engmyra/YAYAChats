@@ -63,7 +63,7 @@ impl Root {
                 "Tasks · overdue"
             }
             Place::Tasks => "Tasks",
-            Place::Topics => "Topics",
+            Place::Topics => "Wallet",
             Place::Football
                 if self
                     .places

@@ -726,7 +726,7 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     let summary = saved
                         .note
                         .clone()
-                        .unwrap_or_else(|| "Topic reminder".to_owned());
+                        .unwrap_or_else(|| "Wallet reminder".to_owned());
                     let _ = db.execute(
                         "INSERT OR REPLACE INTO reminders
                             (message_id, chat, summary, at, repeat)

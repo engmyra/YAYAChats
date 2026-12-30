@@ -53,7 +53,7 @@ pub(super) fn home(place: Place, theme: Theme, cx: &App) -> Div {
         ),
         Place::Topics => empty_state(
             Icon::Summary,
-            cx.tr("Pick a topic to see its saved messages"),
+            cx.tr("Pick a wallet to see its saved messages"),
             &[],
             theme,
         ),

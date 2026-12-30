@@ -198,7 +198,7 @@ pub struct ConversationView {
     rename_error: Option<SharedString>,
     /// The local note being typed in its dialog (fix263).
     note_input: Entity<TextInput>,
-    /// This account's topics, for Save to topic (fix467).
+    /// This account's topics, for Save to wallet (fix467).
     topics: Option<Entity<TopicBook>>,
     /// A new topic's name being typed in the picker.
     topic_input: Entity<TextInput>,
@@ -566,7 +566,7 @@ impl ConversationView {
         let reminder_at = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         let rename_input = cx.new(|cx| TextInput::new("New file name", cx));
         let note_input = cx.new(|cx| TextInput::new("Note", cx).wrapping());
-        let topic_input = cx.new(|cx| TextInput::new("New topic name", cx));
+        let topic_input = cx.new(|cx| TextInput::new("New wallet name", cx));
         let reminder_picker = cx.new(|_| DateTimePicker::soon());
         let (emoji_picker, reaction_emojis) = Self::emoji_pickers(window, cx);
         // The send button turns into a microphone when the field empties,

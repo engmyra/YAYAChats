@@ -384,7 +384,7 @@ impl ConversationView {
                         action(
                             "marking-topic",
                             Icon::Summary,
-                            cx.tr("Save to topic").into(),
+                            cx.tr("Save to wallet").into(),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             let marked = this.marked(cx);

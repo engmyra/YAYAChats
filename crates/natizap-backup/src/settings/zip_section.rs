@@ -42,7 +42,7 @@ impl BackupSettings {
                 this.zip_busy = false;
                 this.zip_note = Some(match written {
                     Ok((path, summary)) => fill(
-                        cx.tr("Settings exported to {path} ({files} files, {topics} topics, {items} saved items, {notes} notes)."),
+                        cx.tr("Settings exported to {path} ({files} files, {topics} wallets, {items} saved items, {notes} notes)."),
                         &[
                             ("path", &path.display().to_string()),
                             ("files", &summary.files.to_string()),
@@ -183,7 +183,7 @@ impl BackupSettings {
             return section;
         };
         let detail = fill(
-            cx.tr("Made {when}. {topics} topics, {items} saved items, {notes} notes inside. Import replaces settings; restart."),
+            cx.tr("Made {when}. {topics} wallets, {items} saved items, {notes} notes inside. Import replaces settings; restart."),
             &[
                 ("when", &when(summary.created_at)),
                 ("files", &summary.files.to_string()),

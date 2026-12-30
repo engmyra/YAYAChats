@@ -683,14 +683,14 @@ impl TopicsPane {
             cx.notify();
         })
         .detach();
-        let search = cx.new(|cx| TextInput::new("Search topics and saved messages", cx));
+        let search = cx.new(|cx| TextInput::new("Search wallet and saved messages", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let adding = cx.new(|cx| TextInput::new("New topic name", cx));
+        let adding = cx.new(|cx| TextInput::new("New wallet name", cx));
         cx.subscribe_in(&adding, window, |pane, _, Submitted(text), window, cx| {
             pane.add_topic(text.clone(), window, cx);
         })
         .detach();
-        let renaming = cx.new(|cx| TextInput::new("Topic name", cx));
+        let renaming = cx.new(|cx| TextInput::new("Wallet name", cx));
         cx.subscribe_in(&renaming, window, |pane, _, Submitted(text), window, cx| {
             pane.submit_rename(text.clone(), window, cx);
         })
@@ -804,7 +804,7 @@ impl TopicsPane {
             .or_else(|| entry.text.clone())
             .or_else(|| entry.file_name.clone())
             .unwrap_or_else(|| entry.kind.clone());
-        format!("Topic {}: {body}", topic.name)
+        format!("Wallet {}: {body}", topic.name)
     }
 
     fn set_reminder(
@@ -1099,7 +1099,7 @@ impl TopicsPane {
                             .flex_1()
                             .text_size(px(12.5))
                             .text_color(rgb(theme.alert))
-                            .child(cx.tr("Delete this topic? Its messages stay in their chats.")),
+                            .child(cx.tr("Delete this wallet? Its messages stay in their chats.")),
                     )
                     .child(
                         Button::new(SharedString::from(format!("topic-delete-yes-{id}")))
@@ -1215,7 +1215,7 @@ impl TopicsPane {
                             .text_size(px(13.0))
                             .text_color(rgb(theme.muted))
                             .cursor_grab()
-                            .tooltip(Tooltip::text("Drag to a topic on the left"))
+                            .tooltip(Tooltip::text("Drag to a wallet on the left"))
                             .child("\u{2807}")
                             .on_drag(dragged, DraggedTopicItems::chip),
                     )
@@ -1267,7 +1267,7 @@ impl TopicsPane {
                         .icon(Icon::Close)
                         .variant(ButtonVariant::Ghost)
                         .round()
-                        .tooltip(cx.tr("Remove from topic"))
+                        .tooltip(cx.tr("Remove from wallet"))
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.remove_for = Some((chat.clone(), message_id.clone()));
                             cx.notify();
@@ -1304,7 +1304,7 @@ impl TopicsPane {
                                     .text_size(px(12.5))
                                     .text_color(rgb(theme.alert))
                                     .child(cx.tr(
-                                        "Remove from this topic? The message stays in its chat.",
+                                        "Remove from this wallet? The message stays in its chat.",
                                     )),
                             )
                             .child(
@@ -1528,7 +1528,7 @@ impl TopicsPane {
                     .flex()
                     .items_start()
                     .gap_1()
-                    .child(note_chip(cx.tr("Topic note"), theme))
+                    .child(note_chip(cx.tr("Wallet note"), theme))
                     .child(highlighted_note(note, &query, theme)),
             );
         } else {
@@ -2029,7 +2029,7 @@ impl TopicsPane {
                     .contains(&(entry.chat.clone(), entry.message_id.clone()))
             });
         }
-        let mut text = format!("Topic: {} ({} item(s))", topic.name, entries.len());
+        let mut text = format!("Wallet: {} ({} item(s))", topic.name, entries.len());
         for entry in &entries {
             text.push_str(&format!(
                 "\n\n{} | {} | {}",
@@ -2043,7 +2043,7 @@ impl TopicsPane {
                 text.push_str(&format!("\nFile: {name}"));
             }
             if let Some(note) = &entry.topic_note {
-                text.push_str(&format!("\nTopic note: {note}"));
+                text.push_str(&format!("\nWallet note: {note}"));
             }
             if let Some(note) = &entry.local_note {
                 text.push_str(&format!("\nNote: {note}"));
@@ -2131,7 +2131,7 @@ impl TopicsPane {
                         } else {
                             "topic-copy-selected-open"
                         })
-                        .label(cx.tr("Choose topic"))
+                        .label(cx.tr("Choose wallet"))
                         .icon(Icon::ChevronDown)
                         .size(ButtonSize::Small)
                         .variant(ButtonVariant::Secondary)
@@ -2271,7 +2271,7 @@ impl TopicsPane {
                                     .icon(Icon::ChevronLeft)
                                     .variant(ButtonVariant::Ghost)
                                     .round()
-                                    .tooltip(cx.tr("Topics"))
+                                    .tooltip(cx.tr("Wallet"))
                                     .on_click(cx.listener(|pane, _, _, cx| {
                                         pane.book
                                             .update(cx, |book, cx| book.set_open_topic(None, cx));
@@ -2443,7 +2443,7 @@ impl TopicsPane {
                                             .text_size(px(12.5))
                                             .text_color(rgb(theme.alert))
                                             .child(cx.tr(
-                                                "Remove the selected posts from this topic? They stay in their chats.",
+                                                "Remove the selected posts from this wallet? They stay in their chats.",
                                             )),
                                     )
                                     .child(
@@ -2501,7 +2501,7 @@ impl TopicsPane {
                                 .text_size(px(13.0))
                                 .text_color(rgb(theme.muted))
                                 .child(cx.tr(
-                                    "Nothing saved here yet. Right-click a bubble and choose Save to topic.",
+                                    "Nothing saved here yet. Right-click a bubble and choose Save to wallet.",
                                 )),
                         )
                     })
@@ -2594,7 +2594,7 @@ impl Render for TopicsPane {
                         .px_4()
                         .text_size(px(14.0))
                         .text_color(rgb(theme.muted))
-                        .child(cx.tr("Pick a topic on the left to see its saved messages.")),
+                        .child(cx.tr("Pick a wallet on the left to see its saved messages.")),
                 )
                 .into_any_element();
         }
@@ -2659,7 +2659,7 @@ impl Render for TopicsPane {
                             .text_size(px(17.0))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(theme.text))
-                            .child(cx.tr("Topics")),
+                            .child(cx.tr("Wallet")),
                     )
                     // Search stands at the top, over the topics.
                     .child(
@@ -2691,7 +2691,7 @@ impl Render for TopicsPane {
                             .child(
                                 Button::new("topic-add")
                                     .icon(Icon::Plus)
-                                    .label(cx.tr("Add topic"))
+                                    .label(cx.tr("Add wallet"))
                                     .size(ButtonSize::Small)
                                     .variant(ButtonVariant::Primary)
                                     .on_click(cx.listener(|pane, _, window, cx| {
@@ -2732,7 +2732,7 @@ impl Render for TopicsPane {
                                 .text_size(px(13.0))
                                 .text_color(rgb(theme.muted))
                                 .child(cx.tr(
-                                    "No topics yet. Add one, then save messages to it from a bubble's right-click menu.",
+                                    "No wallets yet. Add one, then save messages to it from a bubble's right-click menu.",
                                 )),
                         )
                     })
@@ -2899,7 +2899,7 @@ fn topic_xlsx(
     titles: &std::collections::HashMap<ChatId, SharedString>,
 ) -> std::io::Result<Vec<u8>> {
     let headers = [
-        "Topic", "Sender", "Chat", "Date", "Kind", "Text", "Local note", "Topic note",
+        "Wallet", "Sender", "Chat", "Date", "Kind", "Text", "Local note", "Wallet note",
         "File name",
     ];
     let mut rows = String::new();
@@ -2963,7 +2963,7 @@ fn topic_xlsx(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
              <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" \
              xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
-             <sheets><sheet name=\"Topic\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+             <sheets><sheet name=\"Wallet\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
         ),
         (
             "xl/_rels/workbook.xml.rels",
@@ -2988,7 +2988,7 @@ fn topic_pdf(
     titles: &std::collections::HashMap<ChatId, SharedString>,
 ) -> Vec<u8> {
     let mut lines = vec![
-        format!("Topic: {}", topic.name),
+        format!("Wallet: {}", topic.name),
         format!("{} item(s)", entries.len()),
         String::new(),
     ];
@@ -3011,7 +3011,7 @@ fn topic_pdf(
             lines.push(format!("Note: {note}"));
         }
         if let Some(note) = &entry.topic_note {
-            lines.push(format!("Topic note: {note}"));
+            lines.push(format!("Wallet note: {note}"));
         }
         lines.push(String::new());
     }
