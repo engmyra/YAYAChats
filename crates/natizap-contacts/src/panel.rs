@@ -17,8 +17,8 @@ use crate::hours;
 use crate::sections::{ChatSettings, ChatSummary, DisappearingChosen, MuteToggled};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
 use natizap_ui::{
-    Button, ButtonVariant, Icon, Menu, Tr as _, avatar, dialog, fill, separator, skeleton,
-    verified_seal,
+    Button, ButtonVariant, Icon, Menu, TextInput, Tr as _, avatar, dialog, fill, separator,
+    skeleton, verified_seal,
 };
 use natizap_ui::{PictureSize, pictures};
 
@@ -96,6 +96,8 @@ pub struct ProfilePanel {
     pub(crate) names: Arc<HashMap<ChatId, PersonName>>,
     /// Every member is listed, not only the first.
     pub(crate) all_members: bool,
+    /// The group members search field, under the member count.
+    pub(crate) member_search: Entity<TextInput>,
     pub(crate) summary: Option<ChatSummary>,
     pub(crate) settings: Option<ChatSettings>,
     /// A status saver favourite, as the binary last told it.
@@ -199,6 +201,14 @@ impl ProfilePanel {
             })
             .detach();
         }
+        let member_search = cx.new(|cx| TextInput::new("Search members", cx));
+        // Typing narrows the list from its first page again, so a
+        // search after "View all" never draws a whole large group.
+        cx.observe(&member_search, |panel: &mut Self, _, cx| {
+            panel.all_members = false;
+            cx.notify();
+        })
+        .detach();
         let mut panel = Self {
             own: protocol.read(cx).is_own(&chat),
             chat,
@@ -215,6 +225,7 @@ impl ProfilePanel {
             pictures: pictures.clone(),
             names: Arc::default(),
             all_members: false,
+            member_search,
             summary: None,
             settings: None,
             favourite: false,

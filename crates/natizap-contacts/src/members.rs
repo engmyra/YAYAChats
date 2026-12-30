@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, div, px,
-    rgb, svg,
+    App, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
+    Stateful, div, px, rgb, svg,
 };
 use natizap_protocol::{ChatId, GroupInfo, Member, PersonName, Role};
 use natizap_ui::theme::{ActiveTheme as _, Theme};
-use natizap_ui::{BadgeTone, Icon, Tr as _, avatar, badge, fill, separator};
+use natizap_ui::{BadgeTone, Icon, Tooltip, Tr as _, avatar, badge, fill, separator};
 
 use crate::panel::ProfilePanel;
 
@@ -28,6 +28,9 @@ pub struct PersonOpened {
 
 /// Members listed before "View all".
 const FIRST_MEMBERS: usize = 10;
+/// Matches drawn before "View all" while searching, so typing in a
+/// large group never draws its whole roster.
+const FIRST_MATCHES: usize = 50;
 const MEMBER_PICTURE: f32 = 40.0;
 
 /// How a member is listed.
@@ -49,6 +52,10 @@ pub(crate) struct Listed {
     pub(crate) saved: bool,
     pub(crate) role: Role,
     pub(crate) own: bool,
+    /// Everything the member search matches, lowercased: saved,
+    /// business and chosen names, `@username`, the number as shown
+    /// and as bare digits, and the role's words.
+    pub(crate) search: String,
 }
 
 /// `members` as the phone lists them: this account first, then admins,
@@ -83,11 +90,11 @@ pub(crate) fn listed(
             } else if let Some(saved) = &saved {
                 (saved.clone(), None)
             } else if let Some(business) = known.business.as_ref() {
-                (business.clone(), beside)
+                (business.clone(), beside.clone())
             } else if let Some(chosen) = known.chosen.as_ref() {
-                (format!("~ {chosen}"), beside)
+                (format!("~ {chosen}"), beside.clone())
             } else if let Some(username) = known.username.as_ref() {
-                (format!("@{username}"), phone)
+                (format!("@{username}"), phone.clone())
             } else {
                 (
                     phone
@@ -106,6 +113,37 @@ pub(crate) fn listed(
                         .all(|c| c.is_ascii_digit())
                         .then(|| format!("+{user}"))
                 });
+            let mut search = vec![name.clone()];
+            for part in [
+                saved.clone(),
+                known.business.clone(),
+                known.chosen.clone(),
+                known.chosen.as_ref().map(|chosen| format!("~ {chosen}")),
+                known.username.clone(),
+                known
+                    .username
+                    .as_ref()
+                    .map(|username| format!("@{username}")),
+                phone.clone(),
+                number.clone(),
+                beside.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                search.push(part);
+            }
+            if let Some(number) = &number {
+                search.push(number.chars().filter(char::is_ascii_digit).collect());
+            }
+            match member.role {
+                Role::Owner => search.push("admin owner group admin".to_owned()),
+                Role::Admin => search.push("admin group admin".to_owned()),
+                Role::Member => {}
+            }
+            if own {
+                search.push("you".to_owned());
+            }
             let entry = Listed {
                 address: member.address.clone(),
                 profile: member
@@ -118,6 +156,7 @@ pub(crate) fn listed(
                 saved: saved.is_some(),
                 role: member.role,
                 own,
+                search: search.join(" ").to_lowercase(),
             };
             (saved.is_some(), entry)
         })
@@ -139,6 +178,19 @@ fn compare_names(a: &str, b: &str) -> Ordering {
         .cmp(&b.trim_start_matches("~ ").to_lowercase())
 }
 
+/// Whether `member` matches every word of `query` (already
+/// lowercased): a word of digits also matches the number however
+/// it is spaced or dashed, so `91111-1111` finds `+55 11 91111-1111`.
+fn matches(member: &Listed, words: &[&str]) -> bool {
+    words.iter().all(|word| {
+        if member.search.contains(word) {
+            return true;
+        }
+        let digits: String = word.chars().filter(char::is_ascii_digit).collect();
+        !digits.is_empty() && member.search.contains(&digits)
+    })
+}
+
 impl ProfilePanel {
     /// The group's member count heading, its members and how it began.
     pub(crate) fn members(&self, group: &GroupInfo, cx: &mut Context<Self>) -> Div {
@@ -147,19 +199,41 @@ impl ProfilePanel {
             self.protocol.read(cx).is_own(address)
         });
         let total = listed.len();
+        let query = self.member_search.read(cx).text().trim().to_lowercase();
+        let searching = !query.is_empty();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let found: Vec<&Listed> = listed
+            .iter()
+            .filter(|member| !searching || matches(member, &words))
+            .collect();
+        let matched = found.len();
         let shown = if self.all_members {
-            total
+            matched
+        } else if searching {
+            matched.min(FIRST_MATCHES)
         } else {
-            total.min(FIRST_MEMBERS)
+            matched.min(FIRST_MEMBERS)
         };
+        // Enter in the search field opens the first match that is
+        // not this account, as pressing its row would.
+        let first = found
+            .iter()
+            .take(shown)
+            .find(|member| !member.own)
+            .map(|member| PersonOpened {
+                chat: member.profile.clone(),
+                seen_as: member.address.clone(),
+                title: member.name.trim_start_matches("~ ").to_owned().into(),
+            });
         // The menu on a member: running the group for an admin, and
         // sharing recent messages where the group's rule allows.
         // Every member gets the menu: sharing recent messages is
         // in it, disabled with its reason where the rule forbids
         // it, instead of the whole menu vanishing.
         let menu = self.is_member(cx);
-        let rows: Vec<Stateful<Div>> = listed
+        let rows: Vec<Stateful<Div>> = found
             .iter()
+            .copied()
             .take(shown)
             .enumerate()
             .map(|(index, member)| {
@@ -197,13 +271,31 @@ impl ProfilePanel {
                     .pb_2()
                     .text_size(px(13.5))
                     .text_color(rgb(theme.muted))
-                    .child(fill(
-                        cx.tr("{count} members"),
-                        &[("count", &total.to_string())],
-                    )),
+                    .child(if searching {
+                        fill(
+                            cx.tr("{count} of {total} members"),
+                            &[
+                                ("count", &matched.to_string()),
+                                ("total", &total.to_string()),
+                            ],
+                        )
+                    } else {
+                        fill(cx.tr("{count} members"), &[("count", &total.to_string())])
+                    }),
             )
+            .child(self.member_search_field(searching, first, theme, cx))
+            .when(searching && matched == 0, |list| {
+                list.child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .text_size(px(13.5))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("No members match")),
+                )
+            })
             .children(rows)
-            .when(shown < total, |list| {
+            .when(shown < matched, |list| {
                 list.child(
                     div()
                         .id("all-members")
@@ -215,7 +307,7 @@ impl ProfilePanel {
                         .text_size(px(14.5))
                         .child(fill(
                             cx.tr("View all ({count} more)"),
-                            &[("count", &(total - shown).to_string())],
+                            &[("count", &(matched - shown).to_string())],
                         ))
                         .on_click(cx.listener(|panel, _, _, cx| {
                             panel.all_members = true;
@@ -234,6 +326,83 @@ impl ProfilePanel {
 }
 
 impl ProfilePanel {
+    /// The rounded search field under the member count: typing
+    /// filters the list at once, the cross or Escape clears it,
+    /// and Enter opens the first match.
+    fn member_search_field(
+        &self,
+        searching: bool,
+        first: Option<PersonOpened>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .pb_2()
+            .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" if searching => {
+                        panel
+                            .member_search
+                            .update(cx, |input, cx| input.clear(window, cx));
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        if let Some(opened) = &first {
+                            cx.emit(opened.clone());
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .h(px(36.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_full()
+                    .bg(rgb(theme.raised))
+                    .text_size(px(14.0))
+                    .child(
+                        svg()
+                            .path(Icon::Search.path())
+                            .size(px(15.0))
+                            .flex_none()
+                            .text_color(rgb(theme.muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.member_search.clone()))
+                    .when(searching, |field| {
+                        field.child(
+                            div()
+                                .id("member-search-clear")
+                                .flex_none()
+                                .size(px(20.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|clear| clear.bg(rgb(theme.line)))
+                                .tooltip(Tooltip::text(cx.tr("Clear search").to_owned()))
+                                .on_click(cx.listener(|panel, _, window, cx| {
+                                    panel
+                                        .member_search
+                                        .update(cx, |input, cx| input.clear(window, cx));
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path(Icon::Close.path())
+                                        .size(px(12.0))
+                                        .text_color(rgb(theme.muted)),
+                                ),
+                        )
+                    }),
+            )
+    }
+
     /// `row` with the menu for `member`: a right click, or the
     /// button at its end.
     fn member_controls(
@@ -429,6 +598,24 @@ mod tests {
         let hidden_listed = super::listed(&[hidden], &HashMap::new(), |_| false);
         assert_eq!(hidden_listed[0].name, "@hidden.one");
         assert_eq!(hidden_listed[0].phone, None);
+        // The search matches every name a member goes by, the
+        // number however it is typed, and the admin role.
+        let find = |query: &str| {
+            let words: Vec<&str> = query.split_whitespace().collect();
+            listed
+                .iter()
+                .filter(|member| matches(member, &words))
+                .map(|member| member.name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find("bia"), ["Bia"]);
+        assert_eq!(find("caio"), ["~ Caio"]);
+        assert_eq!(find("~ caio"), ["~ Caio"]);
+        assert_eq!(find("91111-1111"), ["~ Caio"]);
+        assert_eq!(find("+5511922222222"), ["Bia"]);
+        assert_eq!(find("admin"), ["Unknown contact"]);
+        assert_eq!(find("you"), ["You"]);
+        assert!(find("nobody").is_empty());
         // The number itself is kept for saved contacts too, as
         // `+` and digits, for the group tools' export.
         let numbers: Vec<(Option<&str>, bool)> = listed

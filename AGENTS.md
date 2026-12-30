@@ -547,7 +547,10 @@ chip — a press outside it, the chip again, or Escape shuts it —
 and ticked several at a time) and, on Media, by images or
 videos, with the same Select,
 Download selected and Save selected to…. A group's profile runs the group
-for its admins (name, description, picture, members, rules, invite link,
+for its admins (name, description, picture, members — searched from the
+field under the member count by saved, business or chosen name,
+`@username`, number or admin, the count saying how many of the group
+match — rules, invite link,
 join requests, and group tools: member list CSV (name, number as
 `+` and digits, admin, saved contact, joined blank; all, saved-only
 or unsaved-only, and copying the numbers), inactive members by the

@@ -58,6 +58,10 @@ pub const PT_BR: Catalog = &[
     ("About", "Recado"),
     // Group members.
     ("{count} members", "{count} membros"),
+    ("{count} of {total} members", "{count} de {total} membros"),
+    ("Search members", "Buscar membros"),
+    ("Clear search", "Limpar busca"),
+    ("No members match", "Nenhum membro corresponde"),
     ("1 group in common", "1 grupo em comum"),
     ("{count} groups in common", "{count} grupos em comum"),
     ("View all ({count} more)", "Ver todos (mais {count})"),
