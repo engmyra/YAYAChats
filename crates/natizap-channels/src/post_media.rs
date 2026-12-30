@@ -455,3 +455,361 @@ fn file_row(
         })
         .into_any_element()
 }
+
+/// An album's pictures as one grid (fix461), as the phone shows
+/// them: two side by side, three with the first large, four or
+/// more in two rows of two, the fourth tile counting the rest
+/// (`+16` over 19 pictures). A press on a tile opens that picture
+/// in the viewer, which walks the album from there; the pill over
+/// the grid downloads every picture not here yet, saying how many
+/// and how much they weigh, and once all are here it says the
+/// album's whole count and size instead.
+pub(crate) fn album_tile(
+    book: &Entity<ChannelBook>,
+    members: &[&Post],
+    total: usize,
+    pictures: &std::collections::HashMap<u64, Arc<Image>>,
+    theme: Theme,
+    cx: &mut Context<ChannelFeed>,
+) -> gpui::AnyElement {
+    if members.is_empty() {
+        // The parent is here, its pictures in an earlier page:
+        // say how many the album holds, never "deleted".
+        return div()
+            .w_full()
+            .aspect_ratio(4.0 / 3.0)
+            .max_h(px(MAX_HEIGHT))
+            .rounded_lg()
+            .bg(rgb(theme.deep))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .child(
+                svg()
+                    .path(Icon::Camera.path())
+                    .size(px(36.0))
+                    .text_color(rgb(theme.muted)),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.muted))
+                    .child(natizap_ui::fill(
+                        cx.tr("{count} photos"),
+                        &[("count", &total.to_string())],
+                    )),
+            )
+            .into_any_element();
+    }
+    if members.len() == 1 && total <= 1 {
+        let post = members[0];
+        return tile(
+            book,
+            post,
+            pictures.get(&post.server_id).cloned(),
+            theme,
+            cx,
+        );
+    }
+    let shown = members.len().min(4);
+    let tiles: Vec<gpui::AnyElement> = members[..shown]
+        .iter()
+        .enumerate()
+        .map(|(place, post)| {
+            album_picture(
+                book,
+                post,
+                pictures.get(&post.server_id).cloned(),
+                (place == 3).then(|| crate::album::overlay(total)).flatten(),
+                theme,
+                cx,
+            )
+        })
+        .collect();
+    let mut tiles = tiles.into_iter();
+    let grid = match shown {
+        1 => div()
+            .w_full()
+            .aspect_ratio(4.0 / 3.0)
+            .flex()
+            .children(tiles),
+        2 => div()
+            .w_full()
+            .aspect_ratio(2.0)
+            .flex()
+            .gap_0p5()
+            .children(tiles),
+        3 => {
+            let first = tiles.next();
+            div()
+                .w_full()
+                .aspect_ratio(4.0 / 3.0)
+                .flex()
+                .gap_0p5()
+                .children(first.map(|tile| div().w(gpui::relative(0.666)).h_full().flex().child(tile)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(tiles),
+                )
+        }
+        _ => {
+            let (mut top, mut bottom) = (Vec::new(), Vec::new());
+            for (place, tile) in tiles.enumerate() {
+                if place < 2 {
+                    top.push(tile);
+                } else {
+                    bottom.push(tile);
+                }
+            }
+            div()
+                .w_full()
+                .aspect_ratio(4.0 / 3.0)
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .gap_0p5()
+                        .children(top),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .gap_0p5()
+                        .children(bottom),
+                )
+        }
+    };
+    div()
+        .relative()
+        .w_full()
+        .rounded_lg()
+        .overflow_hidden()
+        .bg(rgb(theme.deep))
+        .child(grid)
+        .child(album_pill(book, members, total, theme, cx))
+        .into_any_element()
+}
+
+/// One picture of an album grid: crop-filled, a play disc on a
+/// video, the `+N` count over the fourth tile when the album
+/// holds more than the grid shows.
+fn album_picture(
+    book: &Entity<ChannelBook>,
+    post: &Post,
+    picture: Option<Arc<Image>>,
+    more: Option<usize>,
+    theme: Theme,
+    cx: &mut Context<ChannelFeed>,
+) -> gpui::AnyElement {
+    let server_id = post.server_id;
+    let kind = post.kind.unwrap_or(ContentKind::Photo);
+    let file = book
+        .read(cx)
+        .file_of(server_id)
+        .map(|path| path.to_owned());
+    let source: Option<ImageSource> = match (kind, &file) {
+        (ContentKind::Photo, Some(file)) => Some(file.clone().into()),
+        _ => picture.map(Into::into),
+    };
+    let icon = if kind == ContentKind::Video {
+        Icon::Video
+    } else {
+        Icon::Camera
+    };
+    div()
+        .id(("album-tile", server_id))
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
+        .overflow_hidden()
+        .bg(rgb(theme.deep))
+        .cursor_pointer()
+        .hover(|tile| tile.opacity(0.92))
+        .active(|tile| tile.opacity(0.8))
+        .on_click(cx.listener(move |feed, _, _, cx| {
+            feed.open_viewer(server_id, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |feed, event: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                feed.open_post_menu(server_id, event.position, cx);
+            }),
+        )
+        .child(match source {
+            Some(source) => pictures(PictureSize::Inline)
+                .size_full()
+                .child(
+                    img(source)
+                        .id(SharedString::from(format!("album-picture-{server_id}")))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path(icon.path())
+                        .size(px(28.0))
+                        .text_color(rgb(theme.muted)),
+                )
+                .into_any_element(),
+        })
+        .when(kind == ContentKind::Video && more.is_none(), |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(40.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(theme.scrim)
+                            .map(|disc| theme.glass(disc))
+                            .text_color(rgb(theme.text))
+                            .child(svg().path(Icon::Play.path()).size(px(18.0))),
+                    ),
+            )
+        })
+        .children(more.map(|more| {
+            div()
+                .absolute()
+                .inset_0()
+                .bg(theme.scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(26.0))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(theme.text))
+                .child(format!("+{more}"))
+        }))
+        .into_any_element()
+}
+
+/// The pill over an album grid: while pictures are missing, the
+/// download for all of them, with the remaining count and their
+/// total size; while they download, that they are loading; once
+/// every picture here is downloaded, the album's count and size
+/// in a capsule at its foot, as a single picture's size sits.
+fn album_pill(
+    book: &Entity<ChannelBook>,
+    members: &[&Post],
+    total: usize,
+    theme: Theme,
+    cx: &mut Context<ChannelFeed>,
+) -> gpui::AnyElement {
+    let (missing, busy, failed, missing_size, whole_size) = {
+        let book = book.read(cx);
+        let mut missing: Vec<u64> = Vec::new();
+        let (mut busy, mut failed) = (false, false);
+        let (mut missing_size, mut whole_size) = (Some(0u64), Some(0u64));
+        for post in members {
+            let bytes = post.media.as_ref().and_then(|media| media.size);
+            whole_size = match (whole_size, bytes) {
+                (Some(sum), Some(bytes)) => Some(sum + bytes),
+                _ => None,
+            };
+            if book.file_of(post.server_id).is_none() {
+                missing.push(post.server_id);
+                busy |= book.downloading(post.server_id);
+                failed |= book.download_failed(post.server_id);
+                missing_size = match (missing_size, bytes) {
+                    (Some(sum), Some(bytes)) => Some(sum + bytes),
+                    _ => None,
+                };
+            }
+        }
+        (missing, busy, failed, missing_size, whole_size)
+    };
+    if missing.is_empty() {
+        let detail = match whole_size {
+            Some(bytes) => format!("{total} · {}", size(bytes)),
+            None => total.to_string(),
+        };
+        return capsule(theme)
+            .absolute()
+            .left(px(8.0))
+            .bottom(px(8.0))
+            .child(detail)
+            .into_any_element();
+    }
+    let label = if busy {
+        cx.tr("Loading…").to_string()
+    } else if failed {
+        cx.tr("Download failed — tap to retry").to_string()
+    } else {
+        match missing_size {
+            Some(bytes) => format!("{} · {}", missing.len(), size(bytes)),
+            None => missing.len().to_string(),
+        }
+    };
+    let tooltip = natizap_ui::fill(
+        cx.tr("Download all ({count} remaining) to download folder"),
+        &[("count", &missing.len().to_string())],
+    );
+    // A strip at the grid's foot, not a sheet over it: the tiles
+    // above it still take their presses.
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(12.0))
+        .flex()
+        .justify_center()
+        .child(
+            capsule(theme)
+                .id(("album-download", members[0].server_id))
+                .h(px(32.0))
+                .px_3()
+                .gap_1p5()
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(|pill| pill.opacity(0.9))
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(cx.listener(move |feed, _, _, cx| {
+                    // The tile under it would open on the same click.
+                    cx.stop_propagation();
+                    let missing = missing.clone();
+                    feed.book.update(cx, |book, cx| {
+                        for server_id in missing {
+                            book.download(server_id, Then::Keep, cx);
+                        }
+                    });
+                }))
+                .child(
+                    svg()
+                        .path(Icon::Download.path())
+                        .size(px(16.0))
+                        .text_color(rgb(theme.text)),
+                )
+                .child(label),
+        )
+        .into_any_element()
+}

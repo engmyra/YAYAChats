@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Task};
-use whatsapp_rust::prelude::Client;
+use whatsapp_rust::prelude::{Client, wa};
 use whatsapp_rust::wacore::iq::mex_operations::fetch_newsletter;
 use whatsapp_rust::{NewsletterMessage, NewsletterMetadata, NewsletterVerification, mex_operation};
 
@@ -47,6 +47,26 @@ impl Channel {
     }
 }
 
+/// How a post belongs to a channel album (fix461): the parent post
+/// carries `albumMessage` with how many pictures to expect, and
+/// each picture arrives as its own post wrapped in
+/// `associatedChildMessage`, its `messageAssociation` naming the
+/// parent (`MEDIA_ALBUM`, `parentMessageKey.id`) and its place.
+/// That parent id is the grouping key: pictures are never grouped
+/// by time or caption, so two posts an admin sent one after
+/// another stay two posts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelAlbum {
+    /// The parent post's message id: the album's own id on the
+    /// parent, the `parentMessageKey.id` on each picture.
+    pub parent: String,
+    /// This picture's place in the album, when WhatsApp says;
+    /// `None` on the parent itself.
+    pub index: Option<i32>,
+    /// How many pictures the album holds, on the parent only.
+    pub expected: Option<u32>,
+}
+
 /// A channel's post.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelPost {
@@ -61,6 +81,64 @@ pub struct ChannelPost {
     pub reactions: Vec<(String, u64)>,
     /// It was edited after it was posted.
     pub edited: bool,
+    /// Its place in an album, when it is an album's parent post
+    /// or one of its pictures (fix461).
+    pub album: Option<ChannelAlbum>,
+}
+
+/// The album mark on `message`, read off the outer message before
+/// `Content::of` peels the `associatedChildMessage` wrapper and
+/// the association with it -- which is why every album picture
+/// showed as a post of its own.
+fn album_of(message_id: Option<&str>, server_id: u64, outer: &wa::Message) -> Option<ChannelAlbum> {
+    if let Some(album) = outer.album_message.as_option() {
+        let expected = album
+            .expected_image_count
+            .unwrap_or_default()
+            .saturating_add(album.expected_video_count.unwrap_or_default());
+        return Some(ChannelAlbum {
+            // Without its own id the parent cannot be matched to
+            // its pictures; it still marks itself an album, so it
+            // never reads as a deleted post.
+            parent: message_id.map_or_else(
+                || format!("server:{server_id}"),
+                str::to_owned,
+            ),
+            index: None,
+            expected: (expected > 0).then_some(expected),
+        });
+    }
+    // The association rides the outer `messageContextInfo` (the
+    // wrapper lifts it there); read the inner one too, in case a
+    // sender kept it with the picture.
+    let inner = outer
+        .associated_child_message
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option());
+    let association = [Some(outer), inner]
+        .into_iter()
+        .flatten()
+        .find_map(|message| {
+            message
+                .message_context_info
+                .as_option()
+                .and_then(|context| context.message_association.as_option())
+        })?;
+    if association.association_type
+        != Some(wa::message_association::AssociationType::MEDIA_ALBUM)
+    {
+        return None;
+    }
+    let parent = association
+        .parent_message_key
+        .as_option()
+        .and_then(|key| key.id.clone())
+        .filter(|id| !id.is_empty())?;
+    Some(ChannelAlbum {
+        parent,
+        index: association.message_index,
+        expected: None,
+    })
 }
 
 impl ChannelPost {
@@ -75,6 +153,13 @@ impl ChannelPost {
             server_id: message.server_id,
             sent_at: i64::try_from(message.original_timestamp.unwrap_or(message.timestamp))
                 .unwrap_or(i64::MAX),
+            album: message.message.as_ref().and_then(|outer| {
+                album_of(
+                    message.message_id.as_ref().map(|id| id.as_str()),
+                    message.server_id,
+                    outer,
+                )
+            }),
             content: message.message.as_ref().and_then(Content::of),
             reactions,
             edited: message.last_edit_timestamp_ms.is_some(),
@@ -311,6 +396,59 @@ mod tests {
         assert_eq!(mex_count(&serde_json::json!(0)), Some(0));
         assert_eq!(mex_count(&serde_json::json!("1234")), Some(1234));
         assert_eq!(mex_count(&serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn an_album_parent_and_its_pictures_share_the_parent_id() {
+        use whatsapp_rust::prelude::MessageField;
+
+        // The parent: `albumMessage` with the expected counts.
+        let mut album = wa::message::AlbumMessage::default();
+        album.expected_image_count = Some(19);
+        let mut parent = wa::Message::default();
+        parent.album_message = MessageField::some(album);
+        assert_eq!(
+            album_of(Some("PARENT"), 100, &parent),
+            Some(ChannelAlbum {
+                parent: "PARENT".into(),
+                index: None,
+                expected: Some(19),
+            })
+        );
+
+        // A picture: wrapped, its association naming the parent.
+        let mut key = wa::MessageKey::default();
+        key.id = Some("PARENT".into());
+        let mut association = wa::MessageAssociation::default();
+        association.association_type =
+            Some(wa::message_association::AssociationType::MEDIA_ALBUM);
+        association.parent_message_key = MessageField::some(key);
+        association.message_index = Some(3);
+        let mut context = wa::MessageContextInfo::default();
+        context.message_association = MessageField::some(association);
+        let mut picture = wa::Message::default();
+        picture.image_message = MessageField::some(wa::message::ImageMessage::default());
+        let mut child = wa::Message::default();
+        child.associated_child_message = MessageField::some({
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(picture);
+            wrapper
+        });
+        child.message_context_info = MessageField::some(context);
+        assert_eq!(
+            album_of(Some("CHILD"), 104, &child),
+            Some(ChannelAlbum {
+                parent: "PARENT".into(),
+                index: Some(3),
+                expected: None,
+            })
+        );
+
+        // A plain photo post is no album, however close in time
+        // to the post before it.
+        let mut plain = wa::Message::default();
+        plain.image_message = MessageField::some(wa::message::ImageMessage::default());
+        assert_eq!(album_of(Some("PLAIN"), 105, &plain), None);
     }
 
     #[test]

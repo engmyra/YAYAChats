@@ -563,6 +563,32 @@ impl ChannelBook {
                     return;
                 }
                 if let Some(posts) = posts {
+                    // Which shape an album arrived in, in the log
+                    // a report carries (fix461): parents and
+                    // pictures counted apart, so a channel whose
+                    // albums still show single says whether the
+                    // marks came at all.
+                    let parents = posts
+                        .iter()
+                        .filter(|post| {
+                            post.album
+                                .as_ref()
+                                .is_some_and(|album| album.index.is_none())
+                        })
+                        .count();
+                    let pictures = posts
+                        .iter()
+                        .filter(|post| {
+                            post.album
+                                .as_ref()
+                                .is_some_and(|album| album.index.is_some())
+                        })
+                        .count();
+                    if parents > 0 || pictures > 0 {
+                        note(format!(
+                            "channel posts fetched: {parents} album parents, {pictures} album pictures"
+                        ));
+                    }
                     if posts.len() < PAGE as usize && before.is_some() {
                         book.reached_start = true;
                     }
@@ -741,6 +767,7 @@ mod tests {
             own_reaction: None,
             edited: false,
             forwarding: None,
+            album: None,
         }
     }
 

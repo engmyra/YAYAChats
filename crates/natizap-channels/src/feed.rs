@@ -15,6 +15,7 @@ use natizap_protocol::Forwarding;
 use natizap_ui::theme::{ActiveTheme as _, DISPLAY_FONT, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, PhotoEdit, Tr as _, verified_seal};
 
+use crate::album::{self, FeedItem};
 use crate::book::ChannelBook;
 use crate::menu::{copyable_image, forwardable, post_text};
 use crate::pane::followers;
@@ -37,6 +38,9 @@ pub struct ChannelFeed {
     pub(crate) editing_photo: Option<Entity<PhotoEdit>>,
     /// The posts the list was last laid out for, oldest first.
     pub(crate) shown: Vec<Post>,
+    /// Those posts folded into cards (fix461): an album's
+    /// pictures are one card, everything else its own.
+    pub(crate) items: Vec<FeedItem>,
     /// Posts whose every reaction is shown, not just the first few.
     expanded: HashSet<u64>,
 }
@@ -66,6 +70,7 @@ impl ChannelFeed {
             viewer: None,
             editing_photo: None,
             shown: Vec::new(),
+            items: Vec::new(),
             expanded: HashSet::new(),
         };
         feed.follow(cx);
@@ -90,19 +95,26 @@ impl ChannelFeed {
                 });
             }
         }
+        // Cards, not posts: an album's pictures are one card
+        // (fix461), so the list counts cards.
+        let items = album::items(&posts);
+        let head_id = |posts: &[Post], at: Option<&FeedItem>| {
+            at.and_then(|item| posts.get(item.head))
+                .map(|post| post.server_id)
+        };
         let grew_at_end =
-            self.shown.last().map(|post| post.server_id) != posts.last().map(|post| post.server_id);
-        let same_start = self.shown.first().map(|post| post.server_id)
-            == posts.first().map(|post| post.server_id);
-        if same_start && !grew_at_end && self.shown.len() == posts.len() {
+            head_id(&self.shown, self.items.last()) != head_id(&posts, items.last());
+        let same_start =
+            head_id(&self.shown, self.items.first()) == head_id(&posts, items.first());
+        if same_start && !grew_at_end && self.items.len() == items.len() {
             // Only counts changed: keep the place and every height.
-            self.list.splice(0..posts.len(), posts.len());
+            self.list.splice(0..items.len(), items.len());
         } else {
             let top = self.list.logical_scroll_top();
-            let earlier = posts.len().saturating_sub(self.shown.len());
-            self.list.reset(posts.len());
-            // Earlier posts arrived above: the post at the top stays put.
-            if !self.shown.is_empty() && !grew_at_end {
+            let earlier = items.len().saturating_sub(self.items.len());
+            self.list.reset(items.len());
+            // Earlier posts arrived above: the card at the top stays put.
+            if !self.items.is_empty() && !grew_at_end {
                 self.list.scroll_to(gpui::ListOffset {
                     item_ix: top.item_ix + earlier,
                     offset_in_item: top.offset_in_item,
@@ -110,33 +122,78 @@ impl ChannelFeed {
             }
         }
         self.shown = posts;
+        self.items = items;
     }
 
     fn post(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = *cx.theme();
-        let Some(post) = self.shown.get(index) else {
+        let Some(item) = self.items.get(index) else {
+            return div().into_any_element();
+        };
+        let Some(post) = self.shown.get(item.head) else {
             return div().into_any_element();
         };
         let server_id = post.server_id;
         let picture = self.pictures.get(&server_id).cloned();
-        let label = match (&post.text, post.kind, &post.media) {
-            (_, None, _) => Some(cx.tr("This post was deleted")),
-            (None, Some(kind), None) => Some(cx.tr(kind.label())),
-            _ => None,
+        // An album's parent carries no words of its own and is
+        // not a deleted post (fix461): its card is the grid.
+        let label = if item.album {
+            None
+        } else {
+            match (&post.text, post.kind, &post.media) {
+                (_, None, _) => Some(cx.tr("This post was deleted")),
+                (None, Some(kind), None) => Some(cx.tr(kind.label())),
+                _ => None,
+            }
         };
-        let tile = post
-            .media
-            .as_ref()
-            .map(|_| crate::post_media::tile(&self.book, post, picture.clone(), theme, cx));
+        let tile = if item.album {
+            let members: Vec<&Post> = item
+                .members
+                .iter()
+                .filter_map(|member| self.shown.get(*member))
+                .collect();
+            Some(crate::post_media::album_tile(
+                &self.book,
+                &members,
+                item.total(&self.shown),
+                &self.pictures,
+                theme,
+                cx,
+            ))
+        } else {
+            post.media
+                .as_ref()
+                .map(|_| crate::post_media::tile(&self.book, post, picture.clone(), theme, cx))
+        };
         // A media post's card fills the feed column, as in a social
         // feed, its picture full-width inside it and the caption and
         // reactions below.
-        let picture = crate::post_media::picture_ratio(post).is_some();
+        let picture = item.album || crate::post_media::picture_ratio(post).is_some();
+        // Caption, reactions and forwarding once for the whole
+        // album (fix461), however many pictures it holds.
+        let caption = item.caption(&self.shown);
+        let card_reactions = item.reactions(&self.shown);
+        let own_reaction = item.own_reaction(&self.shown);
+        let forwarding = if item.album {
+            item.members
+                .iter()
+                .filter_map(|member| self.shown.get(*member))
+                .find_map(|member| member.forwarding)
+                .or(post.forwarding)
+        } else {
+            post.forwarding
+        };
+        let edited_any = post.edited
+            || item
+                .members
+                .iter()
+                .filter_map(|member| self.shown.get(*member))
+                .any(|member| member.edited);
         let time = Local
             .timestamp_opt(post.sent_at, 0)
             .single()
             .map_or_else(String::new, |moment| moment.format("%H:%M").to_string());
-        let edited = post.edited.then(|| cx.tr("Edited"));
+        let edited = edited_any.then(|| cx.tr("Edited"));
         let card = div()
             .id(("post", server_id))
             .group("post")
@@ -163,7 +220,7 @@ impl ChannelFeed {
                     card.px_3().py_2().gap_1p5()
                 }
             })
-            .children(post.forwarding.map(|forwarding| {
+            .children(forwarding.map(|forwarding| {
                 div().flex().when(picture, |row| row.px_2().pt_1()).child(
                     div()
                         .flex()
@@ -196,16 +253,18 @@ impl ChannelFeed {
                     .text_color(rgb(theme.muted))
                     .child(label)
             }))
-            .children(post.text.clone().map(|text| {
+            .children(caption.map(|text| {
                 div()
                     .text_size(px(14.5))
                     .line_height(px(21.0))
                     .when(picture, |caption| caption.px_2().pt_1())
                     .child(text)
             }))
-            .when(!post.reactions.is_empty(), |card| {
+            .when(!card_reactions.is_empty(), |card| {
                 card.child(div().when(picture, |row| row.px_2()).child(reactions(
-                    post,
+                    server_id,
+                    &card_reactions,
+                    own_reaction.clone(),
                     self.expanded.contains(&server_id),
                     theme,
                     cx,
@@ -222,9 +281,9 @@ impl ChannelFeed {
                     .children(edited)
                     .child(div().flex_1())
                     .child(time)
-                    .child(post_actions(post, cx)),
+                    .child(post_actions(item, &self.shown, cx)),
             )
-            .child(quick_reactions(post, theme, cx));
+            .child(quick_reactions(server_id, own_reaction, theme, cx));
         div()
             .w_full()
             .px_4()
@@ -315,9 +374,19 @@ impl ChannelFeed {
 /// send on: the same actions its right-click menu offers, without
 /// having to know the menu is there. Forward goes through the chats'
 /// picker, as the menu's does.
-fn post_actions(post: &Post, cx: &mut Context<ChannelFeed>) -> impl IntoElement + use<> {
-    let server_id = post.server_id;
-    let copy = if post_text(post).is_some() {
+fn post_actions(
+    item: &FeedItem,
+    posts: &[Post],
+    cx: &mut Context<ChannelFeed>,
+) -> impl IntoElement + use<> {
+    // The card answers to its head (an album's parent), but what
+    // copies or forwards is its first picture and caption.
+    let Some(head) = posts.get(item.head) else {
+        return div();
+    };
+    let server_id = head.server_id;
+    let post = item.representative(posts).unwrap_or(head);
+    let copy = if item.caption(posts).is_some() || post_text(post).is_some() {
         Some(cx.tr("Copy text"))
     } else if copyable_image(post) {
         Some(cx.tr("Copy image"))
@@ -364,13 +433,13 @@ const SHOWN_REACTIONS: usize = 3;
 /// capped width. Clicking a chip chooses it, or takes it back when it
 /// is already the account's.
 fn reactions(
-    post: &Post,
+    server_id: u64,
+    counted: &[(String, u64)],
+    own: Option<String>,
     expanded: bool,
     theme: Theme,
     cx: &mut Context<ChannelFeed>,
 ) -> impl IntoElement + use<> {
-    let server_id = post.server_id;
-    let counted = &post.reactions;
     let total: u64 = counted.iter().map(|(_, count)| count).sum();
     let shown = if expanded {
         counted.len()
@@ -378,7 +447,6 @@ fn reactions(
         counted.len().min(SHOWN_REACTIONS)
     };
     let folded = counted.len() - shown;
-    let own = post.own_reaction.clone();
     div()
         .flex()
         .flex_wrap()
@@ -502,12 +570,11 @@ fn count(amount: u64) -> String {
 /// the account's own is ringed. Floating, it reserves no row of its
 /// own under every post.
 fn quick_reactions(
-    post: &Post,
+    server_id: u64,
+    own: Option<String>,
     theme: Theme,
     cx: &mut Context<ChannelFeed>,
 ) -> impl IntoElement + use<> {
-    let server_id = post.server_id;
-    let own = post.own_reaction.clone();
     div()
         .absolute()
         .top_2()

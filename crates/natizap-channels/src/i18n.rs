@@ -92,6 +92,7 @@ pub const PT_BR: Catalog = &[
     ("On", "Ligado"),
     ("Off", "Desligado"),
     ("Earlier posts", "Publicações anteriores"),
+    ("{count} photos", "{count} fotos"),
     (
         "Pick a channel to read it here",
         "Escolha um canal para ler aqui",

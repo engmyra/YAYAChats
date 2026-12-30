@@ -51,7 +51,7 @@ pub use buttons::{Button, ButtonAction, Buttons};
 pub use call_log::{CallFollower, CallOutcome, CallRecord};
 pub use call_video::{Video, VideoRequest};
 pub use calls::{MissedCall, Ringing};
-pub use channels::{Channel, ChannelPost, channel_invite};
+pub use channels::{Channel, ChannelAlbum, ChannelPost, channel_invite};
 pub use chat::{ChatId, PersonName};
 pub use chat_actions::ChatAction;
 pub use communities::{Community, CommunityGroup};

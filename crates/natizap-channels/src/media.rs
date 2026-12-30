@@ -493,6 +493,7 @@ mod tests {
             own_reaction: None,
             edited: false,
             forwarding: None,
+            album: None,
         }
     }
 

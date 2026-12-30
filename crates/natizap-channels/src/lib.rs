@@ -5,6 +5,7 @@
 //! posts through the protocol; [`ChannelsPane`] lists them in place of the
 //! chat list and [`ChannelFeed`] shows the open one's posts.
 
+mod album;
 mod all_media;
 mod book;
 mod feed;

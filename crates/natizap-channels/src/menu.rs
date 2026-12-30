@@ -92,23 +92,39 @@ impl ChannelFeed {
     /// Asks the app to forward post `server_id` to chats the user
     /// picks, as a chat message forwards.
     pub(crate) fn forward_post(&mut self, server_id: u64, cx: &mut Context<Self>) {
-        let Some(post) = self
-            .shown
-            .iter()
-            .find(|post| post.server_id == server_id && forwardable(post))
-        else {
+        // An album forwards its first picture with the album's
+        // caption (fix461): the parent the card answers to
+        // carries neither. The rest of the album downloads from
+        // its grid pill; forwarding sends one picture, as a
+        // single post does.
+        let item = self.items.iter().find(|item| {
+            self.shown
+                .get(item.head)
+                .is_some_and(|post| post.server_id == server_id)
+        });
+        let (post, caption) = match item {
+            Some(item) => (
+                item.representative(&self.shown),
+                item.caption(&self.shown),
+            ),
+            None => (
+                self.shown.iter().find(|post| post.server_id == server_id),
+                None,
+            ),
+        };
+        let Some(post) = post.filter(|post| forwardable(post) || caption.is_some()) else {
             return;
         };
         let forward = Forward {
             kind: post.kind.unwrap_or(ContentKind::Text),
-            text: post.text.clone(),
+            text: caption.or_else(|| post.text.clone()),
             media: post.media.clone(),
             extra: None,
         };
         let file = self
             .book
             .read(cx)
-            .file_of(server_id)
+            .file_of(post.server_id)
             .map(|path| path.to_owned());
         cx.emit(PostForwardRequested { forward, file });
     }
@@ -118,12 +134,30 @@ impl ChannelFeed {
     /// The one copy the post's button makes; its menu offers the
     /// words and the picture apart when it has both.
     pub(crate) fn copy_post(&mut self, server_id: u64, cx: &mut Context<Self>) {
-        let Some(post) = self.shown.iter().find(|post| post.server_id == server_id) else {
+        // An album copies its caption, else its first picture
+        // (fix461), not the parent post's nothing.
+        let item = self.items.iter().find(|item| {
+            self.shown
+                .get(item.head)
+                .is_some_and(|post| post.server_id == server_id)
+        });
+        let (post, caption) = match item {
+            Some(item) => (
+                item.representative(&self.shown),
+                item.caption(&self.shown),
+            ),
+            None => (
+                self.shown.iter().find(|post| post.server_id == server_id),
+                None,
+            ),
+        };
+        let Some(post) = post else {
             return;
         };
-        if let Some(text) = post_text(post) {
+        if let Some(text) = caption.or_else(|| post_text(post)) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         } else if copyable_image(post) {
+            let server_id = post.server_id;
             self.book
                 .update(cx, |book, cx| book.download(server_id, Then::CopyImage, cx));
         }
@@ -351,6 +385,7 @@ mod tests {
             own_reaction: None,
             edited: false,
             forwarding: None,
+            album: None,
         }
     }
 

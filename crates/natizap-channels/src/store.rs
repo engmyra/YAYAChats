@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use natizap_protocol::{Channel, ChannelPost, ChatId, ContentKind, Forwarding, Media};
+use natizap_protocol::{
+    Channel, ChannelAlbum, ChannelPost, ChatId, ContentKind, Forwarding, Media,
+};
 use rusqlite::{Connection, params};
 
 /// Schema history: `MIGRATIONS[n]` upgrades a store from version `n` to
@@ -46,6 +48,13 @@ const MIGRATIONS: &[&str] = &[
     // Whether the post was forwarded into the channel, and how often:
     // 1 forwarded, 2 forwarded many times, NULL not forwarded.
     "ALTER TABLE posts ADD COLUMN forwarding INTEGER;",
+    // The album a post belongs to (fix461): the parent post's
+    // message id (its own, on the parent), this picture's place
+    // in it, and how many pictures the parent expects. NULL
+    // parent: not an album post.
+    "ALTER TABLE posts ADD COLUMN album_parent TEXT;
+     ALTER TABLE posts ADD COLUMN album_index INTEGER;
+     ALTER TABLE posts ADD COLUMN album_expected INTEGER;",
 ];
 
 /// How many posts of each channel are kept.
@@ -67,6 +76,9 @@ pub(crate) struct Post {
     pub(crate) edited: bool,
     /// Forwarded into the channel, and how often.
     pub(crate) forwarding: Option<Forwarding>,
+    /// Its place in an album (fix461): the parent post itself
+    /// (`index: None`, `expected` set) or one of its pictures.
+    pub(crate) album: Option<ChannelAlbum>,
 }
 
 impl Post {
@@ -90,6 +102,7 @@ impl Post {
             own_reaction: None,
             edited: post.edited,
             forwarding,
+            album: post.album,
         }
     }
 }
@@ -243,13 +256,18 @@ impl Store {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO posts
                     (channel, server_id, sent_at, kind, text, thumbnail,
-                     reactions, edited, media, forwarding)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     reactions, edited, media, forwarding,
+                     album_parent, album_index, album_expected)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                         ?11, ?12, ?13)
                  ON CONFLICT(channel, server_id) DO UPDATE SET
                     sent_at = excluded.sent_at, kind = excluded.kind,
                     text = excluded.text, thumbnail = excluded.thumbnail,
                     reactions = excluded.reactions, edited = excluded.edited,
-                    media = excluded.media, forwarding = excluded.forwarding",
+                    media = excluded.media, forwarding = excluded.forwarding,
+                    album_parent = excluded.album_parent,
+                    album_index = excluded.album_index,
+                    album_expected = excluded.album_expected",
             )?;
             for post in posts {
                 insert.execute(params![
@@ -268,6 +286,9 @@ impl Store {
                         Forwarding::Once => 1,
                         Forwarding::Often => 2,
                     }),
+                    post.album.as_ref().map(|album| album.parent.clone()),
+                    post.album.as_ref().and_then(|album| album.index),
+                    post.album.as_ref().and_then(|album| album.expected),
                 ])?;
             }
         }
@@ -336,6 +357,17 @@ impl Store {
                             2 => Some(Forwarding::Often),
                             _ => None,
                         }),
+                    album: row.get::<_, Option<String>>("album_parent")?.map(|parent| {
+                        ChannelAlbum {
+                            parent,
+                            index: row.get("album_index").ok().flatten(),
+                            expected: row
+                                .get::<_, Option<i64>>("album_expected")
+                                .ok()
+                                .flatten()
+                                .and_then(|count| u32::try_from(count).ok()),
+                        }
+                    }),
                 })
             })?
             .collect()
@@ -490,6 +522,11 @@ mod tests {
             own_reaction: None,
             edited: server_id == 2,
             forwarding: (server_id == 2).then_some(Forwarding::Once),
+            album: (server_id == 2).then(|| ChannelAlbum {
+                parent: "PARENT".into(),
+                index: Some(1),
+                expected: None,
+            }),
         }
     }
 
