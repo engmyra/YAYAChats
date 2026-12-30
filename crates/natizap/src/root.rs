@@ -29,6 +29,7 @@ use natizap_protocol::{ChatId, PersonName, Protocol};
 use natizap_session::{PairingView, Session, SessionState};
 use natizap_status::{StatusBook, StatusComposer, StatusViewer};
 use natizap_stickers::StickerShelf;
+use natizap_messages::TopicBook;
 use natizap_tasks::TaskBook;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, base_font};
@@ -76,6 +77,7 @@ mod search;
 mod status;
 mod stickers;
 mod tasks;
+mod topics;
 mod whatsapp_link;
 
 /// The features the main window shows, built by `main` once for the whole
@@ -97,6 +99,7 @@ pub(crate) struct Features {
     pub(crate) calls: Entity<CallLog>,
     pub(crate) calendar: Entity<Calendar>,
     pub(crate) tasks: Entity<TaskBook>,
+    pub(crate) topics: Entity<TopicBook>,
     pub(crate) channels: Entity<ChannelBook>,
     pub(crate) communities: Entity<CommunityBook>,
     pub(crate) groups_in_common: Entity<GroupsInCommon>,
@@ -189,6 +192,7 @@ pub(crate) struct Root {
     /// same link does not ask WhatsApp twice.
     joining_group: bool,
     tasks: Entity<TaskBook>,
+    topics: Entity<TopicBook>,
     channels: Entity<ChannelBook>,
     communities: Entity<CommunityBook>,
     groups_in_common: Entity<GroupsInCommon>,
@@ -304,6 +308,7 @@ impl Root {
             calls,
             calendar,
             tasks,
+            topics,
             channels,
             communities,
             groups_in_common,
@@ -554,6 +559,7 @@ impl Root {
             link_notice: None,
             joining_group: false,
             tasks,
+            topics,
             channels,
             communities,
             groups_in_common,
@@ -805,6 +811,7 @@ impl Root {
             calls: self.calls.clone(),
             calendar: self.calendar.clone(),
             tasks: self.tasks.clone(),
+            topics: self.topics.clone(),
             channels: self.channels.clone(),
             communities: self.communities.clone(),
             groups_in_common: self.groups_in_common.clone(),

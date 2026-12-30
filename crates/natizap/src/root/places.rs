@@ -7,6 +7,7 @@ use natizap_calls::CallsPane;
 use natizap_channels::{ChannelFeed, ChannelsPane};
 use natizap_extras::ExtrasPane;
 use natizap_groups::CommunitiesPane;
+use natizap_messages::TopicsPane;
 use natizap_status::StatusPane;
 use natizap_tasks::TasksPane;
 
@@ -18,6 +19,7 @@ pub(super) struct PlaceViews {
     pub(super) calls: Option<Entity<CallsPane>>,
     pub(super) calendar: Option<Entity<CalendarPane>>,
     pub(super) tasks: Option<Entity<TasksPane>>,
+    pub(super) topics: Option<Entity<TopicsPane>>,
     /// The picked task's details, docked in the right panel.
     pub(super) tasks_detail: Option<Entity<TasksPane>>,
     /// The channels followed, and the open channel's posts.
@@ -35,6 +37,7 @@ pub(crate) enum Place {
     Calls,
     Calendar,
     Tasks,
+    Topics,
     Channels,
     Communities,
     Football,

@@ -417,6 +417,8 @@ const ACCOUNT_TABLES: &[&str] = &[
     "media_gone",
     "media_retry",
     "nacked",
+    "topics",
+    "topic_messages",
 ];
 
 /// A migration whose table/column/index a differently numbered

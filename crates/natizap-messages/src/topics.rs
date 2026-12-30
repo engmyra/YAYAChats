@@ -1,0 +1,828 @@
+//! Topics (fix466): named, colored collections of saved messages,
+//! kept per account in `messages.db` beside the messages they name,
+//! so a full backup carries them and log out clears them with the
+//! account. A topic holds messages from any chat; saving one never
+//! sends or changes anything on WhatsApp.
+
+use std::path::{Path, PathBuf};
+
+use chrono::{Local, TimeZone as _};
+use gpui::prelude::*;
+use gpui::{Context, Entity, EventEmitter, SharedString, Window, div, px, rgb, svg};
+use natizap_protocol::ChatId;
+use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
+use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, Tr as _};
+use rusqlite::{Connection, params};
+
+/// One topic: its name and color, how many messages it holds, and
+/// when the newest message saved in it was received (the message's
+/// own time, not when it was saved) -- topics stand by that, newest
+/// first, as chats stand by their last message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Topic {
+    pub id: i64,
+    pub name: String,
+    /// A key of `natizap_ui::theme::LABEL_COLORS`.
+    pub color: String,
+    pub count: usize,
+    pub last_received: Option<i64>,
+    pub created_at: i64,
+}
+
+impl Topic {
+    /// Its dot's color value.
+    #[must_use]
+    pub fn color_value(&self) -> u32 {
+        LABEL_COLORS
+            .iter()
+            .find(|(key, _)| *key == self.color)
+            .map_or(LABEL_COLORS[0].1, |(_, value)| *value)
+    }
+}
+
+/// One message saved in a topic, with what its card shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicEntry {
+    pub topic_id: i64,
+    pub chat: ChatId,
+    pub message_id: String,
+    pub sent_at: i64,
+    pub from_me: bool,
+    pub sender: Option<String>,
+    pub author: Option<String>,
+    pub kind: String,
+    pub text: Option<String>,
+    pub local_note: Option<String>,
+    pub deleted: bool,
+}
+
+/// The topics of one account, in `messages.db`.
+pub struct TopicBook {
+    path: PathBuf,
+    topics: Vec<Topic>,
+}
+
+impl std::fmt::Debug for TopicBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopicBook")
+            .field("topics", &self.topics.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn open(path: &Path) -> Option<Connection> {
+    let db = Connection::open(path).ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(500))
+        .ok()?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS topics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS topic_messages (
+            topic_id INTEGER NOT NULL,
+            chat TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            saved_at INTEGER NOT NULL,
+            PRIMARY KEY (topic_id, chat, message_id)
+         );
+         CREATE INDEX IF NOT EXISTS topic_messages_by_message
+            ON topic_messages (chat, message_id);",
+    )
+    .ok()?;
+    Some(db)
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+impl TopicBook {
+    /// Opens the topics kept in the message store at `path`.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        let mut book = Self {
+            path,
+            topics: Vec::new(),
+        };
+        book.reload();
+        book
+    }
+
+    /// Every topic, by last saved message received, newest first;
+    /// a topic holding nothing yet stands after, newest made first.
+    #[must_use]
+    pub fn topics(&self) -> &[Topic] {
+        &self.topics
+    }
+
+    fn reload(&mut self) {
+        let Some(db) = open(&self.path) else {
+            return;
+        };
+        let Ok(mut statement) = db.prepare(
+            "SELECT t.id, t.name, t.color, t.created_at,
+                    COUNT(tm.message_id), MAX(m.sent_at)
+             FROM topics t
+             LEFT JOIN topic_messages tm ON tm.topic_id = t.id
+             LEFT JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
+             GROUP BY t.id
+             ORDER BY MAX(m.sent_at) IS NULL, MAX(m.sent_at) DESC,
+                      t.created_at DESC, t.id DESC",
+        ) else {
+            return;
+        };
+        if let Ok(rows) = statement.query_map([], |row| {
+            Ok(Topic {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                color: row.get(2)?,
+                created_at: row.get(3)?,
+                count: usize::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                last_received: row.get(5)?,
+            })
+        }) {
+            self.topics = rows.filter_map(Result::ok).collect();
+        }
+    }
+
+    /// Makes a topic; `None` when the name is empty or already used.
+    pub fn create(&mut self, name: &str, color: &str, cx: &mut Context<Self>) -> Option<i64> {
+        let name = name.trim();
+        if name.is_empty()
+            || self
+                .topics
+                .iter()
+                .any(|topic| topic.name.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let db = open(&self.path)?;
+        db.execute(
+            "INSERT INTO topics (name, color, created_at) VALUES (?1, ?2, ?3)",
+            params![name, color, now()],
+        )
+        .ok()?;
+        let id = db.last_insert_rowid();
+        self.reload();
+        cx.notify();
+        Some(id)
+    }
+
+    /// Renames a topic; refused when the name is empty or taken.
+    pub fn rename(&mut self, id: i64, name: &str, cx: &mut Context<Self>) -> bool {
+        let name = name.trim();
+        if name.is_empty()
+            || self
+                .topics
+                .iter()
+                .any(|topic| topic.id != id && topic.name.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        let Some(db) = open(&self.path) else {
+            return false;
+        };
+        if db
+            .execute(
+                "UPDATE topics SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.reload();
+        cx.notify();
+        true
+    }
+
+    /// Gives a topic another color.
+    pub fn set_color(&mut self, id: i64, color: &str, cx: &mut Context<Self>) {
+        if let Some(db) = open(&self.path) {
+            let _ = db.execute(
+                "UPDATE topics SET color = ?2 WHERE id = ?1",
+                params![id, color],
+            );
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Deletes a topic and its saved list; the messages themselves
+    /// stay in their chats, untouched.
+    pub fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(mut db) = open(&self.path)
+            && let Ok(tx) = db.transaction()
+        {
+            let _ = tx.execute("DELETE FROM topic_messages WHERE topic_id = ?1", [id]);
+            let _ = tx.execute("DELETE FROM topics WHERE id = ?1", [id]);
+            let _ = tx.commit();
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Saves messages into a topic (already-saved ones stay once).
+    pub fn save(
+        &mut self,
+        topic_id: i64,
+        chat: &ChatId,
+        message_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut db) = open(&self.path)
+            && let Ok(tx) = db.transaction()
+        {
+            for id in message_ids {
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO topic_messages
+                        (topic_id, chat, message_id, saved_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![topic_id, chat.as_str(), id, now()],
+                );
+            }
+            let _ = tx.commit();
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Takes messages out of a topic.
+    pub fn remove(
+        &mut self,
+        topic_id: i64,
+        chat: &ChatId,
+        message_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut db) = open(&self.path)
+            && let Ok(tx) = db.transaction()
+        {
+            for id in message_ids {
+                let _ = tx.execute(
+                    "DELETE FROM topic_messages
+                     WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                    params![topic_id, chat.as_str(), id],
+                );
+            }
+            let _ = tx.commit();
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Which topics hold every one of `message_ids` in `chat`.
+    #[must_use]
+    pub fn holding(&self, chat: &ChatId, message_ids: &[String]) -> Vec<i64> {
+        if message_ids.is_empty() {
+            return Vec::new();
+        }
+        let Some(db) = open(&self.path) else {
+            return Vec::new();
+        };
+        self.topics
+            .iter()
+            .filter(|topic| {
+                message_ids.iter().all(|id| {
+                    db.query_row(
+                        "SELECT 1 FROM topic_messages
+                         WHERE topic_id = ?1 AND chat = ?2 AND message_id = ?3",
+                        params![topic.id, chat.as_str(), id],
+                        |_| Ok(()),
+                    )
+                    .is_ok()
+                })
+            })
+            .map(|topic| topic.id)
+            .collect()
+    }
+
+    /// A topic's saved messages, newest received first, with the
+    /// bubble's own data read from the message store.
+    #[must_use]
+    pub fn entries(&self, topic_id: i64) -> Vec<TopicEntry> {
+        let Some(db) = open(&self.path) else {
+            return Vec::new();
+        };
+        let Ok(mut statement) = db.prepare(
+            "SELECT tm.chat, tm.message_id, m.sent_at, m.from_me, m.sender,
+                    m.author, m.kind, m.text, m.local_note, m.deleted
+             FROM topic_messages tm
+             JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
+             WHERE tm.topic_id = ?1
+             ORDER BY m.sent_at DESC, m.id DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = statement.query_map([topic_id], |row| {
+            Ok(TopicEntry {
+                topic_id,
+                chat: ChatId::new(&row.get::<_, String>(0)?),
+                message_id: row.get(1)?,
+                sent_at: row.get(2)?,
+                from_me: row.get(3)?,
+                sender: row.get(4)?,
+                author: row.get(5)?,
+                kind: row.get(6)?,
+                text: row.get(7)?,
+                local_note: row.get(8)?,
+                deleted: row.get(9)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+}
+
+/// A saved message's arrow was pressed: open its chat at that bubble.
+#[derive(Debug, Clone)]
+pub struct TopicMessageOpened {
+    pub chat: ChatId,
+    pub message_id: String,
+    pub sent_at: i64,
+}
+
+/// The Topics place: search at the top, topics by last saved
+/// message received, and one topic's saved messages.
+pub struct TopicsPane {
+    book: Entity<TopicBook>,
+    search: Entity<TextInput>,
+    adding: Entity<TextInput>,
+    renaming: Entity<TextInput>,
+    /// The topic open, showing its saved messages.
+    open: Option<i64>,
+    /// The topic being renamed, its name in `renaming`.
+    rename_for: Option<i64>,
+    /// The topic asking to be deleted.
+    delete_for: Option<i64>,
+    /// The topic whose colors show.
+    colors_for: Option<i64>,
+    /// Chat titles, for a saved message's card.
+    titles: std::collections::HashMap<ChatId, SharedString>,
+}
+
+impl std::fmt::Debug for TopicsPane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopicsPane")
+            .field("open", &self.open)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<TopicMessageOpened> for TopicsPane {}
+
+impl TopicsPane {
+    /// Shows `book`'s topics.
+    pub fn new(book: Entity<TopicBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&book, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| TextInput::new("Search topics and saved messages", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let adding = cx.new(|cx| TextInput::new("New topic name", cx));
+        cx.subscribe_in(&adding, window, |pane, _, Submitted(text), window, cx| {
+            pane.add_topic(text.clone(), window, cx);
+        })
+        .detach();
+        let renaming = cx.new(|cx| TextInput::new("Topic name", cx));
+        cx.subscribe_in(&renaming, window, |pane, _, Submitted(text), window, cx| {
+            pane.submit_rename(text.clone(), window, cx);
+        })
+        .detach();
+        Self {
+            book,
+            search,
+            adding,
+            renaming,
+            open: None,
+            rename_for: None,
+            delete_for: None,
+            colors_for: None,
+            titles: std::collections::HashMap::new(),
+        }
+    }
+
+    /// What chats are called, for the saved cards.
+    pub fn set_titles(
+        &mut self,
+        titles: std::collections::HashMap<ChatId, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.titles = titles;
+        cx.notify();
+    }
+
+    fn add_topic(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let color = LABEL_COLORS[self.book.read(cx).topics().len() % LABEL_COLORS.len()].0;
+        if self
+            .book
+            .update(cx, |book, cx| book.create(&name, color, cx))
+            .is_some()
+        {
+            self.adding.update(cx, |input, cx| input.clear(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn submit_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.rename_for
+            && self.book.update(cx, |book, cx| book.rename(id, &name, cx))
+        {
+            self.rename_for = None;
+            self.renaming
+                .update(cx, |input, cx| input.clear(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn query(&self, cx: &Context<Self>) -> String {
+        self.search.read(cx).text().trim().to_lowercase()
+    }
+
+    fn topic_row(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let id = topic.id;
+        let renaming = self.rename_for == Some(id);
+        let mut row = div()
+            .id(SharedString::from(format!("topic-{id}")))
+            .mx_2()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(14.0))
+            .cursor_pointer()
+            .hover(|row| row.bg(theme.hover))
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.open = Some(id);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(12.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(topic.color_value())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(15.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.text))
+                            .child(topic.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.muted))
+                            .child(topic.count.to_string()),
+                    ),
+            )
+            .when(topic.last_received.is_some(), |row| {
+                row.child(
+                    div()
+                        .pl(px(20.0))
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.muted))
+                        .child(format!(
+                            "{} {}",
+                            cx.tr("Last saved message"),
+                            stamp(topic.last_received.unwrap_or_default())
+                        )),
+                )
+            });
+        if renaming {
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.renaming.clone()))
+                    .child(
+                        Button::new(SharedString::from(format!("topic-rename-save-{id}")))
+                            .label(cx.tr("Save"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(move |pane, _, window, cx| {
+                                let name = pane.renaming.read(cx).text().to_owned();
+                                pane.submit_rename(name, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("topic-rename-cancel-{id}")))
+                            .label(cx.tr("Cancel"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.rename_for = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        // Rename, color and delete stand under the name, always
+        // reachable without a right click.
+        row = row.child(
+            div()
+                .pl(px(20.0))
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new(SharedString::from(format!("topic-rename-{id}")))
+                        .icon(Icon::Edit)
+                        .label(cx.tr("Rename"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.rename_for = Some(id);
+                            let name = pane
+                                .book
+                                .read(cx)
+                                .topics()
+                                .iter()
+                                .find(|topic| topic.id == id)
+                                .map_or_else(String::new, |topic| topic.name.clone());
+                            pane.renaming
+                                .update(cx, |input, cx| input.set_text(&name, window, cx));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("topic-color-{id}")))
+                        .icon(Icon::Palette)
+                        .label(cx.tr("Color"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .selected(self.colors_for == Some(id))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.colors_for = (pane.colors_for != Some(id)).then_some(id);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("topic-delete-{id}")))
+                        .icon(Icon::Trash)
+                        .label(cx.tr("Delete"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.delete_for = Some(id);
+                            cx.notify();
+                        })),
+                ),
+        );
+        if self.colors_for == Some(id) {
+            let mut colors = div().pl(px(20.0)).flex().items_center().gap_2().py_1();
+            for (key, value) in LABEL_COLORS {
+                let key = *key;
+                colors = colors.child(
+                    div()
+                        .id(SharedString::from(format!("topic-{id}-color-{key}")))
+                        .size(px(22.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(rgb(*value))
+                        .when(topic.color == key, |dot| {
+                            dot.border_2().border_color(rgb(theme.text))
+                        })
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.book.update(cx, |book, cx| book.set_color(id, key, cx));
+                            pane.colors_for = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            row = row.child(colors);
+        }
+        if self.delete_for == Some(id) {
+            row = row.child(
+                div()
+                    .pl(px(20.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.alert))
+                            .child(cx.tr("Delete this topic? Its messages stay in their chats.")),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("topic-delete-yes-{id}")))
+                            .label(cx.tr("Delete"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Danger)
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.book.update(cx, |book, cx| book.delete(id, cx));
+                                pane.delete_for = None;
+                                if pane.open == Some(id) {
+                                    pane.open = None;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("topic-delete-no-{id}")))
+                            .label(cx.tr("Cancel"))
+                            .size(ButtonSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|pane, _, _, cx| {
+                                pane.delete_for = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        row
+    }
+}
+
+fn stamp(at: i64) -> String {
+    Local
+        .timestamp_opt(at, 0)
+        .single()
+        .map_or_else(String::new, |moment| {
+            moment.format("%d %b %Y %H:%M").to_string()
+        })
+}
+
+impl Render for TopicsPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let query = self.query(cx);
+        let topics: Vec<Topic> = self
+            .book
+            .read(cx)
+            .topics()
+            .iter()
+            .filter(|topic| {
+                query.is_empty()
+                    || topic.name.to_lowercase().contains(&query)
+                    || self.book.read(cx).entries(topic.id).iter().any(|entry| {
+                        entry
+                            .text
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&query)
+                            || entry
+                                .author
+                                .as_deref()
+                                .unwrap_or_default()
+                                .to_lowercase()
+                                .contains(&query)
+                            || self
+                                .titles
+                                .get(&entry.chat)
+                                .is_some_and(|title| title.to_lowercase().contains(&query))
+                    })
+            })
+            .cloned()
+            .collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme.panel))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(theme.text))
+                            .child(cx.tr("Topics")),
+                    )
+                    // Search stands at the top, over the topics.
+                    .child(
+                        div()
+                            .px_3()
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded_full()
+                            .bg(rgb(theme.raised))
+                            .child(
+                                svg()
+                                    .path(Icon::Search.path())
+                                    .size(px(16.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.muted)),
+                            )
+                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(self.adding.clone()))
+                            .child(
+                                Button::new("topic-add")
+                                    .icon(Icon::Plus)
+                                    .label(cx.tr("Add topic"))
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        let name = pane.adding.read(cx).text().to_owned();
+                                        pane.add_topic(name, window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("topics-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_3()
+                    .when(topics.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .px_4()
+                                .py_3()
+                                .text_size(px(13.5))
+                                .text_color(rgb(theme.muted))
+                                .child(cx.tr(
+                                    "No topics yet. Add one, then save messages to it from a bubble's right-click menu.",
+                                )),
+                        )
+                    })
+                    .children(
+                        topics
+                            .iter()
+                            .map(|topic| self.topic_row(topic, theme, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topics_stand_by_last_saved_message_received() {
+        let dir = std::env::temp_dir().join(format!("yaya-topics-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("messages.db");
+        let _ = std::fs::remove_file(&path);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE messages (chat TEXT, id TEXT, from_me INTEGER,
+                sender TEXT, author TEXT, sent_at INTEGER, kind TEXT,
+                text TEXT, local_note TEXT, deleted INTEGER);
+             INSERT INTO messages VALUES
+                ('1@s.whatsapp.net','A',0,NULL,'Ann',100,'text','old',NULL,0),
+                ('1@s.whatsapp.net','B',0,NULL,'Ann',300,'text','new',NULL,0);",
+        )
+        .unwrap();
+        drop(db);
+        // Book logic without a gpui context: the same SQL the
+        // entity methods run, through a fresh book each time.
+        let mut book = TopicBook::new(path.clone());
+        let db = open(&path).unwrap();
+        db.execute(
+            "INSERT INTO topics (name, color, created_at) VALUES ('Old','blue',1),('New','red',2)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO topic_messages VALUES (1,'1@s.whatsapp.net','A',999),
+             (2,'1@s.whatsapp.net','B',1)",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        book.reload();
+        let names: Vec<&str> = book.topics().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["New", "Old"], "received time, not saved time");
+        assert_eq!(book.entries(2)[0].text.as_deref(), Some("new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

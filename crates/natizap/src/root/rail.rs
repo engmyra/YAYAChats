@@ -30,7 +30,7 @@ use super::{Place, Root};
 
 /// The places the rail leads to, in its order, with their buttons' ids
 /// and icons.
-const PLACES: [(Place, &str, Icon); 9] = [
+const PLACES: [(Place, &str, Icon); 10] = [
     (Place::Chats, "rail-chats", Icon::Chats),
     (Place::Status, "rail-status", Icon::Status),
     (Place::Calls, "rail-calls", Icon::Call),
@@ -38,6 +38,7 @@ const PLACES: [(Place, &str, Icon); 9] = [
     (Place::Channels, "rail-channels", Icon::Channel),
     (Place::Calendar, "rail-calendar", Icon::Calendar),
     (Place::Tasks, "rail-tasks", Icon::Tasks),
+    (Place::Topics, "rail-topics", Icon::Summary),
     (Place::Football, "rail-football", Icon::Football),
     (Place::Prayer, "rail-prayer", Icon::Prayer),
 ];
@@ -62,6 +63,7 @@ impl Root {
                 "Tasks · overdue"
             }
             Place::Tasks => "Tasks",
+            Place::Topics => "Topics",
             Place::Football
                 if self
                     .places
@@ -105,6 +107,7 @@ impl Root {
             Place::Channels => self.show_channels_place(window, cx),
             Place::Calendar => self.show_calendar_place(window, cx),
             Place::Tasks => self.show_tasks_place(window, cx),
+            Place::Topics => self.show_topics_place(window, cx),
             Place::Football => self.show_extras_place(Place::Football, cx),
             Place::Prayer => self.show_extras_place(Place::Prayer, cx),
         }

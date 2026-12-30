@@ -51,6 +51,12 @@ pub(super) fn home(place: Place, theme: Theme, cx: &App) -> Div {
             &[],
             theme,
         ),
+        Place::Topics => empty_state(
+            Icon::Summary,
+            cx.tr("Pick a topic to see its saved messages"),
+            &[],
+            theme,
+        ),
         Place::Football => empty_state(Icon::Football, cx.tr("Pick a match"), &[], theme),
         Place::Prayer => empty_state(Icon::Prayer, cx.tr("Prayer times"), &[], theme),
         Place::Calendar => empty_state(

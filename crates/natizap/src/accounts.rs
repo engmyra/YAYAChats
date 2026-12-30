@@ -16,7 +16,7 @@ use natizap_groups::CommunityBook;
 use natizap_layout::Layout;
 use natizap_lock::AppLock;
 use natizap_mcp::McpServer;
-use natizap_messages::{ArchivedHold, ReminderDue, TaskRequested};
+use natizap_messages::{ArchivedHold, ReminderDue, TaskRequested, TopicBook};
 use natizap_notifications::{Focus, JoinedNoticeAction, Notifier};
 use natizap_profiles::ProfilePictures;
 use natizap_session::SessionState;
@@ -98,6 +98,7 @@ impl Account {
         // Built here, not in Stores: headless runs Stores alone, and a
         // task clock there would mark reminders rung with nobody to ring.
         let tasks = cx.new(|cx| TaskBook::new(path.join("tasks.db"), cx));
+        let topics = cx.new(|_| TopicBook::new(path.join("messages.db")));
         // A reminder rings with the window closed too.
         let reminding = notifier.clone();
         cx.subscribe(&messages, move |_, due: &ReminderDue, cx| {
@@ -223,6 +224,7 @@ impl Account {
             calls,
             calendar,
             tasks,
+            topics,
             channels,
             communities,
             groups_in_common,
