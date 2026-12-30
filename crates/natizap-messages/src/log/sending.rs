@@ -330,6 +330,32 @@ impl MessageLog {
     /// message forwards: a channel post, which lives outside the
     /// message store, comes in this way. `file` is its downloaded
     /// file, when it is here, so forwarded copies show it at once.
+    /// Forwards a stored message by chat and id (fix501: a
+    /// wallet item's Forward button), through the same picker
+    /// a bubble's Forward opens. The forward is rebuilt from
+    /// the stored row, media and file included.
+    pub fn forward_saved(&mut self, chat: ChatId, message_id: String, cx: &mut Context<Self>) {
+        let Ok(store) = crate::store::MessageStore::open_reading(&self.store_path) else {
+            return;
+        };
+        let Some(message) = store.saved_message(&chat, &message_id) else {
+            return;
+        };
+        cx.emit(ForwardRequested {
+            messages: vec![Forwarded {
+                forward: Forward {
+                    kind: message.kind,
+                    text: message.text,
+                    media: message.media,
+                    extra: None,
+                },
+                file: message.media_file,
+                view_once: false,
+            }],
+            note: None,
+        });
+    }
+
     pub fn forward_request(
         &mut self,
         forward: Forward,

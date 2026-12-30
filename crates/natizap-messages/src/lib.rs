@@ -86,7 +86,8 @@ pub fn store_notes(path: &std::path::Path) -> Vec<String> {
 
 pub use overview::{ChatOverview, MediaTile, TileImage};
 pub use topics::{
-    Topic, TopicBook, TopicEntry, TopicMessageOpened, TopicReminderSet, TopicSummaryShare,
+    Topic, TopicBook, TopicEntry, TopicItemForward, TopicMessageOpened, TopicReminderSet,
+    TopicSummaryShare,
     TopicsPane,
 };
 pub use search_view::{MessageSearch, NoteChatOpened, SearchHitOpened};

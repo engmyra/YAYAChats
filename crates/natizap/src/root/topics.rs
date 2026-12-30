@@ -6,7 +6,7 @@ use gpui::{AppContext as _, Context, Window};
 use natizap_chats::{ChatPicker, ChatsPicked, PickerDismissed};
 use natizap_ui::Tr as _;
 use natizap_messages::{
-    TopicMessageOpened, TopicReminderSet, TopicSummaryShare, TopicsPane,
+    TopicItemForward, TopicMessageOpened, TopicReminderSet, TopicSummaryShare, TopicsPane,
 };
 
 use super::{Place, Root};
@@ -60,6 +60,15 @@ impl Root {
                     conversation.go_to(opened.message_id.clone().into(), opened.sent_at, addresses, cx);
                 });
                 cx.notify();
+            })
+            .detach();
+            // A wallet item's Forward button (fix501) forwards
+            // the original message through the chat picker.
+            let forward_messages = self.messages.clone();
+            cx.subscribe(&detail, move |_, _, forward: &TopicItemForward, cx| {
+                forward_messages.update(cx, |log, cx| {
+                    log.forward_saved(forward.chat.clone(), forward.message_id.clone(), cx);
+                });
             })
             .detach();
             // Share a topic summary through the chat picker

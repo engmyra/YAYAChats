@@ -562,6 +562,14 @@ pub struct TopicMessageOpened {
     pub sent_at: i64,
 }
 
+/// A wallet item's Forward button was pressed (fix501):
+/// forward the original message through the chat picker.
+#[derive(Debug, Clone)]
+pub struct TopicItemForward {
+    pub chat: ChatId,
+    pub message_id: String,
+}
+
 /// Share a topic summary to chats the app picks (fix489).
 #[derive(Debug, Clone)]
 pub struct TopicSummaryShare {
@@ -642,6 +650,7 @@ impl std::fmt::Debug for TopicsPane {
 
 impl EventEmitter<TopicMessageOpened> for TopicsPane {}
 impl EventEmitter<TopicSummaryShare> for TopicsPane {}
+impl EventEmitter<TopicItemForward> for TopicsPane {}
 
 impl TopicsPane {
     /// Shows `book`'s topics.
@@ -1262,6 +1271,24 @@ impl TopicsPane {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.accent))
                             .child(sender),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "topic-entry-forward-{}",
+                            entry.message_id
+                        )))
+                        .icon(Icon::Forward)
+                        .label(cx.tr("Forward"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .tooltip(cx.tr("Forward"))
+                        .on_click(cx.listener({
+                            let forward = TopicItemForward {
+                                chat: entry.chat.clone(),
+                                message_id: entry.message_id.clone(),
+                            };
+                            move |_, _, _, cx| cx.emit(forward.clone())
+                        })),
                     )
                     .child(
                         Button::new(SharedString::from(format!(

@@ -1420,6 +1420,18 @@ fn dedupe_by_id(messages: Vec<Message>) -> Vec<Message> {
 
 impl MessageStore {
     /// The newest `limit` messages filed under any of `chats`, oldest first.
+    /// One stored message by chat and id (fix501: forwarding a
+    /// wallet item rebuilds its forward from this row).
+    pub(crate) fn saved_message(&self, chat: &ChatId, id: &str) -> Option<Message> {
+        self.connection
+            .query_row(
+                "SELECT * FROM messages WHERE chat = ?1 AND id = ?2 AND deleted = 0",
+                params![chat.as_str(), id],
+                message_from_row,
+            )
+            .ok()
+    }
+
     pub(crate) fn latest(&self, chats: &[ChatId], limit: usize) -> rusqlite::Result<Vec<Message>> {
         self.history(chats, None, limit)
     }
