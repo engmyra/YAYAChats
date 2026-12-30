@@ -675,6 +675,7 @@ impl ConversationView {
         ids: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.topic_warn = false;
         self.message_popup = Some(MessagePopup::Topics(chat, ids));
         cx.notify();
     }
@@ -721,6 +722,7 @@ impl ConversationView {
                                         }
                                     });
                                 }
+                                view.topic_warn = false;
                                 cx.notify();
                             });
                         })
@@ -787,6 +789,7 @@ impl ConversationView {
                                             topics.update(cx, |book, cx| {
                                                 book.save(id, &chat, &ids, cx)
                                             });
+                                            view.topic_warn = false;
                                             view.topic_input
                                                 .update(cx, |input, cx| input.clear(window, cx));
                                         }
@@ -797,10 +800,45 @@ impl ConversationView {
                         }),
                 ),
         );
+        if self.topic_warn {
+            body = body.child(
+                div()
+                    .pt_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.alert))
+                    .child(cx.tr("Choose a topic first, or press Cancel.")),
+            );
+        }
+        let ok = {
+            let (view, ids) = (view.clone(), ids.to_vec());
+            move |_: &mut gpui::Window, cx: &mut App| {
+                let _ = view.update(cx, |view, cx| {
+                    let chat = match &view.message_popup {
+                        Some(MessagePopup::Topics(chat, _)) => Some(chat.clone()),
+                        _ => None,
+                    };
+                    let chosen = match (view.topics.clone(), chat) {
+                        (Some(topics), Some(chat)) => {
+                            !topics.read(cx).holding(&chat, &ids).is_empty()
+                        }
+                        _ => false,
+                    };
+                    if chosen {
+                        view.topic_warn = false;
+                        view.close_message_popup(cx);
+                    } else {
+                        // Nothing chosen: warn, stay open (fix478).
+                        view.topic_warn = true;
+                        cx.notify();
+                    }
+                });
+            }
+        };
         AlertDialog::new(cx.tr("Save to topic"), close.clone())
             .description(cx.tr("Only on this computer. Nothing is sent."))
             .body(body)
-            .action(cx.tr("Done"), ButtonVariant::Primary, close)
+            .action(cx.tr("Cancel"), ButtonVariant::Ghost, close)
+            .action(cx.tr("OK"), ButtonVariant::Primary, ok)
     }
 
     pub(super) fn close_message_popup(&mut self, cx: &mut Context<Self>) {

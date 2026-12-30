@@ -200,6 +200,9 @@ pub struct ConversationView {
     topics: Option<Entity<TopicBook>>,
     /// A new topic's name being typed in the picker.
     topic_input: Entity<TextInput>,
+    /// OK was pressed in the topic picker with no topic chosen:
+    /// the picker warns and stays open (fix478).
+    topic_warn: bool,
     /// Which of the chat's pins the pinned bar shows, newest
     /// first; a click on the bar moves it to the next older.
     pinned_index: usize,
@@ -684,6 +687,7 @@ impl ConversationView {
             note_input,
             topics: None,
             topic_input,
+            topic_warn: false,
             pinned_index: 0,
             pinned_list: false,
             reaction_picker: None,
