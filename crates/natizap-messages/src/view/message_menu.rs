@@ -676,6 +676,7 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         self.topic_warn = false;
+        self.topic_dup = None;
         self.message_popup = Some(MessagePopup::Topics(chat, ids));
         cx.notify();
     }
@@ -696,6 +697,27 @@ impl ConversationView {
         let mut body = div().flex().flex_col().gap_1();
         if let (Some(topics), Some(chat)) = (&self.topics, &chat) {
             let holding = topics.read(cx).holding(chat, ids);
+            if !holding.is_empty() {
+                let names: Vec<String> = topics
+                    .read(cx)
+                    .topics()
+                    .iter()
+                    .filter(|topic| holding.contains(&topic.id))
+                    .map(|topic| topic.name.clone())
+                    .collect();
+                body = body.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.alert))
+                        .child(format!(
+                            "{}: {}",
+                            cx.tr("Already saved in"),
+                            names.join(", ")
+                        )),
+                );
+            }
             for topic in topics.read(cx).topics() {
                 let saved = holding.contains(&topic.id);
                 let (view, topic_id, ids, chat) =
@@ -744,6 +766,12 @@ impl ConversationView {
                         )
                         .when(saved, |row| {
                             row.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.alert))
+                                    .child(cx.tr("Already in this topic")),
+                            )
+                            .child(
                                 gpui::svg()
                                     .path(Icon::Check.path())
                                     .size(px(16.0))
@@ -783,9 +811,19 @@ impl ConversationView {
                                             .len()
                                             % natizap_ui::theme::LABEL_COLORS.len()]
                                         .0;
-                                        if let Some(id) = topics
-                                            .update(cx, |book, cx| book.create(&name, color, cx))
-                                        {
+                                        let made = topics
+                                            .update(cx, |book, cx| book.create(&name, color, cx));
+                                        if made.is_none() && !name.trim().is_empty() {
+                                            view.topic_dup = Some(
+                                                format!(
+                                                    "{}: {}",
+                                                    cx.tr("A topic with this name already exists"),
+                                                    name.trim()
+                                                )
+                                                .into(),
+                                            );
+                                        }
+                                        if let Some(id) = made {
                                             topics.update(cx, |book, cx| {
                                                 book.save(id, &chat, &ids, cx)
                                             });
@@ -800,6 +838,15 @@ impl ConversationView {
                         }),
                 ),
         );
+        if let Some(dup) = &self.topic_dup {
+            body = body.child(
+                div()
+                    .pt_2()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.alert))
+                    .child(dup.clone()),
+            );
+        }
         if self.topic_warn {
             body = body.child(
                 div()
