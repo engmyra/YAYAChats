@@ -52,6 +52,9 @@ pub(crate) struct Bubble {
     /// A note only this computer shows beside the bubble (fix263).
     pub(crate) local_note: Option<SharedString>,
     pub(crate) body: Body,
+    /// What kind of message it is, so what it offers to answer can tell
+    /// a photo from a voice note without reading the body (fix450).
+    pub(crate) kind: ContentKind,
     /// The attachment, shown above the text.
     pub(crate) media: Option<MediaView>,
     /// The photos and videos sent right after `media`, when it heads an
@@ -473,6 +476,7 @@ fn bubble(
                 edited: message.edited,
             }
         },
+        kind: message.kind,
         media: media_view(message),
         sealed: (message.view_once == Some(ViewOnce::Sealed) && !message.deleted)
             .then(|| attachment_view(message))

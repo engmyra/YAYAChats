@@ -489,6 +489,7 @@ fn bubble_of_media(media: &MediaView) -> Option<Bubble> {
             extra: None,
             edited: false,
         },
+        kind: fetch.kind,
         media: Some(media.clone()),
         album: Vec::new(),
         quote: None,
