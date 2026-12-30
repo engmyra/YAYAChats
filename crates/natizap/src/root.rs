@@ -337,6 +337,7 @@ impl Root {
             messages: messages.clone(),
             pictures: pictures.clone(),
             stickers: stickers.clone(),
+            topics: topics.clone(),
         };
         // A chat's own window starts with one fresh pane: the kept
         // spaces are the main window's, and must neither show here

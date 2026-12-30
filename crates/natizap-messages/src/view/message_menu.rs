@@ -4,10 +4,10 @@ use std::path::Path;
 
 use gpui::prelude::*;
 use gpui::{App, ClipboardItem, Context, Pixels, Point, SharedString, WeakEntity, div, px, rgb};
-use natizap_protocol::{ContentKind, Extra, PinFor};
+use natizap_protocol::{ChatId, ContentKind, Extra, PinFor};
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
-use natizap_ui::{AlertDialog, ButtonVariant, Icon, Menu, fill};
+use natizap_ui::{AlertDialog, Button, ButtonSize, ButtonVariant, Icon, Menu, fill};
 
 use super::ConversationView;
 use super::thread::{replies_label, reply_count};
@@ -32,6 +32,8 @@ pub(super) enum MessagePopup {
     Renaming(MediaView),
     /// Adding or editing the local note beside this bubble (fix263).
     Noting(SharedString),
+    /// Saving these messages to a topic (fix467, fix468).
+    Topics(ChatId, Vec<String>),
 }
 
 impl ConversationView {
@@ -119,6 +121,9 @@ impl ConversationView {
             MessagePopup::Noting(id) => {
                 let bubble = self.bubble(id, cx)?;
                 Some(self.note_dialog(&bubble, cx).into_any_element())
+            }
+            MessagePopup::Topics(chat, ids) => {
+                Some(self.topic_dialog(chat, ids, cx).into_any_element())
             }
         }
     }
@@ -320,6 +325,12 @@ impl ConversationView {
                 menu = Self::with_live_actions(menu, bubble, pinned, &view, cx);
                 menu = Self::with_reminder(menu, bubble, reminder, &view, cx);
                 menu = Self::with_task(menu, bubble, &view, cx);
+                let (saving, id, chat) = (view.clone(), bubble.id.to_string(), bubble.chat.clone());
+                menu = menu.action(Icon::Summary, cx.tr("Save to topic"), move |_, cx| {
+                    let _ = saving.update(cx, |view, cx| {
+                        view.open_topic_picker(chat.clone(), vec![id.clone()], cx);
+                    });
+                });
             }
             if taken && bubble.from_me {
                 let (showing, shown) = (view.clone(), bubble.clone());
@@ -383,14 +394,13 @@ impl ConversationView {
         let for_everyone = (bubble.from_me || admin)
             && !matches!(bubble.body, Body::Deleted)
             && bubble.delivery != Delivery::Failed;
-        let mut dialog =
-            AlertDialog::new(cx.tr("Delete message?"), close.clone()).description(cx.tr(
-                if for_everyone {
-                    "Delete it for everyone in this chat, or only from your devices."
-                } else {
-                    "It is deleted from your devices; others still see it."
-                },
-            ));
+        let mut dialog = AlertDialog::new(cx.tr("Delete message?"), close.clone()).description(
+            cx.tr(if for_everyone {
+                "Delete it for everyone in this chat, or only from your devices."
+            } else {
+                "It is deleted from your devices; others still see it."
+            }),
+        );
         dialog = dialog.action(cx.tr("Cancel"), ButtonVariant::Ghost, close);
         let (id, from_me, sender) = (
             bubble.id.to_string(),
@@ -648,6 +658,141 @@ impl ConversationView {
                     .update(cx, |log, _| log.set_local_note(id.clone(), Some(typed)));
             });
         })
+    }
+
+    /// Opens the topic picker for `ids` in the open chat.
+    pub(super) fn open_topic_picker(
+        &mut self,
+        chat: ChatId,
+        ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.message_popup = Some(MessagePopup::Topics(chat, ids));
+        cx.notify();
+    }
+
+    /// The picker: every topic with a tick where these messages
+    /// already stand in it, pressing toggles, and a new topic can
+    /// be made and saved to in the same step.
+    fn topic_dialog(&self, chat: &ChatId, ids: &[String], cx: &mut Context<Self>) -> AlertDialog {
+        let view = cx.weak_entity();
+        let close = {
+            let view = view.clone();
+            move |_: &mut gpui::Window, cx: &mut App| {
+                let _ = view.update(cx, ConversationView::close_message_popup);
+            }
+        };
+        let theme = *cx.theme();
+        let chat = Some(chat.clone());
+        let mut body = div().flex().flex_col().gap_1();
+        if let (Some(topics), Some(chat)) = (&self.topics, &chat) {
+            let holding = topics.read(cx).holding(chat, ids);
+            for topic in topics.read(cx).topics() {
+                let saved = holding.contains(&topic.id);
+                let (view, topic_id, ids, chat) =
+                    (view.clone(), topic.id, ids.to_vec(), chat.clone());
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("save-topic-{topic_id}")))
+                        .px_2()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded(px(10.0))
+                        .cursor_pointer()
+                        .hover(|row| row.bg(theme.hover))
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                if let Some(topics) = view.topics.clone() {
+                                    topics.update(cx, |book, cx| {
+                                        if saved {
+                                            book.remove(topic_id, &chat, &ids, cx);
+                                        } else {
+                                            book.save(topic_id, &chat, &ids, cx);
+                                        }
+                                    });
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .size(px(12.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(topic.color_value())),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.5))
+                                .text_color(rgb(theme.text))
+                                .child(topic.name.clone()),
+                        )
+                        .when(saved, |row| {
+                            row.child(
+                                gpui::svg()
+                                    .path(Icon::Check.path())
+                                    .size(px(16.0))
+                                    .text_color(rgb(theme.accent)),
+                            )
+                        }),
+                );
+            }
+        }
+        body = body.child(
+            div()
+                .pt_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(self.topic_input.clone()))
+                .child(
+                    Button::new("topic-create-save")
+                        .icon(Icon::Plus)
+                        .label(cx.tr("Add & save"))
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Primary)
+                        .on_click({
+                            let (view, ids) = (view.clone(), ids.to_vec());
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    let name = view.topic_input.read(cx).text().to_owned();
+                                    let chat = match &view.message_popup {
+                                        Some(MessagePopup::Topics(chat, _)) => Some(chat.clone()),
+                                        _ => None,
+                                    };
+                                    if let (Some(topics), Some(chat)) = (view.topics.clone(), chat)
+                                    {
+                                        let color = natizap_ui::theme::LABEL_COLORS[topics
+                                            .read(cx)
+                                            .topics()
+                                            .len()
+                                            % natizap_ui::theme::LABEL_COLORS.len()]
+                                        .0;
+                                        if let Some(id) = topics
+                                            .update(cx, |book, cx| book.create(&name, color, cx))
+                                        {
+                                            topics.update(cx, |book, cx| {
+                                                book.save(id, &chat, &ids, cx)
+                                            });
+                                            view.topic_input
+                                                .update(cx, |input, cx| input.clear(window, cx));
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                ),
+        );
+        AlertDialog::new(cx.tr("Save to topic"), close.clone())
+            .description(cx.tr("Only on this computer. Nothing is sent."))
+            .body(body)
+            .action(cx.tr("Done"), ButtonVariant::Primary, close)
     }
 
     pub(super) fn close_message_popup(&mut self, cx: &mut Context<Self>) {

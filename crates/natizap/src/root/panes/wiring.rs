@@ -11,7 +11,7 @@ use natizap_messages::{
     DocumentTabClosed, DocumentTabRequested, GroupInviteJoinRequested, MaximizeToggled,
     MediaBrowserChanged, MessageLog, MuteRequested, OpenChat, Pane, PlanDismissed, PlanTaken,
     PlayRequested, RecordingReturnRequested, ScheduledCallCalendarRequested,
-    ScheduledCallJoinRequested, WhatsAppLinkRequested,
+    ScheduledCallJoinRequested, TopicBook, WhatsAppLinkRequested,
 };
 use natizap_player::PlayerView;
 use natizap_profiles::ProfilePictures;
@@ -45,6 +45,7 @@ pub(in crate::root) struct Wiring {
     pub(in crate::root) messages: Entity<MessageLog>,
     pub(in crate::root) pictures: Entity<ProfilePictures>,
     pub(in crate::root) stickers: Entity<StickerShelf>,
+    pub(in crate::root) topics: Entity<TopicBook>,
 }
 
 impl Root {
@@ -56,6 +57,7 @@ impl Root {
             messages: self.messages.clone(),
             pictures: self.pictures.clone(),
             stickers: self.stickers.clone(),
+            topics: self.topics.clone(),
         }
     }
 
@@ -77,6 +79,7 @@ impl Root {
                 cx,
             )
         });
+        view.update(cx, |view, cx| view.set_topics(wiring.topics.clone(), cx));
         cx.subscribe(&view, |_, _, _: &MediaBrowserChanged, cx| cx.notify())
             .detach();
         // The voice player bar above the tabs lives here, so the

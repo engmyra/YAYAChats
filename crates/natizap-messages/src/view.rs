@@ -35,6 +35,7 @@ use crate::poll_composer::PollComposer;
 use crate::rich_text::HoveredLink;
 use crate::selection::Selection;
 use crate::send_preview::SendPreview;
+use crate::topics::TopicBook;
 use crate::voice::Voices;
 
 mod arrivals;
@@ -195,6 +196,10 @@ pub struct ConversationView {
     rename_error: Option<SharedString>,
     /// The local note being typed in its dialog (fix263).
     note_input: Entity<TextInput>,
+    /// This account's topics, for Save to topic (fix467).
+    topics: Option<Entity<TopicBook>>,
+    /// A new topic's name being typed in the picker.
+    topic_input: Entity<TextInput>,
     /// Which of the chat's pins the pinned bar shows, newest
     /// first; a click on the bar moves it to the next older.
     pinned_index: usize,
@@ -525,6 +530,12 @@ struct Replying {
 }
 
 impl ConversationView {
+    /// Hands this conversation the account's topics (fix467).
+    pub fn set_topics(&mut self, topics: Entity<TopicBook>, cx: &mut Context<Self>) {
+        self.topics = Some(topics);
+        cx.notify();
+    }
+
     /// Creates a view that follows `log`'s open chat.
     pub fn new(
         log: Entity<MessageLog>,
@@ -547,6 +558,7 @@ impl ConversationView {
         let reminder_at = cx.new(|cx| TextInput::new("2026-12-31 09:00", cx));
         let rename_input = cx.new(|cx| TextInput::new("New file name", cx));
         let note_input = cx.new(|cx| TextInput::new("Note", cx).wrapping());
+        let topic_input = cx.new(|cx| TextInput::new("New topic name", cx));
         let reminder_picker = cx.new(|_| DateTimePicker::soon());
         let (emoji_picker, reaction_emojis) = Self::emoji_pickers(window, cx);
         // The send button turns into a microphone when the field empties,
@@ -670,6 +682,8 @@ impl ConversationView {
             rename_input,
             rename_error: None,
             note_input,
+            topics: None,
+            topic_input,
             pinned_index: 0,
             pinned_list: false,
             reaction_picker: None,
