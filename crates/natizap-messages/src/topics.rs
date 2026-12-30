@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, SharedString, Window, div, px, rgb, svg};
+use gpui::{
+    Context, Entity, EventEmitter, PathPromptOptions, SharedString, Window, div, px, rgb, svg,
+};
 use natizap_protocol::ChatId;
 use natizap_ui::theme::{ActiveTheme as _, LABEL_COLORS, Theme};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, Submitted, TextInput, Tr as _};
@@ -437,6 +439,10 @@ pub struct TopicsPane {
     /// Multi-select in the open topic (fix477): marked posts,
     /// and whether removing them all is being confirmed.
     selecting: bool,
+    /// Export row open, its scope, and its last result (fix483).
+    exporting: bool,
+    export_selected_only: bool,
+    export_note: Option<String>,
     selected: std::collections::HashSet<(ChatId, String)>,
     remove_selected: bool,
     /// Chat titles, for a saved message's card.
@@ -505,6 +511,9 @@ impl TopicsPane {
             colors_for: None,
             remove_for: None,
             selecting: false,
+            exporting: false,
+            export_selected_only: false,
+            export_note: None,
             selected: std::collections::HashSet::new(),
             remove_selected: false,
             titles: std::collections::HashMap::new(),
@@ -1136,6 +1145,127 @@ impl TopicsPane {
         row
     }
 
+    fn export_row(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let selected_count = self.selected.len();
+        let mut row = div()
+            .px_3()
+            .pb_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(cx.tr("Export:")),
+            )
+            .child(
+                Button::new("topic-export-all")
+                    .label(cx.tr("All"))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .selected(!self.export_selected_only)
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.export_selected_only = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("topic-export-selected")
+                    .label(format!("{} ({selected_count})", cx.tr("Selected")))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .selected(self.export_selected_only)
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.export_selected_only = true;
+                        pane.selecting = true;
+                        cx.notify();
+                    })),
+            );
+        for (label, format) in [
+            ("PDF", TopicExport::Pdf),
+            ("Excel", TopicExport::Excel),
+            ("JSON", TopicExport::Json),
+            ("ZIP with files", TopicExport::ZipFiles),
+        ] {
+            let topic = topic.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("topic-export-{label}")))
+                    .label(cx.tr(label))
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.run_topic_export(topic.clone(), format, cx);
+                    })),
+            );
+        }
+        if let Some(note) = &self.export_note {
+            row = row.child(
+                div()
+                    .w_full()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.muted))
+                    .child(note.clone()),
+            );
+        }
+        row
+    }
+
+    fn run_topic_export(
+        &mut self,
+        topic: Topic,
+        format: TopicExport,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entries = self.book.read(cx).entries(topic.id);
+        if self.export_selected_only {
+            if self.selected.is_empty() {
+                self.export_note = Some(
+                    cx.tr("Select items first, or choose All to export.")
+                        .to_owned(),
+                );
+                cx.notify();
+                return;
+            }
+            entries.retain(|entry| {
+                self.selected
+                    .contains(&(entry.chat.clone(), entry.message_id.clone()))
+            });
+        }
+        let titles = self.titles.clone();
+        let picking = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("Export here").into()),
+        });
+        cx.spawn(async move |pane, cx| {
+            let into = match picking.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                _ => return,
+            };
+            let written = write_topic_export(&topic, &entries, &titles, format, &into);
+            let _ = pane.update(cx, |pane, cx| {
+                pane.export_note = Some(match &written {
+                    Ok(path) => format!(
+                        "{}: {}",
+                        cx.tr("Exported"),
+                        path.file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
+                    Err(error) => format!("{}: {error}", cx.tr("Export failed")),
+                });
+                cx.notify();
+            });
+            if let Ok(path) = written {
+                cx.update(|cx| cx.reveal_path(&path));
+            }
+        })
+        .detach();
+    }
+
     fn detail_panel(&self, topic: &Topic, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let query = self.query(cx);
         let entries: Vec<TopicEntry> = self
@@ -1229,6 +1359,17 @@ impl TopicsPane {
                                     .child(topic.count.to_string()),
                             )
                             .child(
+                                Button::new("topic-export-toggle")
+                                    .label(cx.tr("Export"))
+                                    .size(ButtonSize::Small)
+                                    .variant(ButtonVariant::Secondary)
+                                    .selected(self.exporting)
+                                    .on_click(cx.listener(|pane, _, _, cx| {
+                                        pane.exporting = !pane.exporting;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 Button::new("topic-select-toggle")
                                     .label(if self.selecting {
                                         cx.tr("Done")
@@ -1266,6 +1407,9 @@ impl TopicsPane {
                             .child(div().flex_1().min_w_0().child(self.search.clone())),
                     ),
             )
+            .when(self.exporting, |pane| {
+                pane.child(self.export_row(topic, theme, cx))
+            })
             .when(self.selecting, |pane| {
                 let count = self.selected.len();
                 let others: Vec<Topic> = self
@@ -1659,6 +1803,476 @@ mod tests {
             Some("check the pole"),
             "the item note rides on its saved item (fix482)"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ---- Topic export (fix483) -------------------------------------------
+// PDF, Excel, JSON, or a ZIP holding the JSON beside the actual
+// files. Every format carries the sender, chat, date, text, the
+// message's local note and the note on the topic item (fix482).
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopicExport {
+    Pdf,
+    Excel,
+    Json,
+    ZipFiles,
+}
+
+fn export_sender(entry: &TopicEntry, titles: &std::collections::HashMap<ChatId, SharedString>) -> String {
+    if entry.from_me {
+        "You".to_owned()
+    } else if let Some(author) = &entry.author {
+        author.clone()
+    } else if let Some(sender) = &entry.sender {
+        sender.split('@').next().unwrap_or(sender).to_owned()
+    } else {
+        titles
+            .get(&entry.chat)
+            .map_or_else(|| entry.chat.as_str().to_owned(), |t| t.to_string())
+    }
+}
+
+fn export_chat(entry: &TopicEntry, titles: &std::collections::HashMap<ChatId, SharedString>) -> String {
+    titles
+        .get(&entry.chat)
+        .map_or_else(|| entry.chat.as_str().to_owned(), |t| t.to_string())
+}
+
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+fn json_string(value: Option<&str>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| format!("\"{}\"", json_escape(v)))
+}
+
+fn topic_json(
+    topic: &Topic,
+    entries: &[TopicEntry],
+    titles: &std::collections::HashMap<ChatId, SharedString>,
+) -> String {
+    let mut out = format!(
+        "{{\n  \"topic\": {},\n  \"color\": {},\n  \"count\": {},\n  \"items\": [",
+        json_string(Some(&topic.name)),
+        json_string(Some(&topic.color)),
+        entries.len()
+    );
+    for (index, entry) in entries.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "\n    {{\"sender\": {}, \"chat\": {}, \"chat_id\": {}, \"date\": {}, \
+             \"sent_at\": {}, \"kind\": {}, \"text\": {}, \"local_note\": {}, \
+             \"topic_note\": {}, \"file_name\": {}, \"message_id\": {}}}",
+            json_string(Some(&export_sender(entry, titles))),
+            json_string(Some(&export_chat(entry, titles))),
+            json_string(Some(entry.chat.as_str())),
+            json_string(Some(&stamp(entry.sent_at))),
+            entry.sent_at,
+            json_string(Some(&entry.kind)),
+            json_string(entry.text.as_deref()),
+            json_string(entry.local_note.as_deref()),
+            json_string(entry.topic_note.as_deref()),
+            json_string(entry.file_name.as_deref()),
+            json_string(Some(&entry.message_id)),
+        ));
+    }
+    out.push_str("\n  ]\n}\n");
+    out
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn topic_xlsx(
+    topic: &Topic,
+    entries: &[TopicEntry],
+    titles: &std::collections::HashMap<ChatId, SharedString>,
+) -> std::io::Result<Vec<u8>> {
+    let headers = [
+        "Topic", "Sender", "Chat", "Date", "Kind", "Text", "Local note", "Topic note",
+        "File name",
+    ];
+    let mut rows = String::new();
+    let mut row_xml = |number: usize, cells: &[String]| {
+        rows.push_str(&format!("<row r=\"{number}\">"));
+        for (index, cell) in cells.iter().enumerate() {
+            let column = (b'A' + u8::try_from(index).unwrap_or(0)) as char;
+            rows.push_str(&format!(
+                "<c r=\"{column}{number}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                xml_escape(cell)
+            ));
+        }
+        rows.push_str("</row>");
+    };
+    row_xml(
+        1,
+        &headers.iter().map(|h| (*h).to_owned()).collect::<Vec<_>>(),
+    );
+    for (index, entry) in entries.iter().enumerate() {
+        row_xml(
+            index + 2,
+            &[
+                topic.name.clone(),
+                export_sender(entry, titles),
+                export_chat(entry, titles),
+                stamp(entry.sent_at),
+                entry.kind.clone(),
+                entry.text.clone().unwrap_or_default(),
+                entry.local_note.clone().unwrap_or_default(),
+                entry.topic_note.clone().unwrap_or_default(),
+                entry.file_name.clone().unwrap_or_default(),
+            ],
+        );
+    }
+    let sheet = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+         <sheetData>{rows}</sheetData></worksheet>"
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let parts: [(&str, &str); 4] = [
+        (
+            "[Content_Types].xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+             <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+             <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+             <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\
+             <Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>",
+        ),
+        (
+            "_rels/.rels",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>",
+        ),
+        (
+            "xl/workbook.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" \
+             xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
+             <sheets><sheet name=\"Topic\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>",
+        ),
+    ];
+    use std::io::Write as _;
+    for (name, body) in parts {
+        zip.start_file(name, options)?;
+        zip.write_all(body.as_bytes())?;
+    }
+    zip.start_file("xl/worksheets/sheet1.xml", options)?;
+    zip.write_all(sheet.as_bytes())?;
+    Ok(zip.finish()?.into_inner())
+}
+
+fn topic_pdf(
+    topic: &Topic,
+    entries: &[TopicEntry],
+    titles: &std::collections::HashMap<ChatId, SharedString>,
+) -> Vec<u8> {
+    let mut lines = vec![
+        format!("Topic: {}", topic.name),
+        format!("{} item(s)", entries.len()),
+        String::new(),
+    ];
+    for entry in entries {
+        lines.push(format!(
+            "{} | {} | {}",
+            export_sender(entry, titles),
+            export_chat(entry, titles),
+            stamp(entry.sent_at)
+        ));
+        if let Some(text) = entry.text.as_deref().filter(|t| !t.trim().is_empty()) {
+            lines.extend(wrap_line(text, 95));
+        } else {
+            lines.push(format!("[{}]", entry.kind));
+        }
+        if let Some(name) = &entry.file_name {
+            lines.push(format!("File: {name}"));
+        }
+        if let Some(note) = &entry.local_note {
+            lines.push(format!("Note: {note}"));
+        }
+        if let Some(note) = &entry.topic_note {
+            lines.push(format!("Topic note: {note}"));
+        }
+        lines.push(String::new());
+    }
+    // A plain text PDF: base Helvetica, one Tj per line. Letters
+    // outside Latin-1 stand as '?'; JSON/Excel keep every letter.
+    let pages: Vec<&[String]> = lines.chunks(45).collect();
+    let page_count = pages.len().max(1);
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let kids: Vec<String> = (0..page_count)
+        .map(|index| format!("{} 0 R", 3 + index * 2))
+        .collect();
+    objects.push(
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {page_count} >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+    );
+    for page in &pages {
+        let content_id = objects.len() + 2;
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 \
+                 /BaseFont /Helvetica >> >> >> /Contents {content_id} 0 R >>"
+            )
+            .into_bytes(),
+        );
+        let mut stream = String::from("BT /F1 11 Tf 40 800 Td 14 TL\n");
+        for line in *page {
+            let escaped: String = line
+                .chars()
+                .map(|ch| {
+                    if (ch as u32) < 0x100 && !ch.is_control() {
+                        ch
+                    } else {
+                        '?'
+                    }
+                })
+                .collect::<String>()
+                .replace('\\', "\\\\")
+                .replace('(', "\\(")
+                .replace(')', "\\)");
+            stream.push_str(&format!("({escaped}) Tj T*\n"));
+        }
+        stream.push_str("ET");
+        objects.push(
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()).into_bytes(),
+        );
+    }
+    if pages.is_empty() {
+        objects.push(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>".to_vec());
+    }
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+fn wrap_line(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for part in text.lines() {
+        let mut line = String::new();
+        for word in part.split_whitespace() {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn safe_file_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '_' | ' ') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = stem.trim().to_owned();
+    if stem.is_empty() {
+        "topic".to_owned()
+    } else {
+        stem
+    }
+}
+
+fn write_topic_export(
+    topic: &Topic,
+    entries: &[TopicEntry],
+    titles: &std::collections::HashMap<ChatId, SharedString>,
+    format: TopicExport,
+    into: &Path,
+) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    let stem = safe_file_stem(&topic.name);
+    let extension = match format {
+        TopicExport::Pdf => "pdf",
+        TopicExport::Excel => "xlsx",
+        TopicExport::Json => "json",
+        TopicExport::ZipFiles => "zip",
+    };
+    let mut path = into.join(format!("{stem}.{extension}"));
+    let mut number = 2;
+    while path.exists() {
+        path = into.join(format!("{stem} ({number}).{extension}"));
+        number += 1;
+    }
+    let bytes = match format {
+        TopicExport::Pdf => topic_pdf(topic, entries, titles),
+        TopicExport::Excel => topic_xlsx(topic, entries, titles)?,
+        TopicExport::Json => topic_json(topic, entries, titles).into_bytes(),
+        TopicExport::ZipFiles => {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file(format!("{stem}.json"), options)?;
+            zip.write_all(topic_json(topic, entries, titles).as_bytes())?;
+            let mut taken = std::collections::HashSet::new();
+            let mut missing = Vec::new();
+            for entry in entries {
+                let Some(file_path) = entry
+                    .file_path
+                    .as_deref()
+                    .map(Path::new)
+                    .filter(|path| path.exists())
+                else {
+                    if let Some(name) = &entry.file_name {
+                        missing.push(name.clone());
+                    }
+                    continue;
+                };
+                let name = entry
+                    .file_name
+                    .clone()
+                    .or_else(|| {
+                        file_path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| "file".to_owned());
+                let mut unique = name.clone();
+                let mut copy = 2;
+                while !taken.insert(unique.clone()) {
+                    unique = format!("{copy}-{name}");
+                    copy += 1;
+                }
+                zip.start_file(format!("files/{unique}"), options)?;
+                zip.write_all(&std::fs::read(file_path)?)?;
+            }
+            if !missing.is_empty() {
+                zip.start_file("missing-files.txt", options)?;
+                zip.write_all(
+                    format!(
+                        "Not downloaded yet, so not in this ZIP:\n{}\n",
+                        missing.join("\n")
+                    )
+                    .as_bytes(),
+                )?;
+            }
+            zip.finish()?.into_inner()
+        }
+    };
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn export_writes_every_format_with_notes() {
+        let dir = std::env::temp_dir().join(format!("yaya-topic-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pole.jpg");
+        std::fs::write(&file, b"jpeg").unwrap();
+        let topic = Topic {
+            id: 1,
+            name: "Sites".to_owned(),
+            color: "blue".to_owned(),
+            count: 1,
+            last_received: Some(100),
+            created_at: 1,
+        };
+        let entry = TopicEntry {
+            topic_id: 1,
+            chat: ChatId::new("1@s.whatsapp.net"),
+            message_id: "A".to_owned(),
+            sent_at: 100,
+            from_me: false,
+            sender: None,
+            author: Some("Ann".to_owned()),
+            kind: "Photo".to_owned(),
+            text: Some("pole".to_owned()),
+            local_note: Some("checked".to_owned()),
+            topic_note: Some("replace".to_owned()),
+            deleted: false,
+            file_name: Some("pole.jpg".to_owned()),
+            file_path: Some(file.to_string_lossy().into_owned()),
+        };
+        let titles = std::collections::HashMap::new();
+        for format in [
+            TopicExport::Pdf,
+            TopicExport::Excel,
+            TopicExport::Json,
+            TopicExport::ZipFiles,
+        ] {
+            let path =
+                write_topic_export(&topic, std::slice::from_ref(&entry), &titles, format, &dir)
+                    .unwrap();
+            assert!(path.exists() && std::fs::metadata(&path).unwrap().len() > 50);
+            if format == TopicExport::Json {
+                let json = std::fs::read_to_string(&path).unwrap();
+                assert!(json.contains("\"topic_note\": \"replace\""));
+                assert!(json.contains("\"local_note\": \"checked\""));
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
