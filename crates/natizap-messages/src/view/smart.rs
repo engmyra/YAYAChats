@@ -301,8 +301,37 @@ fn built_in(text: &str, arabic: bool) -> Vec<&'static str> {
         );
     }
     if hears(&[
+        "how are you",
+        "how're you",
+        "how is it going",
+        "how's it going",
+        "what's up",
+        "whats up",
+        "عامل ايه",
+        "عامل إيه",
+        "ازيك",
+        "إزيك",
+        "كيف حالك",
+        "اخبارك",
+        "أخبارك",
+    ]) {
+        return pick(
+            [
+                "I am fine, thank you. How about you?",
+                "All good, thanks. And you?",
+                "Fine, thank you. How can I help?",
+            ],
+            [
+                "أنا بخير، شكراً. وأنت؟",
+                "تمام الحمد لله، وأنت؟",
+                "بخير، شكراً. كيف أقدر أساعدك؟",
+            ],
+        );
+    }
+    if hears(&[
         "hello",
         "hi ",
+        "hi!",
         "hey",
         "good morning",
         "good evening",
@@ -314,6 +343,12 @@ fn built_in(text: &str, arabic: bool) -> Vec<&'static str> {
         "أهلا",
         "اهلا",
     ]) {
+        return pick(
+            ["Hello!", "Hi, how can I help?", "Good day!"],
+            ["مرحباً!", "أهلاً، كيف يمكنني مساعدتك؟", "يومك سعيد!"],
+        );
+    }
+    if text.trim().trim_end_matches(['!', '.', '؟', '?']) == "hi" {
         return pick(
             ["Hello!", "Hi, how can I help?", "Good day!"],
             ["مرحباً!", "أهلاً، كيف يمكنني مساعدتك؟", "يومك سعيد!"],
@@ -425,5 +460,13 @@ mod tests {
                 .iter()
                 .all(|reply| reply.is_ascii())
         );
+    }
+
+    #[test]
+    fn how_are_you_is_not_the_generic_three() {
+        let replies = built_in("how are you !", false);
+        assert!(replies[0].contains("fine"));
+        assert_ne!(replies[0], "Okay, noted.");
+        assert_eq!(built_in("hi", false)[0], "Hello!");
     }
 }
