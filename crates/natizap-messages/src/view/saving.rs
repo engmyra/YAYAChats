@@ -58,6 +58,18 @@ impl ConversationView {
             .update(cx, |log, cx| log.open_external(fetch, file.as_deref(), cx));
     }
 
+    /// Right-click "Remove block" (fix551): rename `.exe.blocked`
+    /// back to `.exe` in its folder and show it; never opens it.
+    pub(crate) fn remove_media_block(&mut self, media: &MediaView, cx: &mut Context<Self>) {
+        if let Some(file) = media.file.as_deref().filter(|f| f.exists()) {
+            if let Some(real) = crate::log::downloads::unblock_dangerous(file) {
+                cx.reveal_path(&real);
+                return;
+            }
+        }
+        self.show_media_in_folder(media, cx);
+    }
+
     /// Redownloads the original of `media`, replacing the copy on
     /// disk only after a verified temp download (fix479).
     pub(crate) fn redownload_media(&mut self, media: &MediaView, cx: &mut Context<Self>) {

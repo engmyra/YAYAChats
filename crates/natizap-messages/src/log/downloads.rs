@@ -52,6 +52,36 @@ pub(super) enum Then {
     },
 }
 
+/// Extensions that run code when opened (fix551): never opened
+/// direct; renamed `.blocked`, shown in folder, right-click
+/// "Remove block" renames back to the real extension.
+pub(crate) fn dangerous_extension(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".blocked").unwrap_or(&lower);
+    let ext = stem.rsplit('.').next()?;
+    matches!(ext, "exe"|"bat"|"cmd"|"com"|"scr"|"pif"|"js"|"jse"|"vbs"|"vbe"|"wsf"|"wsh"|"ps1"|"psm1"|"msi"|"msp"|"jar"|"lnk"|"url"|"hta"|"cpl"|"dll"|"reg"|"inf"|"scf"|"gadget"|"application"|"appref-ms"|"msc"|"msh"|"msh1"|"msh2"|"psc1"|"psc2"|"py"|"pyc"|"rb"|"sh")
+        .then(|| ext.to_owned())
+}
+pub(crate) fn block_dangerous(file: &Path) -> PathBuf {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if dangerous_extension(&name).is_none() { return file.to_path_buf(); }
+    let blocked = if name.to_ascii_lowercase().ends_with(".blocked") { file.to_path_buf() }
+        else { file.with_file_name(format!("{name}.blocked")) };
+    if blocked != file && std::fs::rename(file, &blocked).is_err() { return file.to_path_buf(); }
+    // Mark-of-the-Web so Windows warns if later unblocked/opened.
+    #[cfg(windows)]
+    { let ads = format!("{}:Zone.Identifier", blocked.display());
+      let _ = std::fs::write(ads, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+    blocked
+}
+pub(crate) fn unblock_dangerous(file: &Path) -> Option<PathBuf> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    let real = name.strip_suffix(".blocked").or_else(|| name.strip_suffix(".BLOCKED"))?;
+    dangerous_extension(real)?;
+    let dest = file.with_file_name(real);
+    std::fs::rename(file, &dest).ok().map(|()| dest)
+}
+
 impl MessageLog {
     /// Opens an attachment, downloading it first if needed.
     pub(crate) fn open_media(&mut self, fetch: Fetch, file: Option<&Path>, cx: &mut Context<Self>) {
@@ -426,7 +456,11 @@ impl MessageLog {
             Then::Open => Self::reveal(kind, message_id, file, cx),
             Then::ShowInFolder => crate::media_browser::reveal(&file, cx),
             Then::OpenExternal(name) => {
-                if file.extension().is_some() {
+                if dangerous_extension(&name).is_some()
+                    || dangerous_extension(&file.to_string_lossy()).is_some() {
+                    let blocked = block_dangerous(&file);
+                    crate::media_browser::reveal(&blocked, cx);
+                } else if file.extension().is_some() {
                     cx.open_with_system(&file);
                 } else {
                     // A hashed-cache file has no extension for the
@@ -557,7 +591,13 @@ impl MessageLog {
             ContentKind::Document if crate::office::DocumentKind::of_path(&file).is_some() => {
                 cx.emit(DocumentReady { message_id, file });
             }
-            _ => cx.open_with_system(&file),
+            _ => {
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if dangerous_extension(&name).is_some() {
+                    let blocked = block_dangerous(&file);
+                    crate::media_browser::reveal(&blocked, cx);
+                } else { cx.open_with_system(&file); }
+            }
         }
     }
 

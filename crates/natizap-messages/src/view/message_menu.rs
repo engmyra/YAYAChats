@@ -1116,6 +1116,23 @@ fn with_saving(
             });
         });
     }
+    // Dangerous extension (fix551): show real type, offer Remove
+    // block (rename .blocked back) instead of opening it.
+    let danger_name = media.file.as_deref()
+        .map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        .filter(|n| !n.is_empty())
+        .or_else(|| media.fetch.media.file_name.clone());
+    if let Some(ext) = danger_name.as_deref().and_then(crate::log::downloads::dangerous_extension) {
+        let (unblocking, unblocked) = (view.clone(), media.clone());
+        menu = menu.action(Icon::PopOut,
+            format!("Remove block (.{ext}) — rename in folder"),
+            move |_, cx| {
+                let _ = unblocking.update(cx, |view, cx| {
+                    view.close_message_popup(cx);
+                    view.remove_media_block(&unblocked, cx);
+                });
+            });
+    }
     let (opening, opened) = (view.clone(), media.clone());
     menu = menu.action(Icon::PopOut, cx.tr("Open file"), move |_, cx| {
         let _ = opening.update(cx, |view, cx| {

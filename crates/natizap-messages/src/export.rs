@@ -592,6 +592,7 @@ fn unique_name(file: &Path, taken: &mut HashSet<String>) -> String {
 pub(crate) fn file_name(title: &str) -> String {
     let name: String = title
         .chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{feff}'))
         .map(|c| {
             if c.is_control() || "/\\:*?\"<>|".contains(c) {
                 '_'

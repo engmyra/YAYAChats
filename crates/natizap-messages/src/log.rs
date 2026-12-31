@@ -27,7 +27,7 @@ mod backlog;
 pub(crate) use backlog::{Reactor, Seen};
 pub(crate) mod calls;
 pub(crate) mod date_filter;
-mod downloads;
+pub(crate) mod downloads;
 mod folder;
 mod gifs;
 mod held;
