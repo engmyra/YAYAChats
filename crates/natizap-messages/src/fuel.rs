@@ -529,6 +529,7 @@ fn build_rows(messages: &[FuelMessage]) -> Vec<Row> {
             all.extend(build_rows(&mine));
         }
         all.sort_by_key(|row| row.at);
+        demote_no_otp_copies(&mut all);
         return all;
     }
     let group = groups.first().copied().unwrap_or_default().to_owned();
@@ -791,6 +792,51 @@ fn mark_duplicates(rows: &mut [Row]) {
             rows[index].notes.push(
                 "Corrected/superseded request; counted once on corrected request".to_owned(),
             );
+        }
+    }
+    demote_no_otp_copies(rows);
+}
+
+/// Fix533: only the OTP copy is Collected. A counted copy with
+/// a station auth but no amount and no confirmed litres (the
+/// 10:26 BLA 7217 copy: Puma, Estimated, no OTP) must not stand
+/// Collected beside the counted amount/OTP copy (10:29,
+/// K1,909 Confirmed) for the same vehicle and station, even
+/// when the copies landed in separate clusters or groups and
+/// each elected its own winner. Demote the no-OTP copy to
+/// Duplicate; a lone no-amount copy stays Collected.
+fn demote_no_otp_copies(rows: &mut [Row]) {
+    const DAY: i64 = 86_400;
+    let amount_of = |row: &Row| row.auths.iter().find_map(|auth| auth.amount);
+    for index in 0..rows.len() {
+        if rows[index].count == 0
+            || rows[index].auths.is_empty()
+            || amount_of(&rows[index]).is_some()
+            || rows[index].confirmed.is_some()
+        {
+            continue;
+        }
+        let otp = rows.iter().position(|row| {
+            row.count != 0
+                && row.vehicle == rows[index].vehicle
+                && amount_of(row).is_some()
+                && row.auths.iter().any(|auth| {
+                    rows[index]
+                        .auths
+                        .iter()
+                        .any(|other| other.station == auth.station)
+                })
+                && (rows[index].at - row.at).abs() < 2 * DAY
+        });
+        if let Some(otp) = otp {
+            let otp_time = format!("{} {}", rows[otp].date, rows[otp].time);
+            rows[index].count = 0;
+            rows[index]
+                .notes
+                .retain(|note| !note.starts_with("OTP/voucher copy counted as Collected"));
+            rows[index].notes.push(format!(
+                "Duplicate request; no OTP on this copy, OTP counted on {otp_time} copy"
+            ));
         }
     }
 }
@@ -2356,5 +2402,37 @@ mod tests {
             "PUMA Energy voucher\nLicense plate BLA7217\nAmount K1,909",
         )]);
         assert_eq!(rows[0].count, 1);
+    }
+
+    #[test]
+    fn no_otp_copy_not_collected_beside_otp_copy() {
+        // Fix533: BLA 7217 -- 10:29 amount copy Collected, but
+        // the 10:26 no-amount/no-OTP copy also stood Collected
+        // (separate cluster/group winner). Only OTP copy counts.
+        let mut no_otp = message(
+            1_700_000_000,
+            "Station",
+            "PUMA Energy voucher\nLicense plate BLA7217\nVoucher #1",
+        );
+        no_otp.group = "Fuel B".to_owned();
+        let rows = build_rows(&[
+            no_otp,
+            message(
+                1_700_000_180,
+                "Station",
+                "PUMA Energy voucher\nLicense plate BLA7217\nAmount K1,909\nVoucher #2",
+            ),
+        ]);
+        assert_eq!(rows.len(), 2);
+        let counted: Vec<&Row> = rows.iter().filter(|row| row.count != 0).collect();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].auths[0].amount, Some(1909.0));
+        let duplicate = rows.iter().find(|row| row.count == 0).unwrap();
+        assert!(
+            duplicate
+                .notes
+                .iter()
+                .any(|note| note.contains("no OTP on this copy"))
+        );
     }
 }
