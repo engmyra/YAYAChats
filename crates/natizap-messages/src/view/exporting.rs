@@ -283,11 +283,25 @@ impl ConversationView {
             }
         };
         let only = exporting.only.clone();
+        // Fix540: Fuel HTML opens its saved page at once, while
+        // the fresh one is still being read and built (roster
+        // and pairing asks stood in front of opening); the open
+        // page reloads itself onto the fresh file, and writing
+        // must not open a second tab.
+        let fuel_opened = exporting.format == ExportFormat::FuelHtml && {
+            let page = crate::fuel::fuel_page_path(&chat.title);
+            let saved = page.is_file();
+            if saved {
+                crate::fuel::open_fuel_page(&page);
+            }
+            saved
+        };
         let options = ExportOptions {
             format: exporting.format,
             include_media: exporting.include_media,
             from: if only.is_some() { None } else { from },
             to: if only.is_some() { None } else { to },
+            fuel_opened,
         };
         let words = Words {
             you: cx.tr("You"),

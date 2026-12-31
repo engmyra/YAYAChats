@@ -83,6 +83,11 @@ pub(crate) struct ExportOptions {
     pub(crate) from: Option<i64>,
     /// Only messages sent at or before this Unix second, when given.
     pub(crate) to: Option<i64>,
+    /// Fix540: the saved Fuel page was already opened at once,
+    /// before the fresh one was built, so writing must not open
+    /// a second tab; the open page reloads itself onto the
+    /// fresh file.
+    pub(crate) fuel_opened: bool,
 }
 
 impl Default for ExportOptions {
@@ -92,6 +97,7 @@ impl Default for ExportOptions {
             include_media: true,
             from: None,
             to: None,
+            fuel_opened: false,
         }
     }
 }
@@ -214,13 +220,16 @@ impl Export {
             // on hard disk, same for All fuel groups, then open
             // the Fuel page. No folder choice needed.
             let path = crate::fuel::fuel_page_path(&self.title);
-            crate::fuel::write_fuel_page(&path, &title, &all)?;
-            let _ = crate::fuel::write_fuel_page(
-                &crate::fuel::fuel_all_page_path(),
-                &title,
-                &all,
-            );
-            crate::fuel::open_fuel_page(&path);
+            // Fix540: build the page once, open it as soon as
+            // its own file lands, and only then write the All
+            // fuel groups copy -- opening no longer waits for
+            // a second full build and write.
+            let html = crate::fuel::fuel_html(&title, &all);
+            crate::fuel::write_fuel_html(&path, &html)?;
+            if !options.fuel_opened {
+                crate::fuel::open_fuel_page(&path);
+            }
+            let _ = crate::fuel::write_fuel_html(&crate::fuel::fuel_all_page_path(), &html);
             self.keep_fuel_live(path.clone());
             return Ok(path);
         }
@@ -326,14 +335,13 @@ impl Export {
                             let (title, all) = crate::fuel::fuel_follow(&title, &fuel);
                             // Fix525: auto-save both pages on hard
                             // disk every refresh, folder recreated.
-                            let _ = crate::fuel::write_fuel_page(
+                            // Fix540: one build, both files.
+                            let html = crate::fuel::fuel_html(&title, &all);
+                            let _ = crate::fuel::write_fuel_html(
                                 &crate::fuel::fuel_all_page_path(),
-                                &title,
-                                &all,
+                                &html,
                             );
-                            if let Err(error) =
-                                crate::fuel::write_fuel_page(&page, &title, &all)
-                            {
+                            if let Err(error) = crate::fuel::write_fuel_html(&page, &html) {
                                 tracing::warn!(%error, "could not refresh the Fuel page");
                             }
                         }
@@ -829,6 +837,7 @@ mod tests {
             include_media: true,
             from: Some(999_999),
             to: Some(1_000_120),
+            fuel_opened: false,
         };
         let path = export.write(&[old, photo], &dir)?;
         assert_eq!(
@@ -873,6 +882,7 @@ mod tests {
             include_media: true,
             from: Some(999_999),
             to: None,
+            fuel_opened: false,
         };
         let path = export.write(&[old, first, second], &dir)?;
         assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("zip"));
@@ -899,6 +909,7 @@ mod tests {
             include_media: false,
             from: None,
             to: None,
+            fuel_opened: false,
         };
         let text_only = export.write(&[text_message("3", 1_000_120, true, "hi")], &dir)?;
         assert_eq!(

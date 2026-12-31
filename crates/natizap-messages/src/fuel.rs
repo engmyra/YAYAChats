@@ -1604,10 +1604,17 @@ pub(crate) fn write_fuel_page(
     title: &str,
     messages: &[FuelMessage],
 ) -> std::io::Result<()> {
+    write_fuel_html(path, &fuel_html(title, messages))
+}
+
+/// Fix540: write an already-built Fuel page. The group page and
+/// the All fuel groups page carry the same HTML, so building it
+/// once and writing it twice halves the wait before opening.
+pub(crate) fn write_fuel_html(path: &std::path::Path, html: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, fuel_html(title, messages))
+    std::fs::write(path, html)
 }
 
 /// Open the saved Fuel page in the default browser.
