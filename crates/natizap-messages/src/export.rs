@@ -200,6 +200,7 @@ impl Export {
                 .filter(|line| !line.deleted)
                 .filter_map(|line| {
                     line.text.as_ref().map(|text| crate::fuel::FuelMessage {
+                        group: self.title.clone(),
                         sent_at: line.sent_at,
                         sender: line.who.clone(),
                         text: text.clone(),
@@ -208,7 +209,10 @@ impl Export {
                 .collect();
             let name = file_name(&self.title);
             let path = free_file(into, &format!("{name} - Fuel live"), "html");
-            fs::write(&path, crate::fuel::fuel_html(&self.title, &fuel))?;
+            // Fix524: follow this group; the page carries every
+            // followed fuel group, filter checks all / from all.
+            let (title, all) = crate::fuel::fuel_follow(&self.title, &fuel);
+            fs::write(&path, crate::fuel::fuel_html(&title, &all))?;
             self.keep_fuel_live(path.clone());
             return Ok(path);
         }
@@ -221,6 +225,7 @@ impl Export {
                 .filter(|line| !line.deleted)
                 .filter_map(|line| {
                     line.text.as_ref().map(|text| crate::fuel::FuelMessage {
+                        group: self.title.clone(),
                         sent_at: line.sent_at,
                         sender: line.who.clone(),
                         text: text.clone(),
@@ -299,6 +304,7 @@ impl Export {
                                 .filter(|message| !message.deleted)
                                 .filter_map(|message| {
                                     message.text.as_ref().map(|text| crate::fuel::FuelMessage {
+                                        group: title.clone(),
                                         sent_at: message.sent_at,
                                         sender: if message.from_me {
                                             you.clone()
@@ -309,8 +315,9 @@ impl Export {
                                     })
                                 })
                                 .collect();
+                            let (title, all) = crate::fuel::fuel_follow(&title, &fuel);
                             if let Err(error) =
-                                fs::write(&page, crate::fuel::fuel_html(&title, &fuel))
+                                fs::write(&page, crate::fuel::fuel_html(&title, &all))
                             {
                                 tracing::warn!(%error, "could not refresh the Fuel page");
                             }

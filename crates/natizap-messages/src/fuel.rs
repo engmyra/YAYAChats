@@ -14,8 +14,12 @@ use std::io::Write as _;
 
 use chrono::{DateTime, Local};
 
-/// One message of the group, as the export lines carry it.
+/// One message of a fuel group, as the export lines carry it.
+/// Fix524: `group` names its fuel group, so one page can
+/// follow several groups and filter check-all / from-all.
+#[derive(Clone)]
 pub(crate) struct FuelMessage {
+    pub group: String,
     pub sent_at: i64,
     pub sender: String,
     pub text: String,
@@ -44,6 +48,7 @@ struct Approval {
 
 #[derive(Debug, Clone, Default)]
 struct Row {
+    group: String,
     orphan: bool,
     at: i64,
     date: String,
@@ -505,6 +510,36 @@ fn attach(
 }
 
 fn build_rows(messages: &[FuelMessage]) -> Vec<Row> {
+    // Fix524: match requests/approvals/replies inside their
+    // own group only; several groups share one page safely.
+    let mut groups: Vec<&str> = Vec::new();
+    for message in messages {
+        if !groups.contains(&message.group.as_str()) {
+            groups.push(&message.group);
+        }
+    }
+    if groups.len() > 1 {
+        let mut all = Vec::new();
+        for group in groups {
+            let mine: Vec<FuelMessage> = messages
+                .iter()
+                .filter(|message| message.group == group)
+                .cloned()
+                .collect();
+            all.extend(build_rows(&mine));
+        }
+        all.sort_by_key(|row| row.at);
+        return all;
+    }
+    let group = groups.first().copied().unwrap_or_default().to_owned();
+    let mut rows = build_rows_one(messages);
+    for row in &mut rows {
+        row.group = group.clone();
+    }
+    rows
+}
+
+fn build_rows_one(messages: &[FuelMessage]) -> Vec<Row> {
     const DAY: i64 = 86_400;
     let mut rows: Vec<Row> = Vec::new();
     let mut pending: Vec<Approval> = Vec::new();
@@ -1306,6 +1341,33 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// visible on both pages so filters carry over and can be
 /// changed from the summary page; page survives auto-refresh
 /// and is saved in filters/views.
+/// Fix524: followed fuel groups. Exporting Fuel HTML from a
+/// group follows it; every followed group's page then carries
+/// all followed groups, and the Fuel group multi-select
+/// checks all or any of them. Returns page title + combined
+/// messages (newest matching still per group in build_rows).
+pub(crate) fn fuel_follow(
+    title: &str,
+    messages: &[FuelMessage],
+) -> (String, Vec<FuelMessage>) {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    static FOLLOWED: OnceLock<Mutex<BTreeMap<String, Vec<FuelMessage>>>> =
+        OnceLock::new();
+    let followed = FOLLOWED.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut map = followed.lock().unwrap_or_else(|e| e.into_inner());
+    map.insert(title.to_owned(), messages.to_vec());
+    let mut all: Vec<FuelMessage> =
+        map.values().flat_map(|list| list.iter().cloned()).collect();
+    all.sort_by_key(|message| message.sent_at);
+    let title = if map.len() > 1 {
+        format!("All fuel groups ({})", map.len())
+    } else {
+        title.to_owned()
+    };
+    (title, all)
+}
+
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -1343,6 +1405,7 @@ pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
                 },
             );
         data.push(serde_json::json!({
+            "group": row.group,
             "at": row.at, "date": row.date, "time": row.time,
             "vehicle": row.vehicle, "driver": row.driver,
             "sender": row.sender, "project": row.project,
@@ -1452,6 +1515,7 @@ local file, voucher text inside — do not share outside trusted people</div>
 </div>
 <div class="bar">
 <input id="q" placeholder="Search vehicle, driver, sender, approver, note…" size="34">
+<details class="drop" id="drop-group"><summary>Fuel group ▾</summary><div class="menu"></div></details>
 <details class="drop" id="drop-status"><summary>Status ▾</summary><div class="menu"></div></details>
 <details class="drop" id="drop-station"><summary>Station ▾</summary><div class="menu"></div></details>
 <details class="drop" id="drop-vehicle"><summary>Vehicle ▾</summary><div class="menu"></div></details>
@@ -1483,7 +1547,7 @@ local file, voucher text inside — do not share outside trusted people</div>
 <div class="charts" id="charts"></div>
 <div id="totals" class="sub"></div>
 <table><thead><tr><th>NO.</th><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
-<th data-col="driver">Driver</th>
+<th data-col="group">Fuel group</th><th data-col="driver">Driver</th>
 <th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
 <th data-col="mileage">Mileage</th><th data-col="req">Req L</th><th>Confirmed L</th>
 <th data-col="station">Station</th>
@@ -1496,7 +1560,7 @@ local file, voucher text inside — do not share outside trusted people</div>
 <div class="bar" style="align-items:center">
 <h3>🚗 Vehicle Summary <span class="sub" id="summaryScope"></span></h3>
 <label>Group by <select id="sumBy">
-<option value="vehicle">Vehicle</option><option value="station">Station</option>
+<option value="vehicle">Vehicle</option><option value="group">Fuel group</option><option value="station">Station</option>
 <option value="sender">Request sender</option><option value="approver">Approver</option>
 <option value="status">Status</option><option value="date">Date</option>
 <option value="driver">Driver</option><option value="project">Project</option>
@@ -1524,7 +1588,7 @@ const DATA=__DATA__;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=(v,d=2)=>v==null?'':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
-const DROPS=[['status','status','Status'],['station','station','Station'],
+const DROPS=[['group','group','Fuel group'],['status','status','Status'],['station','station','Station'],
   ['vehicle','vehicle','Vehicle'],['sender','sender','Request sender'],
   ['approver','approver','Approver']];
 const saved=JSON.parse(localStorage.getItem('fuel-filters')||'{}');
@@ -1548,9 +1612,15 @@ for(const [id,key,label] of DROPS){
     [...new Set(DATA.map(r=>r[key]).filter(Boolean))].sort();
   const chosen=new Set(Array.isArray(saved[id])?saved[id]:
     (saved[id]?[saved[id]]:[]));
-  menu.innerHTML=values.map(v=>`<label><input type="checkbox" value="${esc(v)}"
+  menu.innerHTML='<label><button type="button" class="all">✓ Check all</button> '+
+    '<button type="button" class="none">Uncheck all</button></label>'+
+    (values.map(v=>`<label><input type="checkbox" value="${esc(v)}"
     ${chosen.has(v)?'checked':''}> ${esc(v)}</label>`).join('')||
-    '<label>No values</label>';
+    '<label>No values</label>');
+  menu.querySelector('.all').onclick=()=>{menu.querySelectorAll('input')
+    .forEach(i=>i.checked=true);render();};
+  menu.querySelector('.none').onclick=()=>{menu.querySelectorAll('input')
+    .forEach(i=>i.checked=false);render();};
   menu.addEventListener('change',render);
 }
 function picked(id){return [...$('drop-'+id).querySelectorAll('input:checked')]
@@ -1567,7 +1637,7 @@ for(const id of ['sumBy','sumSort','sumTop'])
 $('sumShow').checked=saved.sumShow!==false;
 for(const id of ['sumBy','sumSort','sumTop','sumShow'])
   $(id).addEventListener('change',render);
-const COLS=[['driver','Driver'],['sender','Request sender'],['approver','Approver'],
+const COLS=[['group','Fuel group'],['driver','Driver'],['sender','Request sender'],['approver','Approver'],
   ['mileage','Mileage'],['req','Req L'],['station','Station'],['cost','Cost'],
   ['kml','KM/L'],['age','Pending age']];
 const hiddenCols=new Set(JSON.parse(localStorage.getItem('fuel-cols')||'[]'));
@@ -1606,7 +1676,7 @@ function filtered(){
 let summaryRows=[];
 function renderSummary(rows,counted,sum){
   const by=$('sumBy').value, labels={station:'Station',vehicle:'Vehicle',
-    sender:'Request sender',approver:'Approver',status:'Status',date:'Date',
+    sender:'Request sender',approver:'Approver',status:'Status',date:'Date',group:'Fuel group',
     driver:'Driver',project:'Project'};
   $('summaryBox').querySelector('#summary').style.display=
     $('sumShow').checked?'':'none';
@@ -1723,7 +1793,7 @@ function render(){
     <td class="no">${i+1}</td>
     <td class="selc"><input type="checkbox" class="sel" data-i="${i}"></td>
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
-    <td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
+    <td data-col="group">${esc(r.group)}</td><td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
     <td data-col="approver">${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
     <td data-col="mileage">${num(r.lastM,0)} → ${num(r.newM,0)}</td>
     <td data-col="req">${num(r.reqF)}</td>
@@ -1733,8 +1803,8 @@ function render(){
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
     <td><span class="st ${r.status}">${r.status}</span>
     ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
-    <tr class="detail" id="d${i}" hidden><td colspan="15">${
-      esc([r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
+    <tr class="detail" id="d${i}" hidden><td colspan="16">${
+      esc([r.group&&'Fuel group: '+r.group,r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
       r.dupReason&&'Duplicate reason: '+r.dupReason,
@@ -1744,7 +1814,7 @@ function render(){
     $('body').innerHTML=dates.map(date=>{
       const day=rows.map((r,i)=>[r,i]).filter(([r])=>r.date===date);
       const dayCounted=day.map(([r])=>r).filter(r=>r.count!==0);
-      const head=`<tr class="subtotal"><td colspan="15">📅 ${esc(date)} · `+
+      const head=`<tr class="subtotal"><td colspan="16">📅 ${esc(date)} · `+
         `${day.length} requests · confirmed ${num(sum(dayCounted,r=>r.confirmed))} L · `+
         `requested ${num(sum(dayCounted,r=>r.reqF))} L · cost K ${num(sum(dayCounted,cost))} · `+
         `pending ${day.filter(([r])=>r.status==='Pending').length}</td></tr>`;
@@ -1785,7 +1855,7 @@ function updateSel(){$('selCount').textContent=
 $('selAll').onchange=e=>{document.querySelectorAll('.sel')
   .forEach(c=>c.checked=e.target.checked);updateSel();};
 function downloadCsv(rows,name){
-  const cols=['date','time','vehicle','driver','sender','project','station',
+  const cols=['group','date','time','vehicle','driver','sender','project','station',
     'reqStation','lastM','newM','lastF','reqF','confirmed','cost','costType',
     'status','dupReason','distance','kmL','notes','approvalTime','approver','approval','voucher'];
   const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
@@ -1864,6 +1934,7 @@ mod tests {
 
     fn message(at: i64, sender: &str, text: &str) -> FuelMessage {
         FuelMessage {
+            group: "Fuel A".to_owned(),
             sent_at: at,
             sender: sender.to_owned(),
             text: text.to_owned(),
@@ -1953,5 +2024,15 @@ mod tests {
         assert!(html.contains("tabSummary"));
         assert!(html.contains("#summary"));
         assert!(html.contains("summaryFilters"));
+        assert!(html.contains("drop-group"));
+        assert!(html.contains("Check all"));
+        assert!(html.contains("Fuel group"));
+        let (title, all) = fuel_follow("Fuel A", &[message(
+            1_700_000_000,
+            "Driver",
+            "Plate: ABC 1234\nNew mileage: 1300\nNew fuel: 40",
+        )]);
+        assert_eq!(title, "Fuel A");
+        assert_eq!(all.len(), 1);
     }
 }
