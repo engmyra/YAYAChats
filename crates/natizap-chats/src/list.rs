@@ -197,12 +197,13 @@ impl ChatRow {
                 (None, None, false) => None,
             },
             // Media without a caption reads as what it is.
-            text: (!preview.text.is_empty()).then(|| {
+            text: (!preview.text.is_empty() && !preview.deleted).then(|| {
                 first_line(&named_preview(&preview.text, names))
                     .to_owned()
                     .into()
             }),
             kind: preview.kind,
+            deleted: preview.deleted,
         });
         let preview = said.as_ref().map(|said| said.read_with(&|text| text));
         Self {
@@ -225,7 +226,7 @@ impl ChatRow {
             preview_delivery: chat
                 .preview
                 .as_ref()
-                .filter(|p| p.from_me && !is_call(p.kind))
+                .filter(|p| p.from_me && !p.deleted && !is_call(p.kind))
                 .map(|p| p.delivery.unwrap_or(PreviewDelivery::Sent)),
             unread: chat.unread,
             marked_unread: chat.marked_unread,
@@ -254,6 +255,8 @@ pub(crate) struct Said {
     /// Its first line; `None` for media without a caption.
     text: Option<SharedString>,
     kind: ContentKind,
+    /// Deleted for everyone (fix535): reads the deleted line.
+    deleted: bool,
 }
 
 /// Who wrote a chat's latest message.
@@ -331,6 +334,9 @@ impl Said {
     /// The message alone, without its sender: the row draws
     /// the sender before it in their colour.
     pub(crate) fn message(&self, cx: &App) -> SharedString {
+        if self.deleted {
+            return cx.tr("This message was deleted").into();
+        }
         self.text
             .clone()
             .unwrap_or_else(|| cx.tr(self.kind.label()).into())
@@ -343,10 +349,13 @@ impl Said {
 
     /// The line, its words in the language `tr` reads.
     fn read_with(&self, tr: &dyn Fn(&'static str) -> &'static str) -> SharedString {
-        let text = self
-            .text
-            .clone()
-            .unwrap_or_else(|| tr(self.kind.label()).into());
+        let text = if self.deleted {
+            tr("This message was deleted").into()
+        } else {
+            self.text
+                .clone()
+                .unwrap_or_else(|| tr(self.kind.label()).into())
+        };
         match &self.by {
             Some(By::Me) => fill(tr("You: {message}"), &[("message", &text)]).into(),
             Some(By::Author { name, .. }) => format!("{name}: {text}").into(),
@@ -539,6 +548,20 @@ impl ChatList {
                 for (lid, phone) in stored_lid_pairs(&messages_path) {
                     if pairs_tx
                         .send(Input::Change(ChatChange::SameChat(lid, phone)))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                // Previews saved before fix535 still show the
+                // removed text of a deleted heading message:
+                // the message store knows which are deleted,
+                // and the book changes only a preview whose
+                // id matches, so the rest cost nothing.
+                for (chat, id) in stored_deleted_messages(&messages_path) {
+                    if pairs_tx
+                        .send(Input::Change(ChatChange::MessageDeleted(chat, id)))
                         .await
                         .is_err()
                     {
@@ -1005,6 +1028,7 @@ impl ChatList {
             author_id: None,
             id: Some(local_id),
             delivery: Some(PreviewDelivery::Sending),
+            deleted: false,
         };
         self.send(Input::Change(ChatChange::Message(chat, preview)));
     }
@@ -1015,6 +1039,14 @@ impl ChatList {
     /// that may never come (fix347).
     pub fn record_accepted(&self, chat: ChatId, local_id: String, id: String) {
         self.send(Input::Change(ChatChange::Accepted(chat, local_id, id)));
+    }
+
+    /// A message deleted for everyone from this computer
+    /// (fix535): when it heads `chat`, its preview becomes
+    /// the deleted line at once, as a revoke arriving live
+    /// does through the sync.
+    pub fn record_message_deleted(&self, chat: ChatId, id: String) {
+        self.send(Input::Change(ChatChange::MessageDeleted(chat, id)));
     }
 
     /// Reflects calls that ended in their chats, oldest first so
@@ -1048,6 +1080,7 @@ impl ChatList {
                 author_id: None,
                 id: Some(call.id.clone()),
                 delivery: None,
+                deleted: false,
             };
             self.send(Input::Change(ChatChange::Call(chat, preview)));
         }
@@ -1508,6 +1541,33 @@ fn stored_lid_pairs(messages_path: &Path) -> Vec<(ChatId, ChatId)> {
     };
     rows.filter_map(Result::ok)
         .map(|(lid, phone)| (ChatId::new(&lid), ChatId::new(&phone)))
+        .collect()
+}
+
+/// Messages deleted for everyone, as `(chat, id)`: what
+/// repairs a stored preview still showing removed text
+/// (fix535). Read-only and best-effort, as
+/// `stored_lid_pairs`.
+fn stored_deleted_messages(messages_path: &Path) -> Vec<(ChatId, String)> {
+    let Ok(connection) = rusqlite::Connection::open_with_flags(
+        messages_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    let Ok(mut statement) =
+        connection.prepare("SELECT chat, id FROM messages WHERE deleted = 1")
+    else {
+        return Vec::new();
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok)
+        .map(|(chat, id)| (ChatId::new(&chat), id))
         .collect()
 }
 
@@ -2076,6 +2136,7 @@ mod tests {
             by,
             text: text.map(SharedString::from),
             kind: ContentKind::Text,
+            deleted: false,
         }
     }
 

@@ -9,7 +9,7 @@ use natizap_protocol::{ChatId, ContentKind, Extra, Media, PinFor};
 
 use super::Pane;
 use super::sending::send_note;
-use super::{Input, MessageLog};
+use super::{Input, MessageDeleted, MessageLog};
 use crate::items::Item;
 use crate::message::MessageChange;
 use crate::poll::Ballot;
@@ -45,6 +45,10 @@ impl MessageLog {
             sender,
             cx,
         );
+        cx.emit(MessageDeleted {
+            chat: chat.clone(),
+            id: message_id.clone(),
+        });
         self.send_input(Input::from(MessageChange::Deleted {
             chat,
             id: message_id,

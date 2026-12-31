@@ -66,6 +66,9 @@ pub(crate) struct Preview {
     pub(crate) id: Option<String>,
     /// How far it has gone, when this account sent it.
     pub(crate) delivery: Option<PreviewDelivery>,
+    /// Deleted for everyone (fix535): the row reads "This
+    /// message was deleted", never the text it carried.
+    pub(crate) deleted: bool,
 }
 
 /// How long a chat stays muted.
@@ -446,6 +449,10 @@ pub(crate) enum ChatChange {
     History(ChatId, HistoryChat),
     /// A new message arrived or was sent.
     Message(ChatId, Preview),
+    /// A message was deleted for everyone (fix535): when it
+    /// heads its chat, the preview becomes the deleted line
+    /// instead of keeping the removed text. Chat and id.
+    MessageDeleted(ChatId, String),
     /// WhatsApp accepted a sent message: chat, its local id
     /// (the preview's id while sending), its real id.
     Accepted(ChatId, String, String),
@@ -1198,6 +1205,23 @@ impl ChatBook {
                     }
                     chat.show(preview);
                 });
+            }
+            ChatChange::MessageDeleted(id, message_id) => {
+                // No row is made for it, and only the heading
+                // message changes: deleting an older one leaves
+                // the preview as it stands.
+                let resolved = self.resolve(&id).clone();
+                if let Some(chat) = self.chats.get_mut(&resolved)
+                    && let Some(preview) = chat.preview.as_mut()
+                    && preview.id.as_deref() == Some(message_id.as_str())
+                    && !preview.deleted
+                {
+                    preview.deleted = true;
+                    preview.text.clear();
+                    preview.kind = ContentKind::Text;
+                    preview.delivery = None;
+                    self.dirty.chats.insert(resolved);
+                }
             }
             ChatChange::Accepted(id, local_id, real_id) => {
                 self.update(&id, |chat| {
@@ -2286,6 +2310,7 @@ mod tests {
             author_id: None,
             id: None,
             delivery: from_me.then_some(PreviewDelivery::Sent),
+            deleted: false,
         }
     }
 
@@ -2305,6 +2330,32 @@ mod tests {
         }
         book
     }
+
+    #[test]
+    fn a_deleted_heading_message_previews_as_deleted() {
+        let mut book = ChatBook::default();
+        let chat = id("1@s.whatsapp.net");
+        let mut own = message("Tax Amount 22438", 10, true);
+        own.id = Some("M1".into());
+        book.apply(ChatChange::Message(chat.clone(), own));
+        // Deleting an older message leaves the preview alone.
+        book.apply(ChatChange::MessageDeleted(chat.clone(), "OLD".into()));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|chat| chat.preview.as_ref())
+                .map(|p| (p.deleted, p.text.as_str())),
+            Some((false, "Tax Amount 22438"))
+        );
+        // Deleting the heading one clears its text (fix535).
+        book.apply(ChatChange::MessageDeleted(chat.clone(), "M1".into()));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|chat| chat.preview.as_ref())
+                .map(|p| (p.deleted, p.text.as_str(), p.delivery)),
+            Some((true, "", None))
+        );
+    }
+
     #[test]
     fn preview_ticks_only_move_forward() {
         let mut book = ChatBook::default();
@@ -2898,6 +2949,7 @@ mod tests {
             author_id: None,
             id: Some(call.into()),
             delivery: None,
+            deleted: false,
         };
         // No answer: previews as missed, counts nothing (fix522).
         book.apply(ChatChange::Call(chat.clone(), missed("C1", 10)));

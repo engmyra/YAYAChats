@@ -10,8 +10,8 @@ use natizap_calls::{CallLog, CallsFiled};
 use natizap_chats::ChatList;
 use natizap_mcp::{AgentAsked, McpServer};
 use natizap_messages::{
-    ArchivedHold, DownloadFolderChanged, MessageAccepted, MessageLog, MessageSent, StoredStatus,
-    TypingIndicatorsChanged,
+    ArchivedHold, DownloadFolderChanged, MessageAccepted, MessageDeleted, MessageLog, MessageSent,
+    StoredStatus, TypingIndicatorsChanged,
 };
 use natizap_protocol::Protocol;
 use natizap_session::Session;
@@ -172,6 +172,15 @@ impl Stores {
                 accepted.local_id.clone(),
                 accepted.id.clone(),
             );
+        })
+        .detach();
+        // Deleted for everyone here (fix535): the heading
+        // preview becomes the deleted line at once.
+        let chats = self.chats.clone();
+        cx.subscribe(&self.messages, move |_, deleted: &MessageDeleted, cx| {
+            chats
+                .read(cx)
+                .record_message_deleted(deleted.chat.clone(), deleted.id.clone());
         })
         .detach();
     }

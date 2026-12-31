@@ -370,6 +370,21 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
         }
     }
 
+    // Deleted for everyone (fix535): the revoke names the
+    // removed message; when it heads the chat its preview
+    // becomes the deleted line. Without this the row kept
+    // showing the removed text.
+    if let Some(protocol) = inbound
+        .message
+        .get_base_message()
+        .protocol_message
+        .as_option()
+        .filter(|protocol| protocol.r#type == Some(wa::message::protocol_message::Type::REVOKE))
+        && let Some(id) = protocol.key.as_option().and_then(|key| key.id.clone())
+    {
+        changes.push(ChatChange::MessageDeleted(chat.clone(), id));
+    }
+
     if let Some((kind, text)) = Content::of(&inbound.message).map(|content| preview_of(&content)) {
         let author = (is_group && !source.is_from_me)
             .then(|| inbound.info.push_name.to_string())
@@ -387,6 +402,7 @@ fn message_changes(inbound: &InboundMessage) -> Vec<ChatChange> {
                 author_id,
                 id: Some(inbound.info.id.to_string()),
                 delivery: source.is_from_me.then_some(PreviewDelivery::Sent),
+                deleted: false,
             },
         ));
     }
@@ -565,6 +581,7 @@ fn history_chat(conversation: &wa::Conversation, is_group: bool) -> HistoryChat 
                 author_id,
                 id: info.key.as_option().and_then(|key| key.id.clone()),
                 delivery: from_me.then(|| history_delivery(info)),
+                deleted: false,
             })
         })
         .max_by_key(|preview| preview.sent_at);

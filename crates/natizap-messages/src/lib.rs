@@ -69,7 +69,8 @@ pub use i18n::PT_BR;
 pub use keys::{FindInChat, hotkeys};
 pub use log::{
     ChatDownloadRule, DownloadFolderChanged, FileSendRequested, ForwardRequested, MessageLog,
-    MessageAccepted, MessageRecord, MessageSent, OpenChat, Pane, ReminderDue, SendFailed, StoredStatus,
+    MessageAccepted, MessageDeleted, MessageRecord, MessageSent, OpenChat, Pane, ReminderDue,
+    SendFailed, StoredStatus,
     TaskRequested, TypingIndicatorsChanged, TypingLook,
 };
 /// Store fallback/notice banners for the store at `path`, for the

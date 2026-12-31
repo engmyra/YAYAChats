@@ -113,6 +113,9 @@ const MIGRATIONS: &[&str] = &[
         id TEXT PRIMARY KEY,
         deleted_at INTEGER NOT NULL
     );",
+    // The heading message was deleted for everyone (fix535):
+    // its preview reads the deleted line, not its old text.
+    "ALTER TABLE chats ADD COLUMN preview_deleted INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Every table holding one account's chats: what a different
@@ -439,8 +442,8 @@ impl ChatStore {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO chats (id, subject, preview_text, preview_sent_at,
                  preview_from_me, preview_author, preview_author_id, active_at, unread, marked_unread, pinned_at,
-                 muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id, preview_delivery, read_until, read_here_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                 muted_until, archived, disappearing, preview_kind, favorite, locked, auto_download, snoozed_until, blurred, preview_id, preview_delivery, read_until, read_here_until, preview_deleted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             )?;
             let mut delete = tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?;
             for id in &dirty.chats {
@@ -477,6 +480,7 @@ impl ChatStore {
                             preview.and_then(|p| p.delivery).map(PreviewDelivery::name),
                             chat.read_until,
                             chat.read_here_until,
+                            preview.is_some_and(|p| p.deleted),
                         ])?;
                     }
                     None => {
@@ -603,6 +607,7 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
                     .get::<_, Option<String>>("preview_delivery")?
                     .as_deref()
                     .and_then(PreviewDelivery::from_name),
+                deleted: row.get("preview_deleted")?,
             })
         }
         None => None,
@@ -695,6 +700,7 @@ mod tests {
             author_id: None,
             id: None,
             delivery: None,
+            deleted: false,
         };
         book.apply(ChatChange::Message(lid.clone(), preview.clone()));
         book.apply(ChatChange::SameChat(lid.clone(), phone.clone()));
@@ -803,6 +809,7 @@ mod tests {
                 author: None,
                 author_id: None,
                 delivery: None,
+                deleted: false,
             },
         ));
         book.apply(ChatChange::SameChat(
@@ -944,6 +951,7 @@ mod tests {
             author_id: None,
             id: None,
             delivery: None,
+            deleted: false,
         };
         book.apply(ChatChange::Message(chat.clone(), preview("hi", 50)));
         book.apply(ChatChange::Deleted(chat.clone(), CoveredAction::local(100)));

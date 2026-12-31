@@ -181,6 +181,15 @@ pub struct MessageAccepted {
     pub id: String,
 }
 
+/// A message was deleted for everyone from this computer
+/// (fix535): when it heads its chat, the chat-list preview
+/// becomes the deleted line instead of the removed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageDeleted {
+    pub chat: ChatId,
+    pub id: String,
+}
+
 /// The download root or the account folder inside it changed, so
 /// what keeps files there too (the favorite stickers) can follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,6 +584,7 @@ pub struct MessageLog {
 
 impl EventEmitter<MessageSent> for MessageLog {}
 impl EventEmitter<MessageAccepted> for MessageLog {}
+impl EventEmitter<MessageDeleted> for MessageLog {}
 impl EventEmitter<DownloadFolderChanged> for MessageLog {}
 impl EventEmitter<TypingIndicatorsChanged> for MessageLog {}
 impl EventEmitter<SendFailed> for MessageLog {}
