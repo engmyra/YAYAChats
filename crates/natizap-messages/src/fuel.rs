@@ -1298,6 +1298,11 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// share %, show/hide and summary CSV export; follows every
 /// filter and saved view. Fix519: Station Summary cards
 /// prominent like Vehicle Summary, same filtered rows.
+/// Fix521: Station/Vehicle Summary on its own page (tab,
+/// #summary) inside the same file; the filter bar stays
+/// visible on both pages so filters carry over and can be
+/// changed from the summary page; page survives auto-refresh
+/// and is saved in filters/views.
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -1411,13 +1416,61 @@ body.light .summary{background:#eaf1fe;border-color:#2f7de1}
 .summary td.num,.summary th.num{text-align:right}
 tr.subtotal td{background:#1d2a47;font-weight:bold}
 body.light tr.subtotal td{background:#dbe6fb}
-@media print{.bar{display:none}body{background:#fff;color:#000}}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{font-size:14px;padding:9px 16px}
+.tabs button.active{background:#2f7de1;color:#fff;border-color:#2f7de1;font-weight:bold}
+@media print{.bar,.tabs{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
 <div class="sub">Updated __GENERATED__ · <span id="refreshState">auto-refresh
 <span id="cd">30</span>s</span> ·
 local file, voucher text inside — do not share outside trusted people</div>
+<div class="tabs">
+<button id="tabLive" class="active">⛽ Fuel live</button>
+<button id="tabSummary">📊 Station / Vehicle Summary</button>
+</div>
+<div class="bar">
+<input id="q" placeholder="Search vehicle, driver, sender, approver, note…" size="34">
+<details class="drop" id="drop-status"><summary>Status ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-station"><summary>Station ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-vehicle"><summary>Vehicle ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-sender"><summary>Request sender ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-approver"><summary>Approver ▾</summary><div class="menu"></div></details>
+<label class="cal"><span>📅 From</span><input type="date" id="from"></label>
+<label class="cal"><span>📅 To</span><input type="date" id="to"></label>
+<button data-range="today">Today</button><button data-range="7">7 days</button>
+<button data-range="30">30 days</button><button data-range="month">This month</button>
+<button data-range="">All dates</button>
+<label>Price K/L <input id="price" type="number" step="0.01" value="34.45" size="6"></label>
+<button id="stop">⏸ Stop refresh</button>
+<button id="csv">Export CSV</button><button id="print">Print</button>
+<button id="clear">Clear</button><button id="now">Refresh now</button>
+</div>
+<section id="pageLive">
 <div class="cards" id="cards"></div>
+<div class="bar">
+<input id="viewName" placeholder="Saved view name" size="18">
+<button id="saveView">Save view</button>
+<select id="views"><option value="">Saved views…</option></select>
+<button id="delView">Delete view</button>
+<button id="theme">☀ Light</button>
+<details class="drop" id="drop-cols"><summary>Columns ▾</summary><div class="menu"></div></details>
+<button id="csvSel">Export selected CSV</button>
+<label><input type="checkbox" id="groupDate"> Group by date</label>
+<span id="selCount" class="sub"></span>
+</div>
+<div class="charts" id="charts"></div>
+<div id="totals" class="sub"></div>
+<table><thead><tr><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
+<th data-col="driver">Driver</th>
+<th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
+<th data-col="mileage">Mileage</th><th data-col="req">Req L</th><th>Confirmed L</th>
+<th data-col="station">Station</th>
+<th data-col="cost">Cost ZMW</th><th data-col="kml">KM/L</th>
+<th data-col="age">Pending age</th><th>Status</th></tr></thead>
+<tbody id="body"></tbody></table>
+</section>
+<section id="pageSummary" hidden>
 <div class="summary" id="summaryBox">
 <div class="bar" style="align-items:center">
 <h3>🚗 Vehicle Summary <span class="sub" id="summaryScope"></span></h3>
@@ -1438,49 +1491,13 @@ local file, voucher text inside — do not share outside trusted people</div>
 <label><input type="checkbox" id="sumShow" checked> Show summary</label>
 <button id="sumCsv">Export summary CSV</button>
 </div>
+<div class="sub" id="summaryFilters"></div>
 <div class="cards" id="vehicleSummary"></div>
 <h3 class="station">⛽ Station Summary <span class="sub">filtered, duplicates counted once</span></h3>
 <div class="cards" id="stationSummary"></div>
 <div id="summary"></div>
 </div>
-<div class="bar">
-<input id="viewName" placeholder="Saved view name" size="18">
-<button id="saveView">Save view</button>
-<select id="views"><option value="">Saved views…</option></select>
-<button id="delView">Delete view</button>
-<button id="theme">☀ Light</button>
-<details class="drop" id="drop-cols"><summary>Columns ▾</summary><div class="menu"></div></details>
-<button id="csvSel">Export selected CSV</button>
-<label><input type="checkbox" id="groupDate"> Group by date</label>
-<span id="selCount" class="sub"></span>
-</div>
-<div class="charts" id="charts"></div>
-<div class="bar">
-<input id="q" placeholder="Search vehicle, driver, sender, approver, note…" size="34">
-<details class="drop" id="drop-status"><summary>Status ▾</summary><div class="menu"></div></details>
-<details class="drop" id="drop-station"><summary>Station ▾</summary><div class="menu"></div></details>
-<details class="drop" id="drop-vehicle"><summary>Vehicle ▾</summary><div class="menu"></div></details>
-<details class="drop" id="drop-sender"><summary>Request sender ▾</summary><div class="menu"></div></details>
-<details class="drop" id="drop-approver"><summary>Approver ▾</summary><div class="menu"></div></details>
-<label class="cal"><span>📅 From</span><input type="date" id="from"></label>
-<label class="cal"><span>📅 To</span><input type="date" id="to"></label>
-<button data-range="today">Today</button><button data-range="7">7 days</button>
-<button data-range="30">30 days</button><button data-range="month">This month</button>
-<button data-range="">All dates</button>
-<label>Price K/L <input id="price" type="number" step="0.01" value="34.45" size="6"></label>
-<button id="stop">⏸ Stop refresh</button>
-<button id="csv">Export CSV</button><button id="print">Print</button>
-<button id="clear">Clear</button><button id="now">Refresh now</button>
-</div>
-<div id="totals" class="sub"></div>
-<table><thead><tr><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
-<th data-col="driver">Driver</th>
-<th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
-<th data-col="mileage">Mileage</th><th data-col="req">Req L</th><th>Confirmed L</th>
-<th data-col="station">Station</th>
-<th data-col="cost">Cost ZMW</th><th data-col="kml">KM/L</th>
-<th data-col="age">Pending age</th><th>Status</th></tr></thead>
-<tbody id="body"></tbody></table>
+</section>
 <script>
 const DATA=__DATA__;
 const $=id=>document.getElementById(id);
@@ -1490,6 +1507,20 @@ const DROPS=[['status','status','Status'],['station','station','Station'],
   ['vehicle','vehicle','Vehicle'],['sender','sender','Request sender'],
   ['approver','approver','Approver']];
 const saved=JSON.parse(localStorage.getItem('fuel-filters')||'{}');
+let currentPage=(location.hash==='#summary'||saved.page==='summary'||
+  localStorage.getItem('fuel-page')==='summary')&&location.hash!=='#live'
+  ?'summary':'live';
+function showPage(page){currentPage=page==='summary'?'summary':'live';
+  $('pageLive').hidden=currentPage!=='live';
+  $('pageSummary').hidden=currentPage!=='summary';
+  $('tabLive').classList.toggle('active',currentPage==='live');
+  $('tabSummary').classList.toggle('active',currentPage==='summary');
+  localStorage.setItem('fuel-page',currentPage);
+  history.replaceState(null,'','#'+currentPage);}
+$('tabLive').onclick=()=>showPage('live');
+$('tabSummary').onclick=()=>showPage('summary');
+window.addEventListener('hashchange',()=>
+  showPage(location.hash==='#summary'?'summary':'live'));
 for(const [id,key,label] of DROPS){
   const menu=$('drop-'+id).querySelector('.menu');
   const values=id==='status'?['Pending','Approved','Collected','Duplicate']:
@@ -1560,6 +1591,15 @@ function renderSummary(rows,counted,sum){
     $('sumShow').checked?'':'none';
   $('summaryScope').textContent='— filtered: '+rows.length+' requests · by '+
     labels[by]+' · duplicates counted once in litres/cost';
+  const active=[];
+  if($('q').value)active.push('search “'+$('q').value+'”');
+  for(const [id,,label] of DROPS){const p=picked(id);
+    if(p.length)active.push(label+': '+p.join(', '));}
+  if($('from').value||$('to').value)
+    active.push('dates '+($('from').value||'…')+' → '+($('to').value||'…'));
+  active.push('price K '+($('price').value||'34.45')+'/L');
+  $('summaryFilters').textContent='Filters carried from Fuel live page '+
+    '(change them in the bar above): '+(active.join(' · ')||'none');
   const veh={};
   for(const r of rows){const g=veh[r.vehicle||'—']||
     (veh[r.vehicle||'—']={name:r.vehicle||'—',requests:0,confirmed:0,cost:0,pending:0});
@@ -1632,7 +1672,7 @@ function render(){
     Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])),
     {groupDate:$('groupDate').checked,sumBy:$('sumBy').value,
     sumSort:$('sumSort').value,sumTop:$('sumTop').value,
-    sumShow:$('sumShow').checked})));
+    sumShow:$('sumShow').checked,page:currentPage})));
   const rows=filtered(), counted=rows.filter(r=>r.count!==0);
   const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
   const sum=(list,f)=>list.reduce((a,r)=>a+(f(r)||0),0);
@@ -1737,13 +1777,14 @@ function currentFilters(){return Object.assign(
   Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])),
   {groupDate:$('groupDate').checked,sumBy:$('sumBy').value,
    sumSort:$('sumSort').value,sumTop:$('sumTop').value,
-   sumShow:$('sumShow').checked});}
+   sumShow:$('sumShow').checked,page:currentPage});}
 function applyFilters(v){for(const id of ['q','from','to','price'])
     if(v[id]!=null)$(id).value=v[id];
   $('groupDate').checked=!!v.groupDate;
   for(const id of ['sumBy','sumSort','sumTop'])
     if(v[id]!=null)$(id).value=v[id];
   if(v.sumShow!=null)$('sumShow').checked=!!v.sumShow;
+  if(v.page)showPage(v.page);
   for(const [id] of DROPS){const chosen=new Set(v[id]||[]);
     $('drop-'+id).querySelectorAll('input').forEach(i=>
       i.checked=chosen.has(i.value));}
@@ -1778,6 +1819,7 @@ $('sumCsv').onclick=()=>{if(!summaryRows.length){alert('No summary rows');return
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
   a.download='fuel-summary-'+$('sumBy').value+'.csv';a.click();};
+showPage(currentPage);
 render();
 let stopped=localStorage.getItem('fuel-refresh')==='off',left=30;
 function refreshLabel(){$('stop').textContent=stopped?'▶ Resume refresh':'⏸ Stop refresh';
@@ -1879,5 +1921,10 @@ mod tests {
         assert!(html.contains("Vehicle Summary"));
         assert!(html.contains("Station Summary"));
         assert!(html.contains("stationSummary"));
+        assert!(html.contains("Station / Vehicle Summary"));
+        assert!(html.contains("pageSummary"));
+        assert!(html.contains("tabSummary"));
+        assert!(html.contains("#summary"));
+        assert!(html.contains("summaryFilters"));
     }
 }
