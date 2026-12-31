@@ -244,6 +244,94 @@ impl AgentSettings {
             }))
     }
 
+    /// The local HTTP bridge (fix511): its switch, address,
+    /// token and a ready example, for scripts and AIs that
+    /// cannot speak MCP. 127.0.0.1 only, token required.
+    fn http_panel(&self, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let server = self.server.read(cx);
+        let access = server.access();
+        let address = server
+            .http_address()
+            .unwrap_or_else(|| "http://127.0.0.1:8765".to_owned());
+        let token = server.http_token();
+        let example = format!(
+            "curl {address}/tools/list_chats -H \"Authorization: Bearer {token}\" -d '{{}}'"
+        );
+        let mut panel = div().flex().flex_col().child(Self::switch_row(
+            "http-bridge",
+            (
+                "Local HTTP bridge for agent tools",
+                "Same five tools over HTTP on this computer only, token required",
+            ),
+            access.http,
+            |access, on| access.http = on,
+            cx,
+        ));
+        if access.http {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .px_5()
+                    .pb_3()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.muted))
+                            .child(format!(
+                                "{} {address} — POST /tools/<tool> with the token below",
+                                cx.tr("Listening on")
+                            )),
+                    )
+                    .child(code_block(token.clone(), theme))
+                    .child(code_block(example.clone(), theme))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("copy-http-token")
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Small)
+                                    .icon(Icon::Copy)
+                                    .label(cx.tr("Copy token"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            token.clone(),
+                                        ));
+                                    })),
+                            )
+                            .child(
+                                Button::new("copy-http-example")
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Small)
+                                    .icon(Icon::Copy)
+                                    .label(cx.tr("Copy example"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            example.clone(),
+                                        ));
+                                    })),
+                            )
+                            .child(
+                                Button::new("regen-http-token")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .label(cx.tr("New token"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.server.update(cx, |server, cx| {
+                                            server.regenerate_http_token(cx);
+                                        });
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        panel
+    }
+
     /// Who is connected now.
     fn connected(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
@@ -1112,6 +1200,7 @@ impl Render for AgentSettings {
                     |access, on| access.sending = on,
                     cx,
                 ))
+                .child(self.http_panel(cx))
                 .child(self.connected(cx))
             })
             .child(div().px_5().py_1().child(separator(theme)))

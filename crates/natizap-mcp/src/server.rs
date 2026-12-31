@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::access::Access;
 use crate::activity::{Doing, Journal, LINGER, Progress, agent_name};
 use crate::directory::{Chat, Message};
+use crate::http::{HttpBridge, HttpCall};
 use crate::rpc::{self, Step};
 use crate::tools::Tool;
 
@@ -41,6 +42,12 @@ pub struct McpServer {
     /// interface's language: worked out as the journal changes, where the
     /// translations can be read.
     at_work: HashMap<ChatId, SharedString>,
+    /// The HTTP bridge's local token (fix511), kept in the
+    /// same file as the access; shared with the listener so
+    /// regenerating it cuts old copies off at once.
+    http_token: Arc<std::sync::RwLock<String>>,
+    /// The running bridge listener, while it is on.
+    http_bridge: Option<HttpBridge>,
 }
 
 /// A tool call needs something from the app: answer it through the
@@ -104,8 +111,15 @@ impl McpServer {
     /// natizap by running `executable mcp`.
     #[must_use]
     pub fn new(path: PathBuf, executable: PathBuf) -> Self {
-        let access = std::fs::read_to_string(&path)
-            .map_or_else(|_| Access::default(), |text| Access::parse(&text));
+        let kept = std::fs::read_to_string(&path).unwrap_or_default();
+        let access = Access::parse(&kept);
+        let token = kept
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == "token")
+            .map(|(_, value)| value.trim().to_owned())
+            .filter(|token| token.len() >= 16)
+            .unwrap_or_else(new_token);
         Self {
             access,
             path,
@@ -114,6 +128,8 @@ impl McpServer {
             connections: 0,
             journal: Journal::default(),
             at_work: HashMap::new(),
+            http_token: Arc::new(std::sync::RwLock::new(token)),
+            http_bridge: None,
         }
     }
 
@@ -127,14 +143,87 @@ impl McpServer {
     /// it.
     pub fn set_access(&mut self, access: Access, cx: &mut Context<Self>) {
         self.access = access;
-        let (path, text) = (self.path.clone(), access.format());
+        self.persist(cx);
+        self.ensure_http(cx);
+        cx.notify();
+    }
+
+    /// Keeps the access and the bridge token in their file.
+    fn persist(&self, cx: &mut Context<Self>) {
+        let token = self.http_token();
+        let (path, text) = (
+            self.path.clone(),
+            format!("{}token={token}\n", self.access.format()),
+        );
         cx.background_spawn(async move {
             if let Err(error) = std::fs::write(&path, text) {
                 tracing::error!(%error, "could not keep what agents may do");
             }
         })
         .detach();
+    }
+
+    /// The HTTP bridge's local token, as Settings shows it.
+    #[must_use]
+    pub fn http_token(&self) -> String {
+        self.http_token
+            .read()
+            .map(|token| token.clone())
+            .unwrap_or_default()
+    }
+
+    /// The bridge's address while it listens, for Settings.
+    #[must_use]
+    pub fn http_address(&self) -> Option<String> {
+        self.http_bridge
+            .as_ref()
+            .map(|bridge| format!("http://127.0.0.1:{}", bridge.port))
+    }
+
+    /// A fresh bridge token: old copies stop working at once.
+    pub fn regenerate_http_token(&mut self, cx: &mut Context<Self>) {
+        if let Ok(mut token) = self.http_token.write() {
+            *token = new_token();
+        }
+        self.persist(cx);
         cx.notify();
+    }
+
+    /// Starts or stops the HTTP bridge to match the access
+    /// (fix511). It serves only while agents are let in and
+    /// the bridge switch is on; calls run through the same
+    /// `run_tool` as MCP, so switches and journal hold.
+    pub fn ensure_http(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.access.agents && self.access.http;
+        if !wanted {
+            self.http_bridge = None;
+            return;
+        }
+        if self.http_bridge.is_some() {
+            return;
+        }
+        let (calls_tx, calls) = async_channel::unbounded::<HttpCall>();
+        match crate::http::start(Arc::clone(&self.http_token), calls_tx) {
+            Ok(bridge) => {
+                tracing::info!(port = bridge.port, "HTTP bridge listening on 127.0.0.1");
+                self.http_bridge = Some(bridge);
+                cx.spawn(async move |server, cx| {
+                    while let Ok(call) = calls.recv().await {
+                        let Ok(task) = server.update(cx, |server, cx| {
+                            server.run_tool("HTTP bridge", call.tool, cx)
+                        }) else {
+                            break;
+                        };
+                        let outcome = task.await;
+                        let _ = call.reply.send(outcome);
+                    }
+                })
+                .detach();
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not start the HTTP bridge");
+            }
+        }
     }
 
     /// The names of the agents connected now.
@@ -394,4 +483,33 @@ impl Asker {
         self.ask(cx, |reply| Ask::Send { chat, text, reply })
             .await?
     }
+}
+
+/// A fresh local token for the HTTP bridge: 32 hex digits from
+/// the clock, the process and a counter, hashed round by round.
+/// It never leaves this computer except where the user copies
+/// it, and regenerating it in Settings replaces it at once.
+fn new_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut state = RandomState::new().build_hasher();
+    state.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
+    state.write_u32(std::process::id());
+    state.write_u64(COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    let mut seed = state.finish();
+    let mut token = String::with_capacity(32);
+    for _ in 0..4 {
+        // xorshift64*: each round gives eight more hex digits.
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        let round = seed.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        token.push_str(&format!("{:08x}", (round >> 32) as u32));
+    }
+    token
 }

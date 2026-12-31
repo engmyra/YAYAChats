@@ -229,7 +229,12 @@ pub(crate) fn agents_server(data_dir: &Path, executable: &Path, cx: &mut App) ->
     // start the image itself.
     let reachable =
         std::env::var_os("APPIMAGE").map_or_else(|| executable.to_owned(), PathBuf::from);
-    cx.new(|_| McpServer::new(data_dir.join("mcp.conf"), reachable))
+    cx.new(|cx| {
+        let mut server = McpServer::new(data_dir.join("mcp.conf"), reachable);
+        // The HTTP bridge, if it was left on (fix511).
+        server.ensure_http(cx);
+        server
+    })
 }
 
 /// A status update the message store kept, as the status shows it.

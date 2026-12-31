@@ -9,6 +9,9 @@ pub struct Access {
     pub agents: bool,
     /// Agents may send messages, not only read them.
     pub sending: bool,
+    /// The local HTTP bridge serves the same tools on
+    /// 127.0.0.1, token required (fix511). Off by default.
+    pub http: bool,
 }
 
 impl Default for Access {
@@ -16,6 +19,7 @@ impl Default for Access {
         Self {
             agents: false,
             sending: true,
+            http: false,
         }
     }
 }
@@ -38,6 +42,7 @@ impl Access {
             match key {
                 "agents" => access.agents = on,
                 "sending" => access.sending = on,
+                "http" => access.http = on,
                 _ => {}
             }
         }
@@ -47,7 +52,12 @@ impl Access {
     /// The file's text.
     pub(crate) fn format(self) -> String {
         let on = |on: bool| if on { "on" } else { "off" };
-        format!("agents={}\nsending={}\n", on(self.agents), on(self.sending))
+        format!(
+            "agents={}\nsending={}\nhttp={}\n",
+            on(self.agents),
+            on(self.sending),
+            on(self.http)
+        )
     }
 }
 
@@ -60,6 +70,7 @@ mod tests {
         let access = Access {
             agents: true,
             sending: false,
+            http: true,
         };
         assert_eq!(Access::parse(&access.format()), access);
         assert!(!Access::parse("").agents);

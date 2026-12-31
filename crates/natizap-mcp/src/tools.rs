@@ -573,6 +573,7 @@ mod tests {
         let reading = Access {
             agents: true,
             sending: false,
+            http: false,
         };
         assert!(list.refused(closed).is_some());
         assert!(list.refused(reading).is_none());
@@ -580,7 +581,8 @@ mod tests {
         assert!(
             send.refused(Access {
                 agents: true,
-                sending: true
+                sending: true,
+                http: false
             })
             .is_none()
         );

@@ -11,6 +11,7 @@ mod access;
 mod activity;
 mod activity_view;
 mod directory;
+mod http;
 mod i18n;
 mod relay;
 mod rpc;
