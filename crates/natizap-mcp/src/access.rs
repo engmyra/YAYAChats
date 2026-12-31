@@ -18,7 +18,7 @@ impl Default for Access {
     fn default() -> Self {
         Self {
             agents: false,
-            sending: true,
+            sending: false, // fix554: agents read-only until user allows sending
             http: false,
         }
     }
@@ -74,6 +74,7 @@ mod tests {
         };
         assert_eq!(Access::parse(&access.format()), access);
         assert!(!Access::parse("").agents);
+        assert!(!Access::parse("").sending);
         assert!(!Access::parse("agents=maybe\nfuture=on").agents);
     }
 }
