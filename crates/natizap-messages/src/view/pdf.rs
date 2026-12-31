@@ -327,7 +327,9 @@ impl ConversationView {
             // document is the memory this reader must not take.
             tab.drawn.retain(|index, _| index.abs_diff(page) <= 10);
             tab.words.retain(|index, _| index.abs_diff(page) <= 10);
-            tab.bounds.retain(|index, _| index.abs_diff(page) <= 6);
+            tab.bounds
+                .borrow_mut()
+                .retain(|index, _| index.abs_diff(page) <= 6);
             for index in wanted {
                 if !tab.is_drawn(index, width)
                     && !tab.drawing.contains(&index)

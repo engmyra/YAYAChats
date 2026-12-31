@@ -18,7 +18,7 @@ impl ConversationView {
     /// `page`, as a place in that page's words.
     fn pdf_word_at(&self, page: usize, at: Point<Pixels>) -> Option<usize> {
         let tab = self.reader_tab()?;
-        let bounds = tab.bounds.get(&page)?;
+        let bounds = tab.bounds.borrow().get(&page).copied()?;
         let words = tab.words.get(&page)?;
         let (page_width, _) = tab.page_sizes.get(page).copied()?;
         if words.is_empty() || page_width <= 0.0 {
@@ -102,7 +102,7 @@ impl ConversationView {
         }
         // A plain click clears any selection and turns the page.
         tab.selection = None;
-        let Some(bounds) = tab.bounds.get(&drag.page).copied() else {
+        let Some(bounds) = tab.bounds.borrow().get(&drag.page).copied() else {
             return;
         };
         let step = if event.position.x < bounds.origin.x + bounds.size.width / 2.0 {

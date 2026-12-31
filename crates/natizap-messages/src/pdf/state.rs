@@ -1,8 +1,10 @@
 //! The reader's tabs and their state: which documents are open, where
 //! each is read to, and what of it is drawn and read so far.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{Bounds, Entity, FocusHandle, Pixels, Point, ScrollHandle};
@@ -152,8 +154,11 @@ pub(crate) struct PdfView {
     /// drag past a few points selects text instead.
     pub(crate) drag: Option<PdfDrag>,
     /// Where each showing page stands in the window, last painted, so
-    /// a press can be placed on it.
-    pub(crate) bounds: HashMap<usize, Bounds<Pixels>>,
+    /// a press can be placed on it. Shared with the measuring canvas:
+    /// it paints while this view is already borrowed for rendering, so
+    /// writing through the entity there silently failed and no press
+    /// could ever be placed on a page (fix537).
+    pub(crate) bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     /// The body scroll, so zooming can keep the point under the cursor
     /// where it is, and the page can follow the scroll.
     pub(crate) scroll: ScrollHandle,
@@ -231,7 +236,7 @@ impl PdfView {
             words_loading: HashSet::new(),
             selection: None,
             drag: None,
-            bounds: HashMap::new(),
+            bounds: Rc::new(RefCell::new(HashMap::new())),
             scroll: ScrollHandle::new(),
             scrolled_to: 0.0,
             search: None,

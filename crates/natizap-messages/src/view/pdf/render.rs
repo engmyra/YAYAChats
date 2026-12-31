@@ -4,8 +4,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, MouseButton, ObjectFit, PinchEvent, ScrollEvent, SharedString, Window,
-    canvas, div, img, px, rgb,
+    AnyElement, Context, CursorStyle, MouseButton, ObjectFit, PinchEvent, ScrollEvent,
+    SharedString, Window, canvas, div, img, px, rgb,
 };
 use natizap_ui::Tr as _;
 use natizap_ui::theme::{ActiveTheme as _, Theme};
@@ -300,7 +300,7 @@ impl ConversationView {
                     .into_any_element()
             }
         };
-        let measuring = cx.weak_entity();
+        let measuring = tab.bounds.clone();
         div()
             .flex_none()
             .pb(px(PAGE_GAP))
@@ -328,12 +328,8 @@ impl ConversationView {
                     )
                     .child(
                         canvas(
-                            move |bounds, _, cx| {
-                                let _ = measuring.update(cx, |this, _| {
-                                    if let Some(tab) = this.reader_tab_mut() {
-                                        tab.bounds.insert(index, bounds);
-                                    }
-                                });
+                            move |bounds, _, _| {
+                                measuring.borrow_mut().insert(index, bounds);
                             },
                             |_, (), _, _| {},
                         )
@@ -345,7 +341,7 @@ impl ConversationView {
                             .id(SharedString::from(format!("pdf-page-surface-{index}")))
                             .absolute()
                             .inset_0()
-                            .cursor_pointer()
+                            .cursor(CursorStyle::IBeam)
                             .tooltip(Tooltip::text(cx.tr(
                                 "Scroll to read; drag to select text; click a side to turn \
                                  the page",
