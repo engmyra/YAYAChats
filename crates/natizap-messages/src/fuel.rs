@@ -251,7 +251,17 @@ fn parse_request(message: &FuelMessage, text: &str) -> Option<Row> {
         return None;
     }
     let req_f = number_after(text, &["new fuel", "new request", "new"]);
-    let new_m = number_after(text, &["new mileage", "new milage"]);
+    let new_m = number_after(
+        text,
+        &[
+            "new mileage",
+            "new milage",
+            "new-mileage",
+            "current mileage",
+            "present mileage",
+            "mileage new",
+        ],
+    );
     if req_f.is_none() && new_m.is_none() {
         return None;
     }
@@ -270,9 +280,24 @@ fn parse_request(message: &FuelMessage, text: &str) -> Option<Row> {
         project,
         req_station: line_after(text, &["filling station", "fillingstation", "station"]),
         region: line_after(text, &["region"]),
-        last_m: number_after(text, &["last mileage", "last milage"]),
+        last_m: number_after(
+            text,
+            &[
+                "old mileage",
+                "old milage",
+                "old-mileage",
+                "last mileage",
+                "last milage",
+                "previous mileage",
+                "prev mileage",
+                "mileage old",
+            ],
+        ),
         new_m,
-        last_f: number_after(text, &["last fuel", "last request", "last"]),
+        last_f: number_after(
+            text,
+            &["old fuel", "last fuel", "previous fuel", "last request", "last"],
+        ),
         req_f,
         count: 1,
         ..Row::default()
@@ -2582,6 +2607,30 @@ mod tests {
         )])
         .unwrap();
         assert!(bytes.len() > 1_000);
+    }
+
+    #[test]
+    fn old_new_mileage_variants_give_distance() {
+        // Boss BAC 778: "Old mileage :140758" / "New mileage:141044".
+        let rows = build_rows(&[message(
+            1_700_000_000,
+            "Mr Muma Collins",
+            "FUEL REQUEST\nPlate No : BAC 778\nVehicle Model: Hilux\nFuel Type: Diesel\nProject: HUAWEI\nOld mileage :140758\nNew mileage:141044\nOld fuel:40L\nNew fuel:30L\nOld date: 28/12/26\nNew date:30/12/26\nFilling station: Karan Solwezi",
+        )]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].vehicle, "BAC 778");
+        assert_eq!(rows[0].last_m, Some(140_758.0));
+        assert_eq!(rows[0].new_m, Some(141_044.0));
+        assert_eq!(rows[0].new_m.unwrap() - rows[0].last_m.unwrap(), 286.0);
+        assert_eq!(rows[0].last_f, Some(40.0));
+        assert_eq!(rows[0].req_f, Some(30.0));
+        let html = fuel_html("Fuel", &[message(
+            1_700_000_000,
+            "Mr Muma Collins",
+            "Plate No : BAC 778\nOld mileage :140,758\nNew mileage:141,044\nOld fuel:40L\nNew fuel:30L",
+        )]);
+        assert!(html.contains("140758"), "old mileage in page data");
+        assert!(html.contains("\"distance\":286.0"), "distance 286 in page data");
     }
 
     #[test]
