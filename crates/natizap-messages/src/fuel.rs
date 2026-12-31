@@ -1398,6 +1398,8 @@ body.light .chart{background:#fff;border-color:#c9d2e6}
 .barrow span{width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .barfill{height:12px;background:#2f7de1;border-radius:4px;min-width:2px}
 .old{color:#ff7b72;font-weight:bold}
+tr.subtotal td{background:#1d2a47;font-weight:bold}
+body.light tr.subtotal td{background:#dbe6fb}
 @media print{.bar{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
@@ -1413,6 +1415,7 @@ local file, voucher text inside — do not share outside trusted people</div>
 <button id="theme">☀ Light</button>
 <details class="drop" id="drop-cols"><summary>Columns ▾</summary><div class="menu"></div></details>
 <button id="csvSel">Export selected CSV</button>
+<label><input type="checkbox" id="groupDate"> Group by date</label>
 <span id="selCount" class="sub"></span>
 </div>
 <div class="charts" id="charts"></div>
@@ -1469,6 +1472,8 @@ function dropLabels(){for(const [id,,label] of DROPS){const n=picked(id).length;
     label+(n?` (${n})`:'')+' ▾';}}
 for(const id of ['q','from','to','price'])
   if(saved[id]!=null)$(id).value=saved[id];
+$('groupDate').checked=!!saved.groupDate;
+$('groupDate').addEventListener('change',render);
 const COLS=[['driver','Driver'],['sender','Request sender'],['approver','Approver'],
   ['mileage','Mileage'],['req','Req L'],['station','Station'],['cost','Cost'],
   ['kml','KM/L'],['age','Pending age']];
@@ -1509,7 +1514,8 @@ function render(){
   dropLabels();
   localStorage.setItem('fuel-filters',JSON.stringify(Object.assign(
     Object.fromEntries(['q','from','to','price'].map(id=>[id,$(id).value])),
-    Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])))));
+    Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])),
+    {groupDate:$('groupDate').checked})));
   const rows=filtered(), counted=rows.filter(r=>r.count!==0);
   const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
   const sum=(list,f)=>list.reduce((a,r)=>a+(f(r)||0),0);
@@ -1534,7 +1540,7 @@ function render(){
   $('totals').textContent=`Showing ${rows.length} of ${DATA.length} · `+
     `confirmed ${num(sum(counted,r=>r.confirmed))} L · cost K ${num(sum(counted,cost))} `+
     `(duplicates counted once)`;
-  $('body').innerHTML=rows.map((r,i)=>`<tr class="row" data-i="${i}">
+  const rowHtml=(r,i)=>`<tr class="row" data-i="${i}">
     <td><input type="checkbox" class="sel" data-i="${i}"></td>
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
     <td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
@@ -1552,7 +1558,21 @@ function render(){
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
       r.dupReason&&'Duplicate reason: '+r.dupReason,
-      r.voucher&&'Voucher: '+r.voucher].filter(Boolean).join('\n'))}</td></tr>`).join('');
+      r.voucher&&'Voucher: '+r.voucher].filter(Boolean).join('\n'))}</td></tr>`;
+  if($('groupDate').checked){
+    const dates=[...new Set(rows.map(r=>r.date))].sort().reverse();
+    $('body').innerHTML=dates.map(date=>{
+      const day=rows.map((r,i)=>[r,i]).filter(([r])=>r.date===date);
+      const dayCounted=day.map(([r])=>r).filter(r=>r.count!==0);
+      const head=`<tr class="subtotal"><td colspan="14">📅 ${esc(date)} · `+
+        `${day.length} requests · confirmed ${num(sum(dayCounted,r=>r.confirmed))} L · `+
+        `requested ${num(sum(dayCounted,r=>r.reqF))} L · cost K ${num(sum(dayCounted,cost))} · `+
+        `pending ${day.filter(([r])=>r.status==='Pending').length}</td></tr>`;
+      return head+day.map(([r,i])=>rowHtml(r,i)).join('');
+    }).join('');
+  }else{
+    $('body').innerHTML=rows.map(rowHtml).join('');
+  }
   applyCols();updateSel();
   document.querySelectorAll('tr.row').forEach(tr=>tr.onclick=e=>{
     if(e.target.classList.contains('sel'))return;
@@ -1596,9 +1616,11 @@ $('csvSel').onclick=()=>{const rows=selectedRows();
   downloadCsv(rows,'fuel-selected.csv');};
 function currentFilters(){return Object.assign(
   Object.fromEntries(['q','from','to','price'].map(id=>[id,$(id).value])),
-  Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])));}
+  Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])),
+  {groupDate:$('groupDate').checked});}
 function applyFilters(v){for(const id of ['q','from','to','price'])
     if(v[id]!=null)$(id).value=v[id];
+  $('groupDate').checked=!!v.groupDate;
   for(const [id] of DROPS){const chosen=new Set(v[id]||[]);
     $('drop-'+id).querySelectorAll('input').forEach(i=>
       i.checked=chosen.has(i.value));}
@@ -1717,5 +1739,6 @@ mod tests {
         assert!(html.contains("dupReason"));
         assert_eq!(status_color("Pending"), "FFE699");
         assert_eq!(status_color("Duplicate"), "F4CCCC");
+        assert!(html.contains("Group by date"));
     }
 }
