@@ -1543,6 +1543,14 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// until the other was exported again in the same run, and
 /// the saved page opened at once (fix540) only showed the
 /// merged groups after its 30s reload.
+/// Fix543: groups exported before fix541 were never persisted,
+/// so the registry knew only the newest export and the All
+/// fuel groups page showed that one group. Their saved pages
+/// are still on disk, though: a group folder holding
+/// "<group> - Fuel live.html" seeds the registry, matched to
+/// its chat by subject in chats.db beside the store, so
+/// exporting any one group merges every group ever exported
+/// -- no need to export each group again first.
 #[derive(Debug, Clone)]
 pub(crate) struct FuelGroupSource {
     pub(crate) title: String,
@@ -1652,6 +1660,100 @@ pub(crate) fn fuel_read_group(source: &FuelGroupSource) -> Option<Vec<FuelMessag
     )
 }
 
+/// The one chat whose subject lands in this saved-page folder
+/// (fix543), or none when no chat -- or several -- match, so a
+/// folder is never seeded onto the wrong group.
+fn fuel_folder_match<'a>(
+    folder: &str,
+    chats: &'a [(String, String)],
+) -> Option<&'a (String, String)> {
+    let mut found = None;
+    for chat in chats {
+        if fuel_folder(&chat.1) == folder {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(chat);
+        }
+    }
+    found
+}
+
+/// Seed the registry from saved Fuel pages already on disk
+/// (fix543): every group folder holding its live page whose
+/// group is not followed yet is matched to its chat by
+/// subject in chats.db beside the store and followed, with
+/// its aliases, so groups exported before the registry
+/// existed merge in without being exported again. Runs where
+/// fuel_follow runs -- the export and the live thread, never
+/// the UI thread. Best effort: any miss leaves the group to
+/// be followed by exporting it once.
+fn seed_fuel_registry(registry: &mut Vec<FuelGroupSource>, source: &FuelGroupSource) {
+    let Ok(entries) = std::fs::read_dir(downloads_dir()) else {
+        return;
+    };
+    let mut folders = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !path.is_dir()
+            || name == "All fuel groups"
+            || registry
+                .iter()
+                .any(|group| fuel_folder(&group.title) == name)
+        {
+            continue;
+        }
+        if path.join(format!("{name} - Fuel live.html")).is_file() {
+            folders.push(name.to_owned());
+        }
+    }
+    if folders.is_empty() {
+        return;
+    }
+    let chats_db = source.store.with_file_name("chats.db");
+    let Ok(db) = rusqlite::Connection::open_with_flags(
+        &chats_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return;
+    };
+    let Ok(mut stmt) =
+        db.prepare("SELECT id, subject FROM chats WHERE subject IS NOT NULL AND subject <> ''")
+    else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return;
+    };
+    let chats: Vec<(String, String)> = rows.flatten().collect();
+    for folder in folders {
+        let Some((id, subject)) = fuel_folder_match(&folder, &chats) else {
+            continue;
+        };
+        if registry.iter().any(|group| group.addresses.contains(id)) {
+            continue;
+        }
+        let mut addresses = vec![id.clone()];
+        if let Ok(mut stmt) = db.prepare("SELECT alias FROM aliases WHERE chat = ?1") {
+            if let Ok(rows) = stmt.query_map([id], |row| row.get::<_, String>(0)) {
+                addresses.extend(rows.flatten());
+            }
+        }
+        tracing::info!(group = %subject, "fuel group seeded from its saved page");
+        registry.push(FuelGroupSource {
+            title: subject.clone(),
+            store: source.store.clone(),
+            addresses,
+            you: source.you.clone(),
+        });
+    }
+}
+
 pub(crate) fn fuel_follow(
     title: &str,
     messages: &[FuelMessage],
@@ -1688,7 +1790,10 @@ pub(crate) fn fuel_follow(
                 map.remove(&old);
             }
         }
-        registry.push(source);
+        registry.push(source.clone());
+        // Fix543: groups exported before the registry existed
+        // seed from their saved pages, then persist with it.
+        seed_fuel_registry(&mut registry, &source);
         save_fuel_registry(&registry);
     }
     for group in &registry {
@@ -2584,6 +2689,34 @@ mod tests {
         assert!(html.contains("animateCards"));
         assert!(html.contains("tablewrap"));
         assert!(!html.contains("https://cdn"));
+    }
+
+    #[test]
+    fn saved_fuel_page_folder_seeds_its_group() {
+        // Fix543: a group exported before the registry existed
+        // is seeded from its saved page folder, matched to the
+        // one chat whose subject lands in that folder.
+        let chats = vec![
+            (
+                "111@g.us".to_owned(),
+                "Huawei MS , Fuel Requests".to_owned(),
+            ),
+            (
+                "222@g.us".to_owned(),
+                "Multi Project Vehicle Refueling".to_owned(),
+            ),
+        ];
+        let folder = fuel_folder("Huawei MS , Fuel Requests");
+        let found = fuel_folder_match(&folder, &chats).unwrap();
+        assert_eq!(found.0, "111@g.us");
+        // No chat, and two chats landing in one folder, seed
+        // nothing rather than guessing the group.
+        assert!(fuel_folder_match("No Such Group", &chats).is_none());
+        let twins = vec![
+            ("111@g.us".to_owned(), "Fuel / A".to_owned()),
+            ("222@g.us".to_owned(), "Fuel _ A".to_owned()),
+        ];
+        assert!(fuel_folder_match(&fuel_folder("Fuel / A"), &twins).is_none());
     }
 
     #[test]
