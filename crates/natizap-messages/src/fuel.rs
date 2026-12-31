@@ -2745,6 +2745,21 @@ tr.detail>td{white-space:normal!important}
 .dbox,.dfield{min-width:0;overflow-wrap:anywhere}
 .dmono{overflow-wrap:anywhere}
 @media print{.detailwrap{position:static;width:auto;max-width:none}}
+/* fix548: minimum column widths - text wraps by words, never
+   vertical letters. Detail cards (fix545/547) unchanged. Root:
+   fix547 max-width + overflow-wrap:anywhere let the browser
+   squeeze text columns to one letter wide. */
+.tablewrap{overflow-x:auto!important}
+.tablewrap th,.tablewrap td{overflow-wrap:break-word!important;word-break:normal!important}
+td[data-col="group"],th[data-col="group"]{min-width:150px!important;width:160px!important;max-width:175px!important}
+td[data-col="driver"],th[data-col="driver"]{min-width:105px!important;width:120px!important;max-width:145px!important}
+td[data-col="sender"],th[data-col="sender"]{min-width:150px!important;width:170px!important;max-width:195px!important}
+td[data-col="approver"],th[data-col="approver"]{min-width:150px!important;width:170px!important;max-width:185px!important}
+td[data-col="project"],th[data-col="project"]{min-width:110px!important;width:130px!important;max-width:150px!important}
+td[data-col="region"],th[data-col="region"]{min-width:85px!important;width:100px!important;max-width:120px!important}
+td[data-col="station"],th[data-col="station"]{min-width:125px!important;width:140px!important;max-width:150px!important}
+td[data-col="mileage"],th[data-col="mileage"]{min-width:150px!important}
+td[data-col="distance"],th[data-col="distance"]{min-width:85px!important}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
 <div class="sub">Updated __GENERATED__ · <span id="refreshState">auto-refresh
@@ -3328,7 +3343,7 @@ setInterval(()=>{if(stopped)return;left--;
   const headerRow = thead ? thead.querySelector('tr') : null;
   if (!headerRow) return;
 
-  const LS_WIDTHS = 'fuelLive_colWidths_v6'; /* fix547: v5 widths stretched columns, ignore them */
+  const LS_WIDTHS = 'fuelLive_colWidths_v7'; /* fix548: drop any narrow widths saved under fix547 */
   const LS_DENSITY = 'fuelLive_rowDensity_v3';
   const LS_HEIGHT = 'fuelLive_tableHeight_v3';
 
@@ -3679,7 +3694,9 @@ mod tests {
         assert!(html.contains("data-col=\"project\""));
         assert!(html.contains("data-col=\"region\""));
         // Fix547: columns fit text, detail fits visible width.
-        assert!(html.contains("fuelLive_colWidths_v6"));
+        // Fix548: minimum widths, no vertical letters.
+        assert!(html.contains("fuelLive_colWidths_v7"));
+        assert!(html.contains("min-width:150px!important;width:160px"));
         assert!(html.contains("Fit columns"));
         assert!(html.contains("calc(100vw - 64px)"));
         assert!(html.contains("data-col=\"distance\""));
