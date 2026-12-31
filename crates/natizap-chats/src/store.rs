@@ -612,12 +612,26 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
         }
         None => None,
     };
+    // Existing badge cleanup (fix536): a lone unread whose
+    // preview is an incoming call is the old missed-call
+    // count (answered on another device included), not a
+    // message. A larger count holds messages and stands;
+    // marked-unread by hand is untouched.
+    let unread = match row.get::<_, u32>("unread")? {
+        1 if preview
+            .as_ref()
+            .is_some_and(|preview| preview.is_call() && !preview.from_me) =>
+        {
+            0
+        }
+        unread => unread,
+    };
     Ok(Chat {
         id: ChatId::new(&row.get::<_, String>("id")?),
         subject: row.get("subject")?,
         preview,
         active_at: row.get("active_at")?,
-        unread: row.get("unread")?,
+        unread,
         marked_unread: row.get("marked_unread")?,
         pinned_at: row.get("pinned_at")?,
         mute: row.get::<_, Option<i64>>("muted_until")?.map(|until| {

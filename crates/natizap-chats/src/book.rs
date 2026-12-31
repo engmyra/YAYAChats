@@ -71,6 +71,22 @@ pub(crate) struct Preview {
     pub(crate) deleted: bool,
 }
 
+impl Preview {
+    /// A call, missed or not, however it arrived: as a call
+    /// record, a call stub message, or a history preview. A
+    /// call is not a message and never counts unread (fix522,
+    /// fix536).
+    pub(crate) fn is_call(&self) -> bool {
+        matches!(
+            self.kind,
+            ContentKind::VoiceCall
+                | ContentKind::VideoCall
+                | ContentKind::MissedVoiceCall
+                | ContentKind::MissedVideoCall
+        )
+    }
+}
+
 /// How long a chat stays muted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mute {
@@ -1027,13 +1043,25 @@ impl ChatBook {
                     } else {
                         snapshot_at.unwrap_or(history.active_at)
                     };
+                    // The phone's count can carry the call
+                    // itself: a lone unread whose snapshot
+                    // preview is an incoming call (answered on
+                    // another device included) is that call,
+                    // not a message (fix536). A larger count
+                    // holds messages too and stands.
+                    let history_unread = match (history.unread, history.preview.as_ref()) {
+                        (Some(1), Some(preview)) if preview.is_call() && !preview.from_me => {
+                            Some(0)
+                        }
+                        (unread, _) => unread,
+                    };
                     let read_here = known_at.is_some()
                         && chat
                             .read_here_until
                             .is_some_and(|until| until >= evidence_at);
                     if read_here
                         && (current_by_activity || snapshot_at.is_none() || snapshot_at >= known_at)
-                        && (history.unread.is_some_and(|unread| unread > 0)
+                        && (history_unread.is_some_and(|unread| unread > 0)
                             || history.marked_unread == Some(true))
                     {
                         natizap_ui::log_note(
@@ -1043,7 +1071,7 @@ impl ChatBook {
                     match (snapshot_at, known_at) {
                         (Some(_), Some(_)) if current_by_activity => {
                             if !read_here {
-                                if let Some(unread) = history.unread {
+                                if let Some(unread) = history_unread {
                                     chat.unread = chat.unread.max(unread);
                                 }
                                 if let Some(marked) = history.marked_unread {
@@ -1058,7 +1086,7 @@ impl ChatBook {
                             // actually sent. A stub that carries none is
                             // silence, and silence keeps the counter the
                             // chat already holds.
-                            if let Some(unread) = history.unread
+                            if let Some(unread) = history_unread
                                 && (!read_here || unread == 0)
                             {
                                 chat.unread = unread;
@@ -1081,7 +1109,7 @@ impl ChatBook {
                             // every `Some`: `max` would work and read as a
                             // bug.
                             if !read_here {
-                                if let Some(unread) = history.unread {
+                                if let Some(unread) = history_unread {
                                     chat.unread = chat.unread.max(unread);
                                 }
                                 if let Some(marked) = history.marked_unread {
@@ -1194,7 +1222,20 @@ impl ChatBook {
                     let already_read = chat
                         .read_until
                         .is_some_and(|until| preview.sent_at <= until);
-                    if latest && (preview.from_me || on_screen) {
+                    if preview.is_call() {
+                        // A call stub arrives as a message too
+                        // (fix536): answered on another device,
+                        // declined, or missed, it previews but
+                        // never adds unread, and an outgoing
+                        // call does not read messages either.
+                        // An existing badge may be a message's
+                        // behind this preview, so it stands;
+                        // the stale call badge is cleaned at
+                        // load and in history counts (fix536).
+                        if latest && on_screen {
+                            chat.read_here_up_to(preview.sent_at);
+                        }
+                    } else if latest && (preview.from_me || on_screen) {
                         // Replying from any device, or reading as it arrives,
                         // reads the chat, as on mobile.
                         chat.unread = 0;
@@ -1442,6 +1483,7 @@ impl ChatBook {
                         && !chat.marked_unread
                         && let Some(preview) = &chat.preview
                         && !preview.from_me
+                        && !preview.is_call()
                         && chat.read_until.is_none_or(|until| preview.sent_at > until)
                     {
                         chat.unread = 1;
@@ -2989,6 +3031,47 @@ mod tests {
         book.apply(ChatChange::Call(chat.clone(), answered));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
     }
+
+    #[test]
+    fn a_call_stub_message_never_counts_unread() {
+        // fix536: a call also arrives as a stub message, and
+        // that path counted answered-elsewhere calls unread
+        // after fix522 closed the call-record path.
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        let call = |at: i64, from_me: bool| Preview {
+            kind: ContentKind::VoiceCall,
+            text: String::new(),
+            sent_at: at,
+            from_me,
+            author: None,
+            author_id: None,
+            id: Some(format!("C{at}")),
+            delivery: None,
+            deleted: false,
+        };
+        book.apply(ChatChange::Message(chat.clone(), call(10, false)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // A genuine message counts, and an outgoing call after
+        // it does not read it away.
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 20, false)));
+        book.apply(ChatChange::Message(chat.clone(), call(30, true)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // History whose lone unread is the incoming call
+        // itself does not resurrect the badge.
+        let mut fresh = ChatBook::default();
+        fresh.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(call(40, false)),
+                active_at: 40,
+                unread: Some(1),
+                ..HistoryChat::default()
+            },
+        ));
+        assert_eq!(fresh.get(&chat).map(|c| c.unread), Some(0));
+    }
+
     #[test]
     fn a_replayed_receipt_for_an_older_message_keeps_newer_unread() {
         let mut book = ChatBook::default();

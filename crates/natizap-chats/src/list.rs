@@ -1571,7 +1571,8 @@ fn stored_deleted_messages(messages_path: &Path) -> Vec<(ChatId, String)> {
         .collect()
 }
 
-/// Incoming messages stored for `addresses` after `after` and
+/// Incoming messages (calls filed as messages excluded,
+/// fix536) stored for `addresses` after `after` and
 /// after this account's latest own message there: what a stale
 /// mark-read replay does not cover. Read-only and best-effort,
 /// as `stored_lid_pairs`: no store yields none and the book's
@@ -1591,6 +1592,8 @@ fn stored_unread_count(messages_path: &Path, addresses: &[ChatId], after: i64) -
                     "SELECT COUNT(*) FROM messages
                  WHERE chat IN ({placeholders}) AND from_me = 0 AND deleted = 0
                    AND sent_at > ?
+                   AND kind NOT IN ('Voice call', 'Video call',
+                                    'Missed voice call', 'Missed video call')
                    AND sent_at > COALESCE(
                        (SELECT MAX(sent_at) FROM messages
                         WHERE chat IN ({placeholders}) AND from_me = 1), 0)"
@@ -2027,7 +2030,7 @@ fn handle(
                     if let Some((id, addresses, after)) = recount {
                         let messages_path = cache_path.with_file_name("messages.db");
                         if let Some(count) = stored_unread_count(&messages_path, &addresses, after)
-                            && count > 1
+                            && count > 0
                         {
                             book.apply(ChatChange::RecoverUnread(id, count));
                         }
