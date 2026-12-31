@@ -835,24 +835,69 @@ impl MessageStore {
     /// by change under savepoints, so the one bad change is
     /// dropped and named in the log and the rest land.
     pub(crate) fn apply(&mut self, changes: &[MessageChange]) -> rusqlite::Result<()> {
-        let mut orphaned: Vec<PathBuf> = Vec::new();
-        let refused = {
-            let tx = self.connection.transaction()?;
-            match apply_batch(&tx, changes, &mut orphaned) {
+        // A locked store is never a reason to drop a change: the
+        // wallet/topics connection and a backup write the same
+        // file, and a deferred transaction that read first fails
+        // its write upgrade at once ("database is locked") with
+        // no busy-timeout wait, which dropped a sending photo's
+        // row and left its acceptance with no local row to
+        // settle. Take the write lock up front (Immediate, so
+        // the busy timeout queues behind the other writer) and
+        // retry a busy refusal with a short backoff; only a
+        // real refusal goes to the isolated path, and a busy
+        // error there aborts back here for another whole retry
+        // instead of dropping the change it met.
+        let mut delay = Duration::from_millis(25);
+        for attempt in 0..12 {
+            let mut orphaned: Vec<PathBuf> = Vec::new();
+            let outcome = self.apply_once(changes, &mut orphaned);
+            match outcome {
                 Ok(()) => {
-                    tx.commit()?;
-                    None
+                    if attempt > 0 {
+                        natizap_ui::log_note(&format!(
+                            "message store batch landed after {} locked retries",
+                            attempt
+                        ));
+                    }
+                    remove_deleted_files(&orphaned);
+                    return Ok(());
                 }
+                Err(error) if store_locked(&error) && attempt < 11 => {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(500));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("the last attempt returns above")
+    }
+
+    fn apply_once(
+        &mut self,
+        changes: &[MessageChange],
+        orphaned: &mut Vec<PathBuf>,
+    ) -> rusqlite::Result<()> {
+        let refused = {
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            match apply_batch(&tx, changes, orphaned) {
+                Ok(()) => match tx.commit() {
+                    Ok(()) => None,
+                    Err(error) => Some(error),
+                },
                 // Dropped uncommitted: the whole batch rolls back
                 // here, then `apply_isolated` lands what it can.
                 Err(error) => Some(error),
             }
         };
         if let Some(error) = refused {
+            if store_locked(&error) {
+                return Err(error);
+            }
             orphaned.clear();
-            self.apply_isolated(changes, &mut orphaned, &error)?;
+            self.apply_isolated(changes, orphaned, &error)?;
         }
-        remove_deleted_files(&orphaned);
         Ok(())
     }
 
@@ -871,7 +916,9 @@ impl MessageStore {
         orphaned: &mut Vec<PathBuf>,
         first_error: &rusqlite::Error,
     ) -> rusqlite::Result<()> {
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut kept = 0_usize;
         let mut dropped = 0_usize;
         let mut rebuilt = false;
@@ -882,6 +929,13 @@ impl MessageStore {
                     kept += 1;
                 }
                 Err(error) => {
+                    // Locked is transient, not a bad change:
+                    // abort (the transaction rolls back) so the
+                    // caller retries the whole batch; dropping
+                    // it here lost a sending row for good.
+                    if store_locked(&error) {
+                        return Err(error);
+                    }
                     // Only a constraint refusal can be the search
                     // index; rebuilding it for any other error
                     // (a parameter count, say) blocked the worker
@@ -1044,6 +1098,15 @@ fn describe(change: &MessageChange) -> String {
             format!("media rest id={message_id}")
         }
     }
+}
+
+/// Another connection holds the store's write lock right now:
+/// worth waiting and retrying, never dropping a change for.
+fn store_locked(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 /// A store error with its extended code: the plain display of a

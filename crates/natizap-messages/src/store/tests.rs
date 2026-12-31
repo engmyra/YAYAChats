@@ -1886,3 +1886,36 @@ fn a_call_answered_on_the_phone_corrects_its_missed_bubble() -> rusqlite::Result
     ));
     Ok(())
 }
+
+#[test]
+fn a_locked_store_retries_instead_of_dropping_the_change() -> rusqlite::Result<()> {
+    // Regression: "database is locked" dropped a sending
+    // photo's row, and its acceptance then had no local row
+    // to settle. Another connection (wallet/topics, backup)
+    // holding the write lock briefly must only delay the
+    // batch, never lose it.
+    let path =
+        std::env::temp_dir().join(format!("yayachats-locked-store-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut store = MessageStore::open(&path)?;
+    // Short busy wait, so the retry loop is what carries the
+    // batch past the holder, not one long queue.
+    store
+        .connection
+        .busy_timeout(std::time::Duration::from_millis(50))?;
+    let holder = Connection::open(&path)?;
+    holder.execute_batch("BEGIN IMMEDIATE")?;
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let _ = holder.execute_batch("COMMIT");
+    });
+    let mut sending = message("1@lid", "local-8", 10, "photo");
+    sending.from_me = true;
+    store.apply(&[MessageChange::Sending(sending)])?;
+    releaser.join().expect("releaser thread");
+    let chats = [ChatId::new("1@lid")];
+    assert_eq!(texts(&store.latest(&chats, 10)?), [Some("photo")]);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
