@@ -64,7 +64,7 @@ pub(crate) fn db_key(path: &Path) -> rusqlite::Result<String> {
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     Ok(hex)
 }
-pub(crate) fn apply_key(connection: &Connection, path: &Path) -> rusqlite::Result<()> {
+pub(crate) fn apply_key(connection: &rusqlite::Connection, path: &Path) -> rusqlite::Result<()> {
     let key = db_key(path)?;
     connection.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
     // Plaintext store from before fix555: encrypt in place.
