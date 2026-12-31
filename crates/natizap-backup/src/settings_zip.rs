@@ -121,6 +121,9 @@ struct TopicState {
     created_at: i64,
     #[serde(default)]
     archived: bool,
+    /// Pinned to the top of the wallet list (fix509).
+    #[serde(default)]
+    pinned: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -371,7 +374,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
             account.message_notes = rows.filter_map(Result::ok).collect();
         }
         let topics = db
-            .prepare("SELECT id, name, color, created_at, archived FROM topics")
+            .prepare("SELECT id, name, color, created_at, archived, pinned FROM topics")
             .and_then(|mut statement| {
                 statement
                     .query_map([], |row| {
@@ -381,6 +384,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
                             color: row.get(2)?,
                             created_at: row.get(3)?,
                             archived: row.get::<_, i64>(4)? != 0,
+                            pinned: row.get::<_, i64>(5)? != 0,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -396,6 +400,7 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
                                     color: row.get(2)?,
                                     created_at: row.get(3)?,
                                     archived: false,
+                                    pinned: false,
                                 })
                             })?
                             .collect::<rusqlite::Result<Vec<_>>>()
@@ -658,7 +663,8 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL, color TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
-                    archived INTEGER NOT NULL DEFAULT 0);
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE IF NOT EXISTS topic_messages (
                     topic_id INTEGER NOT NULL, chat TEXT NOT NULL,
                     message_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
@@ -676,6 +682,10 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                 [],
             );
             let _ = db.execute(
+                "ALTER TABLE topics ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = db.execute(
                 "ALTER TABLE topic_messages ADD COLUMN album_group TEXT",
                 [],
             );
@@ -690,16 +700,23 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                     )
                     .ok();
                 let id = match existing {
-                    Some(id) => id,
+                    Some(id) => {
+                        let _ = db.execute(
+                            "UPDATE topics SET pinned = ?2 WHERE id = ?1",
+                            rusqlite::params![id, i64::from(topic.pinned)],
+                        );
+                        id
+                    }
                     None => {
                         let _ = db.execute(
-                            "INSERT INTO topics (name, color, created_at, archived)
-                             VALUES (?1, ?2, ?3, ?4)",
+                            "INSERT INTO topics (name, color, created_at, archived, pinned)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
                             rusqlite::params![
                                 topic.name,
                                 topic.color,
                                 topic.created_at,
-                                i64::from(topic.archived)
+                                i64::from(topic.archived),
+                                i64::from(topic.pinned)
                             ],
                         );
                         db.last_insert_rowid()

@@ -36,6 +36,10 @@ pub struct Topic {
     pub created_at: i64,
     /// Archived topics hide from the list (fix490) until shown.
     pub archived: bool,
+    /// Pinned wallets stand at the top (fix509), above the
+    /// last-message order; pinned ones keep that order among
+    /// themselves.
+    pub pinned: bool,
 }
 
 impl Topic {
@@ -151,7 +155,8 @@ fn open(path: &Path) -> Option<Connection> {
             name TEXT NOT NULL,
             color TEXT NOT NULL,
             created_at INTEGER NOT NULL,
-            archived INTEGER NOT NULL DEFAULT 0
+            archived INTEGER NOT NULL DEFAULT 0,
+            pinned INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS topic_messages (
             topic_id INTEGER NOT NULL,
@@ -199,6 +204,21 @@ fn open(path: &Path) -> Option<Connection> {
     if !has_archived {
         let _ = db.execute(
             "ALTER TABLE topics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+    }
+    // fix509: pinned wallets stand at the top of the list.
+    let has_pinned = db
+        .prepare("PRAGMA table_info(topics)")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .is_ok_and(|columns| columns.iter().any(|column| column == "pinned"));
+    if !has_pinned {
+        let _ = db.execute(
+            "ALTER TABLE topics ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
             [],
         );
     }
@@ -271,12 +291,13 @@ impl TopicBook {
         };
         let Ok(mut statement) = db.prepare(
             "SELECT t.id, t.name, t.color, t.created_at,
-                    COUNT(DISTINCT COALESCE(tm.album_group, tm.message_id)), MAX(m.sent_at), t.archived
+                    COUNT(DISTINCT COALESCE(tm.album_group, tm.message_id)), MAX(m.sent_at), t.archived, t.pinned
              FROM topics t
              LEFT JOIN topic_messages tm ON tm.topic_id = t.id
              LEFT JOIN messages m ON m.chat = tm.chat AND m.id = tm.message_id
              GROUP BY t.id
-             ORDER BY MAX(m.sent_at) IS NULL, MAX(m.sent_at) DESC,
+             ORDER BY t.pinned DESC,
+                      MAX(m.sent_at) IS NULL, MAX(m.sent_at) DESC,
                       t.created_at DESC, t.id DESC",
         ) else {
             return;
@@ -290,6 +311,7 @@ impl TopicBook {
                 count: usize::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
                 last_received: row.get(5)?,
                 archived: row.get::<_, i64>(6)? != 0,
+                pinned: row.get::<_, i64>(7)? != 0,
             })
         }) {
             self.topics = rows.filter_map(Result::ok).collect();
@@ -366,6 +388,19 @@ impl TopicBook {
             let _ = db.execute(
                 "UPDATE topics SET archived = ?2 WHERE id = ?1",
                 params![id, i64::from(archived)],
+            );
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Pins or unpins a wallet (fix509): pinned wallets stand
+    /// at the top, newest last message first among themselves.
+    pub fn set_pinned(&mut self, id: i64, pinned: bool, cx: &mut Context<Self>) {
+        if let Some(db) = open(&self.path) {
+            let _ = db.execute(
+                "UPDATE topics SET pinned = ?2 WHERE id = ?1",
+                params![id, i64::from(pinned)],
             );
         }
         self.reload();
@@ -1199,6 +1234,15 @@ impl TopicsPane {
                             .text_color(rgb(theme.text))
                             .child(topic.name.clone()),
                     )
+                    .when(topic.pinned, |row| {
+                        row.child(
+                            svg()
+                                .path(Icon::Pin.path())
+                                .size(px(13.0))
+                                .flex_none()
+                                .text_color(rgb(theme.accent)),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(12.0))
@@ -1273,6 +1317,31 @@ impl TopicsPane {
                 .flex_wrap()
                 .items_center()
                 .gap_1()
+                .child(
+                    Button::new(SharedString::from(format!("topic-pin-{id}")))
+                        .icon(Icon::Pin)
+                        .label(if topic.pinned {
+                            cx.tr("Unpin")
+                        } else {
+                            cx.tr("Pin to top")
+                        })
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
+                            pane.actions_for = None;
+                            let pinned = pane
+                                .book
+                                .read(cx)
+                                .topics()
+                                .iter()
+                                .find(|topic| topic.id == id)
+                                .is_some_and(|topic| topic.pinned);
+                            pane.book
+                                .update(cx, |book, cx| book.set_pinned(id, !pinned, cx));
+                            cx.notify();
+                        })),
+                )
                 .child(
                     Button::new(SharedString::from(format!("topic-rename-{id}")))
                         .icon(Icon::Edit)
@@ -3885,6 +3954,7 @@ mod export_tests {
             last_received: Some(100),
             created_at: 1,
             archived: false,
+            pinned: false,
         };
         let entry = TopicEntry {
             topic_id: 1,
