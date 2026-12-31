@@ -56,7 +56,27 @@ impl Root {
             // docked as the fixed right panel in place of the empty
             // "pick a task" area.
             _ if self.place == Place::Topics => match &self.places.topics_detail {
-                Some(detail) => area.child(div().flex_1().min_h_0().child(detail.clone())),
+                Some(detail) => area.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(detail.clone())
+                        // A wallet Preview stands over the
+                        // Wallet (fix510): the focused view
+                        // draws only its viewer there.
+                        .when(
+                            self.focused_view().read(cx).has_overlay(),
+                            |pane| {
+                                pane.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(self.focused_view()),
+                                )
+                            },
+                        ),
+                ),
                 None => area.child(home(self.place, *cx.theme(), cx)),
             },
             _ if self.place == Place::Tasks => match &self.places.tasks_detail {

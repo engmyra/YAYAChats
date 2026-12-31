@@ -79,12 +79,11 @@ fn keep_downloaded(items: &mut Vec<Shelved>, current: &str) {
 }
 
 impl ConversationView {
-    /// Opens saved wallet messages in the normal viewer
-    /// (fix508): an album (`ids` several) as its own carousel
-    /// -- grid strip, reply, forward and go-to-message as in
-    /// a chat -- standing on `at`; one file as its bubble
-    /// would open it, a photo among its chat's media, a
-    /// document in the reader.
+    /// Opens saved wallet messages in the normal viewer over
+    /// the Wallet (fix508, scoped fix510): an album (`ids`
+    /// several) shows this album's photos only, standing on
+    /// `at`; one file shows just this file -- never the rest
+    /// of its chat's media, and never a trip to Chats.
     pub fn view_saved(
         &mut self,
         ids: Vec<String>,
@@ -92,6 +91,7 @@ impl ConversationView {
         chats: Vec<ChatId>,
         cx: &mut Context<Self>,
     ) {
+        self.wallet_preview = true;
         let library = self.log.read(cx).library(chats.clone(), cx);
         cx.spawn(async move |this, cx| {
             let library = library.await;
@@ -105,9 +105,10 @@ impl ConversationView {
                 else {
                     return;
                 };
-                if ids.len() > 1 {
-                    // The album alone is the strip, in album
-                    // order, as its bubble's grid stands.
+                if matches!(open.fetch.kind, ContentKind::Photo | ContentKind::Video) {
+                    // Exactly the saved item is the strip
+                    // (fix510): the album's photos in album
+                    // order, or the one file alone.
                     let mut album: Vec<Shelved> = Vec::new();
                     for id in &ids {
                         if let Some(item) = shelf
@@ -118,8 +119,6 @@ impl ConversationView {
                         }
                     }
                     this.open_carousel_on(&open, chats, album, cx);
-                } else if matches!(open.fetch.kind, ContentKind::Photo | ContentKind::Video) {
-                    this.open_carousel(&open, chats, cx);
                 } else {
                     this.open_media(&open, cx);
                 }
@@ -877,7 +876,7 @@ impl ConversationView {
         // Go to message likewise: the shelf names its chat once
         // read, and the attachment's own origin names it before
         // that. A status item has no message in a chat to go to.
-        let going_to = keepable
+        let going_to = (keepable && !self.wallet_preview)
             .then(|| {
                 carousel
                     .at()
@@ -917,7 +916,7 @@ impl ConversationView {
                     .text_color(rgb(theme.muted))
                     .children(place),
             )
-            .children(bubble.clone().map(|bubble| {
+            .children(bubble.clone().filter(|_| !self.wallet_preview).map(|bubble| {
                 bar_button("carousel-reply", Icon::Reply, cx.tr("Reply")).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.close_carousel(cx);

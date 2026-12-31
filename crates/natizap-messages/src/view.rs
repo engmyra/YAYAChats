@@ -281,6 +281,10 @@ pub struct ConversationView {
     reader_in_tab: bool,
     /// The photo or video open over the window, among the chat's others.
     carousel: Option<Carousel>,
+    /// A wallet Preview stands over the Wallet (fix510): this
+    /// view draws only its viewer, never the chat behind it,
+    /// and closing it leaves the Wallet showing.
+    wallet_preview: bool,
     /// The search in the open chat, while its bar shows.
     find: Option<find::Find>,
     /// Only some people's messages showing, while its bar shows.
@@ -743,6 +747,7 @@ impl ConversationView {
             pending_document_tab: false,
             reader_in_tab: false,
             carousel: None,
+            wallet_preview: false,
             find: None,
             contact_filter: None,
             shown_items: Arc::from([]),
@@ -1192,6 +1197,32 @@ impl ConversationView {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        // A wallet Preview (fix510) draws only the viewer over
+        // the Wallet: no chat behind it, and closing the viewer
+        // returns to the Wallet, never to Chats.
+        if self.wallet_preview {
+            if self.carousel.is_none()
+                && self.pdf.is_none()
+                && self.viewing.is_none()
+                && self.pending_document.is_none()
+            {
+                self.wallet_preview = false;
+            } else {
+                return div()
+                    .size_full()
+                    .relative()
+                    .children(self.picture_viewer(window, cx))
+                    .children(self.pdf_viewer(window, cx))
+                    .children(if self.editing_photo.is_none() {
+                        self.carousel_view(window, cx)
+                    } else {
+                        None
+                    })
+                    .children(self.photo_editor_view(window, cx))
+                    .children(self.media_notice_pill(window, cx))
+                    .into_any_element();
+            }
+        }
         self.gif_tray.retired.free(window);
         // An edit given up, or a refused one reopening (fix443):
         // the composer is refilled with the draft from before the

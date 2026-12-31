@@ -72,9 +72,10 @@ impl Root {
                 });
             })
             .detach();
-            // A wallet Preview (fix508) opens the normal chat
-            // viewer: album carousel with strip/reply/forward/
-            // go-to-message, file as its bubble opens it.
+            // A wallet Preview (fix508) opens the viewer over
+            // the Wallet itself (fix510): this album's photos
+            // only, or just this file; the place stays Wallet,
+            // so closing it returns here, never to Chats.
             let preview_rows = self.chats.clone();
             cx.subscribe(&detail, move |root, _, preview: &TopicPreviewOpened, cx| {
                 let addresses = preview_rows
@@ -86,7 +87,6 @@ impl Root {
                     .chain(preview_rows.read(cx).locked().iter())
                     .find(|row| row.id == preview.chat || row.addresses.contains(&preview.chat))
                     .map_or_else(|| vec![preview.chat.clone()], |row| row.addresses.to_vec());
-                root.place = Place::Chats;
                 root.focused_view().update(cx, |conversation, cx| {
                     conversation.view_saved(
                         preview.message_ids.clone(),
@@ -146,6 +146,11 @@ impl Root {
                 },
             )
             .detach();
+            // The wallet Preview viewer lives in the focused
+            // conversation view; its opening/closing must
+            // redraw the Wallet area that hosts it (fix510).
+            let preview_view = self.focused_view();
+            cx.observe(&preview_view, |_, _, cx| cx.notify()).detach();
             self.places.topics = Some(pane);
             self.places.topics_detail = Some(detail);
         }
