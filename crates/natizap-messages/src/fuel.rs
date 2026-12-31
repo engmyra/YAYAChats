@@ -1295,7 +1295,8 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// Fix518: filtered summary table (by station/vehicle/sender/
 /// approver/status/date/driver/project) with sort, top-N,
 /// share %, show/hide and summary CSV export; follows every
-/// filter and saved view.
+/// filter and saved view. Fix519: Station Summary cards
+/// prominent like Vehicle Summary, same filtered rows.
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -1405,6 +1406,7 @@ body.light .chart{background:#fff;border-color:#c9d2e6}
 .summary{background:#16233f;border:2px solid #2f7de1;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;margin-bottom:12px}
 body.light .summary{background:#eaf1fe;border-color:#2f7de1}
 .summary h3{margin:0;font-size:14px}.summary .bar{margin:8px 0}
+.summary h3.station{margin:2px 0 8px}
 .summary td.num,.summary th.num{text-align:right}
 tr.subtotal td{background:#1d2a47;font-weight:bold}
 body.light tr.subtotal td{background:#dbe6fb}
@@ -1436,6 +1438,8 @@ local file, voucher text inside — do not share outside trusted people</div>
 <button id="sumCsv">Export summary CSV</button>
 </div>
 <div class="cards" id="vehicleSummary"></div>
+<h3 class="station">⛽ Station Summary <span class="sub">filtered, duplicates counted once</span></h3>
+<div class="cards" id="stationSummary"></div>
 <div id="summary"></div>
 </div>
 <div class="bar">
@@ -1566,6 +1570,19 @@ function renderSummary(rows,counted,sum){
     `${num(g.confirmed)} L · K ${num(g.cost)}`+
     `${g.pending?' · ⏳ '+g.pending+' pending':''}</span></div>`).join('')||
     '<span class="sub">No vehicles match the filters</span>';
+  const sta={}, staTotal=sum(counted,cost);
+  for(const r of rows){const g=sta[r.station||'Unconfirmed']||
+    (sta[r.station||'Unconfirmed']={name:r.station||'Unconfirmed',
+      requests:0,confirmed:0,cost:0,pending:0});
+    g.requests++;if(r.status==='Pending')g.pending++;
+    if(r.count!==0){g.confirmed+=r.confirmed||0;g.cost+=cost(r)||0;}}
+  $('stationSummary').innerHTML=Object.values(sta)
+    .sort((a,b)=>b.cost-a.cost).slice(0,8).map(g=>
+    `<div class="card"><b>${esc(g.name)}</b><span>${g.requests} requests · `+
+    `${num(g.confirmed)} L · K ${num(g.cost)}`+
+    `${staTotal?' · '+num(g.cost/staTotal*100,1)+'%':''}`+
+    `${g.pending?' · ⏳ '+g.pending+' pending':''}</span></div>`).join('')||
+    '<span class="sub">No stations match the filters</span>';
   const groups={};
   for(const r of rows){const k=r[by]||'—';
     const g=groups[k]||(groups[k]={name:k,requests:0,pending:0,approved:0,
@@ -1859,5 +1876,7 @@ mod tests {
         assert!(html.contains("sumBy"));
         assert!(html.contains("Export summary CSV"));
         assert!(html.contains("Vehicle Summary"));
+        assert!(html.contains("Station Summary"));
+        assert!(html.contains("stationSummary"));
     }
 }
