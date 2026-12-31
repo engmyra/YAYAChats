@@ -2726,6 +2726,25 @@ th[data-sort].sort-desc::after {
   font-size: 10px;
   color: var(--accent, #2563eb);
 }
+
+/* fix547: columns fit their text (no stretched Driver column),
+   detail box fits the visible width, not the whole table. */
+.tablewrap table{width:auto!important;min-width:0!important;table-layout:auto!important}
+.tablewrap th,.tablewrap td{width:auto!important}
+td[data-col="group"],th[data-col="group"]{max-width:175px!important;white-space:normal!important;overflow-wrap:anywhere}
+td[data-col="driver"],th[data-col="driver"]{max-width:145px!important;white-space:normal!important;overflow-wrap:anywhere}
+td[data-col="sender"],th[data-col="sender"]{max-width:195px!important;white-space:normal!important;overflow-wrap:anywhere}
+td[data-col="approver"],th[data-col="approver"]{width:auto!important;max-width:185px!important;white-space:normal!important;overflow-wrap:anywhere}
+td[data-col="project"],th[data-col="project"]{max-width:150px!important;white-space:normal!important;overflow-wrap:anywhere}
+td[data-col="region"],th[data-col="region"]{max-width:120px!important;white-space:normal!important;overflow-wrap:anywhere}
+td[data-col="station"],th[data-col="station"]{max-width:150px!important;white-space:normal!important}
+td[data-col="mileage"],th[data-col="mileage"]{white-space:nowrap!important}
+tr.detail>td{white-space:normal!important}
+.detailwrap{position:sticky;left:10px;width:min(1180px,calc(100vw - 64px));max-width:calc(100vw - 64px);box-sizing:border-box}
+.dgrid{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.dbox,.dfield{min-width:0;overflow-wrap:anywhere}
+.dmono{overflow-wrap:anywhere}
+@media print{.detailwrap{position:static;width:auto;max-width:none}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
 <div class="sub">Updated __GENERATED__ · <span id="refreshState">auto-refresh
@@ -3309,7 +3328,7 @@ setInterval(()=>{if(stopped)return;left--;
   const headerRow = thead ? thead.querySelector('tr') : null;
   if (!headerRow) return;
 
-  const LS_WIDTHS = 'fuelLive_colWidths_v5';
+  const LS_WIDTHS = 'fuelLive_colWidths_v6'; /* fix547: v5 widths stretched columns, ignore them */
   const LS_DENSITY = 'fuelLive_rowDensity_v3';
   const LS_HEIGHT = 'fuelLive_tableHeight_v3';
 
@@ -3345,7 +3364,7 @@ setInterval(()=>{if(stopped)return;left--;
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.id = 'resetColWidths';
-    resetBtn.textContent = 'Reset widths';
+    resetBtn.textContent = 'Fit columns'; resetBtn.title = 'Auto-fit every column to its text';
 
     wrap.appendChild(dLabel);
     wrap.appendChild(hLabel);
@@ -3659,6 +3678,10 @@ mod tests {
         assert!(html.contains("details.drop:not(#drop-cols)"));
         assert!(html.contains("data-col=\"project\""));
         assert!(html.contains("data-col=\"region\""));
+        // Fix547: columns fit text, detail fits visible width.
+        assert!(html.contains("fuelLive_colWidths_v6"));
+        assert!(html.contains("Fit columns"));
+        assert!(html.contains("calc(100vw - 64px)"));
         assert!(html.contains("data-col=\"distance\""));
         assert!(html.contains("animateCards"));
         assert!(html.contains("tablewrap"));
