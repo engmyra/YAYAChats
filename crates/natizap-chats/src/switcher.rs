@@ -15,6 +15,7 @@ use natizap_ui::text_input::{Down, Submit, Up};
 use natizap_ui::theme::ActiveTheme as _;
 use natizap_ui::{BadgeTone, Icon, TextInput, Tr as _, avatar, badge, count_label, dialog, fill};
 
+use crate::crm::CrmBook;
 use crate::list::{ChatList, ChatRow};
 use crate::picker::PickerDismissed;
 use crate::view::ChatSelected;
@@ -163,9 +164,13 @@ impl ChatSwitcher {
         if typed.is_empty() || "new group".contains(&typed) {
             choices.push(Choice::NewGroup);
         }
-        choices.extend(ranked(chats(), query, list).into_iter().map(Choice::Chat));
         choices.extend(
-            people(list.names(), &known, query, list)
+            ranked(chats(), query, &list.crm.borrow())
+                .into_iter()
+                .map(Choice::Chat),
+        );
+        choices.extend(
+            people(list.names(), &known, query, &list.crm.borrow())
                 .into_iter()
                 .map(Choice::Person),
         );
@@ -409,7 +414,7 @@ fn people(
     names: &HashMap<ChatId, PersonName>,
     known: &HashSet<&ChatId>,
     query: &str,
-    list: &ChatList,
+    notes: &CrmBook,
 ) -> Vec<PersonChosen> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -438,7 +443,7 @@ fn people(
             let lower = saved.to_lowercase();
             // The notes kept about them find them too (fix458).
             (lower.contains(&query)
-                || list.crm_matches(std::slice::from_ref(address), &query))
+                || notes.matches(std::slice::from_ref(address), &query))
             .then(|| {
                 (
                     !lower.starts_with(&query),
@@ -480,12 +485,12 @@ fn typed_number(query: &str) -> Option<ChatId> {
 fn ranked<'a>(
     rows: impl Iterator<Item = &'a ChatRow>,
     query: &str,
-    list: &ChatList,
+    notes: &CrmBook,
 ) -> Vec<ChatRow> {
     let query = query.trim().to_lowercase();
     let (mut starting, rest): (Vec<ChatRow>, Vec<ChatRow>) = rows
         // Name, number, or the notes kept about the chat (fix458).
-        .filter(|row| row.matches(&query) || list.crm_matches(&row.addresses, &query))
+        .filter(|row| row.matches(&query) || notes.matches(&row.addresses, &query))
         .cloned()
         .partition(|row| !query.is_empty() && row.title.to_lowercase().starts_with(&query));
     starting.extend(rest);
@@ -600,7 +605,7 @@ mod tests {
     }
 
     fn titles(rows: &[ChatRow], query: &str) -> Vec<String> {
-        ranked(rows.iter(), query)
+        ranked(rows.iter(), query, &CrmBook::default())
             .iter()
             .map(|row| row.title.to_string())
             .collect()
@@ -629,7 +634,7 @@ mod tests {
             (ChatId::new("123@lid"), person(Some("Ana Lid"))),
         ]);
         let titles = |known: &HashSet<&ChatId>| -> Vec<String> {
-            people(&names, known, "ana")
+            people(&names, known, "ana", &CrmBook::default())
                 .iter()
                 .map(|person| person.title.to_string())
                 .collect()
