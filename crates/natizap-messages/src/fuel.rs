@@ -1298,6 +1298,9 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// share %, show/hide and summary CSV export; follows every
 /// filter and saved view. Fix519: Station Summary cards
 /// prominent like Vehicle Summary, same filtered rows.
+/// Fix523: white/black grid style like Boss screenshot
+/// (white page, light-grey header, thin grid, NO. column,
+/// selected row lit); Black toggle inverts the same grid.
 /// Fix521: Station/Vehicle Summary on its own page (tab,
 /// #summary) inside the same file; the filter bar stays
 /// visible on both pages so filters carry over and can be
@@ -1376,49 +1379,67 @@ pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
 const FUEL_HTML: &str = r##"<!doctype html><html><head><meta charset="utf-8">
 <title>⛽ __TITLE__ - Fuel live</title>
 <style>
-body{font-family:system-ui,sans-serif;background:#0f1420;color:#e8ecf4;margin:16px}
-h1{font-size:20px;margin:0 0 4px}.sub{color:#93a0b8;font-size:12px;margin-bottom:12px}
-.cards{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
-.card{background:#1a2233;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;min-width:130px}
-.card b{font-size:20px;display:block}.card span{color:#93a0b8;font-size:12px}
-.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
-input,select,button{background:#1a2233;color:#e8ecf4;border:1px solid #2b3650;border-radius:8px;padding:7px 10px}
-button{cursor:pointer}table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:7px 8px;border-bottom:1px solid #232d45;text-align:left;vertical-align:top}
-th{color:#93a0b8;position:sticky;top:0;background:#0f1420}
-tr.row{cursor:pointer}tr.row:hover{background:#16203a}
-.st{padding:2px 8px;border-radius:99px;font-size:11px;white-space:nowrap}
-.Pending{background:#5a4510}.Approved{background:#14406e}.Collected{background:#14532d}.Duplicate{background:#5b1d1d}
-.detail{background:#141b2c;color:#c6d0e4;white-space:pre-wrap;font-size:12px}
-details.drop{position:relative}details.drop summary{background:#1a2233;border:1px solid #2b3650;
-border-radius:8px;padding:7px 10px;cursor:pointer;list-style:none}
-details.drop .menu{position:absolute;z-index:5;background:#1a2233;border:1px solid #2b3650;
-border-radius:8px;padding:8px;max-height:240px;overflow:auto;min-width:180px}
+/* fix523: white/black grid like Boss screenshot - white page,
+   light-grey header, thin grid lines, square corners;
+   Black toggle inverts to black/white, same grid. */
+body{font-family:Arial,system-ui,sans-serif;background:#fff;color:#111;margin:12px;font-size:13px}
+h1{font-size:18px;margin:0 0 4px;color:#000}.sub{color:#666;font-size:12px;margin-bottom:10px}
+.cards{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.card{background:#fff;border:1px solid #d9d9d9;border-radius:2px;padding:8px 12px;min-width:120px}
+.card b{font-size:19px;display:block;color:#000}.card span{color:#666;font-size:12px}
+.bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+input,select,button{background:#fff;color:#111;border:1px solid #c8c8c8;border-radius:2px;padding:5px 8px;font-size:13px}
+button{cursor:pointer}button:hover{background:#f0f0f0}
+table{width:100%;border-collapse:collapse;font-size:13px;border:1px solid #d9d9d9;background:#fff}
+th,td{padding:5px 8px;border-right:1px solid #e6e6e6;border-bottom:1px solid #e6e6e6;text-align:left;vertical-align:top}
+th{background:#f5f5f5;color:#222;font-weight:600;position:sticky;top:0;border-bottom:1px solid #d9d9d9;white-space:nowrap}
+td.no,td.selc{text-align:center;color:#444;width:34px}
+tr.row{cursor:pointer;background:#fff}tr.row:hover td{background:#f5f5f5}
+tr.row.selected td{background:#cfe8fc}
+.st{padding:1px 7px;border:1px solid #888;border-radius:99px;font-size:11px;white-space:nowrap;background:#fff;color:#111}
+.Approved{background:#e8e8e8}.Collected{background:#111;color:#fff;border-color:#111}
+.Duplicate{background:#fff;border:2px solid #111;font-weight:bold}
+.detail{background:#fafafa;color:#111;white-space:pre-wrap;font-size:12px}
+details.drop{position:relative}details.drop summary{background:#fff;border:1px solid #c8c8c8;
+border-radius:2px;padding:5px 8px;cursor:pointer;list-style:none}
+details.drop .menu{position:absolute;z-index:5;background:#fff;border:1px solid #c8c8c8;
+border-radius:2px;padding:6px;max-height:240px;overflow:auto;min-width:180px;box-shadow:0 2px 8px rgba(0,0,0,.18)}
 details.drop label{display:block;padding:3px 4px;white-space:nowrap;cursor:pointer}
-.cal{display:flex;gap:4px;align-items:center}.cal span{color:#93a0b8;font-size:12px}
-body.light{background:#f4f6fb;color:#17203a}
-body.light .card,body.light input,body.light select,body.light button,
-body.light details.drop summary,body.light details.drop .menu{background:#fff;color:#17203a;border-color:#c9d2e6}
-body.light th{background:#f4f6fb;color:#52607c}body.light td{border-color:#dde3f0}
-body.light .detail{background:#e9edf7;color:#2c3a5c}body.light .sub{color:#52607c}
-.charts{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
-.chart{background:#1a2233;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;min-width:240px;flex:1}
-body.light .chart{background:#fff;border-color:#c9d2e6}
-.chart h3{margin:0 0 8px;font-size:13px;color:#93a0b8}
+details.drop label:hover{background:#f0f0f0}
+.cal{display:flex;gap:4px;align-items:center}.cal span{color:#666;font-size:12px}
+.charts{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.chart{background:#fff;border:1px solid #d9d9d9;border-radius:2px;padding:8px 12px;min-width:240px;flex:1}
+.chart h3{margin:0 0 8px;font-size:13px;color:#333}
 .barrow{display:flex;align-items:center;gap:8px;font-size:12px;margin:3px 0}
 .barrow span{width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.barfill{height:12px;background:#2f7de1;border-radius:4px;min-width:2px}
-.old{color:#ff7b72;font-weight:bold}
-.summary{background:#16233f;border:2px solid #2f7de1;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;margin-bottom:12px}
-body.light .summary{background:#eaf1fe;border-color:#2f7de1}
-.summary h3{margin:0;font-size:14px}.summary .bar{margin:8px 0}
+.barfill{height:11px;background:#111;border-radius:1px;min-width:2px}
+.old{color:#000;font-weight:bold;text-decoration:underline}
+.summary{background:#fff;border:1px solid #d9d9d9;border-top:3px solid #111;border-radius:2px;padding:10px 12px;margin-bottom:10px}
+.summary h3{margin:0;font-size:14px;color:#000}.summary .bar{margin:8px 0}
 .summary h3.station{margin:2px 0 8px}
 .summary td.num,.summary th.num{text-align:right}
-tr.subtotal td{background:#1d2a47;font-weight:bold}
-body.light tr.subtotal td{background:#dbe6fb}
-.tabs{display:flex;gap:8px;margin-bottom:12px}
-.tabs button{font-size:14px;padding:9px 16px}
-.tabs button.active{background:#2f7de1;color:#fff;border-color:#2f7de1;font-weight:bold}
+tr.subtotal td{background:#f0f0f0;font-weight:bold}
+.tabs{display:flex;gap:6px;margin-bottom:10px}
+.tabs button{font-size:14px;padding:7px 14px}
+.tabs button.active{background:#111;color:#fff;border-color:#111;font-weight:bold}
+body.dark{background:#000;color:#f2f2f2}body.dark h1,body.dark .card b,
+body.dark .summary h3{color:#fff}body.dark .sub,body.dark .card span,
+body.dark .cal span{color:#aaa}
+body.dark .card,body.dark .chart,body.dark .summary,body.dark table,
+body.dark details.drop summary,body.dark details.drop .menu{background:#111;border-color:#444}
+body.dark input,body.dark select,body.dark button{background:#111;color:#f2f2f2;border-color:#555}
+body.dark button:hover,body.dark details.drop label:hover{background:#222}
+body.dark th{background:#1c1c1c;color:#eee;border-color:#444}
+body.dark td{border-color:#333}body.dark td.no,body.dark td.selc{color:#bbb}
+body.dark tr.row{background:#000}body.dark tr.row:hover td{background:#1c1c1c}
+body.dark tr.row.selected td{background:#33475e}
+body.dark .st{background:#000;color:#f2f2f2;border-color:#888}
+body.dark .Approved{background:#333}body.dark .Collected{background:#fff;color:#000;border-color:#fff}
+body.dark .Duplicate{border-color:#fff}
+body.dark .detail{background:#161616;color:#eee}body.dark .chart h3{color:#ccc}
+body.dark .barfill{background:#fff}body.dark .old{color:#fff}
+body.dark .summary{border-top-color:#fff}body.dark tr.subtotal td{background:#222}
+body.dark .tabs button.active{background:#fff;color:#000;border-color:#fff}
 @media print{.bar,.tabs{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
@@ -1453,7 +1474,7 @@ local file, voucher text inside — do not share outside trusted people</div>
 <button id="saveView">Save view</button>
 <select id="views"><option value="">Saved views…</option></select>
 <button id="delView">Delete view</button>
-<button id="theme">☀ Light</button>
+<button id="theme">🌙 Black</button>
 <details class="drop" id="drop-cols"><summary>Columns ▾</summary><div class="menu"></div></details>
 <button id="csvSel">Export selected CSV</button>
 <label><input type="checkbox" id="groupDate"> Group by date</label>
@@ -1461,7 +1482,7 @@ local file, voucher text inside — do not share outside trusted people</div>
 </div>
 <div class="charts" id="charts"></div>
 <div id="totals" class="sub"></div>
-<table><thead><tr><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
+<table><thead><tr><th>NO.</th><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
 <th data-col="driver">Driver</th>
 <th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
 <th data-col="mileage">Mileage</th><th data-col="req">Req L</th><th>Confirmed L</th>
@@ -1699,7 +1720,8 @@ function render(){
     `(duplicates counted once)`;
   renderSummary(rows,counted,sum);
   const rowHtml=(r,i)=>`<tr class="row" data-i="${i}">
-    <td><input type="checkbox" class="sel" data-i="${i}"></td>
+    <td class="no">${i+1}</td>
+    <td class="selc"><input type="checkbox" class="sel" data-i="${i}"></td>
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
     <td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
     <td data-col="approver">${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
@@ -1711,7 +1733,7 @@ function render(){
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
     <td><span class="st ${r.status}">${r.status}</span>
     ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
-    <tr class="detail" id="d${i}" hidden><td colspan="14">${
+    <tr class="detail" id="d${i}" hidden><td colspan="15">${
       esc([r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
@@ -1722,7 +1744,7 @@ function render(){
     $('body').innerHTML=dates.map(date=>{
       const day=rows.map((r,i)=>[r,i]).filter(([r])=>r.date===date);
       const dayCounted=day.map(([r])=>r).filter(r=>r.count!==0);
-      const head=`<tr class="subtotal"><td colspan="14">📅 ${esc(date)} · `+
+      const head=`<tr class="subtotal"><td colspan="15">📅 ${esc(date)} · `+
         `${day.length} requests · confirmed ${num(sum(dayCounted,r=>r.confirmed))} L · `+
         `requested ${num(sum(dayCounted,r=>r.reqF))} L · cost K ${num(sum(dayCounted,cost))} · `+
         `pending ${day.filter(([r])=>r.status==='Pending').length}</td></tr>`;
@@ -1756,7 +1778,10 @@ function selectedRows(){const rows=filtered();
   return [...document.querySelectorAll('.sel:checked')]
     .map(c=>rows[+c.dataset.i]).filter(Boolean);}
 function updateSel(){$('selCount').textContent=
-  selectedRows().length+' selected';}
+  selectedRows().length+' selected';
+  document.querySelectorAll('tr.row').forEach(tr=>{
+    const c=tr.querySelector('.sel');
+    tr.classList.toggle('selected',!!(c&&c.checked));});}
 $('selAll').onchange=e=>{document.querySelectorAll('.sel')
   .forEach(c=>c.checked=e.target.checked);updateSel();};
 function downloadCsv(rows,name){
@@ -1803,11 +1828,11 @@ $('delView').onclick=()=>{const name=$('views').value;if(!name)return;
   const v=views();delete v[name];
   localStorage.setItem('fuel-views',JSON.stringify(v));refreshViews();};
 refreshViews();
-function applyTheme(light){document.body.classList.toggle('light',light);
-  $('theme').textContent=light?'🌙 Dark':'☀ Light';
-  localStorage.setItem('fuel-theme',light?'light':'dark');}
-$('theme').onclick=()=>applyTheme(!document.body.classList.contains('light'));
-applyTheme(localStorage.getItem('fuel-theme')==='light');
+function applyTheme(dark){document.body.classList.toggle('dark',dark);
+  $('theme').textContent=dark?'☀ White':'🌙 Black';
+  localStorage.setItem('fuel-theme',dark?'dark':'light');}
+$('theme').onclick=()=>applyTheme(!document.body.classList.contains('dark'));
+applyTheme(localStorage.getItem('fuel-theme')==='dark');
 $('csv').onclick=()=>{downloadCsv(filtered(),'fuel.csv');};
 $('sumCsv').onclick=()=>{if(!summaryRows.length){alert('No summary rows');return;}
   const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
@@ -1920,6 +1945,8 @@ mod tests {
         assert!(html.contains("Export summary CSV"));
         assert!(html.contains("Vehicle Summary"));
         assert!(html.contains("Station Summary"));
+        assert!(html.contains("white/black grid"));
+        assert!(html.contains("<th>NO.</th>"));
         assert!(html.contains("stationSummary"));
         assert!(html.contains("Station / Vehicle Summary"));
         assert!(html.contains("pageSummary"));
