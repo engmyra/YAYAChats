@@ -229,6 +229,35 @@ impl Bubble {
         }
     }
 
+    /// Everything forwarding this bubble sends, in order
+    /// (fix539): an album bubble forwards every picture and
+    /// video in its grid, not only the first. The caption
+    /// rides on the last picture, where the album carries it,
+    /// not on the first. A single message forwards as itself.
+    pub(crate) fn forwarded_all(&self) -> Vec<Forwarded> {
+        let mut all = vec![self.forwarded()];
+        if self.album.is_empty() {
+            return all;
+        }
+        let caption = all[0].forward.text.take();
+        all.extend(self.album.iter().map(|media| Forwarded {
+            forward: Forward {
+                kind: media.fetch.kind,
+                text: media.fetch.caption.clone(),
+                media: Some(media.fetch.media.clone()),
+                extra: None,
+            },
+            file: media.file.clone(),
+            view_once: media.fetch.view_once,
+        }));
+        if let Some(last) = all.last_mut()
+            && last.forward.text.is_none()
+        {
+            last.forward.text = caption;
+        }
+        all
+    }
+
     /// The text or caption a Copy button puts on the clipboard, when
     /// the message has any.
     pub(crate) fn copyable_text(&self) -> Option<String> {

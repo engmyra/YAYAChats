@@ -438,13 +438,17 @@ impl ConversationView {
         let loaded = self
             .bubble(&SharedString::from(media.fetch.message_id.clone()), cx)
             .map(|mut bubble| {
-                if bubble.id.as_ref() != media.fetch.message_id {
-                    bubble.id = media.fetch.message_id.clone().into();
-                    bubble.reply.id = media.fetch.message_id.clone();
-                    bubble.source_text = media.fetch.caption.clone();
-                    bubble.media = Some(media.clone());
-                    bubble.album.clear();
-                }
+                // Always retarget to the picture showing
+                // (fix539): the album head's bubble otherwise
+                // kept its album, so forwarding the first
+                // picture from the viewer would send the whole
+                // album while any other picture sent alone, and
+                // the album's caption would ride on it.
+                bubble.id = media.fetch.message_id.clone().into();
+                bubble.reply.id = media.fetch.message_id.clone();
+                bubble.source_text = media.fetch.caption.clone();
+                bubble.media = Some(media.clone());
+                bubble.album.clear();
                 bubble
             });
         loaded.or_else(|| bubble_of_media(media))

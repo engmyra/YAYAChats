@@ -367,18 +367,28 @@ impl MessageLog {
         });
     }
 
-    pub fn forward_request(
+    /// Asks the app to pick chats to forward `forwards` to, in
+    /// order, in the one picker: a channel post, or every
+    /// picture of a channel album card (fix539), which lives
+    /// outside the message store. Each file is its downloaded
+    /// copy, when it is here, so forwarded copies show at once.
+    pub fn forward_requests(
         &mut self,
-        forward: Forward,
-        file: Option<PathBuf>,
+        forwards: Vec<(Forward, Option<PathBuf>)>,
         cx: &mut Context<Self>,
     ) {
+        if forwards.is_empty() {
+            return;
+        }
         cx.emit(ForwardRequested {
-            messages: vec![Forwarded {
-                forward,
-                file,
-                view_once: false,
-            }],
+            messages: forwards
+                .into_iter()
+                .map(|(forward, file)| Forwarded {
+                    forward,
+                    file,
+                    view_once: false,
+                })
+                .collect(),
             note: None,
         });
     }

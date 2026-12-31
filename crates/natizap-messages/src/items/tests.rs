@@ -240,6 +240,54 @@ fn folds_two_or_more_pictures_sent_together_into_one_album() {
 }
 
 #[test]
+fn forwarding_an_album_sends_every_picture_caption_last() {
+    // fix539: forwarding the album bubble sent only its first
+    // picture. Every picture goes, in order, and the caption
+    // stays on the last one, where the album carries it.
+    let burst: Vec<Message> = (0..5)
+        .map(|index| photo(index * 2, (index == 4).then_some("trip")))
+        .collect();
+    let addons = Addons {
+        reactions: &HashMap::new(),
+        votes: &HashMap::new(),
+        pin_notices: &[],
+        notes: &[],
+    };
+    let shown = items(&burst, &addons, "Ana", &Members::default());
+    let bubble = shown
+        .iter()
+        .find_map(|item| match item {
+            Item::Bubble(bubble) => Some(bubble),
+            Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
+        })
+        .expect("the album bubble");
+    let forwarded = bubble.forwarded_all();
+    assert_eq!(forwarded.len(), 5);
+    let captions: Vec<Option<&str>> = forwarded
+        .iter()
+        .map(|item| item.forward.text.as_deref())
+        .collect();
+    assert_eq!(captions, [None, None, None, None, Some("trip")]);
+    assert!(
+        forwarded
+            .iter()
+            .all(|item| item.forward.kind == ContentKind::Photo && item.forward.media.is_some())
+    );
+    // A single picture still forwards as itself alone.
+    let shown = items(&[photo(0, Some("one"))], &addons, "Ana", &Members::default());
+    let bubble = shown
+        .iter()
+        .find_map(|item| match item {
+            Item::Bubble(bubble) => Some(bubble),
+            Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
+        })
+        .expect("the single bubble");
+    let forwarded = bubble.forwarded_all();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(forwarded[0].forward.text.as_deref(), Some("one"));
+}
+
+#[test]
 fn a_caption_or_a_pause_ends_an_album() {
     let messages = [
         photo(0, None),

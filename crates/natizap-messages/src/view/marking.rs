@@ -18,7 +18,7 @@ use natizap_ui::{AlertDialog, Button, ButtonVariant, Icon, fill};
 
 use super::{ConversationView, author_name};
 use crate::items::{Body, Bubble, Item};
-use crate::log::{Forwarded, MessageLog};
+use crate::log::MessageLog;
 use crate::message::Delivery;
 use crate::selection::{text_of, transcript};
 
@@ -160,17 +160,7 @@ impl ConversationView {
     fn forward_marked(&mut self, cx: &mut Context<Self>) {
         let mut forwarded = Vec::new();
         for bubble in self.marked(cx).iter().filter(|b| b.forwardable()) {
-            forwarded.push(bubble.forwarded());
-            forwarded.extend(bubble.album.iter().map(|media| Forwarded {
-                forward: natizap_protocol::Forward {
-                    kind: media.fetch.kind,
-                    text: None,
-                    media: Some(media.fetch.media.clone()),
-                    extra: None,
-                },
-                file: media.file.clone(),
-                view_once: media.fetch.view_once,
-            }));
+            forwarded.extend(bubble.forwarded_all());
         }
         MessageLog::request_forward(&self.log, forwarded, cx);
         self.end_marking(cx);

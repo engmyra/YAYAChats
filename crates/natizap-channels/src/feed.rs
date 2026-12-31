@@ -379,8 +379,9 @@ fn post_actions(
     posts: &[Post],
     cx: &mut Context<ChannelFeed>,
 ) -> impl IntoElement + use<> {
-    // The card answers to its head (an album's parent), but what
-    // copies or forwards is its first picture and caption.
+    // The card answers to its head (an album's parent). Copy
+    // takes its first picture and caption; Forward sends the
+    // whole album (fix539).
     let Some(head) = posts.get(item.head) else {
         return div();
     };
@@ -417,7 +418,7 @@ fn post_actions(
                     .size(ButtonSize::Small)
                     .tooltip(cx.tr("Forward"))
                     .on_click(cx.listener(move |feed, _, _, cx| {
-                        feed.forward_post(server_id, cx);
+                        feed.forward_post(server_id, true, cx);
                     })),
             )
         })

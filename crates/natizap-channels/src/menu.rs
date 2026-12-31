@@ -45,11 +45,11 @@ pub(crate) struct PostMenu {
 /// to send it to, through the same picker a chat message forwards by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostForwardRequested {
-    /// What to send again: the post's kind, caption and file.
-    pub forward: Forward,
-    /// The downloaded file, when it is here, so forwarded copies show
-    /// it at once.
-    pub file: Option<PathBuf>,
+    /// What to send again, in order: a single post, or every
+    /// picture of an album card (fix539), each with its
+    /// downloaded file when it is here, so forwarded copies
+    /// show at once.
+    pub forwards: Vec<(Forward, Option<PathBuf>)>,
 }
 
 impl EventEmitter<PostForwardRequested> for ChannelFeed {}
@@ -90,43 +90,84 @@ impl ChannelFeed {
     }
 
     /// Asks the app to forward post `server_id` to chats the user
-    /// picks, as a chat message forwards.
-    pub(crate) fn forward_post(&mut self, server_id: u64, cx: &mut Context<Self>) {
-        // An album forwards its first picture with the album's
-        // caption (fix461): the parent the card answers to
-        // carries neither. The rest of the album downloads from
-        // its grid pill; forwarding sends one picture, as a
-        // single post does.
+    /// picks, as a chat message forwards. From an album card
+    /// (`whole_album`) every picture in the grid goes in the
+    /// one picker (fix539) -- forwarding the card used to send
+    /// its first picture alone. From the viewer the one
+    /// picture showing goes alone, as before.
+    pub(crate) fn forward_post(
+        &mut self,
+        server_id: u64,
+        whole_album: bool,
+        cx: &mut Context<Self>,
+    ) {
         let item = self.items.iter().find(|item| {
             self.shown
                 .get(item.head)
                 .is_some_and(|post| post.server_id == server_id)
         });
-        let (post, caption) = match item {
-            Some(item) => (
-                item.representative(&self.shown),
-                item.caption(&self.shown),
-            ),
-            None => (
-                self.shown.iter().find(|post| post.server_id == server_id),
-                None,
-            ),
+        let caption = item.and_then(|item| item.caption(&self.shown));
+        // The album's pictures in album order, when the card
+        // itself is being forwarded and its pictures are here.
+        let members: Vec<&Post> = if whole_album {
+            item.filter(|item| item.album)
+                .map(|item| {
+                    item.members
+                        .iter()
+                        .filter_map(|member| self.shown.get(*member))
+                        .filter(|post| post.kind.is_some() && post.media.is_some())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
-        let Some(post) = post.filter(|post| forwardable(post) || caption.is_some()) else {
-            return;
+        let posts: Vec<&Post> = if members.is_empty() {
+            let post = match item {
+                Some(item) => item.representative(&self.shown),
+                None => self.shown.iter().find(|post| post.server_id == server_id),
+            };
+            match post.filter(|post| forwardable(post) || caption.is_some()) {
+                Some(post) => vec![post],
+                None => return,
+            }
+        } else {
+            members
         };
-        let forward = Forward {
-            kind: post.kind.unwrap_or(ContentKind::Text),
-            text: caption.or_else(|| post.text.clone()),
-            media: post.media.clone(),
-            extra: None,
-        };
-        let file = self
-            .book
-            .read(cx)
-            .file_of(post.server_id)
-            .map(|path| path.to_owned());
-        cx.emit(PostForwardRequested { forward, file });
+        let single = posts.len() == 1;
+        let mut forwards: Vec<(Forward, Option<PathBuf>)> = posts
+            .iter()
+            .map(|post| {
+                (
+                    Forward {
+                        kind: post.kind.unwrap_or(ContentKind::Text),
+                        // An album's caption stays on the picture
+                        // carrying it; a single post takes the
+                        // card's caption, as before.
+                        text: if single {
+                            caption.clone().or_else(|| post.text.clone())
+                        } else {
+                            post_text(post)
+                        },
+                        media: post.media.clone(),
+                        extra: None,
+                    },
+                    self.book
+                        .read(cx)
+                        .file_of(post.server_id)
+                        .map(|path| path.to_owned()),
+                )
+            })
+            .collect();
+        // A caption no picture carries (the parent's words)
+        // rides on the last picture, where an album shows it.
+        if !single
+            && forwards.iter().all(|(forward, _)| forward.text.is_none())
+            && let Some((last, _)) = forwards.last_mut()
+        {
+            last.text = caption;
+        }
+        cx.emit(PostForwardRequested { forwards });
     }
 
     /// Copies post `server_id`: its words when it has any, else a
@@ -257,7 +298,7 @@ impl ChannelFeed {
             menu = menu.action(Icon::Forward, cx.tr("Forward"), move |_, cx| {
                 let _ = view.update(cx, |feed, cx| {
                     feed.menu = None;
-                    feed.forward_post(server_id, cx);
+                    feed.forward_post(server_id, true, cx);
                 });
             });
         }

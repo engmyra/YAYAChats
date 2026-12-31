@@ -21,7 +21,7 @@ impl Root {
             // does: the message log asks, the picker answers it.
             cx.subscribe(&feed, |root, _, request: &PostForwardRequested, cx| {
                 root.messages.update(cx, |log, cx| {
-                    log.forward_request(request.forward.clone(), request.file.clone(), cx);
+                    log.forward_requests(request.forwards.clone(), cx);
                 });
             })
             .detach();

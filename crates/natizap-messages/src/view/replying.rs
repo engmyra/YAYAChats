@@ -142,11 +142,16 @@ impl ConversationView {
         }
     }
 
-    /// Asks which chats to forward `bubble` to, if it can be forwarded.
+    /// Asks which chats to forward `bubble` to, if it can be
+    /// forwarded. An album bubble forwards whole (fix539):
+    /// every picture in the grid goes in the one picker. A
+    /// viewer's bubble stands for the one picture showing
+    /// (its album is cleared in `media_bubble`), so forwarding
+    /// from the viewer still sends that picture alone.
     pub(crate) fn forward(&mut self, bubble: &Bubble, cx: &mut Context<Self>) {
         if bubble.forwardable() {
             self.close_message_popup(cx);
-            MessageLog::request_forward(&self.log, vec![bubble.forwarded()], cx);
+            MessageLog::request_forward(&self.log, bubble.forwarded_all(), cx);
         }
     }
 

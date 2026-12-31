@@ -67,7 +67,7 @@ impl ChannelFeed {
             .action(Icon::Forward, cx.tr("Forward"), move |_, cx| {
                 let _ = forwarding.update(cx, |feed, cx| {
                     feed.close_viewer(cx);
-                    feed.forward_post(server_id, cx);
+                    feed.forward_post(server_id, false, cx);
                 });
             })
             .action(

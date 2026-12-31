@@ -519,7 +519,7 @@ impl ChannelFeed {
                     .tooltip(cx.tr("Forward"))
                     .on_click(cx.listener(move |feed, _, _, cx| {
                         feed.close_viewer(cx);
-                        feed.forward_post(server_id, cx);
+                        feed.forward_post(server_id, false, cx);
                     })),
             )
             .when(photo, |bar| {
