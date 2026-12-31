@@ -1952,7 +1952,27 @@ body.dark .stn-Karan{background:#2e1a52;color:#c4b5fd;border-color:#7c5cd6}
 body.dark .stn-Oasis{background:#07332f;color:#5eead4;border-color:#14b8a6}
 body.dark .stn-Cash{background:#4a2c08;color:#fbbf24;border-color:#d97706}
 body.dark .stn-Unconfirmed{background:#26303f;color:#9fb0c9;border-color:#475569}
-@media print{.bar,.tabs{display:none}body{background:#fff;color:#000}}
+/* fix542: offline UI polish (library-style cards/table/
+   controls inlined, no CDN - page stays a local file):
+   rounded cards, soft shadow, sticky header in a scrolling
+   table wrap, focus rings, animated bars and totals. */
+.card,.chart,.summary{border-radius:10px;box-shadow:0 1px 3px rgba(15,23,42,.08)}
+.card{transition:transform .15s ease,box-shadow .15s ease}
+.card:hover{transform:translateY(-1px);box-shadow:0 4px 14px rgba(15,23,42,.14)}
+input,select,button,details.drop summary{border-radius:8px;transition:background .15s,border-color .15s}
+input:focus,select:focus,button:focus-visible,details.drop summary:focus-visible{outline:2px solid #2f7de1;outline-offset:1px}
+.tablewrap{overflow:auto;border:1px solid #d9d9d9;border-radius:10px;box-shadow:0 1px 3px rgba(15,23,42,.08)}
+.tablewrap table{border:0;min-width:1500px}
+.tablewrap th{top:0;z-index:2}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.card b{font-variant-numeric:tabular-nums}
+.barfill{transform-origin:left;animation:barGrow .6s ease both}
+@keyframes barGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.cards .card,.charts .chart{animation:fadeUp .35s ease both}
+@keyframes fadeUp{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+body.dark .card,body.dark .chart,body.dark .summary,body.dark .tablewrap{border-color:#26354f;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+@media (prefers-reduced-motion:reduce){.card,.barfill,.cards .card,.charts .chart{animation:none;transition:none}}
+@media print{.bar,.tabs{display:none}body{background:#fff;color:#000}.tablewrap{overflow:visible;border:0;box-shadow:none}.tablewrap table{min-width:0}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
 <div class="sub">Updated __GENERATED__ · <span id="refreshState">auto-refresh
@@ -1995,14 +2015,16 @@ local file, voucher text inside — do not share outside trusted people</div>
 </div>
 <div class="charts" id="charts"></div>
 <div id="totals" class="sub"></div>
-<table><thead><tr><th>NO.</th><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
+<div class="tablewrap"><table><thead><tr><th>NO.</th><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
 <th data-col="group">Fuel group</th><th data-col="driver">Driver</th>
 <th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
-<th data-col="mileage">Mileage</th><th data-col="req">Req L</th><th>Confirmed L</th>
+<th data-col="project">Project</th><th data-col="region">Region</th>
+<th data-col="mileage">Mileage</th><th data-col="distance" class="num">Distance km</th>
+<th data-col="req" class="num">Req L</th><th class="num">Confirmed L</th>
 <th data-col="station">Station</th>
-<th data-col="cost">Cost ZMW</th><th data-col="kml">KM/L</th>
+<th data-col="cost" class="num">Cost ZMW</th><th data-col="kml" class="num">KM/L</th>
 <th data-col="age">Pending age</th><th>Status</th></tr></thead>
-<tbody id="body"></tbody></table>
+<tbody id="body"></tbody></table></div>
 </section>
 <section id="pageSummary" hidden>
 <div class="summary" id="summaryBox">
@@ -2087,17 +2109,27 @@ $('sumShow').checked=saved.sumShow!==false;
 for(const id of ['sumBy','sumSort','sumTop','sumShow'])
   $(id).addEventListener('change',render);
 const COLS=[['group','Fuel group'],['driver','Driver'],['sender','Request sender'],['approver','Approver'],
-  ['mileage','Mileage'],['req','Req L'],['station','Station'],['cost','Cost'],
+  ['project','Project'],['region','Region'],['mileage','Mileage'],['distance','Distance km'],
+  ['req','Req L'],['station','Station'],['cost','Cost'],
   ['kml','KM/L'],['age','Pending age']];
-const hiddenCols=new Set(JSON.parse(localStorage.getItem('fuel-cols')||'[]'));
-$('drop-cols').querySelector('.menu').innerHTML=COLS.map(([id,label])=>
+/* fix542: v2 key - the old saved hidden set (Clear used to
+   uncheck Columns too, hiding every field) is dropped, so
+   all fields show again on first open. */
+const hiddenCols=new Set(JSON.parse(localStorage.getItem('fuel-cols-v2')||'[]'));
+$('drop-cols').querySelector('.menu').innerHTML=
+  '<label><button type="button" id="colsAll">✓ Show all columns</button></label>'+
+  COLS.map(([id,label])=>
   `<label><input type="checkbox" value="${id}" ${hiddenCols.has(id)?'':'checked'}>
   ${label}</label>`).join('');
 function applyCols(){const off=new Set([...$('drop-cols')
   .querySelectorAll('input:not(:checked)')].map(i=>i.value));
-  localStorage.setItem('fuel-cols',JSON.stringify([...off]));
+  localStorage.setItem('fuel-cols-v2',JSON.stringify([...off]));
+  $('drop-cols').querySelector('summary').textContent=
+    'Columns ('+(COLS.length-off.size)+'/'+COLS.length+') ▾';
   document.querySelectorAll('[data-col]').forEach(el=>
     el.style.display=off.has(el.dataset.col)?'none':'');}
+$('colsAll').onclick=()=>{$('drop-cols').querySelectorAll('input')
+  .forEach(i=>i.checked=true);applyCols();};
 $('drop-cols').addEventListener('change',applyCols);
 function age(r){if(r.status!=='Pending')return '';
   const h=Math.max(0,(Date.now()/1000-r.at)/3600);
@@ -2205,6 +2237,19 @@ function renderSummary(rows,counted,sum){
     `<div class="sub">Showing top ${top} of ${summaryRows.length} — TOTAL is all filtered rows</div>`:'')
     :'<span class="sub">No rows match the filters</span>';
 }
+const cardPrev={};
+function animateCards(){
+  const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.querySelectorAll('#cards b[data-count]').forEach((el,i)=>{
+    const to=parseFloat(el.dataset.count),dec=+el.dataset.dec;
+    const from=cardPrev[i]??0;cardPrev[i]=to;
+    const show=v=>el.textContent=el.dataset.pre+num(v,dec)+el.dataset.suf;
+    if(reduce||from===to){show(to);return;}
+    const t0=performance.now(),dur=600;
+    const step=t=>{const k=Math.min(1,(t-t0)/dur);
+      show(from+(to-from)*(1-Math.pow(1-k,3)));
+      if(k<1)requestAnimationFrame(step);};
+    requestAnimationFrame(step);});}
 function render(){
   dropLabels();
   localStorage.setItem('fuel-filters',JSON.stringify(Object.assign(
@@ -2216,19 +2261,24 @@ function render(){
   const rows=filtered(), counted=rows.filter(r=>r.count!==0);
   const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
   const sum=(list,f)=>list.reduce((a,r)=>a+(f(r)||0),0);
-  const card=(v,l)=>`<div class="card"><b>${v}</b><span>${l}</span></div>`;
+  /* fix542: animated totals - count up from the previous
+     value on each render (instant with reduced motion). */
+  const card=(v,l,pre='',suf='',dec=2)=>v==null||!isFinite(v)?
+    `<div class="card"><b>—</b><span>${l}</span></div>`:
+    `<div class="card"><b data-count="${v}" data-pre="${pre}" data-suf="${suf}" data-dec="${dec}">${pre}${num(v,dec)}${suf}</b><span>${l}</span></div>`;
   $('cards').innerHTML=
-    card(num(sum(counted.filter(r=>r.date===today),r=>r.confirmed))+' L','Today confirmed')+
-    card('K '+num(sum(counted.filter(r=>r.date===today),cost)),'Today cost')+
-    card(num(sum(counted.filter(r=>r.date.startsWith(month)),r=>r.confirmed))+' L','Month confirmed')+
-    card('K '+num(sum(counted.filter(r=>r.date.startsWith(month)),cost)),'Month cost')+
-    card(DATA.filter(r=>r.status==='Pending').length,'Pending')+
-    card(DATA.filter(r=>r.status==='Duplicate').length,'Duplicates');
+    card(sum(counted.filter(r=>r.date===today),r=>r.confirmed),'Today confirmed','',' L')+
+    card(sum(counted.filter(r=>r.date===today),cost),'Today cost','K ')+
+    card(sum(counted.filter(r=>r.date.startsWith(month)),r=>r.confirmed),'Month confirmed','',' L')+
+    card(sum(counted.filter(r=>r.date.startsWith(month)),cost),'Month cost','K ')+
+    card(DATA.filter(r=>r.status==='Pending').length,'Pending','','',0)+
+    card(DATA.filter(r=>r.status==='Duplicate').length,'Duplicates','','',0);
   const pend=DATA.filter(r=>r.status==='Pending');
   const oldest=pend.length?Math.max(...pend.map(r=>Date.now()/1000-r.at))/3600:0;
   const dist=sum(counted,r=>r.distance), lastF=sum(counted,r=>r.lastF);
-  $('cards').innerHTML+=card(pend.length?num(oldest,1)+'h':'—','Oldest pending')+
-    card(lastF>0?num(dist/lastF)+' km/L':'—','Consumption (filtered)');
+  $('cards').innerHTML+=card(pend.length?oldest:null,'Oldest pending','','h',1)+
+    card(lastF>0?dist/lastF:null,'Consumption (filtered)','',' km/L');
+  animateCards();
   $('charts').innerHTML=
     bars('Confirmed litres by station',groupSum(counted,'station',r=>r.confirmed))+
     bars('Confirmed litres by vehicle',groupSum(counted,'vehicle',r=>r.confirmed))+
@@ -2244,15 +2294,17 @@ function render(){
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
     <td data-col="group">${esc(r.group)}</td><td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
     <td data-col="approver">${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
+    <td data-col="project">${esc(r.project)}</td><td data-col="region">${esc(r.region)}</td>
     <td data-col="mileage">${num(r.lastM,0)} → ${num(r.newM,0)}</td>
-    <td data-col="req">${num(r.reqF)}</td>
-    <td>${num(r.confirmed)}</td><td data-col="station"><span class="stn stn-${esc((r.station||'Unconfirmed').split(' ')[0])}">${esc(r.station)}</span></td>
-    <td data-col="cost">${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
-    <td data-col="kml">${num(r.kmL)}</td>
+    <td data-col="distance" class="num">${num(r.distance,0)}</td>
+    <td data-col="req" class="num">${num(r.reqF)}</td>
+    <td class="num">${num(r.confirmed)}</td><td data-col="station"><span class="stn stn-${esc((r.station||'Unconfirmed').split(' ')[0])}">${esc(r.station)}</span></td>
+    <td data-col="cost" class="num">${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
+    <td data-col="kml" class="num">${num(r.kmL)}</td>
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
     <td><span class="st ${r.status}">${r.status}</span>
     ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
-    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="16">${
+    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="19">${
       esc([r.group&&'Fuel group: '+r.group,r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
@@ -2263,7 +2315,7 @@ function render(){
     $('body').innerHTML=dates.map(date=>{
       const day=rows.map((r,i)=>[r,i]).filter(([r])=>r.date===date);
       const dayCounted=day.map(([r])=>r).filter(r=>r.count!==0);
-      const head=`<tr class="subtotal"><td colspan="16">📅 ${esc(date)} · `+
+      const head=`<tr class="subtotal"><td colspan="19">📅 ${esc(date)} · `+
         `${day.length} requests · confirmed ${num(sum(dayCounted,r=>r.confirmed))} L · `+
         `requested ${num(sum(dayCounted,r=>r.reqF))} L · cost K ${num(sum(dayCounted,cost))} · `+
         `pending ${day.filter(([r])=>r.status==='Pending').length}</td></tr>`;
@@ -2289,7 +2341,9 @@ document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{
     $('from').value=iso(d);$('to').value=iso(now);}
   render();});
 $('clear').onclick=()=>{for(const id of ['q','from','to'])$(id).value='';
-  document.querySelectorAll('details.drop input:checked')
+  /* fix542: never uncheck Columns - Clear resets filters,
+     not the chosen fields. */
+  document.querySelectorAll('details.drop:not(#drop-cols) input:checked')
     .forEach(i=>i.checked=false);render();};
 $('print').onclick=()=>print();
 $('now').onclick=()=>location.reload();
@@ -2304,7 +2358,7 @@ function updateSel(){$('selCount').textContent=
 $('selAll').onchange=e=>{document.querySelectorAll('.sel')
   .forEach(c=>c.checked=e.target.checked);updateSel();};
 function downloadCsv(rows,name){
-  const cols=['group','date','time','vehicle','driver','sender','project','station',
+  const cols=['group','date','time','vehicle','driver','sender','project','region','station',
     'reqStation','lastM','newM','lastF','reqF','confirmed','cost','costType',
     'status','dupReason','distance','kmL','notes','approvalTime','approver','approval','voucher'];
   const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
@@ -2520,6 +2574,16 @@ mod tests {
         assert_eq!(back[1].title, "Fuel B");
         assert_eq!(back[1].addresses, vec!["222@g.us".to_owned()]);
         assert!(html.contains("fuel-loads"));
+        // Fix542: all fields back, more columns, offline polish.
+        assert!(html.contains("fuel-cols-v2"));
+        assert!(html.contains("Show all columns"));
+        assert!(html.contains("details.drop:not(#drop-cols)"));
+        assert!(html.contains("data-col=\"project\""));
+        assert!(html.contains("data-col=\"region\""));
+        assert!(html.contains("data-col=\"distance\""));
+        assert!(html.contains("animateCards"));
+        assert!(html.contains("tablewrap"));
+        assert!(!html.contains("https://cdn"));
     }
 
     #[test]
