@@ -207,12 +207,20 @@ impl Export {
                     })
                 })
                 .collect();
-            let name = file_name(&self.title);
-            let path = free_file(into, &format!("{name} - Fuel live"), "html");
             // Fix524: follow this group; the page carries every
             // followed fuel group, filter checks all / from all.
             let (title, all) = crate::fuel::fuel_follow(&self.title, &fuel);
-            fs::write(&path, crate::fuel::fuel_html(&title, &all))?;
+            // Fix525: auto-save in Downloads/YAYAChats/<group>/
+            // on hard disk, same for All fuel groups, then open
+            // the Fuel page. No folder choice needed.
+            let path = crate::fuel::fuel_page_path(&self.title);
+            crate::fuel::write_fuel_page(&path, &title, &all)?;
+            let _ = crate::fuel::write_fuel_page(
+                &crate::fuel::fuel_all_page_path(),
+                &title,
+                &all,
+            );
+            crate::fuel::open_fuel_page(&path);
             self.keep_fuel_live(path.clone());
             return Ok(path);
         }
@@ -316,8 +324,15 @@ impl Export {
                                 })
                                 .collect();
                             let (title, all) = crate::fuel::fuel_follow(&title, &fuel);
+                            // Fix525: auto-save both pages on hard
+                            // disk every refresh, folder recreated.
+                            let _ = crate::fuel::write_fuel_page(
+                                &crate::fuel::fuel_all_page_path(),
+                                &title,
+                                &all,
+                            );
                             if let Err(error) =
-                                fs::write(&page, crate::fuel::fuel_html(&title, &all))
+                                crate::fuel::write_fuel_page(&page, &title, &all)
                             {
                                 tracing::warn!(%error, "could not refresh the Fuel page");
                             }

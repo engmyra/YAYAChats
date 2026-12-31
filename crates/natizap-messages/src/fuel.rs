@@ -1368,6 +1368,73 @@ pub(crate) fn fuel_follow(
     (title, all)
 }
 
+/// Fix525: Fuel HTML auto-saves on hard disk under
+/// Downloads/YAYAChats/<group>/<group> - Fuel live.html
+/// (same group folder as its downloads), plus one
+/// All fuel groups page beside it. Fixed names, so the
+/// live rewrite always updates the same files.
+fn fuel_folder(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim().trim_matches('.').trim();
+    if clean.is_empty() { "Fuel group".to_owned() } else { clean.to_owned() }
+}
+
+fn downloads_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    home.join("Downloads").join("YAYAChats")
+}
+
+pub(crate) fn fuel_page_path(title: &str) -> std::path::PathBuf {
+    let group = fuel_folder(title);
+    downloads_dir()
+        .join(&group)
+        .join(format!("{group} - Fuel live.html"))
+}
+
+pub(crate) fn fuel_all_page_path() -> std::path::PathBuf {
+    downloads_dir()
+        .join("All fuel groups")
+        .join("All fuel groups - Fuel live.html")
+}
+
+/// Write a Fuel page, recreating its folder if it was moved
+/// or deleted, so auto-save never silently stops.
+pub(crate) fn write_fuel_page(
+    path: &std::path::Path,
+    title: &str,
+    messages: &[FuelMessage],
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, fuel_html(title, messages))
+}
+
+/// Open the saved Fuel page in the default browser.
+pub(crate) fn open_fuel_page(path: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -2027,6 +2094,10 @@ mod tests {
         assert!(html.contains("drop-group"));
         assert!(html.contains("Check all"));
         assert!(html.contains("Fuel group"));
+        assert!(fuel_page_path("Huawei MS / Fuel")
+            .ends_with("Huawei MS _ Fuel - Fuel live.html"));
+        assert!(fuel_all_page_path()
+            .ends_with("All fuel groups - Fuel live.html"));
         let (title, all) = fuel_follow("Fuel A", &[message(
             1_700_000_000,
             "Driver",
