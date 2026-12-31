@@ -485,31 +485,11 @@ impl Asker {
     }
 }
 
-/// A fresh local token for the HTTP bridge: 32 hex digits from
-/// the clock, the process and a counter, hashed round by round.
-/// It never leaves this computer except where the user copies
-/// it, and regenerating it in Settings replaces it at once.
+/// A fresh local token for the HTTP bridge (fix553): 32 bytes
+/// from the OS random source (getrandom), hex. Regenerating it
+/// in Settings replaces it at once.
 fn new_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher as _, Hasher as _};
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut state = RandomState::new().build_hasher();
-    state.write_u64(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64),
-    );
-    state.write_u32(std::process::id());
-    state.write_u64(COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-    let mut seed = state.finish();
-    let mut token = String::with_capacity(32);
-    for _ in 0..4 {
-        // xorshift64*: each round gives eight more hex digits.
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        let round = seed.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        token.push_str(&format!("{:08x}", (round >> 32) as u32));
-    }
-    token
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("OS random source for the HTTP bridge token");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
