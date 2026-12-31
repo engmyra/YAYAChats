@@ -122,6 +122,10 @@ pub(crate) struct Shelved {
     /// all-chats browser, empty in a chat's own.
     pub(crate) chat: ChatId,
     pub(crate) chat_title: SharedString,
+    /// Sent by me: the browser names it "You" and marks it
+    /// Sent, never the receiver or chat it was sent to
+    /// (Boss, 2026-12-31).
+    pub(crate) from_me: bool,
 }
 
 /// What a link's page looks like, as the sender's phone previewed it.
@@ -536,6 +540,7 @@ impl Library {
                 words,
                 chat,
                 chat_title,
+                from_me: message.from_me,
             });
         }
         library

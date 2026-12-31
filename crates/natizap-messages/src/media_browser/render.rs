@@ -570,11 +570,29 @@ fn tile(
                     .children(media.detail.clone()),
             )
         })
-        .child(div().absolute().top_1().right_1().child(downloaded_badge(
-            item.downloaded,
-            theme,
-            cx,
-        )))
+        .when(!item.downloaded, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_1()
+                    .child(download_pill(theme, cx)),
+            )
+        })
+        .when(item.from_me, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .bottom_1()
+                    .right_1()
+                    .px_1()
+                    .rounded_md()
+                    .bg(theme.scrim)
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text))
+                    .child(format!("{} · {}", cx.tr("You"), cx.tr("Sent"))),
+            )
+        })
         .when_some(chosen, |tile, chosen| {
             tile.child(
                 div()
@@ -648,12 +666,13 @@ pub(super) fn entry(
         .children(trailing)
 }
 
-/// Whether a tile's or row's file is on this computer, said on
-/// the tile or row itself. `downloaded` is only true for a real,
-/// non-empty file (see `library::is_downloaded`), so a missing
-/// path, a folder, or an empty placeholder reads "Not
-/// downloaded", never "Downloaded".
-fn downloaded_badge(downloaded: bool, theme: Theme, cx: &App) -> AnyElement {
+/// The one download mark a tile or row carries: a Download
+/// pill while its file is not on this computer, and nothing
+/// once it is — a "Downloaded" badge on every row says
+/// nothing (Boss, 2026-12-31). Pressing the tile or row
+/// downloads it. `downloaded` is only true for a real,
+/// non-empty file (see `library::is_downloaded`).
+fn download_pill(theme: Theme, cx: &App) -> AnyElement {
     div()
         .flex_none()
         .flex()
@@ -663,37 +682,18 @@ fn downloaded_badge(downloaded: bool, theme: Theme, cx: &App) -> AnyElement {
         .py_0p5()
         .rounded_full()
         .border_1()
+        .bg(rgb(theme.raised))
+        .border_color(rgb(theme.line))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
-        .map(|pill| {
-            if downloaded {
-                pill.bg(rgb(theme.accent))
-                    .border_color(rgb(theme.accent))
-                    .text_color(rgb(theme.accent_ink))
-            } else {
-                pill.bg(rgb(theme.raised))
-                    .border_color(rgb(theme.line))
-                    .text_color(rgb(theme.muted))
-            }
-        })
+        .text_color(rgb(theme.muted))
         .child(
             svg()
-                .path(
-                    if downloaded {
-                        Icon::Check
-                    } else {
-                        Icon::Download
-                    }
-                    .path(),
-                )
+                .path(Icon::Download.path())
                 .size(px(11.0))
                 .flex_none(),
         )
-        .child(cx.tr(if downloaded {
-            "Downloaded"
-        } else {
-            "Not downloaded"
-        }))
+        .child(cx.tr("Download"))
         .into_any_element()
 }
 
@@ -751,7 +751,13 @@ fn doc(
     // The group or chat first, so a long detail cannot push
     // its name past the row's edge where the line is cut.
     let below = [
-        (!item.chat_title.is_empty()).then(|| item.chat_title.to_string()),
+        // Sent by me: "You · Sent", never the receiver the
+        // file was sent to (Boss, 2026-12-31).
+        if item.from_me {
+            Some(format!("{} · {}", cx.tr("You"), cx.tr("Sent")))
+        } else {
+            (!item.chat_title.is_empty()).then(|| item.chat_title.to_string())
+        },
         media.detail_in(cx).map(|detail| detail.to_string()),
         Some(short_day(item.sent_at, cx)),
     ]
@@ -770,7 +776,7 @@ fn doc(
         title,
         theme.text,
         vec![below.into()],
-        Some(downloaded_badge(item.downloaded, theme, cx)),
+        (!item.downloaded).then(|| download_pill(theme, cx)),
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
@@ -854,7 +860,8 @@ fn link(
 }
 
 /// A status photo or video: its thumbnail, who posted it, when,
-/// its caption or kind, and whether its file is downloaded. A
+/// its caption or kind, and a Download pill while its file
+/// is not downloaded. A
 /// click opens it in the viewer (among the other status items);
 /// a right click offers Open, Select, Copy image / Save as… and
 /// Remove file, as on a media tile. There is no message to go
@@ -873,8 +880,8 @@ fn status_row(
     let browser = browser.clone();
     let video = media.fetch.kind == ContentKind::Video;
     // The preview that came with the status shows even before
-    // its file is downloaded, so the row is a picture, badged
-    // "Not downloaded", not a placeholder.
+    // its file is downloaded, so the row is a picture with a
+    // Download pill, not a placeholder.
     let leading = match item.strip_picture(made) {
         Some(picture) => div()
             .relative()
@@ -943,7 +950,7 @@ fn status_row(
         title,
         theme.text,
         vec![below.into()],
-        Some(downloaded_badge(item.downloaded, theme, cx)),
+        (!item.downloaded).then(|| download_pill(theme, cx)),
         theme,
     )
     .on_mouse_down(RIGHT, right_click)
