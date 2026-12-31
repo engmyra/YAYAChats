@@ -822,7 +822,10 @@ impl Styler {
         }
     }
     fn style(&mut self, fill: &str, font: usize, num_fmt: usize) -> usize {
-        let key = format!("{fill}|{font}|{num_fmt}");
+        self.style_border(fill, font, num_fmt, 0)
+    }
+    fn style_border(&mut self, fill: &str, font: usize, num_fmt: usize, border: usize) -> usize {
+        let key = format!("{fill}|{font}|{num_fmt}|{border}");
         if let Some(index) = self.index.get(&key) {
             return *index;
         }
@@ -835,7 +838,7 @@ impl Styler {
             self.fills.len() - 1
         };
         self.xfs.push(format!(
-            "<xf numFmtId=\"{num_fmt}\" fontId=\"{font}\" fillId=\"{fill_id}\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"{}\" applyFont=\"1\" applyFill=\"1\" applyAlignment=\"1\"><alignment wrapText=\"1\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"{num_fmt}\" fontId=\"{font}\" fillId=\"{fill_id}\" borderId=\"{border}\" xfId=\"0\" applyBorder=\"1\" applyNumberFormat=\"{}\" applyFont=\"1\" applyFill=\"1\" applyAlignment=\"1\"><alignment wrapText=\"1\" vertical=\"center\"/></xf>",
             usize::from(num_fmt != 0)
         ));
         let index = self.xfs.len() - 1;
@@ -858,7 +861,7 @@ impl Styler {
                 ));
             }
         }
-        out.push_str("</fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+        out.push_str("</fills><borders count=\"2\"><border/><border><left style=\"medium\"><color rgb=\"FFD32F2F\"/></left></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
         out.push_str(&format!("<cellXfs count=\"{}\">", self.xfs.len()));
         for xf in &self.xfs {
             out.push_str(xf);
@@ -955,7 +958,7 @@ fn status_color(status: &str) -> &'static str {
         "Pending" => "FFE699",
         "Approved" => "BDD7EE",
         "Collected" => "C6EFCE",
-        "Duplicate" => "F4CCCC",
+        "Duplicate" => "FFC7CE",
         _ => "E7E7E7",
     }
 }
@@ -1017,13 +1020,18 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
         } else {
             String::new()
         };
-        // Duplicate rows stand out pink over the station tint.
+        // Duplicate rows: red tint + red bold text + red left
+        // line (fix530), over the station tint.
         let fill = if row.count == 0 {
-            "FCE5E5"
+            "F8CBCC"
         } else {
             station_color(&station)
         };
-        let font = usize::from(bad_mileage(row)) * 2;
+        let font = if row.count == 0 {
+            2
+        } else {
+            usize::from(bad_mileage(row)) * 2
+        };
         let station_fill = station_color(&station);
         let (approval_time, approver, approval_text) = row.approval.as_ref().map_or_else(
             || (String::new(), String::new(), String::new()),
@@ -1102,7 +1110,8 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
         cells[9].style = styler.style(station_fill, font, 0);
         cells[27].style = styler.style(status_color(status), font, 0);
         if row.count == 0 {
-            cells[28].style = styler.style("F4CCCC", 2, 0);
+            cells[0].style = styler.style_border(fill, font, num_fmt(0), 1);
+            cells[28].style = styler.style("FFC7CE", 2, 0);
         }
         sheet1.push(cells);
     }
@@ -1568,9 +1577,13 @@ th{background:#f5f5f5;color:#222;font-weight:600;position:sticky;top:0;border-bo
 td.no,td.selc{text-align:center;color:#444;width:34px}
 tr.row{cursor:pointer;background:#fff}tr.row:hover td{background:#f5f5f5}
 tr.row.selected td{background:#cfe8fc}
+tr.row.dup td{background:#fdecec}tr.row.dup:hover td{background:#fbdcdc}
+tr.row.dup td:first-child{box-shadow:inset 4px 0 #d32f2f}
+tr.row.dup.selected td{background:#e8c8d8}
+tr.detail.dup td{background:#fff5f5;box-shadow:inset 4px 0 #d32f2f}
 .st{padding:1px 7px;border:1px solid #888;border-radius:99px;font-size:11px;white-space:nowrap;background:#fff;color:#111}
 .Approved{background:#e8e8e8}.Collected{background:#111;color:#fff;border-color:#111}
-.Duplicate{background:#fff;border:2px solid #111;font-weight:bold}
+.Duplicate{background:#fdecec;color:#b71c1c;border:2px solid #d32f2f;font-weight:bold}
 .detail{background:#fafafa;color:#111;white-space:pre-wrap;font-size:12px}
 details.drop{position:relative}details.drop summary{background:#fff;border:1px solid #c8c8c8;
 border-radius:2px;padding:5px 8px;cursor:pointer;list-style:none}
@@ -1616,6 +1629,10 @@ body.dark th{background:#1a2740;color:#cfe0ff;border-color:#26354f}
 body.dark td{border-color:#22314a}body.dark td.no,body.dark td.selc{color:#8fa6c4}
 body.dark tr.row{background:#0e1626}body.dark tr.row:hover td{background:#16233c}
 body.dark tr.row.selected td{background:#1d3a5f}
+body.dark tr.row.dup td{background:#3a1418}body.dark tr.row.dup:hover td{background:#4a1a20}
+body.dark tr.row.dup td:first-child{box-shadow:inset 4px 0 #ff5252}
+body.dark tr.row.dup.selected td{background:#4a2438}
+body.dark tr.detail.dup td{background:#2a1013;box-shadow:inset 4px 0 #ff5252}
 body.dark .st{background:#1a2740;color:#e6edf7;border-color:#4da3ff}
 body.dark .Pending{background:#4a3608;color:#ffd166;border-color:#b8860b}
 body.dark .Approved{background:#123a66;color:#7cc0ff;border-color:#2f7de1}
@@ -1923,7 +1940,7 @@ function render(){
     `confirmed ${num(sum(counted,r=>r.confirmed))} L · cost K ${num(sum(counted,cost))} `+
     `(duplicates counted once)`;
   renderSummary(rows,counted,sum);
-  const rowHtml=(r,i)=>`<tr class="row" data-i="${i}">
+  const rowHtml=(r,i)=>`<tr class="row${r.status==='Duplicate'?' dup':''}" data-i="${i}">
     <td class="no">${i+1}</td>
     <td class="selc"><input type="checkbox" class="sel" data-i="${i}"></td>
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
@@ -1937,7 +1954,7 @@ function render(){
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
     <td><span class="st ${r.status}">${r.status}</span>
     ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
-    <tr class="detail" id="d${i}" hidden><td colspan="16">${
+    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="16">${
       esc([r.group&&'Fuel group: '+r.group,r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
@@ -2143,7 +2160,10 @@ mod tests {
         assert!(html.contains("Pending age"));
         assert!(html.contains("dupReason"));
         assert_eq!(status_color("Pending"), "FFE699");
-        assert_eq!(status_color("Duplicate"), "F4CCCC");
+        assert_eq!(status_color("Duplicate"), "FFC7CE");
+        assert!(html.contains("tr.row.dup td"));
+        assert!(html.contains("body.dark tr.row.dup td"));
+        assert!(html.contains("dup':''"));
         assert!(html.contains("Group by date"));
         assert!(html.contains("Summary"));
         assert!(html.contains("sumBy"));
