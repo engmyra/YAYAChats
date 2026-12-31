@@ -2123,6 +2123,609 @@ body.dark .dupbox{background:#2a1013;border-left-color:#ff5252}
 body.dark .otpbox{border-left-color:#2dd4bf}
 body.dark .stn-Multiple{background:#4a1414;color:#ff9a9a;border-color:#e5534b}
 @media print{.bar,.tabs{display:none}body{background:#fff;color:#000}.tablewrap{overflow:visible;border:0;box-shadow:none}.tablewrap table{min-width:0}}
+/* fix546: Boss v7 page enhancements ported into the generator
+   (density, resizable columns, modern polish, approver width,
+   sortable headers) so every export carries them. */
+/* v3: Interactive row density & resizable column widths */
+.tablewrap table {
+  table-layout: auto;
+  min-width: 900px;
+}
+.tablewrap th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  user-select: none;
+}
+.col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 4;
+  background: transparent;
+}
+.col-resizer:hover,
+.col-resizer.resizing {
+  background: rgba(47, 125, 225, 0.55);
+}
+/* Row density modes */
+body.density-compact .tablewrap th,
+body.density-compact .tablewrap td {
+  padding: 2px 6px !important;
+  font-size: 11.5px !important;
+  line-height: 1.2 !important;
+}
+body.density-normal .tablewrap th,
+body.density-normal .tablewrap td {
+  padding: 6px 10px !important;
+  font-size: 12.5px !important;
+  line-height: 1.35 !important;
+}
+body.density-comfortable .tablewrap th,
+body.density-comfortable .tablewrap td {
+  padding: 10px 12px !important;
+  font-size: 13.5px !important;
+  line-height: 1.5 !important;
+}
+/* Table size controls styling */
+.table-size-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+.table-size-controls select {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.table-size-controls button {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+/* Let explicit column widths be respected when resized */
+.tablewrap td,
+.tablewrap th {
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* v4: Modern visual polish + compact calendar date controls */
+:root {
+  --bg: #f6f8fb;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --muted: #64748b;
+  --accent: #2563eb;
+  --accent-soft: #eff6ff;
+  --accent-hover: #1d4ed8;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 6px 18px rgba(15, 23, 42, 0.08);
+  --radius: 12px;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  margin: 14px 18px;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 0 4px;
+  color: var(--text);
+}
+
+.sub {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+/* Modern pill tabs */
+.tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--surface-2);
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.tabs button {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  transition: all 0.15s ease;
+}
+.tabs button:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.6);
+}
+.tabs button.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Modern toolbar surface */
+.bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+input, select, button, details.drop summary {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+input:hover, select:hover, button:hover, details.drop summary:hover {
+  border-color: #cbd5e1;
+  background: var(--surface-2);
+}
+button {
+  font-weight: 500;
+  cursor: pointer;
+}
+#q {
+  min-width: 220px;
+  flex: 1 1 220px;
+  max-width: 340px;
+  background: var(--surface-2);
+}
+#q:focus {
+  background: var(--surface);
+}
+
+/* Compact calendar date picker group */
+.cal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px 6px;
+}
+.cal span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cal input[type="date"] {
+  border: 0;
+  background: transparent;
+  padding: 2px 2px;
+  font-size: 11.5px;
+  width: 112px;
+  max-width: 118px;
+  color: var(--text);
+  cursor: pointer;
+  outline: none;
+  font-family: inherit;
+}
+.cal input[type="date"]:focus {
+  outline: none;
+  box-shadow: none;
+}
+.cal input[type="date"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.65;
+  padding: 0;
+  margin-left: 2px;
+  transform: scale(0.9);
+}
+.cal input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+
+/* Compact date range quick buttons */
+button[data-range] {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+button[data-range]:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: #bfdbfe;
+}
+
+/* Modern KPI cards */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+.card:nth-child(2) { border-top-color: #0d9488; }
+.card:nth-child(3) { border-top-color: #d97706; }
+.card:nth-child(4) { border-top-color: #7c3aed; }
+.card:nth-child(5) { border-top-color: #e11d48; }
+.card:nth-child(6) { border-top-color: #16a34a; }
+.card b {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.card span {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+/* Modern charts & summary cards */
+.chart, .summary {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+}
+.chart h3 {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+.barfill {
+  height: 10px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #2563eb, #60a5fa);
+}
+
+/* Modern table look */
+.tablewrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+}
+.tablewrap th {
+  background: #f8fafc;
+  color: #334155;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid #eef2f7;
+}
+.tablewrap td {
+  border-right: 1px solid #f1f5f9;
+  border-bottom: 1px solid #f1f5f9;
+}
+tr.row:nth-child(even) td {
+  background: #fcfdff;
+}
+tr.row:hover td {
+  background: #eff6ff !important;
+}
+tr.row.selected td {
+  background: #dbeafe !important;
+}
+
+/* Modern status & station pills */
+.st {
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+.Pending { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+.Approved { background: #dbeafe; color: #1e40af; border-color: #bfdbfe; }
+.Collected { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+.Duplicate { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+.stn {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+/* Dropdown polish */
+details.drop summary {
+  font-weight: 500;
+  white-space: nowrap;
+}
+details.drop[open] summary {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+details.drop .menu {
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+}
+details.drop label {
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12.5px;
+}
+
+/* Dark theme overrides for v4 */
+body.dark {
+  --bg: #0b1220;
+  --surface: #111b2e;
+  --surface-2: #17233a;
+  --border: #24334d;
+  --text: #e6edf7;
+  --muted: #94a3b8;
+  --accent: #3b82f6;
+  --accent-soft: #172554;
+}
+body.dark .tabs button.active {
+  background: var(--accent);
+  color: #fff;
+}
+body.dark .bar,
+body.dark .card,
+body.dark .chart,
+body.dark .summary,
+body.dark .tablewrap {
+  background: var(--surface);
+  border-color: var(--border);
+}
+body.dark #q,
+body.dark .cal,
+body.dark button[data-range] {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+body.dark .cal input[type="date"] {
+  color: var(--text);
+  color-scheme: dark;
+}
+body.dark .tablewrap th {
+  background: #162238;
+  color: #cbd5e1;
+  border-color: var(--border);
+}
+body.dark .tablewrap td {
+  border-color: #1c2a44;
+}
+body.dark tr.row:nth-child(even) td {
+  background: #0f1829;
+}
+body.dark tr.row:hover td {
+  background: #1a2a47 !important;
+}
+body.dark tr.row.selected td {
+  background: #1d3a5f !important;
+}
+body.dark .Pending { background: #451a03; color: #fcd34d; border-color: #92400e; }
+body.dark .Approved { background: #172554; color: #93c5fd; border-color: #1d4ed8; }
+body.dark .Collected { background: #052e16; color: #86efac; border-color: #15803d; }
+body.dark .Duplicate { background: #450a0a; color: #fca5a5; border-color: #b91c1c; }
+body.dark details.drop[open] summary {
+  background: #172554;
+  color: #93c5fd;
+  border-color: #3b82f6;
+}
+
+/* v5: Separate Date & Time columns + fit-all cell sizing (no cut-off text) */
+.tablewrap table {
+  table-layout: auto !important;
+  width: max-content !important;
+  min-width: 100% !important;
+}
+.tablewrap th,
+.tablewrap td {
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  max-width: none !important;
+  width: auto !important;
+  box-sizing: border-box;
+  vertical-align: middle;
+}
+/* Override v2 truncation so every column fits its full text */
+td[data-col="driver"],
+td[data-col="project"],
+td[data-col="sender"],
+td[data-col="approver"],
+td[data-col="group"] {
+  max-width: none !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  white-space: nowrap !important;
+}
+td.col-date, td.col-time, th[data-col="time"] {
+  white-space: nowrap !important;
+  font-variant-numeric: tabular-nums;
+}
+td.col-time {
+  text-align: center;
+  color: var(--muted, #64748b);
+  font-size: 12px;
+}
+/* Keep detail expansion row wrapping neatly */
+tr.detail td {
+  white-space: pre-wrap !important;
+  max-width: none !important;
+  word-break: break-word;
+}
+
+/* v6: Color-coded structured details view */
+tr.detail > td {
+  padding: 10px 14px !important;
+  white-space: normal !important;
+  background: #f1f5f9 !important;
+  border-left: 4px solid #3b82f6;
+}
+tr.detail.dup > td {
+  background: #fef2f2 !important;
+  border-left: 4px solid #ef4444;
+}
+body.dark tr.detail > td {
+  background: #0d1526 !important;
+  border-left: 4px solid #3b82f6;
+}
+body.dark tr.detail.dup > td {
+  background: #230f13 !important;
+  border-left: 4px solid #f87171;
+}
+
+.d-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+  max-width: 1180px;
+}
+.d-card {
+  border-radius: 8px;
+  padding: 8px 11px;
+  border: 1px solid #cbd5e1;
+  border-left-width: 4px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+.d-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+.d-val {
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #1e293b;
+}
+.d-voucher {
+  grid-column: 1 / -1;
+  background: #f0fdf4;
+  border-color: #86efac;
+  border-left-color: #16a34a;
+}
+.d-voucher .d-lbl { color: #15803d; }
+.d-voucher .d-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #14532d; }
+
+.d-group { background: #eff6ff; border-color: #bfdbfe; border-left-color: #2563eb; }
+.d-group .d-lbl { color: #1d4ed8; }
+
+.d-project { background: #f5f3ff; border-color: #ddd6fe; border-left-color: #7c3aed; }
+.d-project .d-lbl { color: #6d28d9; }
+
+.d-region { background: #ecfeff; border-color: #a5f3fc; border-left-color: #0891b2; }
+.d-region .d-lbl { color: #0e7490; }
+
+.d-notes { background: #fffbeb; border-color: #fde68a; border-left-color: #d97706; }
+.d-notes .d-lbl { color: #b45309; }
+
+.d-approval { background: #ecfdf5; border-color: #a7f3d0; border-left-color: #059669; }
+.d-approval .d-lbl { color: #047857; }
+
+.d-dup { background: #fef2f2; border-color: #fecaca; border-left-color: #dc2626; }
+.d-dup .d-lbl { color: #b91c1c; }
+
+.d-empty { font-size: 12px; color: #64748b; font-style: italic; }
+
+/* Dark theme colors for detail cards */
+body.dark .d-card {
+  background: #131f36;
+  border-color: #2a3c5c;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+body.dark .d-val { color: #e2e8f0; }
+
+body.dark .d-group { background: #10203d; border-color: #1e3a8a; border-left-color: #60a5fa; }
+body.dark .d-group .d-lbl { color: #93c5fd; }
+
+body.dark .d-project { background: #1d1538; border-color: #4c1d95; border-left-color: #a78bfa; }
+body.dark .d-project .d-lbl { color: #c4b5fd; }
+
+body.dark .d-region { background: #0c2630; border-color: #155e75; border-left-color: #22d3ee; }
+body.dark .d-region .d-lbl { color: #67e8f9; }
+
+body.dark .d-notes { background: #261d09; border-color: #78350f; border-left-color: #fbbf24; }
+body.dark .d-notes .d-lbl { color: #fcd34d; }
+
+body.dark .d-approval { background: #0b261c; border-color: #065f46; border-left-color: #34d399; }
+body.dark .d-approval .d-lbl { color: #6ee7b7; }
+
+body.dark .d-dup { background: #2e1116; border-color: #7f1d1d; border-left-color: #f87171; }
+body.dark .d-dup .d-lbl { color: #fca5a5; }
+
+body.dark .d-voucher { background: #0b2616; border-color: #166534; border-left-color: #4ade80; }
+body.dark .d-voucher .d-lbl { color: #86efac; }
+body.dark .d-voucher .d-val { color: #dcfce7; }
+
+/* v7: Constrain Approver column width + separate OTP boxes + sortable headers */
+th[data-col="approver"],
+td[data-col="approver"] {
+  max-width: 185px !important;
+  width: 185px !important;
+  white-space: normal !important;
+  word-break: break-word !important;
+}
+.d-voucher-split {
+  grid-column: auto !important;
+}
+th[data-sort] {
+  cursor: pointer;
+}
+th[data-sort]:hover {
+  background: #e2e8f0 !important;
+}
+body.dark th[data-sort]:hover {
+  background: #1e2e4a !important;
+}
+th[data-sort].sort-asc::after {
+  content: " ▲";
+  font-size: 10px;
+  color: var(--accent, #2563eb);
+}
+th[data-sort].sort-desc::after {
+  content: " ▼";
+  font-size: 10px;
+  color: var(--accent, #2563eb);
+}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
 <div class="sub">Updated __GENERATED__ · <span id="refreshState">auto-refresh
@@ -2165,15 +2768,15 @@ local file, voucher text inside — do not share outside trusted people</div>
 </div>
 <div class="charts" id="charts"></div>
 <div id="totals" class="sub"></div>
-<div class="tablewrap"><table><thead><tr><th>NO.</th><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
-<th data-col="group">Fuel group</th><th data-col="driver">Driver</th>
-<th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
-<th data-col="project">Project</th><th data-col="region">Region</th>
-<th data-col="mileage">Mileage</th><th data-col="distance" class="num">Distance km</th>
-<th data-col="req" class="num">Req L</th><th class="num">Confirmed L</th>
-<th data-col="station">Station</th>
-<th data-col="cost" class="num">Cost ZMW</th><th data-col="kml" class="num">KM/L</th>
-<th data-col="age">Pending age</th><th>Status</th></tr></thead>
+<div class="tablewrap"><table><thead><tr><th data-sort="no">NO.</th><th><input type="checkbox" id="selAll"></th><th data-sort="date">Date</th><th data-col="time" data-sort="time">Time</th><th data-sort="vehicle">Vehicle</th>
+<th data-col="group" data-sort="group">Fuel group</th><th data-col="driver" data-sort="driver">Driver</th>
+<th data-col="sender" data-sort="sender">Request sender</th><th data-col="approver" data-sort="approver">Approver</th>
+<th data-col="project" data-sort="project">Project</th><th data-col="region" data-sort="region">Region</th>
+<th data-col="mileage" data-sort="mileage">Mileage</th><th data-col="distance" class="num" data-sort="distance">Distance km</th>
+<th data-col="req" class="num" data-sort="req">Req L</th><th class="num" data-sort="confirmed">Confirmed L</th>
+<th data-col="station" data-sort="station">Station</th>
+<th data-col="cost" class="num" data-sort="cost">Cost ZMW</th><th data-col="kml" class="num" data-sort="kml">KM/L</th>
+<th data-col="age" data-sort="age">Pending age</th><th data-sort="status">Status</th></tr></thead>
 <tbody id="body"></tbody></table></div>
 </section>
 <section id="pageSummary" hidden>
@@ -2258,7 +2861,7 @@ for(const id of ['sumBy','sumSort','sumTop'])
 $('sumShow').checked=saved.sumShow!==false;
 for(const id of ['sumBy','sumSort','sumTop','sumShow'])
   $(id).addEventListener('change',render);
-const COLS=[['group','Fuel group'],['driver','Driver'],['sender','Request sender'],['approver','Approver'],
+const COLS=[['time','Time'],['group','Fuel group'],['driver','Driver'],['sender','Request sender'],['approver','Approver'],
   ['project','Project'],['region','Region'],['mileage','Mileage'],['distance','Distance km'],
   ['req','Req L'],['station','Station'],['cost','Cost'],
   ['kml','KM/L'],['age','Pending age']];
@@ -2294,6 +2897,21 @@ function groupSum(rows,key,f){const m={};rows.forEach(r=>{const k=r[key]||'—';
   return Object.entries(m).sort((a,b)=>b[1]-a[1]).slice(0,8);}
 function cost(r){return r.costType==='Confirmed'?r.cost:
   (r.confirmed==null?null:r.confirmed*parseFloat($('price').value||34.45));}
+/* fix546: Confirmed L fallback from voucher text (v7). */
+function confirmedL(r){
+  if (r.confirmed != null && r.confirmed !== '') return r.confirmed;
+  const v = (r.voucher || '');
+  // Meru OTP: "permitted to fuel for 50 Ltrs"
+  let m = v.match(/permitted to fuel for\s+([\d.]+)\s*(?:Ltrs?|Liters?|L)\b/i);
+  if (m) return parseFloat(m[1]);
+  // Karan tab-separated: KP10  Karan Solwezi  ref  code  30.00  34.68 ...
+  m = v.match(/KP\d+\t[^\t]+\t[^\t]+\t[^\t]+\t\s*([\d.]+)/i);
+  if (m) return parseFloat(m[1]);
+  // Cash confirmation: "Done 40l cash"
+  m = v.match(/\bdone\s+([\d.]+)\s*l\b/i);
+  if (m) return parseFloat(m[1]);
+  return null;
+}
 function filtered(){
   const q=$('q').value.toLowerCase();
   const sel=Object.fromEntries(DROPS.map(([id,key])=>[key,picked(id)]));
@@ -2302,7 +2920,26 @@ function filtered(){
     (!$('from').value||r.date>=$('from').value)&&
     (!$('to').value||r.date<=$('to').value)&&
     (!q||JSON.stringify(r).toLowerCase().includes(q)))
-    .sort((a,b)=>b.at-a.at);
+    .sort((a,b)=>{
+      const sk=window.__sortKey||'at',sd=window.__sortDir||-1;
+      const getVal=r=>{
+        if(sk==='at'||sk==='no')return r.at||0;
+        if(sk==='date')return r.date||'';
+        if(sk==='time')return r.time||'';
+        if(sk==='confirmed')return confirmedL(r);
+        if(sk==='cost')return cost(r);
+        if(sk==='req')return r.reqF;
+        if(sk==='distance')return r.distance;
+        if(sk==='kml')return r.kmL;
+        if(sk==='mileage')return r.newM!=null?r.newM:r.lastM;
+        if(sk==='age')return r.status==='Pending'?(Date.now()/1000-r.at):-1;
+        return (r[sk]||'').toString().toLowerCase();};
+      const va=getVal(a),vb=getVal(b);
+      if(va==null&&vb==null)return 0;
+      if(va==null)return 1;
+      if(vb==null)return -1;
+      if(typeof va==='number'&&typeof vb==='number')return (va-vb)*sd;
+      return String(va).localeCompare(String(vb),undefined,{numeric:true})*sd;});
 }
 let summaryRows=[];
 function renderSummary(rows,counted,sum){
@@ -2454,26 +3091,26 @@ function render(){
   const rowHtml=(r,i)=>`<tr class="row${r.status==='Duplicate'?' dup':''}" data-i="${i}">
     <td class="no">${i+1}</td>
     <td class="selc"><input type="checkbox" class="sel" data-i="${i}"></td>
-    <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
+    <td>${esc(r.date)}</td><td data-col="time">${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
     <td data-col="group">${esc(r.group)}</td><td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
     <td data-col="approver">${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
     <td data-col="project">${esc(r.project)}</td><td data-col="region">${esc(r.region)}</td>
     <td data-col="mileage">${num(r.lastM,0)} → ${num(r.newM,0)}</td>
     <td data-col="distance" class="num">${num(r.distance,0)}</td>
     <td data-col="req" class="num">${num(r.reqF)}</td>
-    <td class="num">${num(r.confirmed)}</td><td data-col="station"><span class="stn stn-${esc((r.station||'Unconfirmed').split(' ')[0])}">${esc(r.station)}</span></td>
+    <td class="num">${num(confirmedL(r))}</td><td data-col="station"><span class="stn stn-${esc((r.station||'Unconfirmed').split(' ')[0])}">${esc(r.station)}</span></td>
     <td data-col="cost" class="num">${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
     <td data-col="kml" class="num">${num(r.kmL)}</td>
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
     <td><span class="st ${r.status}">${r.status}</span>
     ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
-    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="19">${detailHtml(r)}</td></tr>`;
+    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="20">${detailHtml(r)}</td></tr>`;
   if($('groupDate').checked){
     const dates=[...new Set(rows.map(r=>r.date))].sort().reverse();
     $('body').innerHTML=dates.map(date=>{
       const day=rows.map((r,i)=>[r,i]).filter(([r])=>r.date===date);
       const dayCounted=day.map(([r])=>r).filter(r=>r.count!==0);
-      const head=`<tr class="subtotal"><td colspan="19">📅 ${esc(date)} · `+
+      const head=`<tr class="subtotal"><td colspan="20">📅 ${esc(date)} · `+
         `${day.length} requests · confirmed ${num(sum(dayCounted,r=>r.confirmed))} L · `+
         `requested ${num(sum(dayCounted,r=>r.reqF))} L · cost K ${num(sum(dayCounted,cost))} · `+
         `pending ${day.filter(([r])=>r.status==='Pending').length}</td></tr>`;
@@ -2594,6 +3231,266 @@ refreshLabel();
 setInterval(()=>{if(stopped)return;left--;
   const cd=$('cd');if(cd)cd.textContent=left;
   if(left<=0)location.reload();},1000);
+</script>
+<script>
+/* fix546: v7 drop search, density/height/resizable columns,
+   sortable headers - ported so exports keep them. */
+(function () {
+  function injectDropSearch(drop) {
+    const menu = drop.querySelector('.menu');
+    if (!menu || menu.querySelector('.drop-search')) return;
+
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'drop-search';
+    search.placeholder = 'Search options…';
+    search.autocomplete = 'off';
+
+    search.addEventListener('click', (e) => e.stopPropagation());
+    search.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        drop.removeAttribute('open');
+      }
+      e.stopPropagation();
+    });
+
+    search.addEventListener('input', () => {
+      const term = search.value.trim().toLowerCase();
+      menu.querySelectorAll('label').forEach((lbl) => {
+        const text = lbl.textContent.toLowerCase();
+        lbl.style.display = text.includes(term) ? 'block' : 'none';
+      });
+    });
+
+    menu.prepend(search);
+  }
+
+  document.querySelectorAll('details.drop').forEach((drop) => {
+    injectDropSearch(drop);
+
+    drop.addEventListener('toggle', () => {
+      if (drop.open) {
+        document.querySelectorAll('details.drop[open]').forEach((other) => {
+          if (other !== drop) other.removeAttribute('open');
+        });
+        injectDropSearch(drop);
+        const search = drop.querySelector('.drop-search');
+        if (search) {
+          search.value = '';
+          search.dispatchEvent(new Event('input'));
+          setTimeout(() => search.focus(), 10);
+        }
+      }
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    document.querySelectorAll('details.drop[open]').forEach((drop) => {
+      if (!drop.contains(e.target)) {
+        drop.removeAttribute('open');
+      }
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('details.drop[open]').forEach((drop) => {
+        drop.removeAttribute('open');
+      });
+    }
+  });
+})();
+
+
+(function () {
+  const table = document.querySelector('.tablewrap table');
+  if (!table) return;
+  const thead = table.querySelector('thead');
+  const headerRow = thead ? thead.querySelector('tr') : null;
+  if (!headerRow) return;
+
+  const LS_WIDTHS = 'fuelLive_colWidths_v5';
+  const LS_DENSITY = 'fuelLive_rowDensity_v3';
+  const LS_HEIGHT = 'fuelLive_tableHeight_v3';
+
+  // 1. Add Density, Table Height, and Reset Widths controls to the toolbar
+  const liveBar = document.querySelector('#pageLive .bar');
+  if (liveBar && !document.getElementById('rowDensity')) {
+    const wrap = document.createElement('span');
+    wrap.className = 'table-size-controls';
+
+    const dLabel = document.createElement('label');
+    dLabel.style.fontSize = '12px';
+    dLabel.textContent = 'Rows ';
+    const dSel = document.createElement('select');
+    dSel.id = 'rowDensity';
+    dSel.innerHTML =
+      '<option value="compact">Compact</option>' +
+      '<option value="normal" selected>Normal</option>' +
+      '<option value="comfortable">Comfortable</option>';
+    dLabel.appendChild(dSel);
+
+    const hLabel = document.createElement('label');
+    hLabel.style.fontSize = '12px';
+    hLabel.textContent = 'Height ';
+    const hSel = document.createElement('select');
+    hSel.id = 'tableHeight';
+    hSel.innerHTML =
+      '<option value="50vh">Short</option>' +
+      '<option value="68vh" selected>Medium</option>' +
+      '<option value="82vh">Tall</option>' +
+      '<option value="none">Full</option>';
+    hLabel.appendChild(hSel);
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.id = 'resetColWidths';
+    resetBtn.textContent = 'Reset widths';
+
+    wrap.appendChild(dLabel);
+    wrap.appendChild(hLabel);
+    wrap.appendChild(resetBtn);
+    liveBar.appendChild(wrap);
+
+    const applyDensity = (val) => {
+      document.body.classList.remove('density-compact', 'density-normal', 'density-comfortable');
+      document.body.classList.add('density-' + val);
+      dSel.value = val;
+      try { localStorage.setItem(LS_DENSITY, val); } catch (e) {}
+    };
+
+    const tableWrap = document.querySelector('.tablewrap');
+    const applyHeight = (val) => {
+      if (tableWrap) {
+        tableWrap.style.maxHeight = val === 'none' ? 'none' : val;
+      }
+      hSel.value = val;
+      try { localStorage.setItem(LS_HEIGHT, val); } catch (e) {}
+    };
+
+    dSel.addEventListener('change', () => applyDensity(dSel.value));
+    hSel.addEventListener('change', () => applyHeight(hSel.value));
+    resetBtn.addEventListener('click', () => {
+      try { localStorage.removeItem(LS_WIDTHS); } catch (e) {}
+      table.style.tableLayout = 'auto';
+      headerRow.querySelectorAll('th').forEach((th) => {
+        th.style.width = '';
+        th.style.minWidth = '';
+        th.style.maxWidth = '';
+      });
+    });
+
+    // Restore saved density & height
+    try {
+      const savedD = localStorage.getItem(LS_DENSITY) || 'normal';
+      applyDensity(savedD);
+      const savedH = localStorage.getItem(LS_HEIGHT) || '68vh';
+      applyHeight(savedH);
+    } catch (e) {
+      applyDensity('normal');
+      applyHeight('68vh');
+    }
+  }
+
+  // 2. Make every column header draggable to resize + double-click to auto-fit
+  const ths = Array.from(headerRow.querySelectorAll('th'));
+  let savedWidths = {};
+  try {
+    savedWidths = JSON.parse(localStorage.getItem(LS_WIDTHS) || '{}') || {};
+  } catch (e) {}
+
+  function saveWidths() {
+    const out = {};
+    ths.forEach((th, idx) => {
+      const key = th.getAttribute('data-col') || ('idx_' + idx);
+      if (th.style.width) out[key] = th.style.width;
+    });
+    try { localStorage.setItem(LS_WIDTHS, JSON.stringify(out)); } catch (e) {}
+  }
+
+  // Apply saved widths if present
+  if (Object.keys(savedWidths).length > 0) {
+    table.style.tableLayout = 'fixed';
+    ths.forEach((th, idx) => {
+      const key = th.getAttribute('data-col') || ('idx_' + idx);
+      if (savedWidths[key]) {
+        th.style.width = savedWidths[key];
+      }
+    });
+  }
+
+  ths.forEach((th, idx) => {
+    const resizer = document.createElement('div');
+    resizer.className = 'col-resizer';
+    resizer.title = 'Drag to resize column (double-click to reset)';
+    th.appendChild(resizer);
+
+    resizer.addEventListener('click', (e) => e.stopPropagation());
+    resizer.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      th.style.width = '';
+      saveWidths();
+    });
+
+    resizer.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      // Lock current rendered widths before switching to fixed layout
+      if (table.style.tableLayout !== 'fixed') {
+        ths.forEach((h) => {
+          h.style.width = Math.max(40, Math.round(h.getBoundingClientRect().width)) + 'px';
+        });
+        table.style.tableLayout = 'fixed';
+      }
+
+      const startX = e.pageX;
+      const startW = th.getBoundingClientRect().width;
+      resizer.classList.add('resizing');
+      document.body.style.cursor = 'col-resize';
+
+      function onMove(ev) {
+        const newW = Math.max(42, Math.round(startW + (ev.pageX - startX)));
+        th.style.width = newW + 'px';
+      }
+
+      function onUp() {
+        resizer.classList.remove('resizing');
+        document.body.style.cursor = '';
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        saveWidths();
+      }
+
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  });
+})();
+
+
+(function () {
+  window.__sortKey = 'at';
+  window.__sortDir = -1;
+  document.querySelectorAll('th[data-sort]').forEach((th) => {
+    th.title = 'Click to sort ascending / descending';
+    th.addEventListener('click', (e) => {
+      if (e.target.classList.contains('col-resizer')) return;
+      const key = th.getAttribute('data-sort');
+      if (window.__sortKey === key) {
+        window.__sortDir = -window.__sortDir;
+      } else {
+        window.__sortKey = key;
+        window.__sortDir = 1;
+      }
+      document.querySelectorAll('th[data-sort]').forEach((h) => {
+        h.classList.remove('sort-asc', 'sort-desc');
+      });
+      th.classList.add(window.__sortDir === 1 ? 'sort-asc' : 'sort-desc');
+      if (typeof render === 'function') render();
+    });
+  });
+})();
 </script></body></html>"##;
 
 #[cfg(test)]
@@ -2767,6 +3664,9 @@ mod tests {
         assert!(html.contains("tablewrap"));
         // Fix545: Multiple OTP Sent label, detail cards.
         assert!(html.contains("detailHtml"));
+        assert!(html.contains("data-sort"));
+        assert!(html.contains("rowDensity"));
+        assert!(html.contains("confirmedL"));
         assert!(html.contains("detailwrap"));
         assert!(html.contains("otpbox"));
         assert!(!html.contains("Multiple / Unresolved"));
