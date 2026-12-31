@@ -680,6 +680,97 @@ fn mark_duplicates(rows: &mut [Row]) {
             });
         }
     }
+    // Fix531: a station OTP/voucher whose request copy did not
+    // parse/match stands as an orphan row created count=0, and
+    // the request clusters above skip orphans -- so the OTP copy
+    // itself showed Duplicate (BLA 7217: Puma K1,909 Confirmed
+    // but Duplicate). An orphan authorization is real fuel:
+    // cluster orphan copies of one vehicle/station, count the
+    // OTP/amount copy once as Collected, mark the rest
+    // Duplicate. If a counted request row already carries that
+    // station authorization, the orphan stays Duplicate.
+    let amount_of = |rows: &[Row], index: usize| {
+        rows[index].auths.iter().find_map(|auth| auth.amount)
+    };
+    let mut orphan_clusters: Vec<Vec<usize>> = Vec::new();
+    for index in 0..rows.len() {
+        if !rows[index].orphan || rows[index].auths.is_empty() {
+            continue;
+        }
+        let home = orphan_clusters.iter().position(|cluster| {
+            cluster.iter().any(|member| {
+                rows[*member].vehicle == rows[index].vehicle
+                    && rows[*member].auths.iter().any(|auth| {
+                        rows[index]
+                            .auths
+                            .iter()
+                            .any(|other| other.station == auth.station)
+                    })
+                    && match (amount_of(rows, *member), amount_of(rows, index)) {
+                        (Some(first), Some(second)) => {
+                            first == second && (rows[index].at - rows[*member].at).abs() < 2 * DAY
+                        }
+                        _ => (rows[index].at - rows[*member].at).abs() < 6 * 3600,
+                    }
+            })
+        });
+        match home {
+            Some(home) => orphan_clusters[home].push(index),
+            None => orphan_clusters.push(vec![index]),
+        }
+    }
+    for cluster in &orphan_clusters {
+        let counted_request = rows.iter().position(|row| {
+            !row.orphan
+                && row.count != 0
+                && row.vehicle == rows[cluster[0]].vehicle
+                && row.auths.iter().any(|auth| {
+                    cluster.iter().any(|index| {
+                        rows[*index]
+                            .auths
+                            .iter()
+                            .any(|other| other.station == auth.station)
+                            && (rows[*index].at - row.at).abs() < 2 * DAY
+                    })
+                })
+        });
+        if let Some(request) = counted_request {
+            let request_time = format!("{} {}", rows[request].date, rows[request].time);
+            for index in cluster.iter().copied() {
+                rows[index].count = 0;
+                rows[index].notes.push(format!(
+                    "Duplicate OTP/voucher copy; counted once on {request_time} request copy"
+                ));
+            }
+            continue;
+        }
+        let winner = *cluster
+            .iter()
+            .max_by_key(|index| {
+                (
+                    amount_of(rows, **index).is_some(),
+                    rows[**index].confirmed.is_some(),
+                    rows[**index].approval.is_some(),
+                    rows[**index].at,
+                )
+            })
+            .unwrap();
+        let winner_time = format!("{} {}", rows[winner].date, rows[winner].time);
+        rows[winner].count = 1;
+        rows[winner].notes.retain(|note| {
+            !note.starts_with("Unmatched station authorization")
+                && !note.starts_with("Orphan approval")
+        });
+        rows[winner].notes.push(
+            "OTP/voucher copy counted as Collected; request copy not matched".to_owned(),
+        );
+        for index in cluster.iter().copied().filter(|index| *index != winner) {
+            rows[index].count = 0;
+            rows[index].notes.push(format!(
+                "Duplicate OTP/voucher copy; OTP counted on {winner_time} copy"
+            ));
+        }
+    }
     for index in 0..rows.len() {
         if rows[index].orphan || rows[index].count == 0 || !rows[index].auths.is_empty() {
             continue;
@@ -2223,5 +2314,47 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("no OTP on this copy"))
         );
+    }
+
+    #[test]
+    fn orphan_otp_copy_is_collected_not_duplicate() {
+        // Fix531: BLA 7217 -- Puma voucher copies with no matched
+        // request row stood orphan count=0, so even the K1,909
+        // OTP copy showed Duplicate. The amount copy counts once.
+        let rows = build_rows(&[
+            message(
+                1_700_000_000,
+                "Station",
+                "PUMA Energy voucher\nLicense plate BLA7217\nVoucher #1",
+            ),
+            message(
+                1_700_000_180,
+                "Station",
+                "PUMA Energy voucher\nLicense plate BLA7217\nVoucher #2",
+            ),
+            message(
+                1_700_000_360,
+                "Station",
+                "PUMA Energy voucher\nLicense plate BLA7217\nAmount K1,909\nVoucher #3",
+            ),
+        ]);
+        assert_eq!(rows.len(), 3);
+        let counted: Vec<&Row> = rows.iter().filter(|row| row.count != 0).collect();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].auths[0].amount, Some(1909.0));
+        assert!(
+            counted[0]
+                .notes
+                .iter()
+                .any(|note| note.contains("counted as Collected"))
+        );
+        assert_eq!(rows.iter().filter(|row| row.count == 0).count(), 2);
+        // A lone orphan OTP is Collected too, never Duplicate.
+        let rows = build_rows(&[message(
+            1_700_000_000,
+            "Station",
+            "PUMA Energy voucher\nLicense plate BLA7217\nAmount K1,909",
+        )]);
+        assert_eq!(rows[0].count, 1);
     }
 }
