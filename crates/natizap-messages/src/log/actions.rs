@@ -11,7 +11,7 @@ use super::Pane;
 use super::sending::send_note;
 use super::{Input, MessageDeleted, MessageLog};
 use crate::items::Item;
-use crate::message::MessageChange;
+use crate::message::{Delivery, MessageChange};
 use crate::poll::Ballot;
 use crate::send_preview::SendAs;
 
@@ -149,6 +149,81 @@ impl MessageLog {
             SendAs::Media
         };
         self.send_file_to(chat, file, caption, None, send_as, cx);
+    }
+
+    /// Resends this computer's unsent messages by themselves
+    /// when the connection returns (fix549): `failed` rows
+    /// from the last day, and `sending` rows that hung on the
+    /// connection that dropped. Each goes again as itself —
+    /// text, kept file with caption, or extra — in place of
+    /// the unsent bubble. A `sending` row younger than the
+    /// drop may still be uploading and is left alone; the
+    /// right-click Resend covers it by hand. View-once never
+    /// resends itself.
+    pub(crate) fn resend_unsent(&mut self, cx: &mut Context<Self>) {
+        let now = chrono::Local::now().timestamp();
+        let Ok(store) = crate::store::MessageStore::open_reading(&self.store_path) else {
+            return;
+        };
+        let unsent: Vec<_> = store
+            .unsent_local(now - 24 * 60 * 60)
+            .into_iter()
+            .filter(|message| {
+                message.view_once.is_none()
+                    && match message.delivery {
+                        Delivery::Failed => true,
+                        Delivery::Sending => self
+                            .last_disconnected
+                            .is_some_and(|dropped| message.sent_at < dropped),
+                        _ => false,
+                    }
+            })
+            .collect();
+        if unsent.is_empty() {
+            return;
+        }
+        natizap_ui::log_note(&format!(
+            "send: stage=resend-queue count={}",
+            unsent.len()
+        ));
+        for message in unsent {
+            send_note(
+                "resend-queue",
+                &message.chat,
+                message.kind,
+                &format!("failed_id={}", message.id),
+            );
+            self.send_input(Input::from(MessageChange::Removed {
+                chat: message.chat.clone(),
+                id: message.id.clone(),
+            }));
+            if let Some(extra) = message.extra {
+                self.send_extra_to(message.chat, extra, cx).detach();
+            } else if let Some(file) = message.media_file.filter(|file| file.is_file()) {
+                let send_as = if message.kind == ContentKind::Document {
+                    SendAs::Document
+                } else {
+                    SendAs::Media
+                };
+                self.send_file_to(message.chat, file, message.text, None, send_as, cx);
+            } else if let Some(text) = message.text.filter(|text| !text.is_empty()) {
+                self.send_text(message.chat, text, None, &[], false, cx)
+                    .detach();
+            }
+        }
+    }
+
+    /// One more unsent sweep two minutes after a reconnect
+    /// (fix549): a hung send may turn `failed` only once the
+    /// restarted client settles it.
+    pub(crate) fn sweep_unsent_later(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(120))
+                .await;
+            let _ = this.update(cx, |log, cx| log.resend_unsent(cx));
+        })
+        .detach();
     }
 
     /// Puts `text` in place of the text of this account's message

@@ -515,7 +515,9 @@ fn scheduled_card(
     // and offers Send again there; sending says so too,
     // instead of offering Join on an invitation WhatsApp has
     // not accepted yet.
-    if delivery == Delivery::Failed {
+    // Unsent (fix549): failed, or sending hung on a dead
+    // connection — the card offers Resend for both.
+    if matches!(delivery, Delivery::Failed | Delivery::Sending) {
         let (view, message_id, again) = (
             view.clone(),
             id.to_owned(),
@@ -538,7 +540,11 @@ fn scheduled_card(
                             .flex_none()
                             .text_color(rgb(theme.alert)),
                     )
-                    .child(cx.tr("Not sent")),
+                    .child(cx.tr(if delivery == Delivery::Failed {
+                        "Not sent"
+                    } else {
+                        "Sending"
+                    })),
             )
             .child(
                 div()
@@ -561,17 +567,8 @@ fn scheduled_card(
                             view.send_scheduled_again(&message_id, again, cx);
                         });
                     })
-                    .child(cx.tr("Send again")),
+                    .child(cx.tr("Resend")),
             );
-    }
-    if delivery == Delivery::Sending {
-        return card.child(
-            div()
-                .pt_1()
-                .text_size(px(13.0))
-                .text_color(rgb(theme.muted))
-                .child(cx.tr("Sending")),
-        );
     }
     let row = |label: &'static str, theme: Theme| {
         div()

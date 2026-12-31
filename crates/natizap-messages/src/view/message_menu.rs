@@ -162,16 +162,19 @@ impl ConversationView {
         // invitation (fix389), never as its title in a plain text:
         // that is the message the invited phone showed, with no
         // card and no Join on it.
+        // Unsent (fix549): failed, or still `sending` hung on
+        // a dead connection — both offer Resend by right-click.
+        let unsent = matches!(bubble.delivery, Delivery::Failed | Delivery::Sending);
         let failed_scheduled = match &bubble.body {
             Body::Content {
                 extra: Some(extra @ Extra::ScheduledCall(_)),
                 ..
-            } if bubble.delivery == Delivery::Failed => Some(extra.clone()),
+            } if unsent => Some(extra.clone()),
             _ => None,
         };
         if let Some(extra) = failed_scheduled {
             let (sending, id) = (view.clone(), bubble.id.to_string());
-            menu = menu.action(Icon::Send, cx.tr("Send again"), move |_, cx| {
+            menu = menu.action(Icon::Send, cx.tr("Resend"), move |_, cx| {
                 let extra = extra.clone();
                 let _ = sending.update(cx, |view, cx| {
                     view.close_message_popup(cx);
@@ -185,7 +188,7 @@ impl ConversationView {
         // A text alone: sending a failed photo's caption again would lose
         // the photo. A scheduled call's title is not a text to send
         // again either; the branch above sends the invitation.
-        let failed_text = bubble.delivery == Delivery::Failed
+        let failed_text = unsent
             && bubble.media.is_none()
             && !matches!(
                 &bubble.body,
@@ -196,7 +199,7 @@ impl ConversationView {
             );
         if let (true, Some(text)) = (failed_text, &bubble.source_text) {
             let (sending, id, text) = (view.clone(), bubble.id.to_string(), text.clone());
-            menu = menu.action(Icon::Send, cx.tr("Send again"), move |_, cx| {
+            menu = menu.action(Icon::Send, cx.tr("Resend"), move |_, cx| {
                 let _ = sending.update(cx, |view, cx| {
                     view.close_message_popup(cx);
                     let pane = view.pane;
@@ -209,7 +212,7 @@ impl ConversationView {
         // A failed file with its kept copy on disk can go again as
         // itself, caption included (fix269); view-once (sealed)
         // never, and an album head retries only its own file.
-        if bubble.delivery == Delivery::Failed
+        if unsent
             && bubble.sealed.is_none()
             && let Some(media) = &bubble.media
             && let Some(file) = &media.file
@@ -221,7 +224,7 @@ impl ConversationView {
                 bubble.source_text.clone(),
                 media.fetch.kind,
             );
-            menu = menu.action(Icon::Send, cx.tr("Send again"), move |_, cx| {
+            menu = menu.action(Icon::Send, cx.tr("Resend"), move |_, cx| {
                 let _ = sending.update(cx, |view, cx| {
                     view.close_message_popup(cx);
                     let pane = view.pane;
@@ -240,7 +243,7 @@ impl ConversationView {
         }
         // A message WhatsApp never took is only on this computer: it can be
         // sent again, copied or deleted, nothing more.
-        let taken = bubble.delivery != Delivery::Failed;
+        let taken = !unsent;
         if !deleted {
             if taken {
                 let (replying, replied) = (view.clone(), bubble.clone());

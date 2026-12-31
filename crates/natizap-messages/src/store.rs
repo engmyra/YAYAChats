@@ -1495,6 +1495,25 @@ impl MessageStore {
             .ok()
     }
 
+    /// This computer's unsent messages (fix549): local rows
+    /// WhatsApp never accepted (`sending` hung on a dead
+    /// connection, or `failed`), newest last, from `since`
+    /// on. Real ids never stand here: a nacked message
+    /// WhatsApp did take is not resent behind the user's back.
+    pub(crate) fn unsent_local(&self, since: i64) -> Vec<Message> {
+        let Ok(mut statement) = self.connection.prepare_cached(
+            "SELECT * FROM messages WHERE from_me = 1 AND deleted = 0 \
+             AND id LIKE 'local-%' AND delivery IN ('sending', 'failed') \
+             AND sent_at >= ?1 ORDER BY sent_at ASC LIMIT 50",
+        ) else {
+            return Vec::new();
+        };
+        statement
+            .query_map(params![since], message_from_row)
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn latest(&self, chats: &[ChatId], limit: usize) -> rusqlite::Result<Vec<Message>> {
         self.history(chats, None, limit)
     }

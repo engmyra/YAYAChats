@@ -465,6 +465,11 @@ pub struct MessageLog {
     /// Hover prefetches asked for and not answered yet.
     prefetching: HashSet<ChatId>,
     sent_count: u64,
+    /// When the connection last dropped, Unix seconds (fix549):
+    /// a `sending` row older than this hung on the dead
+    /// connection and is resent when it returns; a younger
+    /// one may still be uploading and is left alone.
+    last_disconnected: Option<i64>,
     media_dir: PathBuf,
     /// The account's folders in a download root, the one downloads
     /// go into first (its phone number, the canonical folder) and
@@ -933,6 +938,7 @@ impl MessageLog {
             light_order: VecDeque::new(),
             prefetching: HashSet::new(),
             sent_count: 0,
+            last_disconnected: None,
             maps_dir: media_dir.join("maps").into(),
             media_dir,
             account_folders: folder::account_folders(own_name.as_deref(), own_phone.as_deref()),
@@ -1001,12 +1007,28 @@ impl MessageLog {
     /// Attachments fail while the connection is down, and natizap shows
     /// chats before it is up: they are tried again once it is.
     fn retry_when_connected(protocol: &Entity<Protocol>, cx: &mut Context<Self>) -> Task<()> {
-        let connects = protocol.read(cx).subscribe(&[EventKind::Connected]);
+        let connects = protocol
+            .read(cx)
+            .subscribe(&[EventKind::Connected, EventKind::Disconnected]);
         cx.spawn(async move |this, cx| {
-            while connects.recv().await.is_ok() {
+            while let Ok(event) = connects.recv().await {
+                if matches!(*event, Event::Disconnected(_)) {
+                    let _ = this.update(cx, |log, _| {
+                        log.last_disconnected =
+                            Some(chrono::Local::now().timestamp());
+                    });
+                    continue;
+                }
                 let reconnected = this.update(cx, |log, cx| {
                     log.refresh_own_account(cx);
                     log.retry_failed(cx);
+                    // Unsent messages go again by themselves
+                    // (fix549), and once more two minutes on:
+                    // a send that hung on the dead connection
+                    // may only turn `failed` after the restart
+                    // settles it.
+                    log.resend_unsent(cx);
+                    log.sweep_unsent_later(cx);
                     // Linked or reconnected: old media still
                     // missing downloads in the background, newest
                     // first, under the download settings.

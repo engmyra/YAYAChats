@@ -188,6 +188,11 @@ pub struct Session {
     /// A pairing-code ask is in flight.
     phone_asking: bool,
     _phone_task: Option<Task<()>>,
+    /// This session was connected once, so a later drop is a
+    /// reconnect to watch, never a pairing to leave alone.
+    was_connected: bool,
+    /// Restarts the client while a reconnect drags (fix549).
+    _watchdog: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -222,6 +227,8 @@ impl Session {
             phone_error: None,
             phone_asking: false,
             _phone_task: None,
+            was_connected: false,
+            _watchdog: None,
             _events: events,
         }
     }
@@ -252,7 +259,44 @@ impl Session {
         self.phone_error = None;
         self.phone_asking = false;
         self._phone_task = None;
+        self._watchdog = None;
         cx.notify();
+    }
+
+    /// A reconnect that drags past 45 seconds is a dead socket
+    /// the client keeps retrying inside itself (fix549): the
+    /// banner stood for minutes after the internet was back
+    /// and unsent messages hung with it. Restart the client
+    /// from scratch (keys kept, no new pairing) and keep
+    /// restarting every 45 seconds until it connects, fails
+    /// for a named reason, or is unlinked.
+    fn start_watchdog(&mut self, cx: &mut Context<Self>) {
+        if self._watchdog.is_some() || !self.was_connected {
+            return;
+        }
+        self._watchdog = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(45))
+                    .await;
+                let keep = this.update(cx, |session, cx| {
+                    if matches!(session.state, SessionState::Reconnecting) {
+                        tracing::warn!("reconnect dragging; restarting the client");
+                        natizap_ui::log_note(
+                            "session: reconnect over 45s, restarting the client",
+                        );
+                        session.protocol.update(cx, Protocol::restart);
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// The pairing code to type on the phone, while one stands.
@@ -396,6 +440,8 @@ impl Session {
             }
             Update::Connected => {
                 tracing::info!("session connected");
+                self.was_connected = true;
+                self._watchdog = None;
                 SessionState::Connected
             }
             Update::Disconnected => {
@@ -403,17 +449,22 @@ impl Session {
                 match self.state {
                     // Pairing reconnects as part of the flow; only a dropped
                     // live connection is worth showing.
-                    SessionState::Connected => SessionState::Reconnecting,
+                    SessionState::Connected => {
+                        self.start_watchdog(cx);
+                        SessionState::Reconnecting
+                    }
                     _ => return,
                 }
             }
             Update::LoggedOut(detail) => {
                 tracing::warn!(%detail, "device was unlinked by WhatsApp");
                 natizap_ui::log_note(&format!("device was unlinked by WhatsApp {detail}"));
+                self._watchdog = None;
                 SessionState::LoggedOut
             }
             Update::Failed(error) => {
                 tracing::error!(%error, "session failed");
+                self._watchdog = None;
                 SessionState::Failed(error)
             }
         };

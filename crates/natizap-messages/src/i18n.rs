@@ -323,6 +323,7 @@ pub const PT_BR: Catalog = &[
     ("Asking your phone…", "Pedindo ao celular…"),
     // The message's menu and its dialogs.
     ("Send again", "Enviar de novo"),
+    ("Resend", "Reenviar"),
     ("Edit", "Editar"),
     ("Edit caption", "Editar legenda"),
     ("Copy selection", "Copiar seleção"),
