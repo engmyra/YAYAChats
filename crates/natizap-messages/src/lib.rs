@@ -13,6 +13,7 @@ mod day;
 mod downloads_view;
 mod emoji;
 mod export;
+mod fuel;
 mod extra_view;
 mod first_page;
 mod gifs;

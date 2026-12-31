@@ -1,0 +1,1298 @@
+//! Built-in Fuel report (fix512): a fuel group's messages read
+//! into the same Excel the standalone fuel tool writes --
+//! requests matched to manager approvals and station replies
+//! (Puma amount-only, Meru/Karan litres, Oasis/Cash confirmed),
+//! duplicates counted once, confirmed litres from the station
+//! template first, cost confirmed or estimated at the shared
+//! K34.45/L on the Price Assumptions sheet. Original messages
+//! are primary: nothing is invented, approval litres are never
+//! assumed where the template states its own, and multiple
+//! authorizations are flagged, never double-counted.
+
+use std::collections::HashSet;
+use std::io::Write as _;
+
+use chrono::{DateTime, Local};
+
+/// One message of the group, as the export lines carry it.
+pub(crate) struct FuelMessage {
+    pub sent_at: i64,
+    pub sender: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+struct Auth {
+    station: &'static str,
+    at: i64,
+    vehicle: String,
+    amount: Option<f64>,
+    litres: Option<f64>,
+    price: Option<f64>,
+    text: String,
+    confirm: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Approval {
+    at: i64,
+    litres: Option<f64>,
+    cash: bool,
+    text: String,
+    sender: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Row {
+    orphan: bool,
+    at: i64,
+    date: String,
+    time: String,
+    sender: String,
+    vehicle: String,
+    driver: String,
+    project: String,
+    req_station: String,
+    region: String,
+    last_m: Option<f64>,
+    new_m: Option<f64>,
+    last_f: Option<f64>,
+    req_f: Option<f64>,
+    confirmed: Option<f64>,
+    confirmed_source: String,
+    approval: Option<Approval>,
+    auths: Vec<Auth>,
+    notes: Vec<String>,
+    count: i64,
+}
+
+const HEADERS: [&str; 27] = [
+    "Date", "Vehicle", "Driver", "Last Mileage", "New Mileage", "Last Fuel (L)",
+    "Requested Fuel (L)", "Confirmed Fuel (L)", "Requested Station",
+    "Confirmed Station", "Cost ZMW", "Amount Type",
+    "Voucher Number (full message)", "Project", "Distance KM",
+    "Estimated KM/L", "Estimated L/100KM", "Status / Notes", "Request Time",
+    "WhatsApp Sender", "Region / Location", "Approval Time", "Approver",
+    "Approval Message (full message)", "Confirmed K/L", "Request Count",
+    "Last L (with distance)",
+];
+
+fn clean(text: &str) -> String {
+    text.replace("\\n", "\n")
+        .replace(['\u{2068}', '\u{2069}'], "")
+}
+
+fn lower(text: &str) -> String {
+    text.to_lowercase()
+}
+
+/// The number written after `label` (any case), skipping
+/// separators and an optional Diesel/Petrol word.
+fn number_after(text: &str, labels: &[&str]) -> Option<f64> {
+    let hay = lower(text);
+    for label in labels {
+        let mut from = 0;
+        while let Some(at) = hay[from..].find(label) {
+            let rest = &text[from + at + label.len()..];
+            let rest = rest.trim_start_matches([' ', '\t', ':', '*']);
+            let rest = ["diesel", "petrol"]
+                .iter()
+                .find_map(|word| {
+                    rest.get(..word.len())
+                        .filter(|head| head.eq_ignore_ascii_case(word))
+                        .map(|_| rest[word.len()..].trim_start_matches([' ', '\t', ':']))
+                })
+                .unwrap_or(rest);
+            if let Some(value) = leading_number(rest) {
+                return Some(value);
+            }
+            from += at + label.len();
+        }
+    }
+    None
+}
+
+fn leading_number(text: &str) -> Option<f64> {
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        if ch.is_ascii_digit() || ch == ',' || ch == '.' {
+            end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    text[..end].replace(',', "").parse().ok()
+}
+
+/// The rest of the line after `label`, trimmed.
+fn line_after(text: &str, labels: &[&str]) -> String {
+    let hay = lower(text);
+    for label in labels {
+        if let Some(at) = hay.find(label) {
+            let rest = &text[at + label.len()..];
+            let line = rest.lines().next().unwrap_or("");
+            let line = line.trim_start_matches([' ', '\t', ':', '*', '⛽']).trim();
+            if !line.is_empty() {
+                return line.to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+/// A plate like `ABC 1234` / `ABC1234` in `text`, normalized.
+fn plate_in(text: &str) -> Option<String> {
+    let bytes: Vec<char> = text.chars().collect();
+    for start in 0..bytes.len() {
+        if !bytes[start].is_ascii_alphabetic() {
+            continue;
+        }
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        for letters in [3_usize, 2] {
+            let Some(word) = bytes.get(start..start + letters) else {
+                continue;
+            };
+            if !word.iter().all(|c| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            let mut at = start + letters;
+            if bytes.get(at) == Some(&' ') {
+                at += 1;
+            }
+            let digits: String = bytes[at..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if (3..=4).contains(&digits.len())
+                && !bytes
+                    .get(at + digits.len())
+                    .is_some_and(|c| c.is_ascii_digit())
+            {
+                let word: String = word.iter().collect::<String>().to_uppercase();
+                return Some(format!("{word} {digits}"));
+            }
+        }
+    }
+    None
+}
+
+/// Every decimal number in `text`, in order (Karan templates
+/// end qty, unit price, total).
+fn decimals(text: &str) -> Vec<f64> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == ',' || chars[i] == '.')
+            {
+                i += 1;
+            }
+            let token: String = chars[start..i].iter().collect();
+            if token.contains('.')
+                && let Ok(value) = token.trim_end_matches('.').replace(',', "").parse()
+            {
+                out.push(value);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn stamp(at: i64) -> (String, String) {
+    DateTime::from_timestamp(at, 0).map_or_else(
+        || (String::new(), String::new()),
+        |moment| {
+            let local = moment.with_timezone(&Local);
+            (
+                local.format("%Y-%m-%d").to_string(),
+                local.format("%H:%M").to_string(),
+            )
+        },
+    )
+}
+
+fn parse_request(message: &FuelMessage, text: &str) -> Option<Row> {
+    let hay = lower(text);
+    if hay.contains("puma energy") || hay.contains("meru stations") {
+        return None;
+    }
+    if hay.contains("karan") && !decimals(text).is_empty() && plate_in(text).is_some()
+        && !hay.contains("plate")
+    {
+        return None;
+    }
+    let vehicle = {
+        let labelled = line_after(text, &["plate number", "plate"]);
+        plate_in(&labelled).or_else(|| {
+            text.lines()
+                .find(|line| plate_in(line.trim()).is_some() && line.trim().len() <= 9)
+                .and_then(|line| plate_in(line.trim()))
+        })?
+    };
+    if !["fuel", "request", "mileage", "milage", "litres", "ltrs"]
+        .iter()
+        .any(|word| hay.contains(word))
+    {
+        return None;
+    }
+    let req_f = number_after(text, &["new fuel", "new request", "new"]);
+    let new_m = number_after(text, &["new mileage", "new milage"]);
+    if req_f.is_none() && new_m.is_none() {
+        return None;
+    }
+    let (date, time) = stamp(message.sent_at);
+    let mut project = line_after(text, &["project"]);
+    if project.is_empty() && hay.contains("mtn project") {
+        project = "MTN".to_owned();
+    }
+    Some(Row {
+        at: message.sent_at,
+        date,
+        time,
+        sender: message.sender.clone(),
+        vehicle,
+        driver: line_after(text, &["driver name", "driver"]),
+        project,
+        req_station: line_after(text, &["filling station", "fillingstation", "station"]),
+        region: line_after(text, &["region"]),
+        last_m: number_after(text, &["last mileage", "last milage"]),
+        new_m,
+        last_f: number_after(text, &["last fuel", "last request", "last"]),
+        req_f,
+        count: 1,
+        ..Row::default()
+    })
+}
+
+enum Event {
+    Auth(Auth),
+    Approval(Approval),
+}
+
+fn parse_event(message: &FuelMessage, text: &str) -> Option<Event> {
+    let hay = lower(text);
+    let at = message.sent_at;
+    if hay.contains("puma energy") {
+        let vehicle = plate_in(&line_after(text, &["license plate"]))
+            .or_else(|| plate_in(text))
+            .unwrap_or_default();
+        let amount = hay.find('k').and_then(|_| {
+            // The first K<amount> in the template.
+            let mut from = 0;
+            while let Some(found) = hay[from..].find('k') {
+                let rest = &text[from + found + 1..];
+                if let Some(value) = leading_number(rest.trim_start()) {
+                    return Some(value);
+                }
+                from += found + 1;
+            }
+            None
+        });
+        return Some(Event::Auth(Auth {
+            station: "Puma",
+            at,
+            vehicle,
+            amount,
+            litres: None,
+            price: None,
+            text: text.to_owned(),
+            confirm: false,
+        }));
+    }
+    if hay.contains("meru stations") {
+        return Some(Event::Auth(Auth {
+            station: "Meru",
+            at,
+            vehicle: plate_in(&line_after(text, &["vehicle"]))
+                .or_else(|| plate_in(text))
+                .unwrap_or_default(),
+            amount: None,
+            litres: number_after(text, &["fuel for"]),
+            price: None,
+            text: text.to_owned(),
+            confirm: false,
+        }));
+    }
+    if hay.contains("karan") && !decimals(text).is_empty() {
+        let nums = decimals(text);
+        let (litres, price, amount) = if nums.len() >= 3 {
+            (
+                Some(nums[nums.len() - 3]),
+                Some(nums[nums.len() - 2]),
+                Some(nums[nums.len() - 1]),
+            )
+        } else {
+            (None, None, None)
+        };
+        // The plate stands last in the template.
+        let vehicle = {
+            let mut found = String::new();
+            for line in text.split(|c: char| c.is_whitespace()) {
+                if let Some(plate) = plate_in(line) {
+                    found = plate;
+                }
+            }
+            if found.is_empty() {
+                plate_in(text).unwrap_or_default()
+            } else {
+                found
+            }
+        };
+        return Some(Event::Auth(Auth {
+            station: "Karan",
+            at,
+            vehicle,
+            amount,
+            litres,
+            price,
+            text: text.to_owned(),
+            confirm: false,
+        }));
+    }
+    let trimmed = hay.trim_start();
+    if trimmed.starts_with("approved") {
+        return Some(Event::Approval(Approval {
+            at,
+            litres: number_after(text, &["approved"]),
+            cash: hay.contains("cash"),
+            text: text.trim().to_owned(),
+            sender: message.sender.clone(),
+        }));
+    }
+    if trimmed.starts_with("done") && hay.contains("cash") {
+        return Some(Event::Auth(Auth {
+            station: "Cash",
+            at,
+            vehicle: String::new(),
+            amount: None,
+            litres: number_after(text, &["done"]),
+            price: None,
+            text: text.trim().to_owned(),
+            confirm: true,
+        }));
+    }
+    if trimmed.starts_with("confirmed") {
+        return Some(Event::Auth(Auth {
+            station: "Oasis",
+            at,
+            vehicle: String::new(),
+            amount: None,
+            litres: number_after(text, &["confirmed"]),
+            price: None,
+            text: text.trim().to_owned(),
+            confirm: true,
+        }));
+    }
+    None
+}
+
+fn attach(
+    rows: &mut Vec<Row>,
+    pending: &mut Vec<Approval>,
+    event: Auth,
+    cash_context: &mut Vec<Option<usize>>,
+) {
+    const DAY: i64 = 86_400;
+    let mut candidates: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row.at <= event.at
+                && event.at - row.at <= 4 * DAY
+                && (!row.orphan
+                    || (row.approval.is_some() && event.at - row.at <= 2 * DAY))
+                && (event.confirm || row.vehicle == event.vehicle)
+                && !row.auths.iter().any(|auth| auth.station == event.station)
+                && (row.auths.is_empty() || event.at - row.at <= 36 * 3600)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if event.confirm && event.station == "Cash" && !cash_context.is_empty() {
+        while let Some(first) = cash_context.first() {
+            let spent = match first {
+                None => true,
+                Some(index) => {
+                    rows[*index]
+                        .auths
+                        .iter()
+                        .any(|auth| auth.station == "Cash")
+                        || event.at - rows[*index].at > 4 * DAY
+                }
+            };
+            if spent {
+                cash_context.remove(0);
+            } else {
+                break;
+            }
+        }
+        if let Some(Some(index)) = cash_context.first().copied() {
+            candidates = vec![index];
+            cash_context.remove(0);
+        }
+    }
+    // No authorization yet first, then the latest request.
+    candidates.sort_by(|a, b| {
+        rows[*a]
+            .auths
+            .is_empty()
+            .cmp(&rows[*b].auths.is_empty())
+            .reverse()
+            .then(rows[*b].at.cmp(&rows[*a].at))
+    });
+    let index = if let Some(index) = candidates.first().copied() {
+        index
+    } else {
+        let (date, time) = stamp(event.at);
+        rows.push(Row {
+            orphan: true,
+            at: event.at,
+            date,
+            time,
+            vehicle: event.vehicle.clone(),
+            notes: vec!["Unmatched station authorization: no request in export".to_owned()],
+            count: 0,
+            ..Row::default()
+        });
+        rows.len() - 1
+    };
+    let orphan = rows[index].orphan;
+    if rows[index].approval.is_none() {
+        let row_at = rows[index].at;
+        let best = pending
+            .iter()
+            .rposition(|approval| {
+                approval.at <= event.at && (orphan || approval.at >= row_at - 3600)
+            });
+        if let Some(best) = best {
+            rows[index].approval = Some(pending.remove(best));
+            if orphan {
+                rows[index].notes =
+                    vec!["Orphan approval: no matching request in export".to_owned()];
+            }
+        }
+    }
+    // Confirmed litres: the station template first; Puma
+    // states amount only, so approval litres stand there.
+    let row = &mut rows[index];
+    if event.litres.is_some()
+        && (row.confirmed.is_none() || row.confirmed_source == "Manager approval")
+    {
+        row.confirmed = event.litres;
+        row.confirmed_source = if event.confirm {
+            format!("{} confirmation", event.station)
+        } else {
+            format!("{} reply template", event.station)
+        };
+    } else if row.confirmed.is_none()
+        && let Some(approval) = &row.approval
+        && approval.litres.is_some()
+    {
+        row.confirmed = approval.litres;
+        row.confirmed_source =
+            "Manager approval (reply template states no litres)".to_owned();
+    }
+    row.auths.push(event);
+}
+
+fn build_rows(messages: &[FuelMessage]) -> Vec<Row> {
+    const DAY: i64 = 86_400;
+    let mut rows: Vec<Row> = Vec::new();
+    let mut pending: Vec<Approval> = Vec::new();
+    let mut cash_context: Vec<Option<usize>> = Vec::new();
+    for message in messages {
+        let text = clean(&message.text);
+        if text.trim().is_empty() {
+            continue;
+        }
+        match parse_event(message, &text) {
+            Some(Event::Approval(approval)) => {
+                pending.push(approval);
+                continue;
+            }
+            Some(Event::Auth(event)) => {
+                attach(&mut rows, &mut pending, event, &mut cash_context);
+                continue;
+            }
+            None => {}
+        }
+        let hay = lower(&text);
+        let cash = hay.contains("support with cash")
+            || hay.contains("kindly support cash")
+            || hay.contains("support cash");
+        if let Some(row) = parse_request(message, &text) {
+            rows.push(row);
+            if cash {
+                cash_context.push(Some(rows.len() - 1));
+            }
+        } else if cash {
+            let mine = rows
+                .iter()
+                .rposition(|row| row.sender == message.sender)
+                .or_else(|| rows.len().checked_sub(1));
+            cash_context.push(mine);
+        }
+    }
+    // Approvals no station reply consumed: first open request.
+    for approval in pending {
+        if let Some(row) = rows.iter_mut().find(|row| {
+            row.approval.is_none()
+                && row.auths.is_empty()
+                && row.at <= approval.at
+                && approval.at <= row.at + 3 * DAY
+        }) {
+            if approval.litres.is_some() && row.confirmed.is_none() {
+                row.confirmed = approval.litres;
+                row.confirmed_source = "Manager approval".to_owned();
+            }
+            if approval.cash {
+                row.auths.push(Auth {
+                    station: "Cash",
+                    at: approval.at,
+                    vehicle: String::new(),
+                    amount: None,
+                    litres: approval.litres,
+                    price: None,
+                    text: "Approved as cash; payment confirmation not stated".to_owned(),
+                    confirm: true,
+                });
+            }
+            row.approval = Some(approval);
+        }
+    }
+    mark_duplicates(&mut rows);
+    rows
+}
+
+fn mark_duplicates(rows: &mut [Row]) {
+    const DAY: i64 = 86_400;
+    let mut seen: Vec<usize> = Vec::new();
+    for index in 0..rows.len() {
+        if rows[index].orphan {
+            continue;
+        }
+        let first = seen.iter().copied().find(|first| {
+            rows[*first].vehicle == rows[index].vehicle
+                && rows[*first].new_m == rows[index].new_m
+                && rows[*first].req_f == rows[index].req_f
+        });
+        if let Some(first) = first
+            && rows[index].new_m.is_some()
+            && rows[index].at - rows[first].at < 2 * DAY
+        {
+            if !rows[first].auths.is_empty() || rows[first].approval.is_some() {
+                rows[index].count = 0;
+                rows[index]
+                    .notes
+                    .push("Duplicate request message; counted once in summaries".to_owned());
+            } else {
+                rows[first].count = 0;
+                rows[first]
+                    .notes
+                    .push("Duplicate request message; counted once in summaries".to_owned());
+                if let Some(slot) = seen.iter_mut().find(|slot| **slot == first) {
+                    *slot = index;
+                }
+            }
+        } else {
+            seen.push(index);
+        }
+    }
+    for index in 0..rows.len() {
+        if rows[index].orphan || rows[index].count == 0 || !rows[index].auths.is_empty() {
+            continue;
+        }
+        let corrected = rows[index + 1..].iter().any(|later| {
+            !later.orphan
+                && later.vehicle == rows[index].vehicle
+                && later.date == rows[index].date
+                && later.new_m == rows[index].new_m
+                && later.req_f != rows[index].req_f
+        });
+        if corrected {
+            rows[index].count = 0;
+            rows[index].notes.push(
+                "Corrected/superseded request; counted once on corrected request".to_owned(),
+            );
+        }
+    }
+}
+
+fn bad_mileage(row: &Row) -> bool {
+    match (row.last_m, row.new_m) {
+        (Some(last), Some(new)) => new < last || new - last > 10_000.0,
+        _ => false,
+    }
+}
+
+/// The confirmed station, recorded amount and full voucher
+/// messages; notes completed on the row.
+fn finalize(row: &mut Row) -> (String, Option<f64>, String) {
+    let mut stations: Vec<&str> = Vec::new();
+    let mut amount = None;
+    let mut voucher = String::new();
+    for auth in &row.auths {
+        if !stations.contains(&auth.station) {
+            stations.push(auth.station);
+        }
+        if amount.is_none() {
+            amount = auth.amount;
+        }
+        if !auth.text.trim().is_empty() {
+            if !voucher.is_empty() {
+                voucher.push_str("\n---\n");
+            }
+            voucher.push_str(auth.text.trim());
+        }
+        row.notes.push(match auth.station {
+            "Puma" => "Puma voucher issued".to_owned(),
+            "Meru" => "Meru OTP authorization; not proof fuel dispensed".to_owned(),
+            "Karan" => format!(
+                "Karan authorization; unit price K{}/L",
+                auth.price.map_or_else(|| "?".to_owned(), |p| p.to_string())
+            ),
+            "Oasis" => format!("Oasis confirmation: {}", auth.text),
+            _ if auth.text.contains("Approved as cash") => auth.text.clone(),
+            _ => format!("Cash confirmation: {}", auth.text),
+        });
+    }
+    let station = match stations.len() {
+        0 => "Unconfirmed".to_owned(),
+        1 => stations[0].to_owned(),
+        _ => {
+            row.notes.push(
+                "Multiple / Unresolved station authorizations; fuel/cost counted once, manual verification required"
+                    .to_owned(),
+            );
+            row.notes
+                .push(format!("Confirmed stations: {}", stations.join(" / ")));
+            "Multiple / Unresolved".to_owned()
+        }
+    };
+    if !row.orphan && row.auths.is_empty() && row.approval.is_none() {
+        row.notes.push("No approval found in export".to_owned());
+    }
+    if row.approval.is_some() && row.confirmed.is_none() {
+        row.notes
+            .push("Approval litres not stated and no station litres matched".to_owned());
+    }
+    if row.req_f.is_some_and(|req| req > 200.0) {
+        row.notes
+            .push("Requested fuel unusually high; preserved as written".to_owned());
+    }
+    if bad_mileage(row) {
+        row.notes.push(
+            "MILEAGE ERROR: mileage difference invalid; consumption left blank".to_owned(),
+        );
+    }
+    let mut seen = HashSet::new();
+    row.notes.retain(|note| seen.insert(note.clone()));
+    (station, amount, voucher)
+}
+
+// ---- XLSX writer -------------------------------------------------
+
+#[derive(Default, Clone)]
+struct Cell {
+    text: String,
+    num: Option<f64>,
+    formula: String,
+    style: usize,
+}
+
+impl Cell {
+    fn text(value: impl Into<String>) -> Self {
+        Self {
+            text: value.into(),
+            ..Self::default()
+        }
+    }
+    fn num(value: Option<f64>) -> Self {
+        Self {
+            num: value,
+            ..Self::default()
+        }
+    }
+    fn formula(value: String) -> Self {
+        Self {
+            formula: value,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Default)]
+struct Styler {
+    fills: Vec<String>,
+    xfs: Vec<String>,
+    index: std::collections::HashMap<String, usize>,
+}
+
+impl Styler {
+    fn new() -> Self {
+        Self {
+            fills: vec!["none".to_owned(), "gray125".to_owned()],
+            ..Self::default()
+        }
+    }
+    fn style(&mut self, fill: &str, font: usize, num_fmt: usize) -> usize {
+        let key = format!("{fill}|{font}|{num_fmt}");
+        if let Some(index) = self.index.get(&key) {
+            return *index;
+        }
+        let fill_id = if fill.is_empty() {
+            0
+        } else if let Some(at) = self.fills.iter().position(|kept| kept == fill) {
+            at
+        } else {
+            self.fills.push(fill.to_owned());
+            self.fills.len() - 1
+        };
+        self.xfs.push(format!(
+            "<xf numFmtId=\"{num_fmt}\" fontId=\"{font}\" fillId=\"{fill_id}\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"{}\" applyFont=\"1\" applyFill=\"1\" applyAlignment=\"1\"><alignment wrapText=\"1\" vertical=\"center\"/></xf>",
+            usize::from(num_fmt != 0)
+        ));
+        let index = self.xfs.len() - 1;
+        self.index.insert(key, index);
+        index
+    }
+    fn xml(&self) -> String {
+        let mut out = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+             <numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"K#,##0.00\"/><numFmt numFmtId=\"165\" formatCode=\"#,##0\"/></numFmts>\
+             <fonts count=\"3\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><color rgb=\"FFFFFFFF\"/><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><color rgb=\"FF9B0000\"/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>",
+        );
+        out.push_str(&format!("<fills count=\"{}\">", self.fills.len()));
+        for fill in &self.fills {
+            if fill == "none" || fill == "gray125" {
+                out.push_str(&format!("<fill><patternFill patternType=\"{fill}\"/></fill>"));
+            } else {
+                out.push_str(&format!(
+                    "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF{fill}\"/><bgColor rgb=\"FF{fill}\"/></patternFill></fill>"
+                ));
+            }
+        }
+        out.push_str("</fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+        out.push_str(&format!("<cellXfs count=\"{}\">", self.xfs.len()));
+        for xf in &self.xfs {
+            out.push_str(xf);
+        }
+        out.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
+        out
+    }
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn column_name(mut index: usize) -> String {
+    let mut name = String::new();
+    while index > 0 {
+        index -= 1;
+        name.insert(0, (b'A' + u8::try_from(index % 26).unwrap_or(0)) as char);
+        index /= 26;
+    }
+    name
+}
+
+fn sheet_xml(rows: &[Vec<Cell>], widths: &[f64], freeze: &str) -> String {
+    let columns = rows.first().map_or(0, Vec::len);
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+         <sheetPr><pageSetUpPr fitToPage=\"1\"/></sheetPr><dimension ref=\"A1:{}{}\"/><sheetViews><sheetView workbookViewId=\"0\">",
+        column_name(columns),
+        rows.len()
+    );
+    if !freeze.is_empty() {
+        let parts: Vec<&str> = freeze.split(',').collect();
+        out.push_str(&format!(
+            "<pane xSplit=\"{}\" ySplit=\"{}\" topLeftCell=\"{}\" activePane=\"bottomRight\" state=\"frozen\"/>",
+            parts[0], parts[1], parts[2]
+        ));
+    }
+    out.push_str("</sheetView></sheetViews>");
+    if !widths.is_empty() {
+        out.push_str("<cols>");
+        for (index, width) in widths.iter().enumerate() {
+            out.push_str(&format!(
+                "<col min=\"{}\" max=\"{}\" width=\"{width:.1}\" customWidth=\"1\"/>",
+                index + 1,
+                index + 1
+            ));
+        }
+        out.push_str("</cols>");
+    }
+    out.push_str("<sheetData>");
+    for (row_index, row) in rows.iter().enumerate() {
+        let number = row_index + 1;
+        if row_index == 0 {
+            out.push_str(&format!("<row r=\"{number}\" ht=\"36\" customHeight=\"1\">"));
+        } else {
+            out.push_str(&format!("<row r=\"{number}\">"));
+        }
+        for (column, cell) in row.iter().enumerate() {
+            let at = format!("{}{number}", column_name(column + 1));
+            if !cell.formula.is_empty() {
+                out.push_str(&format!(
+                    "<c r=\"{at}\" s=\"{}\"><f>{}</f></c>",
+                    cell.style,
+                    xml_escape(&cell.formula)
+                ));
+            } else if let Some(num) = cell.num {
+                out.push_str(&format!("<c r=\"{at}\" s=\"{}\"><v>{num}</v></c>", cell.style));
+            } else if !cell.text.is_empty() {
+                out.push_str(&format!(
+                    "<c r=\"{at}\" s=\"{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                    cell.style,
+                    xml_escape(&cell.text)
+                ));
+            } else {
+                out.push_str(&format!("<c r=\"{at}\" s=\"{}\"/>", cell.style));
+            }
+        }
+        out.push_str("</row>");
+    }
+    out.push_str(&format!(
+        "</sheetData><autoFilter ref=\"A1:{}{}\"/><pageSetup orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/></worksheet>",
+        column_name(columns),
+        rows.len()
+    ));
+    out
+}
+
+fn station_color(station: &str) -> &'static str {
+    match station {
+        "Puma" => "DCEEFF",
+        "Meru" => "DDF2D5",
+        "Karan" => "E8DDF5",
+        "Oasis" => "D5F0EE",
+        "Cash" => "FFE5CC",
+        "Multiple / Unresolved" => "F8D7DA",
+        _ => "E7E7E7",
+    }
+}
+
+/// The Fuel Consumption workbook: consumption, station and
+/// vehicle summaries, price assumptions -- formulas live, so
+/// the shared price stays editable.
+pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
+    let mut rows = build_rows(messages);
+    let mut styler = Styler::new();
+    let header = styler.style("17365D", 1, 0);
+    let plain = styler.style("", 0, 0);
+    let num_fmt = |column: usize| match column {
+        10 => 164,
+        3 | 4 | 14 => 165,
+        5..=7 | 15 | 16 | 24 => 2,
+        _ => 0,
+    };
+    let mut sheet1: Vec<Vec<Cell>> = vec![
+        HEADERS
+            .iter()
+            .map(|name| Cell {
+                text: (*name).to_owned(),
+                style: header,
+                ..Cell::default()
+            })
+            .collect(),
+    ];
+    for (index, row) in rows.iter_mut().enumerate() {
+        let i = index + 2;
+        let (station, amount, voucher) = finalize(row);
+        let fill = station_color(&station);
+        let font = usize::from(bad_mileage(row)) * 2;
+        let (approval_time, approver, approval_text) = row.approval.as_ref().map_or_else(
+            || (String::new(), String::new(), String::new()),
+            |approval| {
+                let (date, time) = stamp(approval.at);
+                (
+                    format!("{date} {time}"),
+                    approval.sender.clone(),
+                    approval.text.clone(),
+                )
+            },
+        );
+        let (cost, amount_type, confirmed_kl) = if let Some(amount) = amount {
+            (
+                Cell::num(Some(amount)),
+                "Confirmed",
+                Cell::formula(format!("IF(OR(H{i}=\"\",H{i}=0),\"\",{amount}/H{i})")),
+            )
+        } else if row.confirmed.is_some() {
+            (
+                Cell::formula(format!(
+                    "IF(H{i}<>\"\",H{i}*'Price Assumptions'!$B$5,\"\")"
+                )),
+                "Estimated",
+                Cell::default(),
+            )
+        } else {
+            (
+                Cell::formula(format!(
+                    "IF(H{i}<>\"\",H{i}*'Price Assumptions'!$B$5,\"\")"
+                )),
+                "Missing",
+                Cell::default(),
+            )
+        };
+        let mut cells = vec![
+            Cell::text(row.date.clone()),
+            Cell::text(row.vehicle.clone()),
+            Cell::text(row.driver.clone()),
+            Cell::num(row.last_m),
+            Cell::num(row.new_m),
+            Cell::num(row.last_f),
+            Cell::num(row.req_f),
+            Cell::num(row.confirmed),
+            Cell::text(row.req_station.clone()),
+            Cell::text(station),
+            cost,
+            Cell::text(amount_type),
+            Cell::text(voucher),
+            Cell::text(row.project.clone()),
+            Cell::formula(format!(
+                "IF(OR(D{i}=\"\",E{i}=\"\",E{i}<D{i},E{i}-D{i}>10000),\"\",E{i}-D{i})"
+            )),
+            Cell::formula(format!("IF(OR(O{i}=\"\",F{i}=\"\",F{i}=0),\"\",O{i}/F{i})")),
+            Cell::formula(format!(
+                "IF(OR(O{i}=\"\",O{i}=0,F{i}=\"\"),\"\",F{i}/O{i}*100)"
+            )),
+            Cell::text(row.notes.join("; ")),
+            Cell::text(row.time.clone()),
+            Cell::text(row.sender.clone()),
+            Cell::text(row.region.clone()),
+            Cell::text(approval_time),
+            Cell::text(approver),
+            Cell::text(approval_text),
+            confirmed_kl,
+            Cell::num(Some(row.count as f64)),
+            Cell::formula(format!("IF(O{i}<>\"\",F{i},\"\")")),
+        ];
+        for (column, cell) in cells.iter_mut().enumerate() {
+            cell.style = styler.style(fill, font, num_fmt(column));
+        }
+        sheet1.push(cells);
+    }
+    let last = rows.len() + 1;
+    let head_row = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| Cell {
+                text: (*name).to_owned(),
+                style: header,
+                ..Cell::default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let stations = [
+        "Puma", "Meru", "Karan", "Oasis", "Cash", "Multiple / Unresolved", "Unconfirmed",
+    ];
+    let mut sheet2 = vec![head_row(&[
+        "Station",
+        "Request Count",
+        "Requested Fuel (L)",
+        "Confirmed Fuel (L)",
+        "Cost ZMW",
+    ])];
+    for (index, station) in stations.iter().enumerate() {
+        let r = index + 2;
+        let mut cells = vec![
+            Cell::text(*station),
+            Cell::formula(format!(
+                "SUMIFS('Fuel Consumption'!$Z$2:$Z${last},'Fuel Consumption'!$J$2:$J${last},$A{r})"
+            )),
+            Cell::formula(format!(
+                "SUMIFS('Fuel Consumption'!$G$2:$G${last},'Fuel Consumption'!$J$2:$J${last},$A{r},'Fuel Consumption'!$Z$2:$Z${last},1)"
+            )),
+            Cell::formula(format!(
+                "SUMIF('Fuel Consumption'!$J$2:$J${last},$A{r},'Fuel Consumption'!$H$2:$H${last})"
+            )),
+            Cell::formula(format!(
+                "SUMIF('Fuel Consumption'!$J$2:$J${last},$A{r},'Fuel Consumption'!$K$2:$K${last})"
+            )),
+        ];
+        cells[0].style = plain;
+        for cell in &mut cells[1..4] {
+            cell.style = styler.style("", 0, 2);
+        }
+        cells[4].style = styler.style("", 0, 164);
+        sheet2.push(cells);
+    }
+    let mut total = vec![
+        Cell::text("Total"),
+        Cell::formula("SUM(B2:B8)".to_owned()),
+        Cell::formula("SUM(C2:C8)".to_owned()),
+        Cell::formula("SUM(D2:D8)".to_owned()),
+        Cell::formula("SUM(E2:E8)".to_owned()),
+    ];
+    for cell in &mut total {
+        cell.style = plain;
+    }
+    total[4].style = styler.style("", 0, 164);
+    sheet2.push(total);
+
+    let mut vehicles: Vec<String> = rows
+        .iter()
+        .map(|row| row.vehicle.clone())
+        .filter(|vehicle| !vehicle.is_empty())
+        .collect();
+    vehicles.sort();
+    vehicles.dedup();
+    let mut sheet3 = vec![head_row(&[
+        "Vehicle",
+        "Request Count",
+        "Total Distance KM",
+        "Total Last Fuel (L)",
+        "Total Confirmed Fuel (L)",
+        "Total Cost ZMW",
+        "Estimated KM/L",
+    ])];
+    for (index, vehicle) in vehicles.iter().enumerate() {
+        let r = index + 2;
+        let mut cells = vec![
+            Cell::text(vehicle.clone()),
+            Cell::formula(format!(
+                "SUMIFS('Fuel Consumption'!$Z$2:$Z${last},'Fuel Consumption'!$B$2:$B${last},$A{r})"
+            )),
+            Cell::formula(format!(
+                "SUMIFS('Fuel Consumption'!$O$2:$O${last},'Fuel Consumption'!$B$2:$B${last},$A{r},'Fuel Consumption'!$Z$2:$Z${last},1)"
+            )),
+            Cell::formula(format!(
+                "SUMIFS('Fuel Consumption'!$AA$2:$AA${last},'Fuel Consumption'!$B$2:$B${last},$A{r},'Fuel Consumption'!$Z$2:$Z${last},1)"
+            )),
+            Cell::formula(format!(
+                "SUMIF('Fuel Consumption'!$B$2:$B${last},$A{r},'Fuel Consumption'!$H$2:$H${last})"
+            )),
+            Cell::formula(format!(
+                "SUMIF('Fuel Consumption'!$B$2:$B${last},$A{r},'Fuel Consumption'!$K$2:$K${last})"
+            )),
+            Cell::formula(format!(
+                "IF(OR(C{r}=\"\",D{r}=\"\",D{r}=0),\"\",C{r}/D{r})"
+            )),
+        ];
+        cells[0].style = plain;
+        for cell in &mut cells[1..5] {
+            cell.style = styler.style("", 0, 2);
+        }
+        cells[5].style = styler.style("", 0, 164);
+        cells[6].style = styler.style("", 0, 2);
+        sheet3.push(cells);
+    }
+    let t = vehicles.len() + 2;
+    let mut total = vec![
+        Cell::text("Total"),
+        Cell::formula(format!("SUM(B2:B{})", t - 1)),
+        Cell::formula(format!("SUM(C2:C{})", t - 1)),
+        Cell::formula(format!("SUM(D2:D{})", t - 1)),
+        Cell::formula(format!("SUM(E2:E{})", t - 1)),
+        Cell::formula(format!("SUM(F2:F{})", t - 1)),
+        Cell::formula(format!("IF(D{t}=0,\"\",C{t}/D{t})")),
+    ];
+    for cell in &mut total {
+        cell.style = plain;
+    }
+    total[5].style = styler.style("", 0, 164);
+    total[6].style = styler.style("", 0, 2);
+    sheet3.push(total);
+
+    let currency = styler.style("", 0, 164);
+    let plain_cell = |text: &str| Cell {
+        text: text.to_owned(),
+        style: plain,
+        ..Cell::default()
+    };
+    let sheet4 = vec![
+        head_row(&["Item", "Value"]),
+        vec![
+            plain_cell("Confirmed voucher example (ZMW)"),
+            Cell {
+                num: Some(1033.50),
+                style: currency,
+                ..Cell::default()
+            },
+        ],
+        vec![
+            plain_cell("Confirmed litres example"),
+            Cell {
+                num: Some(30.0),
+                style: plain,
+                ..Cell::default()
+            },
+        ],
+        vec![
+            plain_cell("Calculated price per litre (ZMW/L)"),
+            Cell {
+                formula: "B2/B3".to_owned(),
+                style: currency,
+                ..Cell::default()
+            },
+        ],
+        vec![
+            plain_cell("Shared estimated fuel price (ZMW/L)"),
+            Cell {
+                num: Some(34.45),
+                style: currency,
+                ..Cell::default()
+            },
+        ],
+        vec![
+            plain_cell("Explanation"),
+            plain_cell(
+                "Confirmed litres and station come from the station reply message template (Meru/Karan litres; Oasis/Cash confirmed litres; Puma template states amount, litres from approval). Cost = confirmed amount from the reply when stated, otherwise Confirmed Litres x Shared Price/L (Estimated). Voucher Number shows the full reply message.",
+            ),
+        ],
+    ];
+
+    let sheets: [(&str, String); 4] = [
+        (
+            "Fuel Consumption",
+            sheet_xml(
+                &sheet1,
+                &[
+                    11.0, 11.0, 16.0, 13.0, 13.0, 12.0, 14.0, 15.0, 16.0, 20.0, 13.0, 12.0,
+                    70.0, 10.0, 12.0, 14.0, 15.0, 52.0, 11.0, 20.0, 24.0, 16.0, 18.0, 50.0,
+                    12.0, 13.0, 16.0,
+                ],
+                "2,1,C2",
+            ),
+        ),
+        (
+            "Station Summary",
+            sheet_xml(&sheet2, &[24.0, 16.0, 20.0, 20.0, 16.0], "0,1,A2"),
+        ),
+        (
+            "Vehicle Summary",
+            sheet_xml(
+                &sheet3,
+                &[16.0, 16.0, 20.0, 20.0, 22.0, 16.0, 16.0],
+                "0,1,A2",
+            ),
+        ),
+        (
+            "Price Assumptions",
+            sheet_xml(&sheet4, &[42.0, 90.0], "0,1,A2"),
+        ),
+    ];
+    let mut content_types = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>",
+    );
+    let mut workbook = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>",
+    );
+    let mut rels = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    );
+    for (index, (name, _)) in sheets.iter().enumerate() {
+        let number = index + 1;
+        content_types.push_str(&format!(
+            "<Override PartName=\"/xl/worksheets/sheet{number}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        ));
+        workbook.push_str(&format!(
+            "<sheet name=\"{}\" sheetId=\"{number}\" r:id=\"rId{number}\"/>",
+            xml_escape(name)
+        ));
+        rels.push_str(&format!(
+            "<Relationship Id=\"rId{number}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{number}.xml\"/>"
+        ));
+    }
+    rels.push_str(&format!(
+        "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>",
+        sheets.len() + 1
+    ));
+    content_types.push_str("</Types>");
+    workbook.push_str("</sheets></workbook>");
+    rels.push_str("</Relationships>");
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut add = |name: &str, body: &str| -> std::io::Result<()> {
+        zip.start_file(name, options)?;
+        zip.write_all(body.as_bytes())?;
+        Ok(())
+    };
+    add("[Content_Types].xml", &content_types)?;
+    add(
+        "_rels/.rels",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>",
+    )?;
+    add("xl/workbook.xml", &workbook)?;
+    add("xl/_rels/workbook.xml.rels", &rels)?;
+    add("xl/styles.xml", &styler.xml())?;
+    for (index, (_, sheet)) in sheets.iter().enumerate() {
+        add(&format!("xl/worksheets/sheet{}.xml", index + 1), sheet)?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(at: i64, sender: &str, text: &str) -> FuelMessage {
+        FuelMessage {
+            sent_at: at,
+            sender: sender.to_owned(),
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn request_approval_and_puma_template_match() {
+        let rows = build_rows(&[
+            message(
+                1_700_000_000,
+                "Driver",
+                "Plate Number: ABC 1234\nDriver: John\nLast mileage: 1000\nNew mileage: 1300\nLast fuel: Diesel 30\nNew fuel: Diesel 40\nProject: MTN\nStation: Puma",
+            ),
+            message(1_700_003_600, "Boss", "Approved 35L"),
+            message(
+                1_700_007_200,
+                "Station",
+                "PUMA Energy voucher\nLicense plate ABC1234\nAmount K1,205.75\nVoucher #123",
+            ),
+        ]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].vehicle, "ABC 1234");
+        assert_eq!(rows[0].confirmed, Some(35.0));
+        assert_eq!(rows[0].auths[0].amount, Some(1205.75));
+        let bytes = fuel_xlsx(&[message(
+            1_700_000_000,
+            "Driver",
+            "Plate: ABC 1234\nNew mileage: 1300\nNew fuel: 40",
+        )])
+        .unwrap();
+        assert!(bytes.len() > 1_000);
+    }
+
+    #[test]
+    fn meru_template_litres_win_over_approval() {
+        let rows = build_rows(&[
+            message(
+                1_700_000_000,
+                "Driver",
+                "Plate: XYZ 999\nNew mileage: 500\nNew fuel: 50",
+            ),
+            message(1_700_003_600, "Boss", "Approved 45L"),
+            message(
+                1_700_007_200,
+                "Station",
+                "Dear Customer, 123456 use at MERU stations, vehicle XYZ999, fuel for 42 Ltrs",
+            ),
+        ]);
+        assert_eq!(rows[0].confirmed, Some(42.0));
+    }
+}

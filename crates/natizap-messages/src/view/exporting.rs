@@ -141,6 +141,11 @@ impl ConversationView {
                 },
             ))
             .child(choice(
+                "Fuel Excel",
+                exporting.format == ExportFormat::Fuel,
+                |e| e.format = ExportFormat::Fuel,
+            ))
+            .child(choice(
                 "ZIP with attachments",
                 exporting.format == ExportFormat::Zip,
                 |e| e.format = ExportFormat::Zip,

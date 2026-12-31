@@ -51,6 +51,9 @@ pub(crate) enum ExportFormat {
     Zip,
     /// JSON in the agent tools' shape, for handing to an AI.
     Json,
+    /// The fuel report workbook, read from the group's
+    /// messages (requests, approvals, station replies).
+    Fuel,
 }
 
 impl ExportFormat {
@@ -184,6 +187,26 @@ impl Export {
         }
         if options.format == ExportFormat::Zip {
             return self.write_zip(&lines, into);
+        }
+        if options.format == ExportFormat::Fuel {
+            // One workbook in the chosen folder, no JSON step:
+            // the group's messages in range, read as requests,
+            // approvals and station replies.
+            let fuel: Vec<crate::fuel::FuelMessage> = lines
+                .iter()
+                .filter(|line| !line.deleted)
+                .filter_map(|line| {
+                    line.text.as_ref().map(|text| crate::fuel::FuelMessage {
+                        sent_at: line.sent_at,
+                        sender: line.who.clone(),
+                        text: text.clone(),
+                    })
+                })
+                .collect();
+            let name = file_name(&self.title);
+            let path = free_file(into, &format!("{name} - Fuel"), "xlsx");
+            fs::write(&path, crate::fuel::fuel_xlsx(&fuel)?)?;
+            return Ok(path);
         }
         let folder = free_folder(into, &file_name(&self.title));
         fs::create_dir_all(&folder)?;
