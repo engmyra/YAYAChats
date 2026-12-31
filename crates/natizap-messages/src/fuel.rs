@@ -909,12 +909,12 @@ fn finalize(row: &mut Row) -> (String, Option<f64>, String) {
         1 => stations[0].to_owned(),
         _ => {
             row.notes.push(
-                "Multiple / Unresolved station authorizations; fuel/cost counted once, manual verification required"
+                "Multiple OTP Sent station authorizations; fuel/cost counted once, manual verification required"
                     .to_owned(),
             );
             row.notes
                 .push(format!("Confirmed stations: {}", stations.join(" / ")));
-            "Multiple / Unresolved".to_owned()
+            "Multiple OTP Sent".to_owned()
         }
     };
     if !row.orphan && row.auths.is_empty() && row.approval.is_none() {
@@ -1132,7 +1132,7 @@ fn station_color(station: &str) -> &'static str {
         "Karan" => "E8DDF5",
         "Oasis" => "D5F0EE",
         "Cash" => "FFE5CC",
-        "Multiple / Unresolved" => "F8D7DA",
+        "Multiple OTP Sent" => "F8D7DA",
         _ => "E7E7E7",
     }
 }
@@ -1289,7 +1289,7 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
             .collect::<Vec<_>>()
     };
     let stations = [
-        "Puma", "Meru", "Karan", "Oasis", "Cash", "Multiple / Unresolved", "Unconfirmed",
+        "Puma", "Meru", "Karan", "Oasis", "Cash", "Multiple OTP Sent", "Unconfirmed",
     ];
     let mut sheet2 = vec![head_row(&[
         "Station",
@@ -2102,6 +2102,26 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 @keyframes fadeUp{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 body.dark .card,body.dark .chart,body.dark .summary,body.dark .tablewrap{border-color:#26354f;box-shadow:0 2px 10px rgba(0,0,0,.35)}
 @media (prefers-reduced-motion:reduce){.card,.barfill,.cards .card,.charts .chart{animation:none;transition:none}}
+/* fix545: detail arranged as labelled cards - fields grid,
+   notes list, duplicate box, approval and each OTP/voucher
+   in its own box; Multiple OTP Sent chip red. */
+.detailwrap{display:grid;gap:8px;padding:4px 2px;text-align:left}
+.dgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+.dfield{background:#fff;border:1px solid #e2e2e2;border-radius:8px;padding:6px 10px}
+.dfield span{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#777}
+.dfield b{font-size:13px;word-break:break-word}
+.dbox{background:#fff;border:1px solid #e2e2e2;border-left:4px solid #2f7de1;border-radius:8px;padding:8px 12px}
+.dbox h4{margin:0 0 4px;font-size:12px}
+.dbox p{margin:0}.dbox ul{margin:0;padding-left:18px}.dbox li{margin:2px 0}
+.dupbox{border-left-color:#d32f2f;background:#fff5f5}
+.otpbox{border-left-color:#1f9d63}
+.dmono{white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;word-break:break-word}
+.stn-Multiple{background:#fdecec;color:#b71c1c;border-color:#d32f2f;font-weight:bold}
+body.dark .dfield,body.dark .dbox{background:#141d2e;border-color:#26354f}
+body.dark .dfield span{color:#8fa6c4}body.dark .dfield b{color:#fff}
+body.dark .dupbox{background:#2a1013;border-left-color:#ff5252}
+body.dark .otpbox{border-left-color:#2dd4bf}
+body.dark .stn-Multiple{background:#4a1414;color:#ff9a9a;border-color:#e5534b}
 @media print{.bar,.tabs{display:none}body{background:#fff;color:#000}.tablewrap{overflow:visible;border:0;box-shadow:none}.tablewrap table{min-width:0}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
@@ -2380,6 +2400,19 @@ function animateCards(){
       show(from+(to-from)*(1-Math.pow(1-k,3)));
       if(k<1)requestAnimationFrame(step);};
     requestAnimationFrame(step);});}
+/* fix545: row detail as arranged cards, not one text block. */
+function detailHtml(r){
+  const field=(l,v)=>v?`<div class="dfield"><span>${l}</span><b>${esc(v)}</b></div>`:'';
+  const notes=(r.notes||'').split('; ').filter(Boolean);
+  const vouchers=(r.voucher||'').split('\n---\n').filter(Boolean);
+  return `<div class="detailwrap">
+  <div class="dgrid">${field('Fuel group',r.group)}${field('Project',r.project)}${field('Region',r.region)}${field('Vehicle',r.vehicle)}${field('Station',r.station)}${field('Status',r.status)}</div>
+  ${r.dupReason?`<div class="dbox dupbox"><h4>⚠ Duplicate</h4><p>${esc(r.dupReason)}</p></div>`:''}
+  ${notes.length?`<div class="dbox"><h4>Notes</h4><ul>${notes.map(n=>`<li>${esc(n)}</li>`).join('')}</ul></div>`:''}
+  ${r.approval?`<div class="dbox"><h4>Approval · ${esc(r.approvalTime)} · ${esc(r.approver)}</h4><p class="dmono">${esc(r.approval)}</p></div>`:''}
+  ${vouchers.map((v,i)=>`<div class="dbox otpbox"><h4>🎫 OTP / Voucher${vouchers.length>1?' '+(i+1)+' of '+vouchers.length:''}</h4><p class="dmono">${esc(v)}</p></div>`).join('')}
+  </div>`;
+}
 function render(){
   dropLabels();
   localStorage.setItem('fuel-filters',JSON.stringify(Object.assign(
@@ -2434,12 +2467,7 @@ function render(){
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
     <td><span class="st ${r.status}">${r.status}</span>
     ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
-    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="19">${
-      esc([r.group&&'Fuel group: '+r.group,r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
-      r.notes&&'Notes: '+r.notes,
-      r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
-      r.dupReason&&'Duplicate reason: '+r.dupReason,
-      r.voucher&&'Voucher: '+r.voucher].filter(Boolean).join('\n'))}</td></tr>`;
+    <tr class="detail${r.status==='Duplicate'?' dup':''}" id="d${i}" hidden><td colspan="19">${detailHtml(r)}</td></tr>`;
   if($('groupDate').checked){
     const dates=[...new Set(rows.map(r=>r.date))].sort().reverse();
     $('body').innerHTML=dates.map(date=>{
@@ -2737,6 +2765,11 @@ mod tests {
         assert!(html.contains("data-col=\"distance\""));
         assert!(html.contains("animateCards"));
         assert!(html.contains("tablewrap"));
+        // Fix545: Multiple OTP Sent label, detail cards.
+        assert!(html.contains("detailHtml"));
+        assert!(html.contains("detailwrap"));
+        assert!(html.contains("otpbox"));
+        assert!(!html.contains("Multiple / Unresolved"));
         assert!(!html.contains("https://cdn"));
     }
 
