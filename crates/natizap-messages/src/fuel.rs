@@ -1238,6 +1238,195 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
     Ok(zip.finish()?.into_inner())
 }
 
+
+/// The live Fuel dashboard (fix513): one local HTML file with
+/// the rows embedded; the app rewrites it as new requests,
+/// approvals and station replies land, and the page reloads
+/// itself, keeping its filters. Cards, search, status/station/
+/// vehicle/date filters, duplicates lit, row details, CSV and
+/// print -- all in the file, no network.
+pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
+    let mut rows = build_rows(messages);
+    let mut data = Vec::new();
+    for row in rows.iter_mut() {
+        let (station, amount, voucher) = finalize(row);
+        let status = if row.count == 0 {
+            "Duplicate"
+        } else if !row.auths.is_empty() {
+            "Collected"
+        } else if row.approval.is_some() {
+            "Approved"
+        } else {
+            "Pending"
+        };
+        let (cost, cost_type) = match amount {
+            Some(amount) => (Some(amount), "Confirmed"),
+            None => (row.confirmed.map(|l| l * 34.45), "Estimated"),
+        };
+        let distance = match (row.last_m, row.new_m) {
+            (Some(last), Some(new)) if new >= last && new - last <= 10_000.0 => {
+                Some(new - last)
+            }
+            _ => None,
+        };
+        let (approval_time, approver, approval_text) =
+            row.approval.as_ref().map_or_else(
+                || (String::new(), String::new(), String::new()),
+                |approval| {
+                    let (date, time) = stamp(approval.at);
+                    (
+                        format!("{date} {time}"),
+                        approval.sender.clone(),
+                        approval.text.clone(),
+                    )
+                },
+            );
+        data.push(serde_json::json!({
+            "at": row.at, "date": row.date, "time": row.time,
+            "vehicle": row.vehicle, "driver": row.driver,
+            "sender": row.sender, "project": row.project,
+            "station": station, "reqStation": row.req_station,
+            "region": row.region, "lastM": row.last_m,
+            "newM": row.new_m, "lastF": row.last_f,
+            "reqF": row.req_f, "confirmed": row.confirmed,
+            "cost": cost, "costType": cost_type, "status": status,
+            "notes": row.notes.join("; "), "voucher": voucher,
+            "approvalTime": approval_time, "approver": approver,
+            "approval": approval_text, "count": row.count,
+            "distance": distance,
+            "kmL": match (distance, row.last_f) {
+                (Some(d), Some(f)) if f > 0.0 => Some(d / f),
+                _ => None,
+            },
+        }));
+    }
+    let generated = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let json = serde_json::to_string(&data)
+        .unwrap_or_else(|_| "[]".to_owned())
+        .replace("</", "<\\/");
+    FUEL_HTML
+        .replace("__TITLE__", &xml_escape(title))
+        .replace("__GENERATED__", &generated)
+        .replace("__DATA__", &json)
+}
+
+const FUEL_HTML: &str = r##"<!doctype html><html><head><meta charset="utf-8">
+<title>⛽ __TITLE__ - Fuel live</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f1420;color:#e8ecf4;margin:16px}
+h1{font-size:20px;margin:0 0 4px}.sub{color:#93a0b8;font-size:12px;margin-bottom:12px}
+.cards{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.card{background:#1a2233;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;min-width:130px}
+.card b{font-size:20px;display:block}.card span{color:#93a0b8;font-size:12px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+input,select,button{background:#1a2233;color:#e8ecf4;border:1px solid #2b3650;border-radius:8px;padding:7px 10px}
+button{cursor:pointer}table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 8px;border-bottom:1px solid #232d45;text-align:left;vertical-align:top}
+th{color:#93a0b8;position:sticky;top:0;background:#0f1420}
+tr.row{cursor:pointer}tr.row:hover{background:#16203a}
+.st{padding:2px 8px;border-radius:99px;font-size:11px;white-space:nowrap}
+.Pending{background:#5a4510}.Approved{background:#14406e}.Collected{background:#14532d}.Duplicate{background:#5b1d1d}
+.detail{background:#141b2c;color:#c6d0e4;white-space:pre-wrap;font-size:12px}
+@media print{.bar{display:none}body{background:#fff;color:#000}}
+</style></head><body>
+<h1>⛽ __TITLE__ — Fuel live</h1>
+<div class="sub">Updated __GENERATED__ · auto-refresh <span id="cd">30</span>s ·
+local file, voucher text inside — do not share outside trusted people</div>
+<div class="cards" id="cards"></div>
+<div class="bar">
+<input id="q" placeholder="Search vehicle, driver, sender, note…" size="34">
+<select id="status"><option value="">All status</option><option>Pending</option>
+<option>Approved</option><option>Collected</option><option>Duplicate</option></select>
+<select id="station"><option value="">All stations</option></select>
+<select id="vehicle"><option value="">All vehicles</option></select>
+<input type="date" id="from"><input type="date" id="to">
+<label>Price K/L <input id="price" type="number" step="0.01" value="34.45" size="6"></label>
+<button id="csv">Export CSV</button><button id="print">Print</button>
+<button id="clear">Clear</button><button id="now">Refresh now</button>
+</div>
+<div id="totals" class="sub"></div>
+<table><thead><tr><th>Date</th><th>Vehicle</th><th>Driver / Sender</th>
+<th>Mileage</th><th>Req L</th><th>Confirmed L</th><th>Station</th>
+<th>Cost ZMW</th><th>KM/L</th><th>Status</th></tr></thead>
+<tbody id="body"></tbody></table>
+<script>
+const DATA=__DATA__;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const num=(v,d=2)=>v==null?'':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
+for(const [id,key] of [['station','station'],['vehicle','vehicle']]){
+  [...new Set(DATA.map(r=>r[key]).filter(Boolean))].sort()
+    .forEach(v=>{const o=document.createElement('option');o.textContent=v;$(id).append(o);});
+}
+const saved=JSON.parse(localStorage.getItem('fuel-filters')||'{}');
+for(const id of ['q','status','station','vehicle','from','to','price'])
+  if(saved[id]!=null)$(id).value=saved[id];
+function cost(r){return r.costType==='Confirmed'?r.cost:
+  (r.confirmed==null?null:r.confirmed*parseFloat($('price').value||34.45));}
+function filtered(){
+  const q=$('q').value.toLowerCase();
+  return DATA.filter(r=>
+    (!$('status').value||r.status===$('status').value)&&
+    (!$('station').value||r.station===$('station').value)&&
+    (!$('vehicle').value||r.vehicle===$('vehicle').value)&&
+    (!$('from').value||r.date>=$('from').value)&&
+    (!$('to').value||r.date<=$('to').value)&&
+    (!q||JSON.stringify(r).toLowerCase().includes(q)))
+    .sort((a,b)=>b.at-a.at);
+}
+function render(){
+  localStorage.setItem('fuel-filters',JSON.stringify(Object.fromEntries(
+    ['q','status','station','vehicle','from','to','price'].map(id=>[id,$(id).value]))));
+  const rows=filtered(), counted=rows.filter(r=>r.count!==0);
+  const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
+  const sum=(list,f)=>list.reduce((a,r)=>a+(f(r)||0),0);
+  const card=(v,l)=>`<div class="card"><b>${v}</b><span>${l}</span></div>`;
+  $('cards').innerHTML=
+    card(num(sum(counted.filter(r=>r.date===today),r=>r.confirmed))+' L','Today confirmed')+
+    card('K '+num(sum(counted.filter(r=>r.date===today),cost)),'Today cost')+
+    card(num(sum(counted.filter(r=>r.date.startsWith(month)),r=>r.confirmed))+' L','Month confirmed')+
+    card('K '+num(sum(counted.filter(r=>r.date.startsWith(month)),cost)),'Month cost')+
+    card(DATA.filter(r=>r.status==='Pending').length,'Pending')+
+    card(DATA.filter(r=>r.status==='Duplicate').length,'Duplicates');
+  $('totals').textContent=`Showing ${rows.length} of ${DATA.length} · `+
+    `confirmed ${num(sum(counted,r=>r.confirmed))} L · cost K ${num(sum(counted,cost))} `+
+    `(duplicates counted once)`;
+  $('body').innerHTML=rows.map((r,i)=>`<tr class="row" data-i="${i}">
+    <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
+    <td>${esc(r.driver)}<br><small>${esc(r.sender)}</small></td>
+    <td>${num(r.lastM,0)} → ${num(r.newM,0)}</td><td>${num(r.reqF)}</td>
+    <td>${num(r.confirmed)}</td><td>${esc(r.station)}</td>
+    <td>${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
+    <td>${num(r.kmL)}</td><td><span class="st ${r.status}">${r.status}</span></td></tr>
+    <tr class="detail" id="d${i}" hidden><td colspan="10">${
+      esc([r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
+      r.notes&&'Notes: '+r.notes,
+      r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
+      r.voucher&&'Voucher: '+r.voucher].filter(Boolean).join('\n'))}</td></tr>`).join('');
+  document.querySelectorAll('tr.row').forEach(tr=>tr.onclick=()=>{
+    const d=$('d'+tr.dataset.i);d.hidden=!d.hidden;});
+}
+for(const id of ['q','status','station','vehicle','from','to','price'])
+  $(id).addEventListener('input',render);
+$('clear').onclick=()=>{for(const id of ['q','status','station','vehicle','from','to'])
+  $(id).value='';render();};
+$('print').onclick=()=>print();
+$('now').onclick=()=>location.reload();
+$('csv').onclick=()=>{
+  const cols=['date','time','vehicle','driver','sender','project','station',
+    'reqStation','lastM','newM','lastF','reqF','confirmed','cost','costType',
+    'status','distance','kmL','notes','approvalTime','approver','approval','voucher'];
+  const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+  const text=[cols.join(',')].concat(filtered().map(r=>
+    cols.map(c=>cell(c==='cost'?cost(r):r[c])).join(','))).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
+  a.download='fuel.csv';a.click();};
+render();
+let left=30;setInterval(()=>{$('cd').textContent=--left;
+  if(left<=0)location.reload();},1000);
+</script></body></html>"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1294,5 +1483,19 @@ mod tests {
             ),
         ]);
         assert_eq!(rows[0].confirmed, Some(42.0));
+    }
+
+    #[test]
+    fn fuel_html_dashboard_carries_rows_and_tools() {
+        let html = fuel_html("Fuel <Group>", &[message(
+            1_700_000_000,
+            "Driver",
+            "Plate: ABC 1234\nNew mileage: 1300\nNew fuel: 40",
+        )]);
+        assert!(html.contains("Fuel &lt;Group&gt;"));
+        assert!(html.contains("ABC 1234"));
+        assert!(html.contains("Pending"));
+        assert!(html.contains("Export CSV"));
+        assert!(html.contains("auto-refresh"));
     }
 }

@@ -501,6 +501,7 @@ impl MessageLog {
             words,
             theme,
             options,
+            live: Some((path.clone(), addresses.clone())),
         };
         let protocol = self.protocol.clone();
         let chats_db = self.store_path.with_file_name("chats.db");

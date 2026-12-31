@@ -54,6 +54,9 @@ pub(crate) enum ExportFormat {
     /// The fuel report workbook, read from the group's
     /// messages (requests, approvals, station replies).
     Fuel,
+    /// The live Fuel dashboard page (fix513): one local HTML
+    /// file the app keeps rewriting as the group moves.
+    FuelHtml,
 }
 
 impl ExportFormat {
@@ -111,6 +114,9 @@ pub(crate) struct Export {
     pub(crate) words: Words,
     pub(crate) theme: Theme,
     pub(crate) options: ExportOptions,
+    /// Where the messages live and under which addresses, so a
+    /// Fuel HTML page can be kept live after the export.
+    pub(crate) live: Option<(PathBuf, Vec<ChatId>)>,
 }
 
 impl Export {
@@ -188,6 +194,24 @@ impl Export {
         if options.format == ExportFormat::Zip {
             return self.write_zip(&lines, into);
         }
+        if options.format == ExportFormat::FuelHtml {
+            let fuel: Vec<crate::fuel::FuelMessage> = lines
+                .iter()
+                .filter(|line| !line.deleted)
+                .filter_map(|line| {
+                    line.text.as_ref().map(|text| crate::fuel::FuelMessage {
+                        sent_at: line.sent_at,
+                        sender: line.who.clone(),
+                        text: text.clone(),
+                    })
+                })
+                .collect();
+            let name = file_name(&self.title);
+            let path = free_file(into, &format!("{name} - Fuel live"), "html");
+            fs::write(&path, crate::fuel::fuel_html(&self.title, &fuel))?;
+            self.keep_fuel_live(path.clone());
+            return Ok(path);
+        }
         if options.format == ExportFormat::Fuel {
             // One workbook in the chosen folder, no JSON step:
             // the group's messages in range, read as requests,
@@ -236,6 +260,67 @@ impl Export {
         } else {
             Ok(folder.join("chat.txt"))
         }
+    }
+
+    /// Keeps a written Fuel HTML page live (fix513): a quiet
+    /// thread re-reads the store every half minute and rewrites
+    /// the same file, so the open page -- which reloads itself
+    /// -- shows new requests, approvals and station replies
+    /// without another export. One thread per page; it ends
+    /// with the app, and a failed rewrite is only logged.
+    fn keep_fuel_live(&self, page: PathBuf) {
+        use std::collections::HashSet as LiveSet;
+        use std::sync::{Mutex, OnceLock};
+        static LIVE: OnceLock<Mutex<LiveSet<PathBuf>>> = OnceLock::new();
+        let Some((store_path, addresses)) = self.live.clone() else {
+            return;
+        };
+        let live = LIVE.get_or_init(|| Mutex::new(LiveSet::new()));
+        if !live
+            .lock()
+            .map(|mut set| set.insert(page.clone()))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let title = self.title.clone();
+        let you = self.words.you.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("yayachats-fuel-live".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    let read = crate::store::MessageStore::open_reading(&store_path)
+                        .and_then(|store| store.history(&addresses, None, usize::MAX >> 1));
+                    match read {
+                        Ok(messages) => {
+                            let fuel: Vec<crate::fuel::FuelMessage> = messages
+                                .iter()
+                                .filter(|message| !message.deleted)
+                                .filter_map(|message| {
+                                    message.text.as_ref().map(|text| crate::fuel::FuelMessage {
+                                        sent_at: message.sent_at,
+                                        sender: if message.from_me {
+                                            you.clone()
+                                        } else {
+                                            message.author.clone().unwrap_or_else(|| title.clone())
+                                        },
+                                        text: text.clone(),
+                                    })
+                                })
+                                .collect();
+                            if let Err(error) =
+                                fs::write(&page, crate::fuel::fuel_html(&title, &fuel))
+                            {
+                                tracing::warn!(%error, "could not refresh the Fuel page");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not re-read the store for Fuel");
+                        }
+                    }
+                }
+            });
     }
 
     /// The export as one zip file in `into`, attachments under
@@ -619,6 +704,7 @@ mod tests {
             },
             theme: natizap_ui::theme::NATIVE[0].1,
             options: ExportOptions::default(),
+            live: None,
         }
     }
 
