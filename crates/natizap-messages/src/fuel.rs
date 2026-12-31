@@ -947,6 +947,7 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
             station_color(&station)
         };
         let font = usize::from(bad_mileage(row)) * 2;
+        let station_fill = station_color(&station);
         let (approval_time, approver, approval_text) = row.approval.as_ref().map_or_else(
             || (String::new(), String::new(), String::new()),
             |approval| {
@@ -1021,7 +1022,7 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
         }
         // Confirmed Station cell in its station colour, Status
         // cell in its status colour (fix516).
-        cells[9].style = styler.style(station_color(&station), font, 0);
+        cells[9].style = styler.style(station_fill, font, 0);
         cells[27].style = styler.style(status_color(status), font, 0);
         if row.count == 0 {
             cells[28].style = styler.style("F4CCCC", 2, 0);
