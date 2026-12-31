@@ -90,9 +90,13 @@ impl PictureSize {
     /// viewer's current photo decodes alone, so neighbours and
     /// the strip never share its CPU or hold their full-size
     /// pixels beside it; the next photo follows once it lands.
+    /// PDF pages decode three at once (fix528): the reader
+    /// stacks the showing page with three either side, and
+    /// one-at-a-time left the stack blank while each waited.
     fn decoding_at_once(self) -> usize {
         match self {
-            Self::Full | Self::Page => 1,
+            Self::Full => 1,
+            Self::Page => 3,
             _ => DECODING_AT_ONCE,
         }
     }
@@ -102,10 +106,15 @@ impl PictureSize {
     /// so stepping back and forth is instant but a long walk
     /// through a chat does not accumulate full-size photos
     /// behind the budget trim's on-screen exemption.
+    /// PDF pages keep nine (fix528): the reader draws up to
+    /// seven stacked pages at once, and keeping only two made
+    /// the trim evict pages still on screen every frame, so
+    /// the showing page re-decoded and flashed blank about
+    /// once a second.
     fn kept_at_most(self) -> Option<usize> {
         match self {
             Self::Full => Some(3),
-            Self::Page => Some(2),
+            Self::Page => Some(9),
             _ => None,
         }
     }
