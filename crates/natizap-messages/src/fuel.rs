@@ -1247,7 +1247,9 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// print -- all in the file, no network. Fix514: Stop/Resume
 /// refresh, request-sender and approver columns, labelled
 /// calendar dates with presets, and multi-select drop-list
-/// filters (status/station/vehicle/sender/approver).
+/// filters (status/station/vehicle/sender/approver). Fix515:
+/// saved views, charts, pending age, consumption, export
+/// selected, dark/light, column chooser, duplicate reason.
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -1296,6 +1298,11 @@ pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
             "notes": row.notes.join("; "), "voucher": voucher,
             "approvalTime": approval_time, "approver": approver,
             "approval": approval_text, "count": row.count,
+            "dupReason": if row.count == 0 {
+                row.notes.iter().find(|n| n.contains("Duplicate")
+                    || n.contains("Corrected")).cloned()
+                    .unwrap_or_else(|| "Duplicate; counted once".to_owned())
+            } else { String::new() },
             "distance": distance,
             "kmL": match (distance, row.last_f) {
                 (Some(d), Some(f)) if f > 0.0 => Some(d / f),
@@ -1336,6 +1343,19 @@ details.drop .menu{position:absolute;z-index:5;background:#1a2233;border:1px sol
 border-radius:8px;padding:8px;max-height:240px;overflow:auto;min-width:180px}
 details.drop label{display:block;padding:3px 4px;white-space:nowrap;cursor:pointer}
 .cal{display:flex;gap:4px;align-items:center}.cal span{color:#93a0b8;font-size:12px}
+body.light{background:#f4f6fb;color:#17203a}
+body.light .card,body.light input,body.light select,body.light button,
+body.light details.drop summary,body.light details.drop .menu{background:#fff;color:#17203a;border-color:#c9d2e6}
+body.light th{background:#f4f6fb;color:#52607c}body.light td{border-color:#dde3f0}
+body.light .detail{background:#e9edf7;color:#2c3a5c}body.light .sub{color:#52607c}
+.charts{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.chart{background:#1a2233;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;min-width:240px;flex:1}
+body.light .chart{background:#fff;border-color:#c9d2e6}
+.chart h3{margin:0 0 8px;font-size:13px;color:#93a0b8}
+.barrow{display:flex;align-items:center;gap:8px;font-size:12px;margin:3px 0}
+.barrow span{width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.barfill{height:12px;background:#2f7de1;border-radius:4px;min-width:2px}
+.old{color:#ff7b72;font-weight:bold}
 @media print{.bar{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
@@ -1343,6 +1363,17 @@ details.drop label{display:block;padding:3px 4px;white-space:nowrap;cursor:point
 <span id="cd">30</span>s</span> ·
 local file, voucher text inside — do not share outside trusted people</div>
 <div class="cards" id="cards"></div>
+<div class="bar">
+<input id="viewName" placeholder="Saved view name" size="18">
+<button id="saveView">Save view</button>
+<select id="views"><option value="">Saved views…</option></select>
+<button id="delView">Delete view</button>
+<button id="theme">☀ Light</button>
+<details class="drop" id="drop-cols"><summary>Columns ▾</summary><div class="menu"></div></details>
+<button id="csvSel">Export selected CSV</button>
+<span id="selCount" class="sub"></span>
+</div>
+<div class="charts" id="charts"></div>
 <div class="bar">
 <input id="q" placeholder="Search vehicle, driver, sender, approver, note…" size="34">
 <details class="drop" id="drop-status"><summary>Status ▾</summary><div class="menu"></div></details>
@@ -1361,10 +1392,13 @@ local file, voucher text inside — do not share outside trusted people</div>
 <button id="clear">Clear</button><button id="now">Refresh now</button>
 </div>
 <div id="totals" class="sub"></div>
-<table><thead><tr><th>Date</th><th>Vehicle</th><th>Driver</th>
-<th>Request sender</th><th>Approver</th>
-<th>Mileage</th><th>Req L</th><th>Confirmed L</th><th>Station</th>
-<th>Cost ZMW</th><th>KM/L</th><th>Status</th></tr></thead>
+<table><thead><tr><th><input type="checkbox" id="selAll"></th><th>Date</th><th>Vehicle</th>
+<th data-col="driver">Driver</th>
+<th data-col="sender">Request sender</th><th data-col="approver">Approver</th>
+<th data-col="mileage">Mileage</th><th data-col="req">Req L</th><th>Confirmed L</th>
+<th data-col="station">Station</th>
+<th data-col="cost">Cost ZMW</th><th data-col="kml">KM/L</th>
+<th data-col="age">Pending age</th><th>Status</th></tr></thead>
 <tbody id="body"></tbody></table>
 <script>
 const DATA=__DATA__;
@@ -1393,6 +1427,30 @@ function dropLabels(){for(const [id,,label] of DROPS){const n=picked(id).length;
     label+(n?` (${n})`:'')+' ▾';}}
 for(const id of ['q','from','to','price'])
   if(saved[id]!=null)$(id).value=saved[id];
+const COLS=[['driver','Driver'],['sender','Request sender'],['approver','Approver'],
+  ['mileage','Mileage'],['req','Req L'],['station','Station'],['cost','Cost'],
+  ['kml','KM/L'],['age','Pending age']];
+const hiddenCols=new Set(JSON.parse(localStorage.getItem('fuel-cols')||'[]'));
+$('drop-cols').querySelector('.menu').innerHTML=COLS.map(([id,label])=>
+  `<label><input type="checkbox" value="${id}" ${hiddenCols.has(id)?'':'checked'}>
+  ${label}</label>`).join('');
+function applyCols(){const off=new Set([...$('drop-cols')
+  .querySelectorAll('input:not(:checked)')].map(i=>i.value));
+  localStorage.setItem('fuel-cols',JSON.stringify([...off]));
+  document.querySelectorAll('[data-col]').forEach(el=>
+    el.style.display=off.has(el.dataset.col)?'none':'');}
+$('drop-cols').addEventListener('change',applyCols);
+function age(r){if(r.status!=='Pending')return '';
+  const h=Math.max(0,(Date.now()/1000-r.at)/3600);
+  return h<1?Math.round(h*60)+'m':h<48?num(h,1)+'h':num(h/24,1)+'d';}
+function bars(title,entries){const max=Math.max(1,...entries.map(e=>e[1]));
+  return `<div class="chart"><h3>${title}</h3>`+(entries.length?entries.map(([k,v])=>
+  `<div class="barrow"><span title="${esc(k)}">${esc(k)}</span>
+   <div class="barfill" style="width:${Math.round(v/max*160)}px"></div>
+   <b>${num(v)}</b></div>`).join(''):'<span class="sub">No data</span>')+'</div>';}
+function groupSum(rows,key,f){const m={};rows.forEach(r=>{const k=r[key]||'—';
+  m[k]=(m[k]||0)+(f(r)||0);});
+  return Object.entries(m).sort((a,b)=>b[1]-a[1]).slice(0,8);}
 function cost(r){return r.costType==='Confirmed'?r.cost:
   (r.confirmed==null?null:r.confirmed*parseFloat($('price').value||34.45));}
 function filtered(){
@@ -1421,24 +1479,43 @@ function render(){
     card('K '+num(sum(counted.filter(r=>r.date.startsWith(month)),cost)),'Month cost')+
     card(DATA.filter(r=>r.status==='Pending').length,'Pending')+
     card(DATA.filter(r=>r.status==='Duplicate').length,'Duplicates');
+  const pend=DATA.filter(r=>r.status==='Pending');
+  const oldest=pend.length?Math.max(...pend.map(r=>Date.now()/1000-r.at))/3600:0;
+  const dist=sum(counted,r=>r.distance), lastF=sum(counted,r=>r.lastF);
+  $('cards').innerHTML+=card(pend.length?num(oldest,1)+'h':'—','Oldest pending')+
+    card(lastF>0?num(dist/lastF)+' km/L':'—','Consumption (filtered)');
+  $('charts').innerHTML=
+    bars('Confirmed litres by station',groupSum(counted,'station',r=>r.confirmed))+
+    bars('Confirmed litres by vehicle',groupSum(counted,'vehicle',r=>r.confirmed))+
+    bars('Cost K by day',groupSum(counted,'date',cost).sort((a,b)=>a[0]<b[0]?-1:1).slice(-14))+
+    bars('Pending by sender',groupSum(pend,'sender',()=>1));
   $('totals').textContent=`Showing ${rows.length} of ${DATA.length} · `+
     `confirmed ${num(sum(counted,r=>r.confirmed))} L · cost K ${num(sum(counted,cost))} `+
     `(duplicates counted once)`;
   $('body').innerHTML=rows.map((r,i)=>`<tr class="row" data-i="${i}">
+    <td><input type="checkbox" class="sel" data-i="${i}"></td>
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
-    <td>${esc(r.driver)}</td><td>${esc(r.sender)}</td>
-    <td>${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
-    <td>${num(r.lastM,0)} → ${num(r.newM,0)}</td><td>${num(r.reqF)}</td>
-    <td>${num(r.confirmed)}</td><td>${esc(r.station)}</td>
-    <td>${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
-    <td>${num(r.kmL)}</td><td><span class="st ${r.status}">${r.status}</span></td></tr>
-    <tr class="detail" id="d${i}" hidden><td colspan="12">${
+    <td data-col="driver">${esc(r.driver)}</td><td data-col="sender">${esc(r.sender)}</td>
+    <td data-col="approver">${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
+    <td data-col="mileage">${num(r.lastM,0)} → ${num(r.newM,0)}</td>
+    <td data-col="req">${num(r.reqF)}</td>
+    <td>${num(r.confirmed)}</td><td data-col="station">${esc(r.station)}</td>
+    <td data-col="cost">${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
+    <td data-col="kml">${num(r.kmL)}</td>
+    <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
+    <td><span class="st ${r.status}">${r.status}</span>
+    ${r.dupReason?`<br><small>${esc(r.dupReason)}</small>`:''}</td></tr>
+    <tr class="detail" id="d${i}" hidden><td colspan="14">${
       esc([r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
+      r.dupReason&&'Duplicate reason: '+r.dupReason,
       r.voucher&&'Voucher: '+r.voucher].filter(Boolean).join('\n'))}</td></tr>`).join('');
-  document.querySelectorAll('tr.row').forEach(tr=>tr.onclick=()=>{
+  applyCols();updateSel();
+  document.querySelectorAll('tr.row').forEach(tr=>tr.onclick=e=>{
+    if(e.target.classList.contains('sel'))return;
     const d=$('d'+tr.dataset.i);d.hidden=!d.hidden;});
+  document.querySelectorAll('.sel').forEach(c=>c.onchange=updateSel);
 }
 for(const id of ['q','from','to','price'])
   $(id).addEventListener('input',render);
@@ -1455,16 +1532,55 @@ $('clear').onclick=()=>{for(const id of ['q','from','to'])$(id).value='';
     .forEach(i=>i.checked=false);render();};
 $('print').onclick=()=>print();
 $('now').onclick=()=>location.reload();
-$('csv').onclick=()=>{
+function selectedRows(){const rows=filtered();
+  return [...document.querySelectorAll('.sel:checked')]
+    .map(c=>rows[+c.dataset.i]).filter(Boolean);}
+function updateSel(){$('selCount').textContent=
+  selectedRows().length+' selected';}
+$('selAll').onchange=e=>{document.querySelectorAll('.sel')
+  .forEach(c=>c.checked=e.target.checked);updateSel();};
+function downloadCsv(rows,name){
   const cols=['date','time','vehicle','driver','sender','project','station',
     'reqStation','lastM','newM','lastF','reqF','confirmed','cost','costType',
-    'status','distance','kmL','notes','approvalTime','approver','approval','voucher'];
+    'status','dupReason','distance','kmL','notes','approvalTime','approver','approval','voucher'];
   const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
-  const text=[cols.join(',')].concat(filtered().map(r=>
+  const text=[cols.join(',')].concat(rows.map(r=>
     cols.map(c=>cell(c==='cost'?cost(r):r[c])).join(','))).join('\n');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
-  a.download='fuel.csv';a.click();};
+  a.download=name;a.click();}
+$('csvSel').onclick=()=>{const rows=selectedRows();
+  if(!rows.length){alert('Select rows first');return;}
+  downloadCsv(rows,'fuel-selected.csv');};
+function currentFilters(){return Object.assign(
+  Object.fromEntries(['q','from','to','price'].map(id=>[id,$(id).value])),
+  Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])));}
+function applyFilters(v){for(const id of ['q','from','to','price'])
+    if(v[id]!=null)$(id).value=v[id];
+  for(const [id] of DROPS){const chosen=new Set(v[id]||[]);
+    $('drop-'+id).querySelectorAll('input').forEach(i=>
+      i.checked=chosen.has(i.value));}
+  render();}
+function views(){return JSON.parse(localStorage.getItem('fuel-views')||'{}');}
+function refreshViews(){$('views').innerHTML='<option value="">Saved views…</option>'+
+  Object.keys(views()).sort().map(n=>`<option>${esc(n)}</option>`).join('');}
+$('saveView').onclick=()=>{const name=$('viewName').value.trim();
+  if(!name){alert('Type a view name first');return;}
+  const v=views();v[name]=currentFilters();
+  localStorage.setItem('fuel-views',JSON.stringify(v));refreshViews();
+  $('views').value=name;};
+$('views').onchange=()=>{const v=views()[$('views').value];
+  if(v)applyFilters(v);};
+$('delView').onclick=()=>{const name=$('views').value;if(!name)return;
+  const v=views();delete v[name];
+  localStorage.setItem('fuel-views',JSON.stringify(v));refreshViews();};
+refreshViews();
+function applyTheme(light){document.body.classList.toggle('light',light);
+  $('theme').textContent=light?'🌙 Dark':'☀ Light';
+  localStorage.setItem('fuel-theme',light?'light':'dark');}
+$('theme').onclick=()=>applyTheme(!document.body.classList.contains('light'));
+applyTheme(localStorage.getItem('fuel-theme')==='light');
+$('csv').onclick=()=>{downloadCsv(filtered(),'fuel.csv');};
 render();
 let stopped=localStorage.getItem('fuel-refresh')==='off',left=30;
 function refreshLabel(){$('stop').textContent=stopped?'▶ Resume refresh':'⏸ Stop refresh';
@@ -1553,5 +1669,9 @@ mod tests {
         assert!(html.contains("Approver"));
         assert!(html.contains("drop-approver"));
         assert!(html.contains("📅 From"));
+        assert!(html.contains("Saved views"));
+        assert!(html.contains("Export selected CSV"));
+        assert!(html.contains("Pending age"));
+        assert!(html.contains("dupReason"));
     }
 }
