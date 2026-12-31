@@ -1552,24 +1552,49 @@ tr.subtotal td{background:#f0f0f0;font-weight:bold}
 .tabs{display:flex;gap:6px;margin-bottom:10px}
 .tabs button{font-size:14px;padding:7px 14px}
 .tabs button.active{background:#111;color:#fff;border-color:#111;font-weight:bold}
-body.dark{background:#000;color:#f2f2f2}body.dark h1,body.dark .card b,
-body.dark .summary h3{color:#fff}body.dark .sub,body.dark .card span,
-body.dark .cal span{color:#aaa}
+/* fix527: dark theme colour touches - navy base, accent
+   tabs/cards, coloured status pills, station chips, chart
+   bars; white theme unchanged. */
+body.dark{background:#0b1220;color:#e6edf7}body.dark h1{color:#fff}
+body.dark .summary h3{color:#cfe0ff}body.dark .sub,body.dark .card span,
+body.dark .cal span{color:#9fb0c9}
 body.dark .card,body.dark .chart,body.dark .summary,body.dark table,
-body.dark details.drop summary,body.dark details.drop .menu{background:#111;border-color:#444}
-body.dark input,body.dark select,body.dark button{background:#111;color:#f2f2f2;border-color:#555}
-body.dark button:hover,body.dark details.drop label:hover{background:#222}
-body.dark th{background:#1c1c1c;color:#eee;border-color:#444}
-body.dark td{border-color:#333}body.dark td.no,body.dark td.selc{color:#bbb}
-body.dark tr.row{background:#000}body.dark tr.row:hover td{background:#1c1c1c}
-body.dark tr.row.selected td{background:#33475e}
-body.dark .st{background:#000;color:#f2f2f2;border-color:#888}
-body.dark .Approved{background:#333}body.dark .Collected{background:#fff;color:#000;border-color:#fff}
-body.dark .Duplicate{border-color:#fff}
-body.dark .detail{background:#161616;color:#eee}body.dark .chart h3{color:#ccc}
-body.dark .barfill{background:#fff}body.dark .old{color:#fff}
-body.dark .summary{border-top-color:#fff}body.dark tr.subtotal td{background:#222}
-body.dark .tabs button.active{background:#fff;color:#000;border-color:#fff}
+body.dark details.drop summary,body.dark details.drop .menu{background:#141d2e;border-color:#26354f}
+body.dark .card{border-top:3px solid #4da3ff}body.dark .card b{color:#fff}
+body.dark .card:nth-child(2){border-top-color:#2dd4bf}
+body.dark .card:nth-child(3){border-top-color:#f5b544}
+body.dark .card:nth-child(4){border-top-color:#a78bfa}
+body.dark .card:nth-child(5){border-top-color:#ff7b72}
+body.dark .card:nth-child(6){border-top-color:#5eeaa0}
+body.dark .card:nth-child(7){border-top-color:#f472b6}
+body.dark .card:nth-child(8){border-top-color:#7cc0ff}
+body.dark input,body.dark select,body.dark button{background:#141d2e;color:#e6edf7;border-color:#33465f}
+body.dark button:hover,body.dark details.drop label:hover{background:#1d2a42}
+body.dark th{background:#1a2740;color:#cfe0ff;border-color:#26354f}
+body.dark td{border-color:#22314a}body.dark td.no,body.dark td.selc{color:#8fa6c4}
+body.dark tr.row{background:#0e1626}body.dark tr.row:hover td{background:#16233c}
+body.dark tr.row.selected td{background:#1d3a5f}
+body.dark .st{background:#1a2740;color:#e6edf7;border-color:#4da3ff}
+body.dark .Pending{background:#4a3608;color:#ffd166;border-color:#b8860b}
+body.dark .Approved{background:#123a66;color:#7cc0ff;border-color:#2f7de1}
+body.dark .Collected{background:#0f3d24;color:#5eeaa0;border-color:#1f9d63}
+body.dark .Duplicate{background:#4a1414;color:#ff9a9a;border-color:#e5534b}
+body.dark .detail{background:#101a2c;color:#c6d0e4}body.dark .chart h3{color:#cfe0ff}
+body.dark .barfill{background:linear-gradient(90deg,#2f7de1,#4da3ff)}
+body.dark .chart:nth-child(1) .barfill{background:linear-gradient(90deg,#e07b2a,#f5a544)}
+body.dark .chart:nth-child(2) .barfill{background:linear-gradient(90deg,#0f766e,#2dd4bf)}
+body.dark .chart:nth-child(3) .barfill{background:linear-gradient(90deg,#6d4fc2,#a78bfa)}
+body.dark .chart:nth-child(4) .barfill{background:linear-gradient(90deg,#b8860b,#ffd166)}
+body.dark .old{color:#ff7b72}
+body.dark .summary{border-top-color:#4da3ff}body.dark tr.subtotal td{background:#1a2740;color:#cfe0ff}
+body.dark .tabs button.active{background:#2f7de1;color:#fff;border-color:#2f7de1}
+.stn{padding:1px 7px;border-radius:99px;white-space:nowrap;border:1px solid #c8c8c8}
+body.dark .stn-Puma{background:#123a66;color:#7cc0ff;border-color:#2f7de1}
+body.dark .stn-Meru{background:#0f3d24;color:#5eeaa0;border-color:#1f9d63}
+body.dark .stn-Karan{background:#2e1a52;color:#c4b5fd;border-color:#7c5cd6}
+body.dark .stn-Oasis{background:#07332f;color:#5eead4;border-color:#14b8a6}
+body.dark .stn-Cash{background:#4a2c08;color:#fbbf24;border-color:#d97706}
+body.dark .stn-Unconfirmed{background:#26303f;color:#9fb0c9;border-color:#475569}
 @media print{.bar,.tabs{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
@@ -1864,7 +1889,7 @@ function render(){
     <td data-col="approver">${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
     <td data-col="mileage">${num(r.lastM,0)} → ${num(r.newM,0)}</td>
     <td data-col="req">${num(r.reqF)}</td>
-    <td>${num(r.confirmed)}</td><td data-col="station">${esc(r.station)}</td>
+    <td>${num(r.confirmed)}</td><td data-col="station"><span class="stn stn-${esc((r.station||'Unconfirmed').split(' ')[0])}">${esc(r.station)}</span></td>
     <td data-col="cost">${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
     <td data-col="kml">${num(r.kmL)}</td>
     <td data-col="age" class="${r.status==='Pending'&&(Date.now()/1000-r.at)>86400?'old':''}">${age(r)}</td>
@@ -2094,6 +2119,7 @@ mod tests {
         assert!(html.contains("drop-group"));
         assert!(html.contains("Check all"));
         assert!(html.contains("Fuel group"));
+        assert!(html.contains("dark theme colour touches"));
         assert!(fuel_page_path("Huawei MS / Fuel")
             .ends_with("Huawei MS _ Fuel - Fuel live.html"));
         assert!(fuel_all_page_path()
