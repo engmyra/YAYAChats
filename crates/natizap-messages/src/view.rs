@@ -634,7 +634,7 @@ impl ConversationView {
         cx.subscribe(&log, |this, _, done: &RedownloadDone, cx| {
             this.show_media_notice(
                 if done.ok {
-                    "Original file restored"
+                    "New copy saved beside your file — both kept"
                 } else {
                     "Redownload failed — your file was kept as it is"
                 },

@@ -41,9 +41,11 @@ pub(super) enum Then {
     OpenExternal(String),
     /// Play a sticker's sound in its bubble once both are on disk.
     PlaySound,
-    /// Redownload the original (fix479): the download lands in a
-    /// temp file beside `old`, is size-verified, and only then
-    /// replaces `old`. Any failure keeps `old` untouched.
+    /// Redownload the original (fix479, fix534): the download
+    /// lands in a temp file beside `old`, is size-verified, and
+    /// is then kept beside `old` under a fresh name — both
+    /// copies stay, nothing is overwritten. Any failure keeps
+    /// `old` untouched.
     Redownload {
         old: PathBuf,
         expected_size: Option<u64>,
@@ -324,10 +326,38 @@ impl MessageLog {
         self.when_on_disk(fetch, file, Then::OpenExternal(name), cx);
     }
 
-    /// Redownloads the original of `fetch`, replacing its copy on
-    /// disk only after the fresh download lands in a temp file
-    /// beside it and verifies (fix479). A failure keeps the old
-    /// copy, modified or not, and says so.
+    /// First free name beside `old` for a redownloaded copy
+    /// (fix534): `name (1).ext`, `name (2).ext`, and so on.
+    /// `old` itself only when it is not on disk any more.
+    fn fresh_copy_path(old: &Path) -> PathBuf {
+        if !old.exists() {
+            return old.to_owned();
+        }
+        let stem = old
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_owned());
+        let extension = old
+            .extension()
+            .map(|extension| extension.to_string_lossy().into_owned());
+        for number in 1.. {
+            let name = match &extension {
+                Some(extension) => format!("{stem} ({number}).{extension}"),
+                None => format!("{stem} ({number})"),
+            };
+            let candidate = old.with_file_name(name);
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        unreachable!("some numbered name beside the old copy is free")
+    }
+
+    /// Redownloads the original of `fetch` beside its copy on
+    /// disk (fix479, fix534): the fresh download lands in a
+    /// temp file, verifies, and is kept under a fresh name so
+    /// both copies stay; it then opens and its folder is shown.
+    /// A failure keeps the old copy, modified or not, and says so.
     pub(crate) fn redownload(
         &mut self,
         fetch: Fetch,
@@ -1521,10 +1551,11 @@ impl MessageLog {
         self.failed.resting.remove(message_id);
         self.failed.offline.remove(message_id);
         let waiting = self.fetching.remove(message_id).unwrap_or_default();
-        // Redownload (fix479): `path` is the temp file. Verify it,
-        // then replace the old copy; on any failure delete the
-        // temp, keep the old copy untouched, and say so. The
-        // recorded path is the old copy either way.
+        // Redownload (fix479, fix534): `path` is the temp file.
+        // Verify it, then keep it beside the old copy under a
+        // fresh name — both stay, nothing is overwritten — and
+        // open it with its folder shown. On any failure delete
+        // the temp, keep the old copy untouched, and say so.
         let mut path = path.to_owned();
         for then in &waiting {
             if let Then::Redownload {
@@ -1536,10 +1567,15 @@ impl MessageLog {
                     meta.len() > 0
                         && expected_size.is_none_or(|size| meta.len() == size)
                 });
-                let replaced = verified
-                    && (path == *old || std::fs::rename(&path, old).is_ok());
-                if replaced {
-                    path = old.clone();
+                let fresh = Self::fresh_copy_path(old);
+                let kept = verified
+                    && (path == fresh || std::fs::rename(&path, &fresh).is_ok());
+                if kept {
+                    path = fresh.clone();
+                    // Show the new copy: open it, and reveal it in
+                    // its folder (fix534).
+                    cx.open_with_system(&fresh);
+                    cx.reveal_path(&fresh);
                     cx.emit(RedownloadDone {
                         message_id: message_id.to_owned(),
                         ok: true,
