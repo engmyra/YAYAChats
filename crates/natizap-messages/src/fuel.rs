@@ -1534,22 +1534,176 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// all followed groups, and the Fuel group multi-select
 /// checks all or any of them. Returns page title + combined
 /// messages (newest matching still per group in build_rows).
+/// Fix541: the follow list persists on disk
+/// (Downloads/YAYAChats/fuel-groups.json: title, store and
+/// chat addresses per group), so after a restart or rebuild
+/// exporting any one group re-reads every other followed
+/// group from its store and merges it at once -- before, the
+/// list lived only in memory, so the page showed one group
+/// until the other was exported again in the same run, and
+/// the saved page opened at once (fix540) only showed the
+/// merged groups after its 30s reload.
+#[derive(Debug, Clone)]
+pub(crate) struct FuelGroupSource {
+    pub(crate) title: String,
+    pub(crate) store: std::path::PathBuf,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) you: String,
+}
+
+fn fuel_registry_path() -> std::path::PathBuf {
+    downloads_dir().join("fuel-groups.json")
+}
+
+fn parse_fuel_registry(text: &str) -> Vec<FuelGroupSource> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|entry| {
+            let title = entry.get("title")?.as_str()?.to_owned();
+            let store = entry.get("store")?.as_str()?.into();
+            let addresses = entry
+                .get("addresses")?
+                .as_array()?
+                .iter()
+                .filter_map(|address| address.as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            if title.is_empty() || addresses.is_empty() {
+                return None;
+            }
+            Some(FuelGroupSource {
+                title,
+                store,
+                addresses,
+                you: entry
+                    .get("you")
+                    .and_then(|you| you.as_str())
+                    .unwrap_or("You")
+                    .to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn fuel_registry_text(groups: &[FuelGroupSource]) -> String {
+    let list: Vec<serde_json::Value> = groups
+        .iter()
+        .map(|group| {
+            serde_json::json!({
+                "title": group.title,
+                "store": group.store.to_string_lossy(),
+                "addresses": group.addresses,
+                "you": group.you,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// Every followed fuel group, from the persisted registry.
+pub(crate) fn fuel_registry() -> Vec<FuelGroupSource> {
+    std::fs::read_to_string(fuel_registry_path())
+        .map(|text| parse_fuel_registry(&text))
+        .unwrap_or_default()
+}
+
+fn save_fuel_registry(groups: &[FuelGroupSource]) {
+    let path = fuel_registry_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, fuel_registry_text(groups));
+}
+
+/// One followed group's messages, re-read from its store.
+pub(crate) fn fuel_read_group(source: &FuelGroupSource) -> Option<Vec<FuelMessage>> {
+    let addresses: Vec<natizap_protocol::ChatId> = source
+        .addresses
+        .iter()
+        .map(|address| natizap_protocol::ChatId::new(address))
+        .collect();
+    let messages = crate::store::MessageStore::open_reading(&source.store)
+        .and_then(|store| store.history(&addresses, None, usize::MAX >> 1))
+        .ok()?;
+    Some(
+        messages
+            .iter()
+            .filter(|message| !message.deleted)
+            .filter_map(|message| {
+                message.text.as_ref().map(|text| FuelMessage {
+                    group: source.title.clone(),
+                    sent_at: message.sent_at,
+                    sender: if message.from_me {
+                        source.you.clone()
+                    } else {
+                        message
+                            .author
+                            .clone()
+                            .unwrap_or_else(|| source.title.clone())
+                    },
+                    text: text.clone(),
+                })
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn fuel_follow(
     title: &str,
     messages: &[FuelMessage],
+    source: Option<FuelGroupSource>,
 ) -> (String, Vec<FuelMessage>) {
     use std::collections::BTreeMap;
     use std::sync::{Mutex, OnceLock};
-    static FOLLOWED: OnceLock<Mutex<BTreeMap<String, Vec<FuelMessage>>>> =
-        OnceLock::new();
+    static FOLLOWED: OnceLock<Mutex<BTreeMap<String, Vec<FuelMessage>>>> = OnceLock::new();
     let followed = FOLLOWED.get_or_init(|| Mutex::new(BTreeMap::new()));
     let mut map = followed.lock().unwrap_or_else(|e| e.into_inner());
+    // Persist this group, and load every other followed group
+    // not yet in memory from its store (first export after a
+    // restart), so the merged page is complete immediately.
+    let mut registry = if source.is_some() {
+        fuel_registry()
+    } else {
+        Vec::new()
+    };
+    if let Some(source) = source {
+        let stale: Vec<String> = registry
+            .iter()
+            .filter(|group| {
+                group.title == source.title
+                    || group
+                        .addresses
+                        .iter()
+                        .any(|address| source.addresses.contains(address))
+            })
+            .map(|group| group.title.clone())
+            .collect();
+        registry.retain(|group| !stale.contains(&group.title));
+        for old in stale {
+            if old != title {
+                map.remove(&old);
+            }
+        }
+        registry.push(source);
+        save_fuel_registry(&registry);
+    }
+    for group in &registry {
+        if group.title != title && !map.contains_key(&group.title) {
+            if let Some(fuel) = fuel_read_group(group) {
+                map.insert(group.title.clone(), fuel);
+            }
+        }
+    }
     map.insert(title.to_owned(), messages.to_vec());
-    let mut all: Vec<FuelMessage> =
-        map.values().flat_map(|list| list.iter().cloned()).collect();
+    let mut all: Vec<FuelMessage> = map.values().flat_map(|list| list.iter().cloned()).collect();
     all.sort_by_key(|message| message.sent_at);
-    let title = if map.len() > 1 {
-        format!("All fuel groups ({})", map.len())
+    let count = map.len().max(registry.len());
+    let title = if count > 1 {
+        format!("All fuel groups ({count})")
     } else {
         title.to_owned()
     };
@@ -2211,7 +2365,14 @@ $('sumCsv').onclick=()=>{if(!summaryRows.length){alert('No summary rows');return
   a.download='fuel-summary-'+$('sumBy').value+'.csv';a.click();};
 showPage(currentPage);
 render();
-let stopped=localStorage.getItem('fuel-refresh')==='off',left=30;
+let stopped=localStorage.getItem('fuel-refresh')==='off';
+/* Fix541: the saved page opens at once while the fresh merged
+   page is still being built; reload quickly the first few
+   times in this tab so newly followed groups appear in
+   seconds, not after the 30s countdown. Then 30s as before. */
+const loads=+(sessionStorage.getItem('fuel-loads')||0);
+sessionStorage.setItem('fuel-loads',loads+1);
+let left=loads<3?4:30;
 function refreshLabel(){$('stop').textContent=stopped?'▶ Resume refresh':'⏸ Stop refresh';
   $('refreshState').innerHTML=stopped?'refresh stopped':
     'auto-refresh <span id="cd">'+left+'</span>s';}
@@ -2326,17 +2487,39 @@ mod tests {
         assert!(html.contains("Check all"));
         assert!(html.contains("Fuel group"));
         assert!(html.contains("dark theme colour touches"));
-        assert!(fuel_page_path("Huawei MS / Fuel")
-            .ends_with("Huawei MS _ Fuel - Fuel live.html"));
-        assert!(fuel_all_page_path()
-            .ends_with("All fuel groups - Fuel live.html"));
-        let (title, all) = fuel_follow("Fuel A", &[message(
-            1_700_000_000,
-            "Driver",
-            "Plate: ABC 1234\nNew mileage: 1300\nNew fuel: 40",
-        )]);
+        assert!(fuel_page_path("Huawei MS / Fuel").ends_with("Huawei MS _ Fuel - Fuel live.html"));
+        assert!(fuel_all_page_path().ends_with("All fuel groups - Fuel live.html"));
+        let (title, all) = fuel_follow(
+            "Fuel A",
+            &[message(
+                1_700_000_000,
+                "Driver",
+                "Plate: ABC 1234\nNew mileage: 1300\nNew fuel: 40",
+            )],
+            None,
+        );
         assert_eq!(title, "Fuel A");
         assert_eq!(all.len(), 1);
+        // Fix541: persisted follow registry round-trips.
+        let groups = vec![
+            FuelGroupSource {
+                title: "Fuel A".to_owned(),
+                store: "C:\\data\\messages.db".into(),
+                addresses: vec!["111@g.us".to_owned()],
+                you: "You".to_owned(),
+            },
+            FuelGroupSource {
+                title: "Fuel B".to_owned(),
+                store: "C:\\data\\messages.db".into(),
+                addresses: vec!["222@g.us".to_owned()],
+                you: "You".to_owned(),
+            },
+        ];
+        let back = parse_fuel_registry(&fuel_registry_text(&groups));
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[1].title, "Fuel B");
+        assert_eq!(back[1].addresses, vec!["222@g.us".to_owned()]);
+        assert!(html.contains("fuel-loads"));
     }
 
     #[test]

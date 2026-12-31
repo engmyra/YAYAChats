@@ -215,7 +215,21 @@ impl Export {
                 .collect();
             // Fix524: follow this group; the page carries every
             // followed fuel group, filter checks all / from all.
-            let (title, all) = crate::fuel::fuel_follow(&self.title, &fuel);
+            // Fix541: persist the follow (store + addresses), so
+            // groups exported before a restart merge back in.
+            let source =
+                self.live
+                    .as_ref()
+                    .map(|(store, addresses)| crate::fuel::FuelGroupSource {
+                        title: self.title.clone(),
+                        store: store.clone(),
+                        addresses: addresses
+                            .iter()
+                            .map(|address| address.as_str().to_owned())
+                            .collect(),
+                        you: self.words.you.to_owned(),
+                    });
+            let (title, all) = crate::fuel::fuel_follow(&self.title, &fuel, source);
             // Fix525: auto-save in Downloads/YAYAChats/<group>/
             // on hard disk, same for All fuel groups, then open
             // the Fuel page. No folder choice needed.
@@ -230,6 +244,13 @@ impl Export {
                 crate::fuel::open_fuel_page(&path);
             }
             let _ = crate::fuel::write_fuel_html(&crate::fuel::fuel_all_page_path(), &html);
+            // Fix541: every followed group's own page carries
+            // all followed groups too, not only the newest
+            // export -- rewrite them all with the merged page.
+            for group in crate::fuel::fuel_registry() {
+                let _ =
+                    crate::fuel::write_fuel_html(&crate::fuel::fuel_page_path(&group.title), &html);
+            }
             self.keep_fuel_live(path.clone());
             return Ok(path);
         }
@@ -284,69 +305,49 @@ impl Export {
         }
     }
 
-    /// Keeps a written Fuel HTML page live (fix513): a quiet
-    /// thread re-reads the store every half minute and rewrites
-    /// the same file, so the open page -- which reloads itself
-    /// -- shows new requests, approvals and station replies
-    /// without another export. One thread per page; it ends
-    /// with the app, and a failed rewrite is only logged.
-    fn keep_fuel_live(&self, page: PathBuf) {
-        use std::collections::HashSet as LiveSet;
-        use std::sync::{Mutex, OnceLock};
-        static LIVE: OnceLock<Mutex<LiveSet<PathBuf>>> = OnceLock::new();
-        let Some((store_path, addresses)) = self.live.clone() else {
-            return;
-        };
-        let live = LIVE.get_or_init(|| Mutex::new(LiveSet::new()));
-        if !live
-            .lock()
-            .map(|mut set| set.insert(page.clone()))
-            .unwrap_or(false)
-        {
+    /// Keeps Fuel HTML pages live (fix513): a quiet thread
+    /// re-reads the store every half minute and rewrites the
+    /// files, so open pages -- which reload themselves -- show
+    /// new requests, approvals and station replies without
+    /// another export. Fix541: one central thread for every
+    /// followed group in the persisted registry; it re-reads
+    /// all of them and rewrites every group page plus the All
+    /// fuel groups file with the same merged page, so no page
+    /// is left showing only its own group. It ends with the
+    /// app, and a failed rewrite is only logged.
+    fn keep_fuel_live(&self, _page: PathBuf) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static LIVE: AtomicBool = AtomicBool::new(false);
+        if self.live.is_none() || LIVE.swap(true, Ordering::SeqCst) {
             return;
         }
-        let title = self.title.clone();
-        let you = self.words.you.to_owned();
         let _ = std::thread::Builder::new()
             .name("yayachats-fuel-live".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(30));
-                    let read = crate::store::MessageStore::open_reading(&store_path)
-                        .and_then(|store| store.history(&addresses, None, usize::MAX >> 1));
-                    match read {
-                        Ok(messages) => {
-                            let fuel: Vec<crate::fuel::FuelMessage> = messages
-                                .iter()
-                                .filter(|message| !message.deleted)
-                                .filter_map(|message| {
-                                    message.text.as_ref().map(|text| crate::fuel::FuelMessage {
-                                        group: title.clone(),
-                                        sent_at: message.sent_at,
-                                        sender: if message.from_me {
-                                            you.clone()
-                                        } else {
-                                            message.author.clone().unwrap_or_else(|| title.clone())
-                                        },
-                                        text: text.clone(),
-                                    })
-                                })
-                                .collect();
-                            let (title, all) = crate::fuel::fuel_follow(&title, &fuel);
-                            // Fix525: auto-save both pages on hard
-                            // disk every refresh, folder recreated.
-                            // Fix540: one build, both files.
-                            let html = crate::fuel::fuel_html(&title, &all);
-                            let _ = crate::fuel::write_fuel_html(
-                                &crate::fuel::fuel_all_page_path(),
-                                &html,
-                            );
-                            if let Err(error) = crate::fuel::write_fuel_html(&page, &html) {
-                                tracing::warn!(%error, "could not refresh the Fuel page");
-                            }
+                    let registry = crate::fuel::fuel_registry();
+                    let mut merged = None;
+                    for group in &registry {
+                        if let Some(fuel) = crate::fuel::fuel_read_group(group) {
+                            merged = Some(crate::fuel::fuel_follow(
+                                &group.title,
+                                &fuel,
+                                Some(group.clone()),
+                            ));
                         }
-                        Err(error) => {
-                            tracing::warn!(%error, "could not re-read the store for Fuel");
+                    }
+                    let Some((title, all)) = merged else {
+                        continue;
+                    };
+                    let html = crate::fuel::fuel_html(&title, &all);
+                    let _ = crate::fuel::write_fuel_html(&crate::fuel::fuel_all_page_path(), &html);
+                    for group in &registry {
+                        if let Err(error) = crate::fuel::write_fuel_html(
+                            &crate::fuel::fuel_page_path(&group.title),
+                            &html,
+                        ) {
+                            tracing::warn!(%error, "could not refresh the Fuel page");
                         }
                     }
                 }
