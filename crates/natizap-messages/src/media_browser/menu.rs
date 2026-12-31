@@ -202,7 +202,7 @@ impl MediaBrowser {
                     let shelf = self.viewer_shelf();
                     cx.emit(MediaChosen(item.media.clone(), how, chats, shelf));
                 } else if let Some(link) = link {
-                    cx.open_url(&link.target);
+                    if natizap_protocol::safe_sender_url(&link.target) { cx.open_url(&link.target); }
                 }
             }
             Action::GoTo => {

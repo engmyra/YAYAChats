@@ -88,5 +88,5 @@ pub use rosters::GroupRoster;
 pub use status_link::StatusLink;
 pub use stickers::Sticker;
 pub use typing::{Activity, STILL_TYPING, Typing};
-pub use whatsapp_link::{GroupJoin, WhatsAppLink, whatsapp_link};
+pub use whatsapp_link::{GroupJoin, WhatsAppLink, safe_sender_url, whatsapp_link};
 pub use whatsapp_rust;

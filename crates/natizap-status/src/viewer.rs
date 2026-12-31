@@ -694,7 +694,7 @@ fn link_button(link: StatusLink) -> AnyElement {
             .label(link.label)
             .icon(Icon::ChevronRight)
             .variant(ButtonVariant::Ghost)
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .on_click(move |_, _, cx| { if natizap_protocol::safe_sender_url(&url) { cx.open_url(&url); } })
             .into_any_element(),
         None => div().child(link.label).into_any_element(),
     }

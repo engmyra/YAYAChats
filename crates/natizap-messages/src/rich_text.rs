@@ -307,7 +307,7 @@ enum Target {
 pub(crate) fn open_link(target: &str, view: &WeakEntity<ConversationView>, cx: &mut App) {
     if let Some(link) = natizap_protocol::whatsapp_link(target) {
         let _ = view.update(cx, |_, cx| cx.emit(WhatsAppLinkRequested(link)));
-    } else {
+    } else if natizap_protocol::safe_sender_url(target) {
         cx.open_url(target);
     }
 }
@@ -315,7 +315,7 @@ pub(crate) fn open_link(target: &str, view: &WeakEntity<ConversationView>, cx: &
 fn open(kind: LinkKind, target: &str, view: &WeakEntity<ConversationView>, cx: &mut App) {
     match kind {
         LinkKind::Web => open_link(target, view, cx),
-        LinkKind::Email => cx.open_url(target),
+        LinkKind::Email => { if natizap_protocol::safe_sender_url(target) { cx.open_url(target); } }
         LinkKind::TaxId => cx.write_to_clipboard(ClipboardItem::new_string(target.to_owned())),
         LinkKind::Phone => {
             let phone = ChatId::new(&format!("{target}@s.whatsapp.net"));

@@ -12,6 +12,25 @@ use whatsapp_rust::JoinGroupResult;
 
 use crate::{ActionError, ChatId, Protocol};
 
+/// Sender-supplied link allowed to open (fix552): only
+/// http/https/mailto/tel, no file/UNC/custom protocol, no
+/// embedded credentials hiding the real host.
+#[must_use]
+pub fn safe_sender_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.chars().any(|c| c.is_control() || c == '\\') { return false; }
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => {
+            let Some(host) = rest.strip_prefix("//").and_then(|r| r.split(['/', '?', '#']).next()) else { return false };
+            !host.is_empty() && !host.contains('@')
+        }
+        "mailto" => rest.contains('@') && !rest.contains(['/', '?']),
+        "tel" => !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || "+-(). ".contains(c)),
+        _ => false,
+    }
+}
+
 /// A WhatsApp link found in what was typed or pasted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhatsAppLink {

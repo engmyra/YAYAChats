@@ -166,7 +166,7 @@ impl gpui::RenderOnce for YouTubeCard {
             .cursor_pointer()
             .hover(|card| card.opacity(0.92))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx: &mut App| cx.open_url(&url))
+            .on_click(move |_, _, cx: &mut App| { if natizap_protocol::safe_sender_url(&url) { cx.open_url(&url); } })
             .child(
                 div()
                     .relative()

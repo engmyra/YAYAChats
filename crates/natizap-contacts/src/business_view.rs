@@ -121,7 +121,7 @@ fn links(label: &'static str, links: Vec<(String, String)>, theme: Theme) -> Div
                     .text_color(rgb(theme.link))
                     .cursor_pointer()
                     .hover(Styled::underline)
-                    .on_click(move |_, _, cx| cx.open_url(&target))
+                    .on_click(move |_, _, cx| { if natizap_protocol::safe_sender_url(&target) { cx.open_url(&target); } })
                     .child(text)
             }),
     )

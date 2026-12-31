@@ -853,7 +853,7 @@ fn link(
     .on_mouse_down(RIGHT, right_click)
     .on_click(move |event, _, cx| {
         if !choose_click(&browser, pick, event.modifiers().shift, cx) {
-            cx.open_url(&target);
+            if natizap_protocol::safe_sender_url(&target) { cx.open_url(&target); }
         }
     })
     .into_any_element()
