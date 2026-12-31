@@ -249,6 +249,9 @@ impl ConversationView {
 
     /// Asks for a folder, writes the open chat there as the dialog
     /// chose, then shows what was written in the file manager.
+    /// Fuel HTML asks nothing (fix526c): fix525 auto-saves it under
+    /// Downloads/YAYAChats/<group>/ and opens the page, so the
+    /// folder picker must not stand in front of it.
     fn run_export(&mut self, cx: &mut Context<Self>) {
         let Some(exporting) = self.exporting.take() else {
             return;
@@ -297,20 +300,31 @@ impl ConversationView {
         };
         let theme = *cx.theme();
         cx.notify();
-        let picking = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(cx.tr("Export here").into()),
-        });
+        // Fix526c: no download-location picker for Fuel HTML --
+        // its page auto-saves on hard disk and opens itself.
+        let fuel_html = options.format == ExportFormat::FuelHtml;
+        let picking = if fuel_html {
+            None
+        } else {
+            Some(cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(cx.tr("Export here").into()),
+            }))
+        };
         cx.spawn(async move |this, cx| {
-            let into = match picking.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
-                Ok(Ok(_)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "could not ask where to export a chat");
-                    return;
-                }
+            let into = match picking {
+                // Unused for Fuel HTML: the page path is fixed.
+                None => std::path::PathBuf::new(),
+                Some(picking) => match picking.await {
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                    Ok(Ok(_)) | Err(_) => return,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "could not ask where to export a chat");
+                        return;
+                    }
+                },
             };
             let Ok(writing) = this.update(cx, |this, cx| {
                 // The roster's pairings, as the conversation names
@@ -329,7 +343,12 @@ impl ConversationView {
                 return;
             };
             match writing.await {
-                Ok(page) => cx.update(|cx| cx.reveal_path(&page)),
+                Ok(page) => {
+                    // Fuel HTML already opened its page; no Explorer over it.
+                    if !fuel_html {
+                        cx.update(|cx| cx.reveal_path(&page));
+                    }
+                }
                 Err(error) => tracing::error!(%error, "could not export a chat"),
             }
         })
