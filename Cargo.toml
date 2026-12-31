@@ -74,6 +74,8 @@ ffmpeg-next = { version = "9.1", default-features = false, features = [
 futures = "0.3"
 # The secret that lets `natizap mcp` speak for the running natizap.
 getrandom = "0.4"
+# fix556 safe DPAPI wrapper (workspace forbids unsafe); Windows only.
+windows-dpapi = "0.2"
 # Encodes a call's camera as H.264 (Constrained Baseline, what WhatsApp
 # sends), built from Cisco's source: FFmpeg has no H.264 encoder of its own.
 openh264 = "0.9"

@@ -73,31 +73,13 @@ pub(crate) fn apply_key(connection: &Connection, path: &Path) -> rusqlite::Resul
     }
     Ok(())
 }
-#[cfg(windows)]
-fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
-    #[repr(C)] struct Blob { cb: u32, pb: *mut u8 }
-    #[link(name = "crypt32")] unsafe extern "system" {
-        fn CryptProtectData(p: *const Blob, d: *const u16, e: *const Blob, r: *mut core::ffi::c_void, pr: *const core::ffi::c_void, f: u32, o: *mut Blob) -> i32;
-        fn CryptUnprotectData(p: *const Blob, d: *mut *mut u16, e: *const Blob, r: *mut core::ffi::c_void, pr: *const core::ffi::c_void, f: u32, o: *mut Blob) -> i32;
-    }
-    #[link(name = "kernel32")] unsafe extern "system" { fn LocalFree(p: *mut core::ffi::c_void) -> *mut core::ffi::c_void; }
-    let input = Blob { cb: data.len() as u32, pb: data.as_ptr() as *mut u8 };
-    let mut output = Blob { cb: 0, pb: std::ptr::null_mut() };
-    let ok = unsafe {
-        if protect { CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, &mut output) }
-        else { CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, &mut output) }
-    };
-    if ok == 0 || output.pb.is_null() { return None; }
-    let out = unsafe { std::slice::from_raw_parts(output.pb, output.cb as usize).to_vec() };
-    unsafe { LocalFree(output.pb as *mut core::ffi::c_void) };
-    Some(out)
-}
+// fix556: safe windows-dpapi crate; workspace forbids unsafe.
 fn dpapi_protect(data: &[u8]) -> Vec<u8> {
-    #[cfg(windows)] { dpapi(data, true).unwrap_or_else(|| data.to_vec()) }
+    #[cfg(windows)] { windows_dpapi::encrypt_data(data, windows_dpapi::Scope::User, None).unwrap_or_else(|_| data.to_vec()) }
     #[cfg(not(windows))] { data.to_vec() }
 }
 fn dpapi_unprotect(data: &[u8]) -> Option<Vec<u8>> {
-    #[cfg(windows)] { dpapi(data, false) }
+    #[cfg(windows)] { windows_dpapi::decrypt_data(data, windows_dpapi::Scope::User, None).ok() }
     #[cfg(not(windows))] { Some(data.to_vec()) }
 }
 

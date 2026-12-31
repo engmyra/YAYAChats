@@ -37,5 +37,8 @@ tracing.workspace = true
 ureq.workspace = true
 zip.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-dpapi.workspace = true
+
 [lints]
 workspace = true
