@@ -1244,7 +1244,10 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// approvals and station replies land, and the page reloads
 /// itself, keeping its filters. Cards, search, status/station/
 /// vehicle/date filters, duplicates lit, row details, CSV and
-/// print -- all in the file, no network.
+/// print -- all in the file, no network. Fix514: Stop/Resume
+/// refresh, request-sender and approver columns, labelled
+/// calendar dates with presets, and multi-select drop-list
+/// filters (status/station/vehicle/sender/approver).
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -1327,25 +1330,39 @@ tr.row{cursor:pointer}tr.row:hover{background:#16203a}
 .st{padding:2px 8px;border-radius:99px;font-size:11px;white-space:nowrap}
 .Pending{background:#5a4510}.Approved{background:#14406e}.Collected{background:#14532d}.Duplicate{background:#5b1d1d}
 .detail{background:#141b2c;color:#c6d0e4;white-space:pre-wrap;font-size:12px}
+details.drop{position:relative}details.drop summary{background:#1a2233;border:1px solid #2b3650;
+border-radius:8px;padding:7px 10px;cursor:pointer;list-style:none}
+details.drop .menu{position:absolute;z-index:5;background:#1a2233;border:1px solid #2b3650;
+border-radius:8px;padding:8px;max-height:240px;overflow:auto;min-width:180px}
+details.drop label{display:block;padding:3px 4px;white-space:nowrap;cursor:pointer}
+.cal{display:flex;gap:4px;align-items:center}.cal span{color:#93a0b8;font-size:12px}
 @media print{.bar{display:none}body{background:#fff;color:#000}}
 </style></head><body>
 <h1>⛽ __TITLE__ — Fuel live</h1>
-<div class="sub">Updated __GENERATED__ · auto-refresh <span id="cd">30</span>s ·
+<div class="sub">Updated __GENERATED__ · <span id="refreshState">auto-refresh
+<span id="cd">30</span>s</span> ·
 local file, voucher text inside — do not share outside trusted people</div>
 <div class="cards" id="cards"></div>
 <div class="bar">
-<input id="q" placeholder="Search vehicle, driver, sender, note…" size="34">
-<select id="status"><option value="">All status</option><option>Pending</option>
-<option>Approved</option><option>Collected</option><option>Duplicate</option></select>
-<select id="station"><option value="">All stations</option></select>
-<select id="vehicle"><option value="">All vehicles</option></select>
-<input type="date" id="from"><input type="date" id="to">
+<input id="q" placeholder="Search vehicle, driver, sender, approver, note…" size="34">
+<details class="drop" id="drop-status"><summary>Status ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-station"><summary>Station ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-vehicle"><summary>Vehicle ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-sender"><summary>Request sender ▾</summary><div class="menu"></div></details>
+<details class="drop" id="drop-approver"><summary>Approver ▾</summary><div class="menu"></div></details>
+<label class="cal"><span>📅 From</span><input type="date" id="from"></label>
+<label class="cal"><span>📅 To</span><input type="date" id="to"></label>
+<button data-range="today">Today</button><button data-range="7">7 days</button>
+<button data-range="30">30 days</button><button data-range="month">This month</button>
+<button data-range="">All dates</button>
 <label>Price K/L <input id="price" type="number" step="0.01" value="34.45" size="6"></label>
+<button id="stop">⏸ Stop refresh</button>
 <button id="csv">Export CSV</button><button id="print">Print</button>
 <button id="clear">Clear</button><button id="now">Refresh now</button>
 </div>
 <div id="totals" class="sub"></div>
-<table><thead><tr><th>Date</th><th>Vehicle</th><th>Driver / Sender</th>
+<table><thead><tr><th>Date</th><th>Vehicle</th><th>Driver</th>
+<th>Request sender</th><th>Approver</th>
 <th>Mileage</th><th>Req L</th><th>Confirmed L</th><th>Station</th>
 <th>Cost ZMW</th><th>KM/L</th><th>Status</th></tr></thead>
 <tbody id="body"></tbody></table>
@@ -1354,29 +1371,45 @@ const DATA=__DATA__;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=(v,d=2)=>v==null?'':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
-for(const [id,key] of [['station','station'],['vehicle','vehicle']]){
-  [...new Set(DATA.map(r=>r[key]).filter(Boolean))].sort()
-    .forEach(v=>{const o=document.createElement('option');o.textContent=v;$(id).append(o);});
-}
+const DROPS=[['status','status','Status'],['station','station','Station'],
+  ['vehicle','vehicle','Vehicle'],['sender','sender','Request sender'],
+  ['approver','approver','Approver']];
 const saved=JSON.parse(localStorage.getItem('fuel-filters')||'{}');
-for(const id of ['q','status','station','vehicle','from','to','price'])
+for(const [id,key,label] of DROPS){
+  const menu=$('drop-'+id).querySelector('.menu');
+  const values=id==='status'?['Pending','Approved','Collected','Duplicate']:
+    [...new Set(DATA.map(r=>r[key]).filter(Boolean))].sort();
+  const chosen=new Set(Array.isArray(saved[id])?saved[id]:
+    (saved[id]?[saved[id]]:[]));
+  menu.innerHTML=values.map(v=>`<label><input type="checkbox" value="${esc(v)}"
+    ${chosen.has(v)?'checked':''}> ${esc(v)}</label>`).join('')||
+    '<label>No values</label>';
+  menu.addEventListener('change',render);
+}
+function picked(id){return [...$('drop-'+id).querySelectorAll('input:checked')]
+  .map(i=>i.value);}
+function dropLabels(){for(const [id,,label] of DROPS){const n=picked(id).length;
+  $('drop-'+id).querySelector('summary').textContent=
+    label+(n?` (${n})`:'')+' ▾';}}
+for(const id of ['q','from','to','price'])
   if(saved[id]!=null)$(id).value=saved[id];
 function cost(r){return r.costType==='Confirmed'?r.cost:
   (r.confirmed==null?null:r.confirmed*parseFloat($('price').value||34.45));}
 function filtered(){
   const q=$('q').value.toLowerCase();
+  const sel=Object.fromEntries(DROPS.map(([id,key])=>[key,picked(id)]));
   return DATA.filter(r=>
-    (!$('status').value||r.status===$('status').value)&&
-    (!$('station').value||r.station===$('station').value)&&
-    (!$('vehicle').value||r.vehicle===$('vehicle').value)&&
+    DROPS.every(([,key])=>!sel[key].length||sel[key].includes(r[key]))&&
     (!$('from').value||r.date>=$('from').value)&&
     (!$('to').value||r.date<=$('to').value)&&
     (!q||JSON.stringify(r).toLowerCase().includes(q)))
     .sort((a,b)=>b.at-a.at);
 }
 function render(){
-  localStorage.setItem('fuel-filters',JSON.stringify(Object.fromEntries(
-    ['q','status','station','vehicle','from','to','price'].map(id=>[id,$(id).value]))));
+  dropLabels();
+  localStorage.setItem('fuel-filters',JSON.stringify(Object.assign(
+    Object.fromEntries(['q','from','to','price'].map(id=>[id,$(id).value])),
+    Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])))));
   const rows=filtered(), counted=rows.filter(r=>r.count!==0);
   const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
   const sum=(list,f)=>list.reduce((a,r)=>a+(f(r)||0),0);
@@ -1393,12 +1426,13 @@ function render(){
     `(duplicates counted once)`;
   $('body').innerHTML=rows.map((r,i)=>`<tr class="row" data-i="${i}">
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
-    <td>${esc(r.driver)}<br><small>${esc(r.sender)}</small></td>
+    <td>${esc(r.driver)}</td><td>${esc(r.sender)}</td>
+    <td>${esc(r.approver)}${r.approvalTime?`<br><small>${esc(r.approvalTime)}</small>`:''}</td>
     <td>${num(r.lastM,0)} → ${num(r.newM,0)}</td><td>${num(r.reqF)}</td>
     <td>${num(r.confirmed)}</td><td>${esc(r.station)}</td>
     <td>${num(cost(r))}<br><small>${esc(r.costType)}</small></td>
     <td>${num(r.kmL)}</td><td><span class="st ${r.status}">${r.status}</span></td></tr>
-    <tr class="detail" id="d${i}" hidden><td colspan="10">${
+    <tr class="detail" id="d${i}" hidden><td colspan="12">${
       esc([r.project&&'Project: '+r.project,r.region&&'Region: '+r.region,
       r.notes&&'Notes: '+r.notes,
       r.approval&&'Approval '+r.approvalTime+' '+r.approver+': '+r.approval,
@@ -1406,10 +1440,19 @@ function render(){
   document.querySelectorAll('tr.row').forEach(tr=>tr.onclick=()=>{
     const d=$('d'+tr.dataset.i);d.hidden=!d.hidden;});
 }
-for(const id of ['q','status','station','vehicle','from','to','price'])
+for(const id of ['q','from','to','price'])
   $(id).addEventListener('input',render);
-$('clear').onclick=()=>{for(const id of ['q','status','station','vehicle','from','to'])
-  $(id).value='';render();};
+document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{
+  const now=new Date(),iso=d=>d.toISOString().slice(0,10),r=b.dataset.range;
+  if(!r){$('from').value='';$('to').value='';}
+  else if(r==='today'){$('from').value=iso(now);$('to').value=iso(now);}
+  else if(r==='month'){$('from').value=iso(now).slice(0,7)+'-01';$('to').value=iso(now);}
+  else{const d=new Date(now);d.setDate(d.getDate()-(+r-1));
+    $('from').value=iso(d);$('to').value=iso(now);}
+  render();});
+$('clear').onclick=()=>{for(const id of ['q','from','to'])$(id).value='';
+  document.querySelectorAll('details.drop input:checked')
+    .forEach(i=>i.checked=false);render();};
 $('print').onclick=()=>print();
 $('now').onclick=()=>location.reload();
 $('csv').onclick=()=>{
@@ -1423,7 +1466,15 @@ $('csv').onclick=()=>{
   a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
   a.download='fuel.csv';a.click();};
 render();
-let left=30;setInterval(()=>{$('cd').textContent=--left;
+let stopped=localStorage.getItem('fuel-refresh')==='off',left=30;
+function refreshLabel(){$('stop').textContent=stopped?'▶ Resume refresh':'⏸ Stop refresh';
+  $('refreshState').innerHTML=stopped?'refresh stopped':
+    'auto-refresh <span id="cd">'+left+'</span>s';}
+$('stop').onclick=()=>{stopped=!stopped;left=30;
+  localStorage.setItem('fuel-refresh',stopped?'off':'on');refreshLabel();};
+refreshLabel();
+setInterval(()=>{if(stopped)return;left--;
+  const cd=$('cd');if(cd)cd.textContent=left;
   if(left<=0)location.reload();},1000);
 </script></body></html>"##;
 
@@ -1497,5 +1548,10 @@ mod tests {
         assert!(html.contains("Pending"));
         assert!(html.contains("Export CSV"));
         assert!(html.contains("auto-refresh"));
+        assert!(html.contains("Stop refresh"));
+        assert!(html.contains("Request sender"));
+        assert!(html.contains("Approver"));
+        assert!(html.contains("drop-approver"));
+        assert!(html.contains("📅 From"));
     }
 }
