@@ -449,10 +449,12 @@ pub(crate) enum ChatChange {
     /// WhatsApp accepted a sent message: chat, its local id
     /// (the preview's id while sending), its real id.
     Accepted(ChatId, String, String),
-    /// A call ended in this chat, as its preview: a missed one
-    /// counts unread, as on the phone, until the chat is opened.
-    /// The call history re-files every kept call at startup, so
-    /// the same call (its id) and older ones never count again.
+    /// A call ended in this chat, as its preview. A call is not
+    /// a message: no-answer, declined, and calls done on the
+    /// phone preview here but never count the chat unread
+    /// (fix522); only messages do. The call history re-files
+    /// every kept call at startup, so the same call (its id)
+    /// and older ones change nothing again.
     Call(ChatId, Preview),
     /// Two JIDs address the same chat: WhatsApp moves 1:1 chats from phone
     /// numbers to LIDs and still uses both.
@@ -1219,41 +1221,15 @@ impl ChatBook {
                     let same_call = current
                         .is_some_and(|current| current.id.is_some() && current.id == preview.id);
                     let latest = current.is_none_or(|current| preview.sent_at >= current.sent_at);
-                    if same_call {
-                        // The later word on the same call: answered
-                        // on another device after it previewed as
-                        // missed takes the missed unread back.
-                        let was_missed = current.is_some_and(|current| {
-                            matches!(
-                                current.kind,
-                                ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall
-                            )
-                        });
-                        let now_missed = matches!(
-                            preview.kind,
-                            ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall
-                        );
-                        if was_missed
-                            && !now_missed
-                            && chat.read_until.is_none_or(|until| preview.sent_at > until)
-                        {
-                            chat.unread = chat.unread.saturating_sub(1);
-                        }
-                    }
-                    if !same_call && latest {
-                        let missed = matches!(
-                            preview.kind,
-                            ContentKind::MissedVoiceCall | ContentKind::MissedVideoCall
-                        );
-                        if missed
-                            && !on_screen
-                            && chat.read_until.is_none_or(|until| preview.sent_at > until)
-                        {
-                            chat.unread = chat.unread.saturating_add(1);
-                        }
-                        if on_screen {
-                            chat.read_here_up_to(preview.sent_at);
-                        }
+                    // A call never counts the chat unread
+                    // (fix522): no-answer, declined, and calls
+                    // done on the phone preview here only. The
+                    // old missed add, taken back only while the
+                    // call still headed the row, leaked a badge
+                    // whenever a message or another call landed
+                    // before the phone's answered word arrived.
+                    if !same_call && latest && on_screen {
+                        chat.read_here_up_to(preview.sent_at);
                     }
                     chat.show(preview);
                 });
@@ -2910,7 +2886,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missed_call_counts_unread_once_until_the_chat_is_opened() {
+    fn a_call_never_counts_the_chat_unread() {
         let mut book = ChatBook::default();
         let chat = id("a@s.whatsapp.net");
         let missed = |call: &str, at: i64| Preview {
@@ -2923,29 +2899,32 @@ mod tests {
             id: Some(call.into()),
             delivery: None,
         };
+        // No answer: previews as missed, counts nothing (fix522).
         book.apply(ChatChange::Call(chat.clone(), missed("C1", 10)));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(
+            book.get(&chat)
+                .and_then(|c| c.preview.as_ref().map(|p| p.kind)),
+            Some(ContentKind::MissedVoiceCall)
+        );
         // The call history re-files kept calls at startup: the
-        // same call, and an older one, count nothing again.
+        // same call, an older one, and a second missed call
+        // still count nothing.
         book.apply(ChatChange::Call(chat.clone(), missed("C1", 10)));
         book.apply(ChatChange::Call(chat.clone(), missed("C0", 5)));
+        book.apply(ChatChange::Call(chat.clone(), missed("C2", 20)));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        // A message still counts, and the later word on a call
+        // done on the phone — answered after previewing missed,
+        // with that message in between — neither adds nor takes
+        // the message's unread away.
+        book.apply(ChatChange::Message(chat.clone(), message("hi", 22, false)));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
-        // A second missed call counts too; opening the chat
-        // clears the badge, and the replay stays cleared.
-        book.apply(ChatChange::Call(chat.clone(), missed("C2", 20)));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
-        book.apply(ChatChange::Read(chat.clone(), true, None));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
-        book.apply(ChatChange::Call(chat.clone(), missed("C2", 20)));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
-        // The later word on C2: answered on the phone after all.
-        // Its missed unread comes back off.
         book.apply(ChatChange::Call(chat.clone(), missed("C9", 25)));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
         let mut corrected = missed("C9", 25);
         corrected.kind = ContentKind::VoiceCall;
         book.apply(ChatChange::Call(chat.clone(), corrected));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
         assert_eq!(
             book.get(&chat)
                 .and_then(|c| c.preview.as_ref().map(|p| p.kind)),
@@ -2954,15 +2933,10 @@ mod tests {
         // An answered or outgoing call is news, not unread.
         let mut answered = missed("C3", 30);
         answered.kind = ContentKind::VoiceCall;
+        answered.from_me = true;
         book.apply(ChatChange::Call(chat.clone(), answered));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
-        assert_eq!(
-            book.get(&chat)
-                .and_then(|c| c.preview.as_ref().map(|p| p.kind)),
-            Some(ContentKind::VoiceCall)
-        );
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
     }
-
     #[test]
     fn a_replayed_receipt_for_an_older_message_keeps_newer_unread() {
         let mut book = ChatBook::default();

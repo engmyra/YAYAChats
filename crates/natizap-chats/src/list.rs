@@ -1018,10 +1018,10 @@ impl ChatList {
     }
 
     /// Reflects calls that ended in their chats, oldest first so
-    /// each missed one counts and the newest heads the row: a
-    /// missed voice or video call previews as missed and counts
-    /// unread until the chat is opened, as on the phone; every
-    /// other call previews as a plain voice or video call.
+    /// the newest heads the row: a missed voice or video call
+    /// previews as missed; every other call previews as a plain
+    /// voice or video call. No call counts the chat unread
+    /// (fix522) — no-answer and phone-done calls included.
     pub fn record_calls(&self, calls: &[CallRecord]) {
         let mut calls: Vec<&CallRecord> = calls.iter().collect();
         calls.sort_by_key(|call| call.at);

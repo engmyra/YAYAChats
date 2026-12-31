@@ -139,7 +139,8 @@ impl Stores {
     fn connect(&self, cx: &mut App) {
         // Each call the history files shows in its chat, as on the
         // phone, and heads its chat in the list: a missed call
-        // previews as missed and counts unread until opened.
+        // previews as missed, but no call counts the chat unread
+        // (fix522).
         let (messages, chats) = (self.messages.clone(), self.chats.clone());
         cx.subscribe(&self.calls, move |_, CallsFiled(calls), cx| {
             messages.read(cx).file_calls(calls);
