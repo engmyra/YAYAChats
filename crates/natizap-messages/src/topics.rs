@@ -147,6 +147,7 @@ impl std::fmt::Debug for TopicBook {
 
 fn open(path: &Path) -> Option<Connection> {
     let db = Connection::open(path).ok()?;
+    crate::store::apply_key(&db, path).ok()?;
     db.busy_timeout(std::time::Duration::from_millis(500))
         .ok()?;
     db.execute_batch(

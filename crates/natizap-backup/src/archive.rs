@@ -37,6 +37,70 @@ const ACCOUNTS: &str = "accounts";
 const DOWNLOADS: &str = "yayachats-downloads";
 /// Where the restore media-folder choice waits for the restart that
 /// puts the restore in place: `default`, or the folder picked.
+// fix555 SQLCipher key: random 32-byte key in messages.db.key,
+// DPAPI-protected for this Windows account; backup packs it raw
+// (RAW1:) inside the password-sealed archive, restore rewraps.
+pub(crate) fn db_key(path: &Path) -> rusqlite::Result<String> {
+    let key_path = path.with_extension("db.key");
+    if let Ok(bytes) = std::fs::read(&key_path) {
+        if let Some(raw) = bytes.strip_prefix(b"RAW1:") {
+            let hex = String::from_utf8_lossy(raw).trim().to_owned();
+            let _ = std::fs::write(&key_path, dpapi_protect(hex.as_bytes()));
+            return Ok(hex);
+        }
+        if let Some(raw) = dpapi_unprotect(&bytes) {
+            return Ok(String::from_utf8_lossy(&raw).trim().to_owned());
+        }
+        // Non-Windows/dev: raw hex file.
+        let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        if text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit()) { return Ok(text); }
+        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "messages.db.key cannot be unprotected for this Windows account"))));
+    }
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string()))))?;
+    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    if let Some(parent) = key_path.parent() { let _ = std::fs::create_dir_all(parent); }
+    std::fs::write(&key_path, dpapi_protect(hex.as_bytes()))
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    Ok(hex)
+}
+pub(crate) fn apply_key(connection: &Connection, path: &Path) -> rusqlite::Result<()> {
+    let key = db_key(path)?;
+    connection.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
+    // Plaintext store from before fix555: encrypt in place.
+    if connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err() {
+        connection.execute_batch(&format!("PRAGMA rekey = \"x'{key}'\";"))?;
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+    #[repr(C)] struct Blob { cb: u32, pb: *mut u8 }
+    #[link(name = "crypt32")] unsafe extern "system" {
+        fn CryptProtectData(p: *const Blob, d: *const u16, e: *const Blob, r: *mut core::ffi::c_void, pr: *const core::ffi::c_void, f: u32, o: *mut Blob) -> i32;
+        fn CryptUnprotectData(p: *const Blob, d: *mut *mut u16, e: *const Blob, r: *mut core::ffi::c_void, pr: *const core::ffi::c_void, f: u32, o: *mut Blob) -> i32;
+    }
+    #[link(name = "kernel32")] unsafe extern "system" { fn LocalFree(p: *mut core::ffi::c_void) -> *mut core::ffi::c_void; }
+    let input = Blob { cb: data.len() as u32, pb: data.as_ptr() as *mut u8 };
+    let mut output = Blob { cb: 0, pb: std::ptr::null_mut() };
+    let ok = unsafe {
+        if protect { CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, &mut output) }
+        else { CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, &mut output) }
+    };
+    if ok == 0 || output.pb.is_null() { return None; }
+    let out = unsafe { std::slice::from_raw_parts(output.pb, output.cb as usize).to_vec() };
+    unsafe { LocalFree(output.pb as *mut core::ffi::c_void) };
+    Some(out)
+}
+fn dpapi_protect(data: &[u8]) -> Vec<u8> {
+    #[cfg(windows)] { dpapi(data, true).unwrap_or_else(|| data.to_vec()) }
+    #[cfg(not(windows))] { data.to_vec() }
+}
+fn dpapi_unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(windows)] { dpapi(data, false) }
+    #[cfg(not(windows))] { Some(data.to_vec()) }
+}
+
 pub(crate) const RESTORE_MEDIA: &str = "restore-media-folder.txt";
 /// Inside the staged restore: media already extracted direct to the
 /// chosen folder at unpack time, as `files bytes`. Its presence tells
@@ -323,6 +387,18 @@ fn add_dir<W: Write>(
                 let snapshot = snapshots.take(&path)?;
                 add(tar, &snapshot)?;
                 let _ = fs::remove_file(&snapshot);
+            } else if path.file_name().is_some_and(|n| n == "messages.db.key") {
+                // Inside password-sealed archive only: raw key, so
+                // restore on another PC/account rewraps with DPAPI.
+                let raw = db_key(path.with_file_name("messages.db").as_path())
+                    .map_err(|error| BackupError::database(&path, error))?;
+                let bytes = format!("RAW1:{raw}").into_bytes();
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o600);
+                header.set_cksum();
+                tar.append_data(&mut header, &inside, bytes.as_slice())
+                    .map_err(|error| BackupError::io(&path, error))?;
             } else {
                 add(tar, &path)?;
             }
@@ -440,6 +516,9 @@ impl Snapshots {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|error| BackupError::database(path, error))?;
+        if path.file_name().is_some_and(|n| n == "messages.db") {
+            apply_key(&database, path).map_err(|error| BackupError::database(path, error))?;
+        }
         database
             .execute("VACUUM INTO ?1", [snapshot.to_string_lossy()])
             .map_err(|error| BackupError::database(path, error))?;

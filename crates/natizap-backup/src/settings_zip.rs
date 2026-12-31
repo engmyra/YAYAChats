@@ -459,10 +459,14 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
 }
 
 fn open_read_only(path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
-    rusqlite::Connection::open_with_flags(
+    let connection = rusqlite::Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
+    )?;
+    if path.file_name().is_some_and(|n| n == "messages.db") {
+        crate::archive::apply_key(&connection, path)?;
+    }
+    Ok(connection)
 }
 
 fn pairs(db: &rusqlite::Connection, sql: &str) -> Vec<(String, String)> {
