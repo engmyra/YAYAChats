@@ -610,44 +610,86 @@ fn build_rows_one(messages: &[FuelMessage]) -> Vec<Row> {
 
 fn mark_duplicates(rows: &mut [Row]) {
     const DAY: i64 = 86_400;
-    let mut seen: Vec<usize> = Vec::new();
+    // Fix529: one request sent more than once is one fuel event.
+    // The copy that received the OTP / voucher is the confirmed
+    // (Collected) one and the only counted copy; a copy with no
+    // OTP is Duplicate even when it carries the approval, and
+    // that approval moves to the OTP copy so approver and
+    // approval litres stand on the confirmed row.
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
     for index in 0..rows.len() {
-        if rows[index].orphan {
+        if rows[index].orphan || rows[index].new_m.is_none() {
             continue;
         }
-        let first = seen.iter().copied().find(|first| {
-            rows[*first].vehicle == rows[index].vehicle
-                && rows[*first].new_m == rows[index].new_m
-                && rows[*first].req_f == rows[index].req_f
+        let home = clusters.iter().position(|cluster| {
+            cluster.iter().any(|member| {
+                rows[*member].vehicle == rows[index].vehicle
+                    && rows[*member].new_m == rows[index].new_m
+                    && rows[*member].req_f == rows[index].req_f
+                    && (rows[index].at - rows[*member].at).abs() < 2 * DAY
+            })
         });
-        if let Some(first) = first
-            && rows[index].new_m.is_some()
-            && rows[index].at - rows[first].at < 2 * DAY
+        match home {
+            Some(home) => clusters[home].push(index),
+            None => clusters.push(vec![index]),
+        }
+    }
+    for cluster in clusters.iter().filter(|cluster| cluster.len() > 1) {
+        // Winner: OTP/voucher first, then approval, then the
+        // latest copy (the resend that was acted on).
+        let winner = *cluster
+            .iter()
+            .max_by_key(|index| {
+                (
+                    !rows[**index].auths.is_empty(),
+                    rows[**index].approval.is_some(),
+                    rows[**index].confirmed.is_some(),
+                    rows[**index].at,
+                )
+            })
+            .unwrap();
+        if rows[winner].approval.is_none()
+            && let Some(donor) = cluster
+                .iter()
+                .copied()
+                .find(|index| *index != winner && rows[*index].approval.is_some())
         {
-            if !rows[first].auths.is_empty() || rows[first].approval.is_some() {
-                rows[index].count = 0;
-                rows[index]
-                    .notes
-                    .push("Duplicate request message; counted once in summaries".to_owned());
-            } else {
-                rows[first].count = 0;
-                rows[first]
-                    .notes
-                    .push("Duplicate request message; counted once in summaries".to_owned());
-                if let Some(slot) = seen.iter_mut().find(|slot| **slot == first) {
-                    *slot = index;
-                }
+            rows[winner].approval = rows[donor].approval.take();
+            if rows[winner].confirmed.is_none()
+                && let Some(litres) = rows[winner]
+                    .approval
+                    .as_ref()
+                    .and_then(|approval| approval.litres)
+            {
+                rows[winner].confirmed = Some(litres);
+                rows[winner].confirmed_source =
+                    "Manager approval (reply template states no litres)".to_owned();
             }
-        } else {
-            seen.push(index);
+        }
+        let winner_time = format!("{} {}", rows[winner].date, rows[winner].time);
+        let winner_otp = !rows[winner].auths.is_empty();
+        rows[winner].count = 1;
+        for index in cluster.iter().copied().filter(|index| *index != winner) {
+            rows[index].count = 0;
+            rows[index].notes.push(if winner_otp && rows[index].auths.is_empty() {
+                format!(
+                    "Duplicate request; no OTP on this copy, OTP counted on {winner_time} copy"
+                )
+            } else {
+                format!("Duplicate request message; counted once on {winner_time} copy")
+            });
         }
     }
     for index in 0..rows.len() {
         if rows[index].orphan || rows[index].count == 0 || !rows[index].auths.is_empty() {
             continue;
         }
+        // Fix529: a corrected request supersedes only when the
+        // corrected copy itself still counts; otherwise every
+        // copy ended Duplicate and the OTP cost counted nowhere.
         let corrected = rows[index + 1..].iter().any(|later| {
             !later.orphan
+                && later.count != 0
                 && later.vehicle == rows[index].vehicle
                 && later.date == rows[index].date
                 && later.new_m == rows[index].new_m
@@ -2131,5 +2173,35 @@ mod tests {
         )]);
         assert_eq!(title, "Fuel A");
         assert_eq!(all.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_otp_copy_is_the_confirmed_one() {
+        // Fix529: same request sent twice, OTP on one copy only.
+        // That copy is Collected/counted; the other is Duplicate.
+        let request = "Plate: BLA 7217\nNew mileage: 2000\nNew fuel: 50";
+        let rows = build_rows(&[
+            message(1_700_000_000, "Driver", request),
+            message(1_700_000_180, "Driver", request),
+            message(1_700_003_600, "Boss", "Approved 50L"),
+            message(
+                1_700_007_200,
+                "Station",
+                "Dear Customer, 123456 use at MERU stations, vehicle BLA7217, fuel for 50 Ltrs",
+            ),
+        ]);
+        assert_eq!(rows.len(), 2);
+        let counted: Vec<&Row> = rows.iter().filter(|row| row.count != 0).collect();
+        assert_eq!(counted.len(), 1);
+        assert!(!counted[0].auths.is_empty(), "OTP copy must be the counted one");
+        assert!(counted[0].approval.is_some());
+        let duplicate = rows.iter().find(|row| row.count == 0).unwrap();
+        assert!(duplicate.auths.is_empty());
+        assert!(
+            duplicate
+                .notes
+                .iter()
+                .any(|note| note.contains("no OTP on this copy"))
+        );
     }
 }
