@@ -66,7 +66,7 @@ struct Row {
     count: i64,
 }
 
-const HEADERS: [&str; 27] = [
+const HEADERS: [&str; 29] = [
     "Date", "Vehicle", "Driver", "Last Mileage", "New Mileage", "Last Fuel (L)",
     "Requested Fuel (L)", "Confirmed Fuel (L)", "Requested Station",
     "Confirmed Station", "Cost ZMW", "Amount Type",
@@ -74,7 +74,7 @@ const HEADERS: [&str; 27] = [
     "Estimated KM/L", "Estimated L/100KM", "Status / Notes", "Request Time",
     "WhatsApp Sender", "Region / Location", "Approval Time", "Approver",
     "Approval Message (full message)", "Confirmed K/L", "Request Count",
-    "Last L (with distance)",
+    "Last L (with distance)", "Status", "Duplicate Reason",
 ];
 
 fn clean(text: &str) -> String {
@@ -873,6 +873,16 @@ fn sheet_xml(rows: &[Vec<Cell>], widths: &[f64], freeze: &str) -> String {
     out
 }
 
+fn status_color(status: &str) -> &'static str {
+    match status {
+        "Pending" => "FFE699",
+        "Approved" => "BDD7EE",
+        "Collected" => "C6EFCE",
+        "Duplicate" => "F4CCCC",
+        _ => "E7E7E7",
+    }
+}
+
 fn station_color(station: &str) -> &'static str {
     match station {
         "Puma" => "DCEEFF",
@@ -912,7 +922,30 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
     for (index, row) in rows.iter_mut().enumerate() {
         let i = index + 2;
         let (station, amount, voucher) = finalize(row);
-        let fill = station_color(&station);
+        let status = if row.count == 0 {
+            "Duplicate"
+        } else if !row.auths.is_empty() {
+            "Collected"
+        } else if row.approval.is_some() {
+            "Approved"
+        } else {
+            "Pending"
+        };
+        let dup_reason = if row.count == 0 {
+            row.notes
+                .iter()
+                .find(|n| n.contains("Duplicate") || n.contains("Corrected"))
+                .cloned()
+                .unwrap_or_else(|| "Duplicate; counted once".to_owned())
+        } else {
+            String::new()
+        };
+        // Duplicate rows stand out pink over the station tint.
+        let fill = if row.count == 0 {
+            "FCE5E5"
+        } else {
+            station_color(&station)
+        };
         let font = usize::from(bad_mileage(row)) * 2;
         let (approval_time, approver, approval_text) = row.approval.as_ref().map_or_else(
             || (String::new(), String::new(), String::new()),
@@ -980,9 +1013,18 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
             confirmed_kl,
             Cell::num(Some(row.count as f64)),
             Cell::formula(format!("IF(O{i}<>\"\",F{i},\"\")")),
+            Cell::text(status),
+            Cell::text(dup_reason),
         ];
         for (column, cell) in cells.iter_mut().enumerate() {
             cell.style = styler.style(fill, font, num_fmt(column));
+        }
+        // Confirmed Station cell in its station colour, Status
+        // cell in its status colour (fix516).
+        cells[9].style = styler.style(station_color(&station), font, 0);
+        cells[27].style = styler.style(status_color(status), font, 0);
+        if row.count == 0 {
+            cells[28].style = styler.style("F4CCCC", 2, 0);
         }
         sheet1.push(cells);
     }
@@ -1024,7 +1066,7 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
                 "SUMIF('Fuel Consumption'!$J$2:$J${last},$A{r},'Fuel Consumption'!$K$2:$K${last})"
             )),
         ];
-        cells[0].style = plain;
+        cells[0].style = styler.style(station_color(station), 0, 0);
         for cell in &mut cells[1..4] {
             cell.style = styler.style("", 0, 2);
         }
@@ -1164,7 +1206,7 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
                 &[
                     11.0, 11.0, 16.0, 13.0, 13.0, 12.0, 14.0, 15.0, 16.0, 20.0, 13.0, 12.0,
                     70.0, 10.0, 12.0, 14.0, 15.0, 52.0, 11.0, 20.0, 24.0, 16.0, 18.0, 50.0,
-                    12.0, 13.0, 16.0,
+                    12.0, 13.0, 16.0, 13.0, 42.0,
                 ],
                 "2,1,C2",
             ),
@@ -1673,5 +1715,7 @@ mod tests {
         assert!(html.contains("Export selected CSV"));
         assert!(html.contains("Pending age"));
         assert!(html.contains("dupReason"));
+        assert_eq!(status_color("Pending"), "FFE699");
+        assert_eq!(status_color("Duplicate"), "F4CCCC");
     }
 }
