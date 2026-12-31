@@ -1292,6 +1292,10 @@ pub(crate) fn fuel_xlsx(messages: &[FuelMessage]) -> std::io::Result<Vec<u8>> {
 /// filters (status/station/vehicle/sender/approver). Fix515:
 /// saved views, charts, pending age, consumption, export
 /// selected, dark/light, column chooser, duplicate reason.
+/// Fix518: filtered summary table (by station/vehicle/sender/
+/// approver/status/date/driver/project) with sort, top-N,
+/// share %, show/hide and summary CSV export; follows every
+/// filter and saved view.
 pub(crate) fn fuel_html(title: &str, messages: &[FuelMessage]) -> String {
     let mut rows = build_rows(messages);
     let mut data = Vec::new();
@@ -1398,6 +1402,10 @@ body.light .chart{background:#fff;border-color:#c9d2e6}
 .barrow span{width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .barfill{height:12px;background:#2f7de1;border-radius:4px;min-width:2px}
 .old{color:#ff7b72;font-weight:bold}
+.summary{background:#16233f;border:2px solid #2f7de1;border:1px solid #2b3650;border-radius:10px;padding:10px 14px;margin-bottom:12px}
+body.light .summary{background:#eaf1fe;border-color:#2f7de1}
+.summary h3{margin:0;font-size:14px}.summary .bar{margin:8px 0}
+.summary td.num,.summary th.num{text-align:right}
 tr.subtotal td{background:#1d2a47;font-weight:bold}
 body.light tr.subtotal td{background:#dbe6fb}
 @media print{.bar{display:none}body{background:#fff;color:#000}}
@@ -1407,6 +1415,29 @@ body.light tr.subtotal td{background:#dbe6fb}
 <span id="cd">30</span>s</span> ·
 local file, voucher text inside — do not share outside trusted people</div>
 <div class="cards" id="cards"></div>
+<div class="summary" id="summaryBox">
+<div class="bar" style="align-items:center">
+<h3>🚗 Vehicle Summary <span class="sub" id="summaryScope"></span></h3>
+<label>Group by <select id="sumBy">
+<option value="vehicle">Vehicle</option><option value="station">Station</option>
+<option value="sender">Request sender</option><option value="approver">Approver</option>
+<option value="status">Status</option><option value="date">Date</option>
+<option value="driver">Driver</option><option value="project">Project</option>
+</select></label>
+<label>Sort <select id="sumSort">
+<option value="cost">Cost</option><option value="confirmed">Confirmed L</option>
+<option value="requests">Requests</option><option value="name">Name</option>
+</select></label>
+<label>Show <select id="sumTop">
+<option value="0">All</option><option value="5">Top 5</option>
+<option value="10">Top 10</option><option value="20">Top 20</option>
+</select></label>
+<label><input type="checkbox" id="sumShow" checked> Show summary</label>
+<button id="sumCsv">Export summary CSV</button>
+</div>
+<div class="cards" id="vehicleSummary"></div>
+<div id="summary"></div>
+</div>
 <div class="bar">
 <input id="viewName" placeholder="Saved view name" size="18">
 <button id="saveView">Save view</button>
@@ -1474,6 +1505,11 @@ for(const id of ['q','from','to','price'])
   if(saved[id]!=null)$(id).value=saved[id];
 $('groupDate').checked=!!saved.groupDate;
 $('groupDate').addEventListener('change',render);
+for(const id of ['sumBy','sumSort','sumTop'])
+  if(saved[id]!=null)$(id).value=saved[id];
+$('sumShow').checked=saved.sumShow!==false;
+for(const id of ['sumBy','sumSort','sumTop','sumShow'])
+  $(id).addEventListener('change',render);
 const COLS=[['driver','Driver'],['sender','Request sender'],['approver','Approver'],
   ['mileage','Mileage'],['req','Req L'],['station','Station'],['cost','Cost'],
   ['kml','KM/L'],['age','Pending age']];
@@ -1510,12 +1546,75 @@ function filtered(){
     (!q||JSON.stringify(r).toLowerCase().includes(q)))
     .sort((a,b)=>b.at-a.at);
 }
+let summaryRows=[];
+function renderSummary(rows,counted,sum){
+  const by=$('sumBy').value, labels={station:'Station',vehicle:'Vehicle',
+    sender:'Request sender',approver:'Approver',status:'Status',date:'Date',
+    driver:'Driver',project:'Project'};
+  $('summaryBox').querySelector('#summary').style.display=
+    $('sumShow').checked?'':'none';
+  $('summaryScope').textContent='— filtered: '+rows.length+' requests · by '+
+    labels[by]+' · duplicates counted once in litres/cost';
+  const veh={};
+  for(const r of rows){const g=veh[r.vehicle||'—']||
+    (veh[r.vehicle||'—']={name:r.vehicle||'—',requests:0,confirmed:0,cost:0,pending:0});
+    g.requests++;if(r.status==='Pending')g.pending++;
+    if(r.count!==0){g.confirmed+=r.confirmed||0;g.cost+=cost(r)||0;}}
+  $('vehicleSummary').innerHTML=Object.values(veh)
+    .sort((a,b)=>b.cost-a.cost).slice(0,8).map(g=>
+    `<div class="card"><b>${esc(g.name)}</b><span>${g.requests} requests · `+
+    `${num(g.confirmed)} L · K ${num(g.cost)}`+
+    `${g.pending?' · ⏳ '+g.pending+' pending':''}</span></div>`).join('')||
+    '<span class="sub">No vehicles match the filters</span>';
+  const groups={};
+  for(const r of rows){const k=r[by]||'—';
+    const g=groups[k]||(groups[k]={name:k,requests:0,pending:0,approved:0,
+      collected:0,duplicate:0,req:0,confirmed:0,cost:0,dist:0,lastF:0});
+    g.requests++;g[r.status.toLowerCase()]=(g[r.status.toLowerCase()]||0)+1;
+    if(r.count!==0){g.req+=r.reqF||0;g.confirmed+=r.confirmed||0;
+      g.cost+=cost(r)||0;g.dist+=r.distance||0;g.lastF+=r.lastF||0;}}
+  const totalCost=sum(counted,cost), totalConf=sum(counted,r=>r.confirmed);
+  summaryRows=Object.values(groups).map(g=>Object.assign(g,{
+    share:totalCost?g.cost/totalCost*100:0,
+    kmL:g.lastF>0?g.dist/g.lastF:null}));
+  const sort=$('sumSort').value;
+  summaryRows.sort((a,b)=>sort==='name'?a.name.localeCompare(b.name):
+    (b[sort]||0)-(a[sort]||0));
+  const top=+$('sumTop').value;
+  const shown=top?summaryRows.slice(0,top):summaryRows;
+  const tot={requests:rows.length,
+    pending:rows.filter(r=>r.status==='Pending').length,
+    approved:rows.filter(r=>r.status==='Approved').length,
+    collected:rows.filter(r=>r.status==='Collected').length,
+    duplicate:rows.filter(r=>r.status==='Duplicate').length,
+    req:sum(counted,r=>r.reqF),confirmed:totalConf,cost:totalCost};
+  const line=(g,bold)=>`<tr${bold?' class="subtotal"':''}><td>${esc(g.name)}</td>
+    <td class="num">${g.requests}</td><td class="num">${g.pending||0}</td>
+    <td class="num">${g.approved||0}</td><td class="num">${g.collected||0}</td>
+    <td class="num">${g.duplicate||0}</td><td class="num">${num(g.req)}</td>
+    <td class="num">${num(g.confirmed)}</td><td class="num">K ${num(g.cost)}</td>
+    <td class="num">${g.share==null?'100':num(g.share,1)}%</td>
+    <td class="num">${num(g.kmL)}</td></tr>`;
+  $('summary').innerHTML=shown.length?`<table><thead><tr><th>${labels[by]}</th>
+    <th class="num">Requests</th><th class="num">Pending</th>
+    <th class="num">Approved</th><th class="num">Collected</th>
+    <th class="num">Duplicate</th><th class="num">Req L</th>
+    <th class="num">Confirmed L</th><th class="num">Cost</th>
+    <th class="num">Share</th><th class="num">KM/L</th></tr></thead><tbody>`+
+    shown.map(g=>line(g)).join('')+
+    line(Object.assign({name:'TOTAL (filtered)'},tot),true)+
+    '</tbody></table>'+(top&&summaryRows.length>top?
+    `<div class="sub">Showing top ${top} of ${summaryRows.length} — TOTAL is all filtered rows</div>`:'')
+    :'<span class="sub">No rows match the filters</span>';
+}
 function render(){
   dropLabels();
   localStorage.setItem('fuel-filters',JSON.stringify(Object.assign(
     Object.fromEntries(['q','from','to','price'].map(id=>[id,$(id).value])),
     Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])),
-    {groupDate:$('groupDate').checked})));
+    {groupDate:$('groupDate').checked,sumBy:$('sumBy').value,
+    sumSort:$('sumSort').value,sumTop:$('sumTop').value,
+    sumShow:$('sumShow').checked})));
   const rows=filtered(), counted=rows.filter(r=>r.count!==0);
   const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
   const sum=(list,f)=>list.reduce((a,r)=>a+(f(r)||0),0);
@@ -1540,6 +1639,7 @@ function render(){
   $('totals').textContent=`Showing ${rows.length} of ${DATA.length} · `+
     `confirmed ${num(sum(counted,r=>r.confirmed))} L · cost K ${num(sum(counted,cost))} `+
     `(duplicates counted once)`;
+  renderSummary(rows,counted,sum);
   const rowHtml=(r,i)=>`<tr class="row" data-i="${i}">
     <td><input type="checkbox" class="sel" data-i="${i}"></td>
     <td>${esc(r.date)}<br>${esc(r.time)}</td><td>${esc(r.vehicle)}</td>
@@ -1617,10 +1717,15 @@ $('csvSel').onclick=()=>{const rows=selectedRows();
 function currentFilters(){return Object.assign(
   Object.fromEntries(['q','from','to','price'].map(id=>[id,$(id).value])),
   Object.fromEntries(DROPS.map(([id])=>[id,picked(id)])),
-  {groupDate:$('groupDate').checked});}
+  {groupDate:$('groupDate').checked,sumBy:$('sumBy').value,
+   sumSort:$('sumSort').value,sumTop:$('sumTop').value,
+   sumShow:$('sumShow').checked});}
 function applyFilters(v){for(const id of ['q','from','to','price'])
     if(v[id]!=null)$(id).value=v[id];
   $('groupDate').checked=!!v.groupDate;
+  for(const id of ['sumBy','sumSort','sumTop'])
+    if(v[id]!=null)$(id).value=v[id];
+  if(v.sumShow!=null)$('sumShow').checked=!!v.sumShow;
   for(const [id] of DROPS){const chosen=new Set(v[id]||[]);
     $('drop-'+id).querySelectorAll('input').forEach(i=>
       i.checked=chosen.has(i.value));}
@@ -1645,6 +1750,16 @@ function applyTheme(light){document.body.classList.toggle('light',light);
 $('theme').onclick=()=>applyTheme(!document.body.classList.contains('light'));
 applyTheme(localStorage.getItem('fuel-theme')==='light');
 $('csv').onclick=()=>{downloadCsv(filtered(),'fuel.csv');};
+$('sumCsv').onclick=()=>{if(!summaryRows.length){alert('No summary rows');return;}
+  const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+  const head=['Group','Requests','Pending','Approved','Collected','Duplicate',
+    'Req L','Confirmed L','Cost ZMW','Share %','KM/L'];
+  const text=[head.join(',')].concat(summaryRows.map(g=>
+    [g.name,g.requests,g.pending||0,g.approved||0,g.collected||0,g.duplicate||0,
+     g.req,g.confirmed,g.cost,g.share,g.kmL].map(cell).join(','))).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));
+  a.download='fuel-summary-'+$('sumBy').value+'.csv';a.click();};
 render();
 let stopped=localStorage.getItem('fuel-refresh')==='off',left=30;
 function refreshLabel(){$('stop').textContent=stopped?'▶ Resume refresh':'⏸ Stop refresh';
@@ -1740,5 +1855,9 @@ mod tests {
         assert_eq!(status_color("Pending"), "FFE699");
         assert_eq!(status_color("Duplicate"), "F4CCCC");
         assert!(html.contains("Group by date"));
+        assert!(html.contains("Summary"));
+        assert!(html.contains("sumBy"));
+        assert!(html.contains("Export summary CSV"));
+        assert!(html.contains("Vehicle Summary"));
     }
 }
