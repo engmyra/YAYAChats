@@ -60,8 +60,13 @@ impl ConversationView {
 
     /// Right-click "Remove block" (fix551): rename `.exe.blocked`
     /// back to `.exe` in its folder and show it; never opens it.
+    /// Rename only, no copy (fix562): the recorded path may
+    /// still name the plain file while the blocked sibling is
+    /// the one on disk, so it is tried as it stands, not only
+    /// while it exists — falling back to Show in folder there
+    /// re-downloaded a second plain copy beside the blocked one.
     pub(crate) fn remove_media_block(&mut self, media: &MediaView, cx: &mut Context<Self>) {
-        if let Some(file) = media.file.as_deref().filter(|f| f.exists()) {
+        if let Some(file) = media.file.as_deref() {
             if let Some(real) = crate::log::downloads::unblock_dangerous(file) {
                 cx.reveal_path(&real);
                 return;

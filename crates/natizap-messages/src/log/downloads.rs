@@ -62,24 +62,85 @@ pub(crate) fn dangerous_extension(name: &str) -> Option<String> {
     matches!(ext, "exe"|"bat"|"cmd"|"com"|"scr"|"pif"|"js"|"jse"|"vbs"|"vbe"|"wsf"|"wsh"|"ps1"|"psm1"|"msi"|"msp"|"jar"|"lnk"|"url"|"hta"|"cpl"|"dll"|"reg"|"inf"|"scf"|"gadget"|"application"|"appref-ms"|"msc"|"msh"|"msh1"|"msh2"|"psc1"|"psc2"|"py"|"pyc"|"rb"|"sh")
         .then(|| ext.to_owned())
 }
+fn same_size(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len());
+    size(a).is_some() && size(a) == size(b)
+}
+/// First free `stem (n).ext` beside `dest` (fix562): a rename
+/// never overwrites a different file already standing there.
+fn free_beside(dest: &Path) -> PathBuf {
+    if !dest.exists() { return dest.to_path_buf(); }
+    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = dest.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for n in 2.. {
+        let candidate = dest.with_file_name(format!("{stem} ({n}){ext}"));
+        if !candidate.exists() { return candidate; }
+    }
+    unreachable!("some numbered name beside the destination is free")
+}
 pub(crate) fn block_dangerous(file: &Path) -> PathBuf {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if dangerous_extension(&name).is_none() { return file.to_path_buf(); }
-    let blocked = if name.to_ascii_lowercase().ends_with(".blocked") { file.to_path_buf() }
-        else { file.with_file_name(format!("{name}.blocked")) };
-    if blocked != file && std::fs::rename(file, &blocked).is_err() { return file.to_path_buf(); }
+    if name.to_ascii_lowercase().ends_with(".blocked") { return file.to_path_buf(); }
+    let blocked = file.with_file_name(format!("{name}.blocked"));
+    // Rename only, never a second copy (fix562): a same-size
+    // `.blocked` already standing there is this file blocked
+    // before, and the plain one beside it is the duplicate a
+    // stale recorded path re-downloaded — drop the duplicate,
+    // keep the one blocked file. A different-size blocked file
+    // is another file: block beside it under a numbered name.
+    let blocked = if blocked.exists() && same_size(file, &blocked) {
+        let _ = std::fs::remove_file(file);
+        blocked
+    } else if blocked.exists() {
+        let numbered = free_beside(&file.with_file_name(format!(
+            "{} (2).{}.blocked",
+            Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            dangerous_extension(&name).unwrap_or_default()
+        )));
+        if std::fs::rename(file, &numbered).is_err() { return file.to_path_buf(); }
+        numbered
+    } else {
+        if std::fs::rename(file, &blocked).is_err() { return file.to_path_buf(); }
+        blocked
+    };
     // Mark-of-the-Web so Windows warns if later unblocked/opened.
     #[cfg(windows)]
     { let ads = format!("{}:Zone.Identifier", blocked.display());
       let _ = std::fs::write(ads, "[ZoneTransfer]\r\nZoneId=3\r\n"); }
     blocked
 }
+/// Remove block (fix551, fix562): rename the `.blocked` file
+/// back to its real extension — rename only, no copy is made
+/// and no second file is left. `file` may be the blocked file
+/// itself or the plain name a stale record still points at
+/// (the blocked sibling is then the one renamed); a same-size
+/// plain duplicate standing at the destination goes, a
+/// different-size one is never overwritten.
 pub(crate) fn unblock_dangerous(file: &Path) -> Option<PathBuf> {
     let name = file.file_name()?.to_string_lossy().into_owned();
-    let real = name.strip_suffix(".blocked").or_else(|| name.strip_suffix(".BLOCKED"))?;
-    dangerous_extension(real)?;
-    let dest = file.with_file_name(real);
-    std::fs::rename(file, &dest).ok().map(|()| dest)
+    let (blocked, real) = if let Some(real) =
+        name.strip_suffix(".blocked").or_else(|| name.strip_suffix(".BLOCKED"))
+    {
+        (file.to_path_buf(), real.to_owned())
+    } else {
+        dangerous_extension(&name)?;
+        let mut sibling = file.as_os_str().to_owned();
+        sibling.push(".blocked");
+        (PathBuf::from(sibling), name.clone())
+    };
+    dangerous_extension(&real)?;
+    if !blocked.is_file() { return None; }
+    let dest = blocked.with_file_name(&real);
+    if dest.exists() && dest != blocked {
+        if same_size(&blocked, &dest) {
+            std::fs::remove_file(&dest).ok()?;
+        } else {
+            let numbered = free_beside(&dest);
+            return std::fs::rename(&blocked, &numbered).ok().map(|()| numbered);
+        }
+    }
+    std::fs::rename(&blocked, &dest).ok().map(|()| dest)
 }
 
 impl MessageLog {
@@ -2433,6 +2494,63 @@ fn renamed_name(shown: &str, typed: &str, prefix: &str) -> Result<String, String
         Some(ext) => format!("{prefix}{stem}.{ext}"),
         None => format!("{prefix}{stem}"),
     })
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::{block_dangerous, unblock_dangerous};
+    use std::path::PathBuf;
+
+    fn dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yayachats-fix562-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn names(dir: &PathBuf) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap()
+            .flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn unblock_renames_only_and_leaves_one_file() {
+        let dir = dir("rename");
+        let blocked = dir.join("winbox.exe.blocked");
+        std::fs::write(&blocked, b"MZ-bytes").unwrap();
+        let real = unblock_dangerous(&blocked).unwrap();
+        assert_eq!(real, dir.join("winbox.exe"));
+        assert_eq!(names(&dir), ["winbox.exe"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unblock_from_stale_plain_path_drops_the_duplicate() {
+        // fix562: the blocked file stands beside a same-size
+        // plain duplicate a stale record re-downloaded; Remove
+        // block addressed by the plain path renames the blocked
+        // file and leaves exactly one file.
+        let dir = dir("stale");
+        std::fs::write(dir.join("winbox.exe.blocked"), b"MZ-bytes").unwrap();
+        std::fs::write(dir.join("winbox.exe"), b"MZ-bytes").unwrap();
+        let real = unblock_dangerous(&dir.join("winbox.exe")).unwrap();
+        assert_eq!(real, dir.join("winbox.exe"));
+        assert_eq!(names(&dir), ["winbox.exe"]);
+        assert_eq!(std::fs::read(&real).unwrap(), b"MZ-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn block_with_blocked_twin_leaves_one_file() {
+        let dir = dir("block");
+        std::fs::write(dir.join("winbox.exe.blocked"), b"MZ-bytes").unwrap();
+        std::fs::write(dir.join("winbox.exe"), b"MZ-bytes").unwrap();
+        let blocked = block_dangerous(&dir.join("winbox.exe"));
+        assert_eq!(blocked, dir.join("winbox.exe.blocked"));
+        assert_eq!(names(&dir), ["winbox.exe.blocked"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

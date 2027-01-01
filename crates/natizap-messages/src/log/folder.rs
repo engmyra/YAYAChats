@@ -1693,7 +1693,14 @@ fn downloaded_in(folder: &Path, fetch: &Fetch) -> Option<PathBuf> {
     // as already downloaded, so nothing downloads twice.
     let plain = fetch.save_name();
     let prefixed = prefixed_name(&plain, fetch.sent_at, fetch.kind);
-    for name in [&prefixed, &plain] {
+    // A dangerous file blocked on open stands renamed
+    // `name.exe.blocked` (fix551): it is this download, so it
+    // counts as already here — looking only for the plain name
+    // missed it and downloaded a second plain copy beside the
+    // blocked one (fix562).
+    let blocked_prefixed = format!("{prefixed}.blocked");
+    let blocked_plain = format!("{plain}.blocked");
+    for name in [&prefixed, &plain, &blocked_prefixed, &blocked_plain] {
         let exact = folder.join(name);
         if exact.exists()
             && (fetch.kind != ContentKind::Document
@@ -1703,7 +1710,7 @@ fn downloaded_in(folder: &Path, fetch: &Fetch) -> Option<PathBuf> {
         }
     }
     size.and_then(|size| {
-        [&prefixed, &plain]
+        [&prefixed, &plain, &blocked_prefixed, &blocked_plain]
             .into_iter()
             .find_map(|name| same_size_twin(folder, name, size))
     })
