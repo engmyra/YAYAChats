@@ -476,26 +476,30 @@ impl Root {
     fn backup_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let banner = self.shared.backups.read(cx).banner()?;
         let theme = *cx.theme();
+        // Small card in the unused top-centre banner spot (like
+        // Reconnecting), never over the composer and shifting
+        // nothing: it floats, the layout under it is untouched.
         let mut card = div()
             .flex()
-            .flex_col()
+            .flex_row()
+            .items_center()
             .gap_2()
-            .px_4()
-            .py_3()
-            .rounded_xl()
+            .px_3()
+            .py_2()
+            .rounded_full()
             .bg(rgb(theme.raised))
-            .child(div().text_sm().child(banner.text.clone()));
+            .child(div().text_xs().child(banner.text.clone()));
         if let Some(percent) = banner.percent {
             card = card.child(
                 div()
                     .h(px(6.0))
-                    .w(px(260.0))
+                    .w(px(120.0))
                     .rounded_full()
                     .bg(rgb(theme.deep))
                     .child(
                         div()
                             .h_full()
-                            .w(px(260.0 * percent as f32 / 100.0))
+                            .w(px(120.0 * percent as f32 / 100.0))
                             .rounded_full()
                             .bg(rgb(theme.accent)),
                     ),
@@ -503,7 +507,7 @@ impl Root {
         }
         if banner.finished {
             card = card.child(
-                div().flex().justify_end().child(
+                div().flex().child(
                     Button::new("backup-banner-dismiss")
                         .label(cx.tr("Dismiss"))
                         .variant(ButtonVariant::Secondary)
@@ -518,7 +522,7 @@ impl Root {
         Some(
             div()
                 .absolute()
-                .bottom_3()
+                .top_3()
                 .left_0()
                 .right_0()
                 .flex()
