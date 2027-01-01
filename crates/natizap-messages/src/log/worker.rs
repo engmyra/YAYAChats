@@ -725,6 +725,7 @@ impl Worker {
                         Some(Code::ERROR_MULTI_PROVIDER_NOT_CONFIGURED) => {
                             "multi-provider not configured"
                         }
+                        Some(_) => "unknown response code",
                         None => "no response code carried",
                     };
                     natizap_ui::log_note(&format!(
