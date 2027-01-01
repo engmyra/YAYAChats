@@ -1418,34 +1418,31 @@ fn same_seat(seats: &HashMap<Pane, Seat>, chat: &ChatId, asked: &ChatId) -> bool
 /// this chat's addresses as before.
 fn manual_recovery(seat: &Seat, store: &MessageStore, floor: i64) -> Vec<Output> {
     if floor > 0 {
-        // fix568: the full-history ask alone recovered
-        // nothing live — no chunk, no failure line: the
-        // phone can refuse it (a non-SMB primary answers
-        // ERROR_REQUEST_ON_NON_SMB_PRIMARY) and that answer
-        // was not subscribed or logged anywhere. So today
-        // sync also asks each address for its newest page
-        // (empty anchor at the present, the ask a chat with
-        // nothing kept gets), which carries today messages
-        // newer than any stale preview; the floor chain
-        // then pages back to midnight and drops older.
-        // Whatever the full sync does deliver dedupes on
-        // filing against the same messages.
-        let mut asks = vec![Output::FullHistory {
-            from: floor,
-            days: 1,
-        }];
-        asks.extend(newest_pages(seat));
-        return asks;
+        // fix570: live log fix569 — full history refused
+        // (ERROR_REQUEST_ON_NON_SMB_PRIMARY, a normal phone
+        // is not an SMB primary) and the empty-anchor
+        // newest-page asks got no chunk at all: the phone
+        // ignores a PDO page ask whose oldest_msg_id names
+        // no message it holds. So today sync anchors at
+        // the preview message itself (a real id) with the
+        // present as its timestamp: the page counted back
+        // from now includes today messages newer than a
+        // stale preview, and the floor chain pages back
+        // to midnight dropping older. Both addresses, as
+        // the phone keeps them apart (fix566).
+        return newest_pages(seat);
     }
     manual_pages(seat, store)
 }
 
-/// The newest page of every address of `seat` (fix568):
-/// empty anchor at the present, so the page is the latest
-/// messages there are, today included however stale the
+/// The newest page of every address of `seat` (fix570):
+/// anchored at the preview message id with the present
+/// timestamp — an empty anchor id is ignored by the phone
+/// (no chunk, live fix569), a real id at now pages back
+/// from the present, today included however stale the
 /// preview stands.
 fn newest_pages(seat: &Seat) -> Vec<Output> {
-    let (primary, _) = recent_anchor(seat);
+    let (primary, anchor) = recent_anchor(seat);
     let mut addresses: Vec<ChatId> = Vec::new();
     if seat.chat.id.is_conversation() {
         for address in std::iter::once(&primary).chain(seat.chat.addresses.iter()) {
@@ -1462,8 +1459,8 @@ fn newest_pages(seat: &Seat) -> Vec<Output> {
         .map(|chat| Output::Resend {
             chat,
             before: Anchor {
-                id: String::new(),
-                from_me: false,
+                id: anchor.id.clone(),
+                from_me: anchor.from_me,
                 sent_at: now,
             },
             count: PHONE_PAGE,

@@ -315,7 +315,7 @@ fn manual_recovery_asks_both_addresses_of_a_contact() -> rusqlite::Result<()> {
 }
 
 #[test]
-fn today_sync_asks_full_history_for_one_day() -> rusqlite::Result<()> {
+fn today_sync_asks_newest_page_both_addresses() -> rusqlite::Result<()> {
     // fix567b: today sync is one full history sync from
     // local midnight for 1 day, not a page before an anchor
     // (fix567 superseded). Recent/entire still page both
@@ -325,17 +325,16 @@ fn today_sync_asks_full_history_for_one_day() -> rusqlite::Result<()> {
     seat.chat.last_id = Some("m2".into());
     seat.chat.last_at = Some(1_002);
     let today = manual_recovery(&seat, &store, 1_000);
-    // fix568: full-history ask plus the newest page of
-    // both addresses (empty anchor), so a refused full
-    // sync still recovers today.
-    assert!(matches!(
-        today.first(),
-        Some(Output::FullHistory { from: 1_000, days: 1 })
-    ));
-    let newest: Vec<_> = today[1..]
+    // fix570: no full-history ask (refused on a non-SMB
+    // primary) and no empty anchor (ignored, no chunk):
+    // both addresses anchored at the preview id, present
+    // timestamp.
+    assert_eq!(today.len(), 2);
+    let newest: Vec<_> = today
         .iter()
         .filter_map(|output| match output {
             Output::Resend { chat, before, .. } => {
+                assert!(before.sent_at > 1_002);
                 Some((chat.as_str().to_owned(), before.id.clone()))
             }
             _ => None,
@@ -344,8 +343,8 @@ fn today_sync_asks_full_history_for_one_day() -> rusqlite::Result<()> {
     assert_eq!(
         newest,
         [
-            (CHAT.to_owned(), String::new()),
-            ("42@lid".to_owned(), String::new()),
+            (CHAT.to_owned(), "m2".to_owned()),
+            ("42@lid".to_owned(), "m2".to_owned()),
         ]
     );
     for floor in [0, -1] {
