@@ -354,6 +354,11 @@ impl Root {
                 last_at: None,
                 last_id: None,
                 last_from_me: false,
+                last_kind: None,
+                last_text: None,
+                last_author: None,
+                last_author_id: None,
+                last_deleted: false,
             };
             self.show_chat(chat, cx);
         }

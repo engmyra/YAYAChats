@@ -34,6 +34,14 @@ pub(in crate::root) fn open_chat(row: &ChatRow) -> OpenChat {
         last_at: row.sent_at,
         last_id: row.preview_id.clone(),
         last_from_me: row.preview_from_me,
+        last_kind: row.preview_id.as_ref().map(|_| {
+            row.preview_kind
+                .unwrap_or(natizap_protocol::ContentKind::Text)
+        }),
+        last_text: row.preview_text.clone(),
+        last_author: row.preview_author.clone(),
+        last_author_id: row.preview_author_id.clone(),
+        last_deleted: row.preview_deleted,
     }
 }
 

@@ -72,6 +72,15 @@ pub struct ChatRow {
     /// The latest message's id and direction: exact history anchor.
     pub preview_id: Option<String>,
     pub preview_from_me: bool,
+    /// The latest message's raw kind/text/author (fix560): the
+    /// preview row is the only copy left when its bubble was
+    /// lost (a store-fallback run kept messages in memory
+    /// only while this preview persisted), so opening the
+    /// chat can rebuild a missing text bubble from it.
+    pub preview_text: Option<String>,
+    pub preview_author: Option<String>,
+    pub preview_author_id: Option<ChatId>,
+    pub preview_deleted: bool,
     /// How far the latest message has gone, when this account sent
     /// it: the ticks at the left of the preview.
     pub(crate) preview_delivery: Option<PreviewDelivery>,
@@ -223,6 +232,14 @@ impl ChatRow {
             sent_at: chat.preview.as_ref().map(|preview| preview.sent_at),
             preview_id: chat.preview.as_ref().and_then(|p| p.id.clone()),
             preview_from_me: chat.preview.as_ref().is_some_and(|p| p.from_me),
+            preview_text: chat
+                .preview
+                .as_ref()
+                .map(|p| p.text.clone())
+                .filter(|text| !text.is_empty()),
+            preview_author: chat.preview.as_ref().and_then(|p| p.author.clone()),
+            preview_author_id: chat.preview.as_ref().and_then(|p| p.author_id.clone()),
+            preview_deleted: chat.preview.as_ref().is_some_and(|p| p.deleted),
             preview_delivery: chat
                 .preview
                 .as_ref()

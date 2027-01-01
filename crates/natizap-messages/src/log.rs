@@ -151,6 +151,14 @@ pub struct OpenChat {
     /// The latest message's id and direction, for the exact anchor.
     pub last_id: Option<String>,
     pub last_from_me: bool,
+    /// The latest message's raw kind/text/author (fix560),
+    /// carried so a preview whose bubble is missing from
+    /// the store can be rebuilt and recovered on opening.
+    pub last_kind: Option<ContentKind>,
+    pub last_text: Option<String>,
+    pub last_author: Option<String>,
+    pub last_author_id: Option<ChatId>,
+    pub last_deleted: bool,
 }
 
 /// This computer sent a message, so other views can reflect it right away.

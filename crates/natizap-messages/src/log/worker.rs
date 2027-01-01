@@ -19,7 +19,7 @@ use super::{
 };
 use crate::items::{Members, Summary, items};
 use crate::media::{fetch_on_sight, posters_on_sight};
-use crate::message::{Message, MessageChange};
+use crate::message::{Delivery, Message, MessageChange};
 use crate::poll::Addons;
 use crate::store::{MessageStore, OwnerClaim};
 use crate::sync::Sync;
@@ -378,6 +378,40 @@ impl Worker {
     ) -> Vec<Output> {
         if self.seats.values().any(|seat| seat.opened || seat.refresh) {
             self.last_shown = Some(Instant::now());
+        }
+        // fix560: a preview whose bubble is missing from the
+        // store (the store-fallback run kept messages in
+        // memory only while previews persisted in chats.db)
+        // is rebuilt from the preview itself when it is text,
+        // and the chat is marked for a fresh phone recovery
+        // ask either way, so the rest of that gap is fetched
+        // too. Done before the seats are borrowed for showing.
+        if !self.blocked {
+            let missing: Vec<Message> = self
+                .seats
+                .values()
+                .filter(|seat| seat.opened && seat.filter.is_none())
+                .filter_map(|seat| preview_bubble(&self.store, &seat.chat))
+                .collect();
+            for message in &missing {
+                self.recovered.remove(&message.chat);
+                natizap_ui::log_note(&format!(
+                    "history recovery: preview bubble missing chat={} id={} rebuilt={}",
+                    message.chat.as_str(),
+                    message.id,
+                    message.text.is_some()
+                ));
+            }
+            let rebuilt: Vec<MessageChange> = missing
+                .into_iter()
+                .filter(|message| message.text.is_some())
+                .map(MessageChange::Received)
+                .collect();
+            if !rebuilt.is_empty()
+                && let Err(error) = self.store.apply(&rebuilt)
+            {
+                tracing::error!(%error, "could not rebuild preview bubble");
+            }
         }
         let mut shown = Vec::new();
         for seat in self.seats.values_mut() {
@@ -872,6 +906,54 @@ impl Worker {
     }
 }
 
+/// The chat list's latest message when its bubble is missing
+/// from the store (fix560): a text preview carries the whole
+/// message, so it can be filed again exactly; other kinds
+/// return a textless marker only to force the phone recovery
+/// ask, and are never filed as a bubble.
+fn preview_bubble(store: &MessageStore, chat: &OpenChat) -> Option<Message> {
+    let id = chat.last_id.as_deref().filter(|id| !id.is_empty())?;
+    if store.has_message_id(id) {
+        return None;
+    }
+    // A local- id was never accepted under that name; only a
+    // real id rebuilds, the phone ask covers the rest.
+    let text = (chat.last_kind == Some(ContentKind::Text)
+        && !chat.last_deleted
+        && !id.starts_with("local-"))
+    .then(|| chat.last_text.clone())
+    .flatten()
+    .filter(|text| !text.is_empty());
+    Some(Message {
+        chat: chat.id.clone(),
+        id: id.to_owned(),
+        from_me: chat.last_from_me,
+        sender: (!chat.last_from_me)
+            .then(|| chat.last_author_id.clone())
+            .flatten(),
+        author: chat.last_author.clone(),
+        sent_at: chat.last_at?,
+        kind: chat.last_kind.unwrap_or(ContentKind::Text),
+        text,
+        edited: false,
+        deleted: chat.last_deleted,
+        delivery: Delivery::Sent,
+        quote: None,
+        media: None,
+        media_file: None,
+        media_poster: None,
+        starred: false,
+        pinned_until: None,
+        sender_phone: None,
+        extra: None,
+        forwarding: None,
+        link: None,
+        secret: None,
+        view_once: None,
+        local_note: None,
+    })
+}
+
 /// What changed in `seat`'s chat: its unread messages to acknowledge,
 /// among `arrived`, and its rows when they are to be read.
 fn show(
@@ -945,11 +1027,14 @@ fn show(
         let preview_newer = seat.opened
             && seat.filter.is_none()
             && chat.id.is_conversation()
-            && chat.last_at.is_some_and(|at| {
+            && (chat.last_at.is_some_and(|at| {
                 store
                     .latest_sent_at(&chat.addresses)
                     .is_none_or(|newest| at > newest)
-            });
+            }) || chat
+                .last_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && !store.has_message_id(id)));
         // Nothing kept here and the phone has more: ask it for the
         // newest messages once, rather than leave the chat blank until
         // someone presses for older ones. `go_back` counts back from
@@ -1034,7 +1119,7 @@ fn recent_page(seat: &Seat, store: &MessageStore) -> Output {
     // carries no id, anchor at the newest real message kept
     // here instead; the page counts back from it and meets
     // the gap below it.
-    if before.id.is_empty() {
+    if before.id.is_empty() || before.id.starts_with("local-") {
         if let Some((id, from_me, sent_at)) = store.latest_anchor(&seat.chat.addresses) {
             before = Anchor {
                 id,

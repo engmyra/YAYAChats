@@ -52,6 +52,11 @@ fn chat_of(count: usize) -> rusqlite::Result<(MessageStore, Seat)> {
         last_at: None,
         last_id: None,
         last_from_me: false,
+        last_kind: None,
+        last_text: None,
+        last_author: None,
+        last_author_id: None,
+        last_deleted: false,
     };
     Ok((store, Seat::new(chat, None, &Arc::default())))
 }
@@ -258,5 +263,24 @@ fn opening_a_chat_asks_the_phone_once_for_the_recent_page() -> rusqlite::Result<
             .any(|output| matches!(output, Output::Resend { .. })),
         "preview newer than filed re-asks"
     );
+    Ok(())
+}
+
+#[test]
+fn a_preview_whose_bubble_is_missing_rebuilds_from_its_text() -> rusqlite::Result<()> {
+    // fix560: preview persisted, bubble lost (store-fallback
+    // run). Same second as the newest filed row, so the old
+    // preview-newer-by-time check alone never saw it.
+    let (mut store, mut seat) = chat_of(3)?;
+    seat.chat.last_at = Some(1_002);
+    seat.chat.last_id = Some("missing".into());
+    seat.chat.last_from_me = true;
+    seat.chat.last_kind = Some(ContentKind::Text);
+    seat.chat.last_text = Some("today text".into());
+    let bubble = preview_bubble(&store, &seat.chat).expect("missing preview");
+    assert_eq!(bubble.text.as_deref(), Some("today text"));
+    store.apply(&[MessageChange::Received(bubble)])?;
+    assert!(store.has_message_id("missing"));
+    assert!(preview_bubble(&store, &seat.chat).is_none());
     Ok(())
 }

@@ -1667,6 +1667,21 @@ impl MessageStore {
         self.history(chats, None, limit)
     }
 
+    /// Whether a message row with `id` is filed at all, under
+    /// any address (fix560): the chat-list preview naming an
+    /// id the store does not hold is a missing bubble, even
+    /// when its second is not newer than the newest row kept
+    /// (same-second sends, a store-fallback run).
+    pub(crate) fn has_message_id(&self, id: &str) -> bool {
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+                params![id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
     /// The newest `sent_at` filed under any of `chats`.
     pub(crate) fn latest_sent_at(&self, chats: &[ChatId]) -> Option<i64> {
         let mut newest: Option<i64> = None;
