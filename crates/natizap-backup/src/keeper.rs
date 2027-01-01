@@ -103,6 +103,16 @@ impl Activity {
     }
 }
 
+/// What the main window's backup banner shows: a running job's
+/// stage and percent, or the finished/failed line waiting for
+/// its Dismiss press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupBanner {
+    pub text: SharedString,
+    pub percent: Option<u64>,
+    pub finished: bool,
+}
+
 /// The reminder shown after the user presses a backup button:
 /// do not forget the password (or key) sealing it, set one first
 /// when none is set, and where the backup goes. `path` is the
@@ -174,6 +184,9 @@ pub struct Backups {
     schedule_note: Option<String>,
     /// The kind of backup running now, when one is.
     running_kind: Option<Kind>,
+    /// The finished/failed line the main window shows until
+    /// dismissed; a new job clears it.
+    finished_banner: Option<SharedString>,
     /// A failed scheduled backup tries again at this time.
     retry_after: i64,
 }
@@ -271,6 +284,7 @@ impl Backups {
             cloud_list: Vec::new(),
             schedule_note: None,
             running_kind: None,
+            finished_banner: None,
             retry_after: 0,
         };
         backups.refresh_cloud();
@@ -294,6 +308,34 @@ impl Backups {
 
     pub(crate) fn restored_media(&self) -> Option<(u64, u64)> {
         self.restored_media
+    }
+
+    /// The main window's backup banner, while a job runs or
+    /// its finish waits undismissed.
+    pub fn banner(&self) -> Option<BackupBanner> {
+        match &self.activity {
+            Activity::Working(progress) => Some(BackupBanner {
+                text: match progress.percent() {
+                    Some(percent) => {
+                        format!("{} {percent}%", progress.stage.name()).into()
+                    }
+                    None => progress.stage.name().into(),
+                },
+                percent: progress.percent(),
+                finished: false,
+            }),
+            _ => self.finished_banner.clone().map(|text| BackupBanner {
+                text,
+                percent: None,
+                finished: true,
+            }),
+        }
+    }
+
+    /// The banner's Dismiss press: the finished line goes.
+    pub fn dismiss_banner(&mut self, cx: &mut Context<Self>) {
+        self.finished_banner = None;
+        cx.notify();
     }
 
     pub(crate) fn activity(&self) -> &Activity {
@@ -807,6 +849,7 @@ impl Backups {
         job: impl FnOnce(&dyn Fn(Progress)) -> Result<Done, crate::BackupError> + Send + 'static,
     ) {
         self.activity = Activity::Working(Progress::new(stage));
+        self.finished_banner = None;
         cx.notify();
         let progress = Arc::new(Mutex::new(Progress::new(stage)));
         let result: Arc<Mutex<Option<Result<Done, crate::BackupError>>>> =
@@ -871,6 +914,8 @@ impl Backups {
                                         "backup done ({}): {size} bytes",
                                         kind.name()
                                     ));
+                                    backups.finished_banner =
+                                        Some(format!("{} finished", kind.name()).into());
                                     backups.change(cx, |preferences| match kind {
                                         Kind::Full => preferences.last = Some(now()),
                                         Kind::Light => {
@@ -914,6 +959,8 @@ impl Backups {
                                 cx.emit(FullBackupDone(false));
                             }
                             backups.refresh_cloud();
+                            backups.finished_banner =
+                                Some(format!("Backup failed: {error}").into());
                             backups.activity = Activity::Failed(error.to_string().into());
                         }
                     }

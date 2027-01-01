@@ -28,7 +28,7 @@ mod zipfile;
 use std::path::{Path, PathBuf};
 
 pub use i18n::PT_BR;
-pub use keeper::{Backups, CloudSignedIn, FullBackupDone};
+pub use keeper::{BackupBanner, Backups, CloudSignedIn, FullBackupDone};
 pub use settings::{BackupSettings, MediaFolderPicked, RestoreSkipped};
 
 /// Puts a restore unpacked before natizap last ended in place of the data

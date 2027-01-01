@@ -471,6 +471,62 @@ impl Root {
         )
     }
 
+    /// Backup progress on the main window, and the finished
+    /// line with its Dismiss button until pressed.
+    fn backup_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let banner = self.shared.backups.read(cx).banner()?;
+        let theme = *cx.theme();
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .rounded_xl()
+            .bg(rgb(theme.raised))
+            .child(div().text_sm().child(banner.text.clone()));
+        if let Some(percent) = banner.percent {
+            card = card.child(
+                div()
+                    .h(px(6.0))
+                    .w(px(260.0))
+                    .rounded_full()
+                    .bg(rgb(theme.deep))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(260.0 * percent as f32 / 100.0))
+                            .rounded_full()
+                            .bg(rgb(theme.accent)),
+                    ),
+            );
+        }
+        if banner.finished {
+            card = card.child(
+                div().flex().justify_end().child(
+                    Button::new("backup-banner-dismiss")
+                        .label(cx.tr("Dismiss"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|root, _, _, cx| {
+                            root.shared
+                                .backups
+                                .update(cx, |backups, cx| backups.dismiss_banner(cx));
+                        })),
+                ),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom_3()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(card),
+        )
+    }
+
     /// The relink banner floating over the chats after WhatsApp
     /// unlinked this device (401 device_removed): the window, the
     /// rail with the other accounts, the chat list and the open
@@ -637,6 +693,7 @@ impl Root {
             // the chats, which stay readable, instead of the
             // pairing screen replacing the whole window.
             .children(self.unlinked_banner(cx))
+            .children(self.backup_banner(cx))
             // Chats stay readable offline, so the news floats over them
             // instead of replacing them.
             .when(reconnecting, |content| {

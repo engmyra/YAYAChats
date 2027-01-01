@@ -518,6 +518,8 @@ impl Root {
             root.reconcile_azan_float(cx);
         })
         .detach();
+        // Backup progress/finish banner on the main window.
+        cx.observe(&shared.backups, |_, _, cx| cx.notify()).detach();
         Self::follow_preview_hidden(&notifier, &chats, &chat_list, cx);
         Self::follow_bubble_chats(&notifier, &chats, &chat_list, cx);
         Self::follow_chat_sound(&notifier, &chats, &chat_list, cx);
