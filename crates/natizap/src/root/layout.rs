@@ -471,14 +471,14 @@ impl Root {
         )
     }
 
-    /// Backup progress on the main window, and the finished
-    /// line with its Dismiss button until pressed.
-    fn backup_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// Backup progress pill, and the finished line with its
+    /// Dismiss button until pressed. The pane puts it in the
+    /// playing voice note's row, beside the audio bar, so the
+    /// two never overlap; with no audio it takes that row's
+    /// place at the pane top. Never over the composer.
+    pub(super) fn backup_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
         let banner = self.shared.backups.read(cx).banner()?;
         let theme = *cx.theme();
-        // Small card in the unused top-centre banner spot (like
-        // Reconnecting), never over the composer and shifting
-        // nothing: it floats, the layout under it is untouched.
         let mut card = div()
             .flex()
             .flex_row()
@@ -519,16 +519,7 @@ impl Root {
                 ),
             );
         }
-        Some(
-            div()
-                .absolute()
-                .top_3()
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(card),
-        )
+        Some(card)
     }
 
     /// The relink banner floating over the chats after WhatsApp
@@ -703,7 +694,6 @@ impl Root {
             // the chats, which stay readable, instead of the
             // pairing screen replacing the whole window.
             .children(self.unlinked_banner(cx))
-            .children(self.backup_banner(cx))
             // Chats stay readable offline, so the news floats over them
             // instead of replacing them.
             .when(reconnecting, |content| {

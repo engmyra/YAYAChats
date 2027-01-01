@@ -473,6 +473,23 @@ impl Root {
         } else {
             shown.child(view.clone())
         };
+        // The backup pill rides in the playing voice note's row,
+        // beside the audio bar, in the focused pane only: the
+        // two sit side by side (wrapping under on a narrow pane)
+        // instead of the pill floating over the audio or the
+        // composer. With no audio it takes the row's place.
+        let voice = self.voice_bar(&view, theme, cx);
+        let backup = if focused { self.backup_pill(cx) } else { None };
+        let top_row = (voice.is_some() || backup.is_some()).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(voice)
+                .children(backup)
+        });
         div()
             .absolute()
             .left(px(rect.x))
@@ -483,7 +500,7 @@ impl Root {
             .flex()
             .flex_col()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.focus_pane(id, cx)))
-            .children(self.voice_bar(&view, theme, cx))
+            .children(top_row)
             .children(self.tab_bar(id, theme, cx))
             .child(shown)
             .when(focused, |tile| {
