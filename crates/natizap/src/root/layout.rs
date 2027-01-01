@@ -472,11 +472,12 @@ impl Root {
     }
 
     /// Backup progress pill, and the finished line with its
-    /// Dismiss button until pressed. fix583: it floats at the
-    /// main window's top right, beside the playing audio's row
-    /// (top left in the pane), on every place -- in the pane
-    /// alone it was invisible from Settings/Wallet/etc. Never
-    /// over the composer.
+    /// Dismiss button until pressed. fix586: the focused
+    /// pane puts it in the playing audio's row, right of the
+    /// audio controls; with no audio row shown it floats at
+    /// the main window's top right instead (fix583), so it
+    /// stays visible from Settings/Wallet/etc. Never over
+    /// the composer.
     pub(super) fn backup_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
         let banner = self.shared.backups.read(cx).banner()?;
         let theme = *cx.theme();
@@ -520,8 +521,28 @@ impl Root {
                 ),
             );
         }
-        // Under the azkar pill when that shows, beside the
-        // audio row otherwise: never over either.
+        Some(card)
+    }
+
+    /// The backup pill floating at the main window's top
+    /// right, for when no audio row is shown to carry it
+    /// right of the audio controls (fix586): no voice note
+    /// playing in the focused pane, or a place that replaces
+    /// the panes (Wallet/Tasks/Channels). Under the azkar
+    /// pill when that shows: never over either.
+    fn backup_pill_floating(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let panes_shown = match self.place {
+            Place::Topics | Place::Tasks => false,
+            Place::Channels => self
+                .numbered_pane_views()
+                .iter()
+                .any(|(_, view)| view.read(cx).has_overlay()),
+            _ => true,
+        };
+        if panes_shown && self.focused_view().read(cx).voice_bar().is_some() {
+            return None;
+        }
+        let card = self.backup_pill(cx)?;
         let azkar_showing = self.azkar_float.is_none()
             && natizap_ui::prayer_enabled()
             && self
@@ -704,9 +725,10 @@ impl Root {
             .children(self.changelog_card(cx))
             // The azkar pill under the title strip's right end.
             .children(self.azkar_pill(cx))
-            // fix583: backup progress on the main window, every
-            // place, top right beside the audio row.
-            .children(self.backup_pill(cx))
+            // fix586: backup progress right of the audio
+            // controls when the audio row shows; floating top
+            // right on the main window otherwise.
+            .children(self.backup_pill_floating(cx))
             .child(self.call_views.picker.clone())
             .children(media_ask)
             // Unlinked by WhatsApp: the relink banner floats over

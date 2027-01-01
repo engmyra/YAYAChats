@@ -473,10 +473,18 @@ impl Root {
         } else {
             shown.child(view.clone())
         };
-        // fix583: the backup pill floats on the main window
-        // (layout.rs), beside this audio row; in the pane alone
-        // it was invisible from every other place.
+        // fix586: the backup pill rides in this audio row,
+        // right of the audio controls, in the focused pane
+        // (the real focused pane, not the rim: a single pane
+        // wears no rim, which is why fix582's pill never
+        // showed). Narrow pane: it wraps under the audio
+        // instead of covering it. With no audio row the pill
+        // floats on the main window instead (layout.rs), so
+        // it stays visible from every place.
         let voice = self.voice_bar(&view, theme, cx);
+        let backup = (voice.is_some() && id == self.panes.tree.focused())
+            .then(|| self.backup_pill(cx))
+            .flatten();
         let top_row = voice.map(|voice| {
             div()
                 .flex_none()
@@ -485,6 +493,7 @@ impl Root {
                 .items_center()
                 .gap_2()
                 .child(voice)
+                .children(backup)
         });
         div()
             .absolute()
