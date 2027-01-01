@@ -24,6 +24,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debuginfo in CI: the dev profile's full symbols make the test
+  # binaries' PDBs exceed the MSVC linker's limit (link.exe exit 1181 /
+  # LNK1318 on natizap-contacts, which links gpui, OCR and WhatsApp
+  # together). Tests are not debugged from a PDB here; panic messages
+  # still carry file and line. Local builds keep full debuginfo.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   # Same whisper.cpp ggml baseline release.yml pins: without it ggml
   # probes the runner CPU and its CMake configure differs from the
   # release build that succeeds.
@@ -96,7 +103,10 @@ jobs:
           # configure could not link (MSYS link shadow, pre-fix133), so
           # its dev-profile native artifacts are poisoned; a fresh key
           # rebuilds them once with the fixed setup.
-          key: check-v2
+          # v3: debuginfo turned off above (fix592); the v2 cache holds
+          # full-debuginfo artifacts cargo would rebuild anyway, so a
+          # fresh key keeps the cache small and matching the profile.
+          key: check-v3
           cache-on-failure: true
 
       # Every crate checked, all errors grouped by file in one report:
