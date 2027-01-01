@@ -38,12 +38,17 @@ const PHONE_WAIT: Duration = Duration::from_secs(20);
 
 /// Pages of 50 a manual recovery pages back: deep enough to
 /// reach a gap from earlier in a busy chat's day.
-const MANUAL_RECOVERY_PAGES: u8 = 10;
+const MANUAL_RECOVERY_PAGES: u32 = 10;
 
 /// Pages of 50 a today-only sync (fix563) may page back before
 /// it stops anyway: 1,000 messages of one chat in one day is
 /// past any real gap, and the floor normally stops it first.
-const TODAY_SYNC_PAGES: u8 = 20;
+const TODAY_SYNC_PAGES: u32 = 20;
+
+/// Pages of 50 an entire-chat recovery (fix565) may page back:
+/// a safety cap of a million messages, far past any real chat;
+/// the phone running out of older messages stops it first.
+const ENTIRE_RECOVERY_PAGES: u32 = 20_000;
 
 /// What was asked for, and the oldest message shown when it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +204,41 @@ impl MessageLog {
                 chat.as_str()
             ));
             self.send_input(Input::Recover(pane, MANUAL_RECOVERY_PAGES, 0));
+            cx.notify();
+        }
+    }
+
+    /// Recovers the entire history of `chat`, wherever it is
+    /// open (fix565): the phone is asked for this chat only,
+    /// paging back to its first message. Every page is
+    /// compared against the store as it files — a message
+    /// already here stands as it is (filing never overwrites
+    /// its text or deleted flag), only new ones are added,
+    /// and delete/edit changes in the pages are not applied,
+    /// so nothing current is lost. No other chat is asked
+    /// for, and other chats carried in a page are not filed.
+    pub fn recover_entire(&mut self, chat: &ChatId, cx: &mut Context<Self>) {
+        let pane = self
+            .threads
+            .iter()
+            .find(|(_, thread)| thread.open.id == *chat || thread.open.addresses.contains(chat))
+            .map(|(pane, _)| *pane);
+        if pane.is_none() {
+            natizap_ui::log_note(&format!(
+                "history recovery: entire recover found no open chat for {}",
+                chat.as_str()
+            ));
+        }
+        if let Some(pane) = pane {
+            if let Some(thread) = self.threads.get(&pane) {
+                let open = thread.open.clone();
+                self.rebuild_indexed_forced(&open, true);
+            }
+            natizap_ui::log_note(&format!(
+                "history recovery: entire recover chat={} (this chat only, add new only)",
+                chat.as_str()
+            ));
+            self.send_input(Input::Recover(pane, ENTIRE_RECOVERY_PAGES, -1));
             cx.notify();
         }
     }

@@ -106,9 +106,9 @@ struct Worker {
     /// a repeated chunk is ignored — it neither loops the
     /// chain nor kills it.
     /// The third value is a Unix-second floor (fix563 today
-    /// sync; 0 = page back freely): the chain stops at the
-    /// first page reaching before it.
-    recovering: HashMap<ChatId, (u8, String, i64)>,
+    /// sync; 0 = page back freely, -1 = entire chat, fix565):
+    /// the chain stops at the first page reaching before it.
+    recovering: HashMap<ChatId, (u32, String, i64)>,
     translating: Sync,
     account: Account,
     /// When rows were last read for the screen, so a flood of
@@ -703,6 +703,63 @@ impl Worker {
                 let live = matches!(*event, Event::Messages(_));
                 let mut changes = self.translating.changes(&event);
                 if on_demand {
+                    // Entire chat (fix565, floor -1): this chat
+                    // only, compared against what stands here.
+                    // Other chats carried in the page are not
+                    // filed, and delete/edit changes are not
+                    // applied, so nothing current is lost; a
+                    // message already here files as a no-op
+                    // (existing text/flags win on conflict),
+                    // only new ones are added. The counts say
+                    // which, page by page.
+                    let entire: Vec<ChatId> = self
+                        .recovering
+                        .iter()
+                        .filter(|(_, (_, _, floor))| *floor < 0)
+                        .map(|(chat, _)| chat.clone())
+                        .collect();
+                    if !entire.is_empty() {
+                        let (mut added, mut already, mut skipped) = (0usize, 0usize, 0usize);
+                        changes.retain(|change| {
+                            let same_chat = |chat: &ChatId| {
+                                entire.iter().any(|asked| {
+                                    chat == asked
+                                        || self.seats.values().any(|seat| {
+                                            (seat.chat.id == *chat
+                                                || seat.chat.addresses.contains(chat))
+                                                && (seat.chat.id == *asked
+                                                    || seat.chat.addresses.contains(asked))
+                                        })
+                                })
+                            };
+                            match change {
+                                MessageChange::Received(message) if same_chat(&message.chat) => {
+                                    if self.store.has_message_id(&message.id) {
+                                        already += 1;
+                                    } else {
+                                        added += 1;
+                                    }
+                                    true
+                                }
+                                // Add-new only: a page must not
+                                // delete or rewrite what stands.
+                                MessageChange::Edited { .. }
+                                | MessageChange::Deleted { .. }
+                                | MessageChange::Removed { .. } => {
+                                    skipped += 1;
+                                    false
+                                }
+                                MessageChange::Received(_) => {
+                                    skipped += 1;
+                                    false
+                                }
+                                _ => true,
+                            }
+                        });
+                        natizap_ui::log_note(&format!(
+                            "history recovery: entire recover page new={added} already_here={already} skipped={skipped}"
+                        ));
+                    }
                     // Today sync (fix563): a page that reaches
                     // before the floor carries yesterday's tail.
                     // Those older messages of the asked chat are
@@ -1034,7 +1091,7 @@ fn show(
     arrived: &mut Vec<(ChatId, Unread)>,
     asked: &mut HashSet<ChatId>,
     recovered: &mut HashSet<ChatId>,
-    recovering: &mut HashMap<ChatId, (u8, String, i64)>,
+    recovering: &mut HashMap<ChatId, (u32, String, i64)>,
 ) -> Vec<Output> {
     let chat = &seat.chat;
     let mut shown = Vec::new();
@@ -1176,7 +1233,7 @@ const PHONE_PAGE: u8 = 50;
 /// one page (fix409). Four chained pages on every open/search
 /// result made the app hang while messages arrived; deeper
 /// recovery stays manual/scroll-driven.
-const AUTO_RECOVERY_PAGES: u8 = 1;
+const AUTO_RECOVERY_PAGES: u32 = 1;
 
 /// The recent page of `seat`'s chat, asked of the phone to
 /// recover any message this computer lost: counting back from

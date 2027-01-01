@@ -242,8 +242,10 @@ enum Input {
     /// whatever was already asked this launch. A nonzero third
     /// value is a Unix-second floor (fix563 today sync): paging
     /// stops at the first page reaching before it, and older
-    /// messages in that page are not filed.
-    Recover(Pane, u8, i64),
+    /// messages in that page are not filed. A floor of -1 is
+    /// the entire chat (fix565): page back to its first
+    /// message, this chat only, adding only what is new.
+    Recover(Pane, u32, i64),
     Apply(Box<MessageChange>),
     /// Many changes filed in the bulk lane, in slices with the
     /// control lane drained between them: index relinks and
