@@ -1080,9 +1080,15 @@ impl ChatBook {
                             }
                         }
                         (Some(snapshot), Some(known)) if snapshot < known => {}
-                        (Some(snapshot), Some(known)) if snapshot > known => {
+                        (Some(snapshot), Some(known)) if snapshot >= known => {
                             // The phone's own count stands as sent,
-                            // clearing included - but only a count it
+                            // clearing included: a snapshot whose
+                            // latest message is the one already known
+                            // is the phone's current count for it, so
+                            // reading on the phone (unread 0, marked
+                            // false) clears the sign here instead of
+                            // the raise-only fold keeping it forever.
+                            // But only a count it
                             // actually sent. A stub that carries none is
                             // silence, and silence keeps the counter the
                             // chat already holds.
@@ -1523,6 +1529,12 @@ impl ChatBook {
                     // its badge rather than risk clearing a
                     // newer unread on a replayed receipt.
                     Some(preview) if preview.id.is_none() => preview.from_me && !ids.is_empty(),
+                    // Our own latest message, or a call heading
+                    // the row: nothing after the read messages is
+                    // unread by arrival, so the phone reading
+                    // what came before reads the chat even when
+                    // the preview's own id is not among them.
+                    Some(preview) if preview.from_me || preview.is_call() => !ids.is_empty(),
                     Some(preview) => preview
                         .id
                         .as_ref()
@@ -3291,6 +3303,31 @@ mod tests {
             },
         ));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(2));
+    }
+
+    #[test]
+    fn phone_read_same_latest_message_clears_unread_sign() {
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        book.apply(ChatChange::Message(
+            chat.clone(),
+            message("live", 50, false),
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // Read on the phone: its snapshot of the same latest
+        // message counts none unread and not marked.
+        book.apply(ChatChange::History(
+            chat.clone(),
+            HistoryChat {
+                preview: Some(message("live", 50, false)),
+                active_at: 50,
+                unread: Some(0),
+                marked_unread: Some(false),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+        assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
     }
 
     #[test]
