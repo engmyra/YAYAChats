@@ -620,7 +620,14 @@ fn kept(relative: &Path, downloads: bool, media: bool) -> bool {
             Some(_) => false,
         };
     }
-    if !media {
+    {
+        // fix588: the data folder is ALWAYS this whitelist,
+        // media or not. With media, the chosen media folder
+        // below is the only media that packs. Before, media=true
+        // packed the whole data folder (media, avatars, models,
+        // recordings, every folder) plus the chosen folder plus
+        // the default Downloads folder, and name+size dedupe
+        // missed renamed/hashed copies: 2.6G for 1011 MB media.
         // fix585: database-only is a whitelist, not a blacklist.
         // Naming media folders one by one (media, avatars,
         // models, updates in fix579; media-cache, recordings,
@@ -680,8 +687,14 @@ fn download_roots(data_dir: &Path) -> Vec<PathBuf> {
             roots.push(PathBuf::from(folder));
         }
     }
-    roots.extend(default_download_root());
     roots.retain(|root| root.is_dir() && !root.starts_with(data_dir));
+    // fix588: chosen media folder only. The default
+    // Downloads/YAYAChats packs only when no folder was
+    // chosen; packing both was duplicate gigabytes.
+    if roots.is_empty() {
+        roots.extend(default_download_root());
+        roots.retain(|root| root.is_dir() && !root.starts_with(data_dir));
+    }
     // fix579: the same folder named twice (chosen + default, or
     // one root inside another) packed its media twice: 1G of
     // media made a 2.3G backup. Canonicalise, drop duplicates
@@ -2192,20 +2205,9 @@ mod tests {
         ];
         assert_eq!(
             kept_names(&names),
-            [
-                "messages.db",
-                "themes.conf",
-                "models/ggml.bin",
-                "icons/app.png",
-                "avatars/a.jpg",
-                "media/A.jpg",
-                "media/thumbs/A.jpg",
-                "media/stickers/B.webp",
-                "media/recordings/call.mp4",
-                "accounts/2/chats.db",
-                "accounts/2/media/thumbs/C.jpg",
-                "accounts/2/models/m.bin",
-            ]
+            // fix588: whitelist even with media; chosen media
+            // folder is the only media packed.
+            ["messages.db", "themes.conf", "accounts/2/chats.db"]
         );
     }
 
