@@ -326,9 +326,19 @@ impl MessageLog {
             // the thread and the worker seat, or messages filed
             // under the other address never show as bubbles while
             // the list preview updates.
-            let stale = self
-                .open_chat(pane)
-                .is_some_and(|open| open.addresses != chat.addresses || open.title != chat.title);
+            // The preview anchor must freshen too (fix564):
+            // Recover / Sync today's messages ask the phone for
+            // the page before the seat's last_id/last_at, so a
+            // seat opened before today's messages anchored the
+            // ask at that old preview and the phone only sent
+            // older pages — nothing of today was received.
+            let stale = self.open_chat(pane).is_some_and(|open| {
+                open.addresses != chat.addresses
+                    || open.title != chat.title
+                    || open.last_at != chat.last_at
+                    || open.last_id != chat.last_id
+                    || open.last_from_me != chat.last_from_me
+            });
             if stale {
                 if let Some(thread) = self.threads.get_mut(&pane) {
                     thread.open.addresses.clone_from(&chat.addresses);
@@ -336,6 +346,11 @@ impl MessageLog {
                     thread.open.last_at = chat.last_at;
                     thread.open.last_id.clone_from(&chat.last_id);
                     thread.open.last_from_me = chat.last_from_me;
+                    thread.open.last_kind = chat.last_kind;
+                    thread.open.last_text.clone_from(&chat.last_text);
+                    thread.open.last_author.clone_from(&chat.last_author);
+                    thread.open.last_author_id.clone_from(&chat.last_author_id);
+                    thread.open.last_deleted = chat.last_deleted;
                 }
                 let filter = self.thread(pane).and_then(|thread| thread.date_filter);
                 self.send_input(Input::Open(pane, chat.clone(), filter));
