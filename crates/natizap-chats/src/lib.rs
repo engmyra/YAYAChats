@@ -43,7 +43,6 @@ pub use view::{
     ChatSoundToggled, ChatStep, ChatTone, ChatToneChosen, ChatToneFileChosen, ContactAddRequested,
     DraggedChat, EarlierRequested, FilesDroppedOnChat, HideChatsRequested, HitChatsChanged,
     LetThroughToggled, LockPasswordRequested, LockedChatRequested, NewChatRequested, NextChat,
-    NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged, RecoverRequested,
-    RecoverEntireRequested, SyncTodayRequested,
+    NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged,
     SearchChatOpened, StatusRequested,
 };

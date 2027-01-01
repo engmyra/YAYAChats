@@ -33,9 +33,6 @@ pub(super) enum Submenu {
     Mute,
     /// The tone this chat alone chimes with.
     Tone,
-    /// Recovering this chat's missing messages: recent, today
-    /// only, or the entire chat (fix565).
-    Recover,
 }
 
 /// The chat a menu or question is about, by id, so it shows the chat as it
@@ -84,26 +81,6 @@ pub struct ChatForgotten {
 /// app opens the chat and goes back in it.
 #[derive(Debug, Clone)]
 pub struct EarlierRequested(pub ChatRow);
-
-/// The user asked to recover a chat's missing messages from its
-/// menu: the app opens the chat, rebuilds lost media bubbles
-/// from disk and pages the phone's history back deeper.
-#[derive(Debug, Clone)]
-pub struct RecoverRequested(pub ChatRow);
-
-/// The user asked to sync only today's messages of a chat from
-/// its menu (fix563): the app opens the chat and pages the
-/// phone's history back until before today, then stops.
-#[derive(Debug, Clone)]
-pub struct SyncTodayRequested(pub ChatRow);
-
-/// The user asked to recover a chat's entire history from its
-/// menu (fix565): this chat only, paging the phone back to its
-/// first message, compared against what already stands here —
-/// only new messages are added, nothing current is removed
-/// or overwritten.
-#[derive(Debug, Clone)]
-pub struct RecoverEntireRequested(pub ChatRow);
 
 /// The user asked to add this chat's person to contacts from its
 /// menu: the app opens their profile on the Add to contacts form.
@@ -397,7 +374,6 @@ impl ChatListView {
                             Submenu::Snooze => self.snooze_menu(&row, cx),
                             Submenu::Mute => self.mute_menu(&row, cx),
                             Submenu::Tone => self.tone_menu(&row, cx),
-                            Submenu::Recover => self.recover_menu(&row, cx),
                         };
                         // Flip left when menu and flyout together would
                         // run off the window's right edge, anchoring the
@@ -502,12 +478,6 @@ impl ChatListView {
                     });
                 }
             })
-            .submenu(
-                Icon::ChevronUp,
-                cx.tr("Recover missing messages"),
-                submenu == Some(Submenu::Recover),
-                open_submenu(&view, Submenu::Recover),
-            )
             .action(Icon::Plus, cx.tr("Open in new tab"), {
                 let (view, row) = (view.clone(), row.clone());
                 move |_, cx| {
@@ -688,48 +658,6 @@ impl ChatListView {
             open_submenu(&view, Submenu::Labels),
         );
         self.lasting(menu.separator(), row, cx)
-    }
-
-    /// Recovering this chat's missing messages (fix565): recent
-    /// pages, today only, or the entire chat compared against
-    /// what stands here — new messages added, nothing lost.
-    fn recover_menu(&self, row: &ChatRow, cx: &mut Context<Self>) -> Menu {
-        let view = cx.weak_entity();
-        Menu::new()
-            .action(Icon::ChevronUp, cx.tr("Recover recent messages"), {
-                let (view, row) = (view.clone(), row.clone());
-                move |_, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.close_popup(cx);
-                        this.selected = Some(row.id.clone());
-                        cx.emit(RecoverRequested(row.clone()));
-                    });
-                }
-            })
-            .action(Icon::ChevronUp, cx.tr("Sync today's messages"), {
-                let (view, row) = (view.clone(), row.clone());
-                move |_, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.close_popup(cx);
-                        this.selected = Some(row.id.clone());
-                        cx.emit(SyncTodayRequested(row.clone()));
-                    });
-                }
-            })
-            .action(
-                Icon::ChevronUp,
-                cx.tr("Recover entire chat (this chat only)"),
-                {
-                    let (view, row) = (view.clone(), row.clone());
-                    move |_, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.close_popup(cx);
-                            this.selected = Some(row.id.clone());
-                            cx.emit(RecoverEntireRequested(row.clone()));
-                        });
-                    }
-                },
-            )
     }
 
     /// Whether this chat's files download on their own: the account

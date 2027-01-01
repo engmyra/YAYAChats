@@ -43,8 +43,7 @@ use menu::ChatPopup;
 pub use menu::{
     BubbleChatToggled, ChatForgotten, ChatSoundToggled, ChatTone, ChatToneChosen,
     ChatToneFileChosen, ContactAddRequested, EarlierRequested, LetThroughToggled,
-    LockPasswordRequested, PreviewHiddenToggled, RecoverEntireRequested, RecoverRequested,
-    SyncTodayRequested,
+    LockPasswordRequested, PreviewHiddenToggled,
 };
 use row::{Line, chat_row, folded_row};
 pub use searching::{ChatHit, HitChatsChanged, QueryChanged, SearchChatOpened};
@@ -230,9 +229,6 @@ impl EventEmitter<ChatToneFileChosen> for ChatListView {}
 impl EventEmitter<ChatSoundToggled> for ChatListView {}
 impl EventEmitter<BubbleChatToggled> for ChatListView {}
 impl EventEmitter<EarlierRequested> for ChatListView {}
-impl EventEmitter<RecoverRequested> for ChatListView {}
-impl EventEmitter<SyncTodayRequested> for ChatListView {}
-impl EventEmitter<RecoverEntireRequested> for ChatListView {}
 impl EventEmitter<ContactAddRequested> for ChatListView {}
 impl EventEmitter<LockPasswordRequested> for ChatListView {}
 
