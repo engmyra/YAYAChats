@@ -498,13 +498,112 @@ pub(crate) fn db_key(path: &Path) -> rusqlite::Result<String> {
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     Ok(hex)
 }
+// fix559b: a plaintext store still carries the SQLite header; an
+// encrypted SQLCipher store (random salt) and a new empty file do not.
+fn is_plaintext(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok_and(|()| &header == b"SQLite format 3\0")
+}
 pub(crate) fn apply_key(connection: &Connection, path: &Path) -> rusqlite::Result<()> {
+    // Plaintext store not converted yet (read-only opens, backup
+    // snapshot): readable as-is; MessageStore::open converts it
+    // with sqlcipher_export() (fix559b). PRAGMA rekey cannot encrypt
+    // a plaintext database, it only rekeys an encrypted one.
+    if is_plaintext(path) {
+        return Ok(());
+    }
     let key = db_key(path)?;
     connection.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
-    // Plaintext store from before fix555: encrypt in place.
-    if connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err() {
-        connection.execute_batch(&format!("PRAGMA rekey = \"x'{key}'\";"))?;
+    // Wrong key or corrupt store: fail here instead of opening empty.
+    connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))?;
+    Ok(())
+}
+
+// fix559b: convert a plaintext messages.db (from before fix555) to
+// SQLCipher. PRAGMA rekey refuses plaintext, so export into an
+// encrypted copy with sqlcipher_export(), verify it (integrity,
+// table count, user_version), swap it in keeping the plaintext as
+// backup until the swapped file verifies, then drop the backup so
+// no readable copy is left behind. Any failure leaves the original
+// plaintext store untouched or restored.
+pub(crate) fn ensure_encrypted(path: &Path) -> rusqlite::Result<()> {
+    if !is_plaintext(path) {
+        return Ok(());
     }
+    let key = db_key(path)?;
+    let tmp = path.with_extension("db.encrypted.tmp");
+    let backup = path.with_extension("db.plaintext.bak");
+    let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
+    let sidecar = |base: &Path, suffix: &str| {
+        std::path::PathBuf::from(format!("{}{suffix}", base.display()))
+    };
+    // Stale temp from a crashed conversion: the plaintext original is
+    // still intact, so the temp is safe to drop.
+    for stale in [tmp.clone(), sidecar(&tmp, "-wal"), sidecar(&tmp, "-shm")] {
+        let _ = std::fs::remove_file(stale);
+    }
+    let (tables, user_version) = {
+        let source = Connection::open(path)?;
+        source.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let tables: i64 =
+            source.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+        let user_version: i64 = source.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let application_id: i64 =
+            source.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        let target = tmp.to_string_lossy().replace('\'', "''");
+        source.execute_batch(&format!(
+            "ATTACH DATABASE '{target}' AS encrypted KEY \"x'{key}'\";\
+             SELECT sqlcipher_export('encrypted');\
+             PRAGMA encrypted.user_version = {user_version};\
+             PRAGMA encrypted.application_id = {application_id};\
+             DETACH DATABASE encrypted;"
+        ))?;
+        (tables, user_version)
+    };
+    // Verify the encrypted copy before touching the original.
+    let verify = |candidate: &Path| -> rusqlite::Result<()> {
+        let check = Connection::open(candidate)?;
+        check.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
+        let integrity: String = check.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let count: i64 =
+            check.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+        let version: i64 = check.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if integrity != "ok" || count != tables || version != user_version {
+            return Err(io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "encrypted copy of messages.db failed verification",
+            )));
+        }
+        Ok(())
+    };
+    if let Err(error) = verify(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    for stale in [sidecar(&tmp, "-wal"), sidecar(&tmp, "-shm")] {
+        let _ = std::fs::remove_file(stale);
+    }
+    let _ = std::fs::remove_file(&backup);
+    std::fs::rename(path, &backup).map_err(io)?;
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::rename(&backup, path);
+        return Err(io(error));
+    }
+    // Plaintext WAL/SHM must never be replayed onto the encrypted
+    // file; their contents were checkpointed and exported above.
+    for stale in [sidecar(path, "-wal"), sidecar(path, "-shm")] {
+        let _ = std::fs::remove_file(stale);
+    }
+    if let Err(error) = verify(path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::rename(&backup, path);
+        return Err(error);
+    }
+    // Verified encrypted in place: drop the plaintext backup.
+    let _ = std::fs::remove_file(&backup);
     Ok(())
 }
 // fix556: safe windows-dpapi crate; workspace forbids unsafe.
@@ -526,6 +625,7 @@ pub(crate) struct MessageStore {
 impl MessageStore {
     /// Opens the store at `path`, creating it if needed.
     pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
+        ensure_encrypted(path)?;
         let connection = Connection::open(path)?;
         apply_key(&connection, path)?;
         Self::init(connection)

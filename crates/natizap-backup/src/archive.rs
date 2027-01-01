@@ -64,13 +64,27 @@ pub(crate) fn db_key(path: &Path) -> rusqlite::Result<String> {
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     Ok(hex)
 }
+// fix559b: a plaintext store still carries the SQLite header; an
+// encrypted SQLCipher store (random salt) and a new empty file do not.
+fn is_plaintext(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok_and(|()| &header == b"SQLite format 3\0")
+}
 pub(crate) fn apply_key(connection: &rusqlite::Connection, path: &Path) -> rusqlite::Result<()> {
+    // Plaintext store not converted yet (read-only opens, backup
+    // snapshot): readable as-is; MessageStore::open converts it
+    // with sqlcipher_export() (fix559b). PRAGMA rekey cannot encrypt
+    // a plaintext database, it only rekeys an encrypted one.
+    if is_plaintext(path) {
+        return Ok(());
+    }
     let key = db_key(path)?;
     connection.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
-    // Plaintext store from before fix555: encrypt in place.
-    if connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err() {
-        connection.execute_batch(&format!("PRAGMA rekey = \"x'{key}'\";"))?;
-    }
+    // Wrong key or corrupt store: fail here instead of opening empty.
+    connection.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))?;
     Ok(())
 }
 // fix556: safe windows-dpapi crate; workspace forbids unsafe.
