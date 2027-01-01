@@ -9,6 +9,7 @@
 //! message or media databases. Databases go in as snapshots, so a
 //! backup taken while natizap writes to them is still consistent.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -222,7 +223,12 @@ fn write_archive(
             // fix576: media bytes from the manifest walk above;
             // no second full walk of the media folder just to
             // size the progress bar (index file aside, near exact).
-            let total = kept_bytes(data_dir, Path::new(""), false, None) + media_bytes;
+            // fix579: media copies inside the data folder that
+            // already ride in a download root (same name+size)
+            // are not packed twice.
+            let root_files = root_file_index(&roots);
+            let total = kept_bytes(data_dir, Path::new(""), false, media, None, &root_files)
+                + media_bytes;
             let mut packed = 0_u64;
             progress(0, total);
             add_dir(
@@ -230,8 +236,10 @@ fn write_archive(
                 data_dir,
                 Path::new(""),
                 false,
+                media,
                 Some(&snapshots),
                 None,
+                &root_files,
                 &mut packed,
                 total,
                 progress,
@@ -245,8 +253,10 @@ fn write_archive(
                     root,
                     &Path::new(DOWNLOADS).join(place.to_string()),
                     true,
+                    media,
                     None,
                     Some(data_dir),
+                    &HashSet::new(),
                     &mut packed,
                     total,
                     progress,
@@ -327,22 +337,81 @@ pub(crate) fn media_stats(dir: &Path, skip: Option<&Path>) -> (u64, u64) {
     (files, bytes)
 }
 
+/// fix579: (name, size) of every file in the download roots.
+fn root_file_index(roots: &[PathBuf]) -> HashSet<(String, u64)> {
+    fn walk(dir: &Path, index: &mut HashSet<(String, u64)>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.filter_map(Result::ok) {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => walk(&entry.path(), index),
+                Ok(kind) if kind.is_file() => {
+                    index.insert((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        entry.metadata().map(|m| m.len()).unwrap_or_default(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut index = HashSet::new();
+    for root in roots {
+        walk(root, &mut index);
+    }
+    index
+}
+
+/// fix579: a media file inside the data folder whose name+size
+/// already rides in a download root: the same copy twice.
+fn duplicate_media(relative: &Path, size: u64, root_files: &HashSet<(String, u64)>) -> bool {
+    let parts: Vec<String> = relative
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    let in_media = parts.first().is_some_and(|top| top == "media")
+        || (parts.first().is_some_and(|top| top == ACCOUNTS)
+            && parts.get(2).is_some_and(|name| name == "media"));
+    in_media
+        && parts
+            .last()
+            .is_some_and(|name| root_files.contains(&(name.clone(), size)))
+}
+
 /// How many bytes of `dir` a backup would pack, for progress.
-fn kept_bytes(dir: &Path, relative: &Path, downloads: bool, skip: Option<&Path>) -> u64 {
+fn kept_bytes(
+    dir: &Path,
+    relative: &Path,
+    downloads: bool,
+    media: bool,
+    skip: Option<&Path>,
+    root_files: &HashSet<(String, u64)>,
+) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
     entries
         .filter_map(Result::ok)
         .filter(|entry| {
-            kept(&relative.join(entry.file_name()), downloads)
+            kept(&relative.join(entry.file_name()), downloads, media)
                 && Some(entry.path().as_path()) != skip
         })
         .map(|entry| {
             let inside = relative.join(entry.file_name());
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => kept_bytes(&entry.path(), &inside, downloads, skip),
-                Ok(kind) if kind.is_file() => entry.metadata().map(|m| m.len()).unwrap_or_default(),
+                Ok(kind) if kind.is_dir() => {
+                    kept_bytes(&entry.path(), &inside, downloads, media, skip, root_files)
+                }
+                Ok(kind) if kind.is_file() => {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or_default();
+                    if !downloads && duplicate_media(&inside, size, root_files) {
+                        0
+                    } else {
+                        size
+                    }
+                }
                 _ => 0,
             }
         })
@@ -356,8 +425,10 @@ fn add_dir<W: Write>(
     dir: &Path,
     relative: &Path,
     downloads: bool,
+    media: bool,
     snapshots: Option<&Snapshots>,
     skip: Option<&Path>,
+    root_files: &HashSet<(String, u64)>,
     packed: &mut u64,
     total: u64,
     progress: &dyn Fn(u64, u64),
@@ -367,7 +438,7 @@ fn add_dir<W: Write>(
         let entry = entry.map_err(|error| BackupError::io(dir, error))?;
         let path = entry.path();
         let inside = relative.join(entry.file_name());
-        if !kept(&inside, downloads) || Some(path.as_path()) == skip {
+        if !kept(&inside, downloads, media) || Some(path.as_path()) == skip {
             // A download root can hold the data folder itself
             // (media D:\WA-Data, data D:\WA-Data\YAYAChats):
             // packing it again under downloads would restore
@@ -379,9 +450,14 @@ fn add_dir<W: Write>(
             .map_err(|error| BackupError::io(&path, error))?;
         if kind.is_dir() {
             add_dir(
-                tar, &path, &inside, downloads, snapshots, skip, packed, total, progress,
+                tar, &path, &inside, downloads, media, snapshots, skip, root_files, packed,
+                total, progress,
             )?;
         } else if kind.is_file() {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or_default();
+            if !downloads && duplicate_media(&inside, size, root_files) {
+                continue;
+            }
             let add = |tar: &mut tar::Builder<W>, from: &Path| {
                 tar.append_path_with_name(from, &inside)
                     .map_err(|error| BackupError::io(from, error))
@@ -423,7 +499,7 @@ fn add_dir<W: Write>(
 /// [`LEFT_OUT`] entry for [`DOWNLOADS`] is for a stray folder of
 /// that name inside the data folder — applied to the download
 /// roots themselves it excluded every media file packed.
-fn kept(relative: &Path, downloads: bool) -> bool {
+fn kept(relative: &Path, downloads: bool, media: bool) -> bool {
     let name = relative.to_string_lossy();
     if name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with(".partial") {
         return false;
@@ -438,13 +514,19 @@ fn kept(relative: &Path, downloads: bool) -> bool {
     if LEFT_OUT.iter().any(|left| top == *left) {
         return false;
     }
+    // fix579: database-only means database/settings only. The
+    // data folder's own media/avatars/models/updates rode along
+    // before, so a "database only" backup still held 1.7G.
+    if !media && matches!(top.to_str(), Some("media" | "avatars" | "models" | "updates")) {
+        return false;
+    }
     // Each account after the first keeps its data in a folder of its own,
     // laid out as the data folder is.
     if top == ACCOUNTS {
         return match parts.next() {
             None => true,
             Some(Component::Normal(_)) => {
-                parts.as_path().as_os_str().is_empty() || kept(parts.as_path(), false)
+                parts.as_path().as_os_str().is_empty() || kept(parts.as_path(), false, media)
             }
             Some(_) => false,
         };
@@ -484,8 +566,29 @@ fn download_roots(data_dir: &Path) -> Vec<PathBuf> {
     }
     roots.extend(default_download_root());
     roots.retain(|root| root.is_dir() && !root.starts_with(data_dir));
-    roots.dedup();
-    roots
+    // fix579: the same folder named twice (chosen + default, or
+    // one root inside another) packed its media twice: 1G of
+    // media made a 2.3G backup. Canonicalise, drop duplicates
+    // and roots already inside an earlier root.
+    fn norm(root: &Path) -> String {
+        root.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    }
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let key = norm(&root);
+        if unique
+            .iter()
+            .any(|kept| key == norm(kept) || key.starts_with(&format!("{}\\", norm(kept))))
+        {
+            continue;
+        }
+        unique.retain(|kept| !norm(kept).starts_with(&format!("{key}\\")));
+        unique.push(root);
+    }
+    unique
 }
 
 /// The default download root: `YAYAChats` in the system's Downloads
@@ -1883,7 +1986,7 @@ mod tests {
     fn kept_names(names: &[&str]) -> Vec<String> {
         names
             .iter()
-            .filter(|name| kept(Path::new(name), false))
+            .filter(|name| kept(Path::new(name), false, true))
             .map(ToString::to_string)
             .collect()
     }
@@ -1962,6 +2065,26 @@ mod tests {
     }
 
     #[test]
+    fn database_only_keeps_no_media_folders() {
+        // fix579: media/avatars/models/updates inside the data
+        // folder (and each account's) stay out; databases and
+        // settings stay in.
+        for name in [
+            "media/A.jpg",
+            "avatars/a.jpg",
+            "models/ggml.bin",
+            "updates/pkg.bin",
+            "accounts/2/media/thumbs/C.jpg",
+            "accounts/2/models/m.bin",
+        ] {
+            assert!(!kept(Path::new(name), false, false), "{name}");
+        }
+        for name in ["messages.db", "themes.conf", "accounts/2/chats.db"] {
+            assert!(kept(Path::new(name), false, false), "{name}");
+        }
+    }
+
+    #[test]
     fn download_roots_keep_media_and_index_but_not_backups() {
         let names = [
             "yayachats-downloads/0/+260/Chat/2026-12-20/Download/a.jpg",
@@ -1971,12 +2094,12 @@ mod tests {
         ];
         let held: Vec<&str> = names
             .iter()
-            .filter(|name| kept(Path::new(name), true))
+            .filter(|name| kept(Path::new(name), true, true))
             .copied()
             .collect();
         assert_eq!(held, names[..2]);
         // The same names in the data folder stay left out.
-        assert!(!kept(Path::new(names[0]), false));
+        assert!(!kept(Path::new(names[0]), false, true));
     }
 
     #[test]
