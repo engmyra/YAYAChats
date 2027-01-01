@@ -167,8 +167,18 @@ fn write_archive(
     progress: &dyn Fn(u64, u64),
 ) -> Result<(), BackupError> {
     let file = File::create(partial).map_err(|error| BackupError::io(partial, error))?;
-    let sealed = sealer.seal(BufWriter::new(file))?;
-    let mut tar = tar::Builder::new(GzEncoder::new(sealed, Compression::fast()));
+    // fix576: 1 MiB buffers (8 KiB default meant a syscall storm
+    // through age+gzip), and no gzip work on a media backup:
+    // photos/video/audio are already compressed, deflating them
+    // again was pure CPU. Database-only/settings backups keep
+    // fast compression, where it pays. Restore reads either.
+    let sealed = sealer.seal(BufWriter::with_capacity(1 << 20, file))?;
+    let compression = if kind == Kind::Full && media {
+        Compression::none()
+    } else {
+        Compression::fast()
+    };
+    let mut tar = tar::Builder::new(GzEncoder::new(sealed, compression));
     // fix574: media off packs no download roots: database and
     // settings only. The folder stays where it is; restore
     // chooses it again and the index relinks automatically.
@@ -183,8 +193,10 @@ fn write_archive(
         data_dir.display(),
         if media { "on" } else { "off" }
     );
+    let mut media_bytes = 0_u64;
     for (place, root) in roots.iter().enumerate() {
         let (files, bytes) = media_stats(root, Some(data_dir));
+        media_bytes += bytes;
         manifest.push_str(&format!("download_root_{place}={}\n", root.display()));
         manifest.push_str(&format!("download_files_{place}={files}\n"));
         manifest.push_str(&format!("download_bytes_{place}={bytes}\n"));
@@ -207,19 +219,10 @@ fn write_archive(
     match kind {
         Kind::Full => {
             let snapshots = Snapshots::new()?;
-            let total = kept_bytes(data_dir, Path::new(""), false, None)
-                + roots
-                    .iter()
-                    .enumerate()
-                    .map(|(place, root)| {
-                        kept_bytes(
-                            root,
-                            &Path::new(DOWNLOADS).join(place.to_string()),
-                            true,
-                            Some(data_dir),
-                        )
-                    })
-                    .sum::<u64>();
+            // fix576: media bytes from the manifest walk above;
+            // no second full walk of the media folder just to
+            // size the progress bar (index file aside, near exact).
+            let total = kept_bytes(data_dir, Path::new(""), false, None) + media_bytes;
             let mut packed = 0_u64;
             progress(0, total);
             add_dir(
@@ -667,7 +670,7 @@ pub(crate) fn unpack(
     let unpacked = File::open(backup)
         .map_err(|error| BackupError::io(backup, error))
         .and_then(|file| {
-            opener.open(BufReader::new(Counting {
+            opener.open(BufReader::with_capacity(1 << 20, Counting {
                 inner: file,
                 read: 0,
                 total,
@@ -800,8 +803,10 @@ fn extract(
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(|e| BackupError::io(parent, e))?;
             }
-            let mut file = File::create(&dest).map_err(|e| BackupError::io(&dest, e))?;
+            let file = File::create(&dest).map_err(|e| BackupError::io(&dest, e))?;
+            let mut file = BufWriter::with_capacity(1 << 20, file);
             std::io::copy(&mut entry, &mut file).map_err(|_| BackupError::Damaged)?;
+            file.flush().map_err(|e| BackupError::io(&dest, e))?;
         }
         // Links and devices in a backup are never followed or made.
     }
@@ -846,8 +851,10 @@ fn place_media_direct(
         fs::create_dir_all(parent).map_err(|e| BackupError::io(parent, e))?;
     }
     if !dest.exists() {
-        let mut file = File::create(dest).map_err(|e| BackupError::io(dest, e))?;
+        let file = File::create(dest).map_err(|e| BackupError::io(dest, e))?;
+        let mut file = BufWriter::with_capacity(1 << 20, file);
         std::io::copy(entry, &mut file).map_err(|_| BackupError::Damaged)?;
+        file.flush().map_err(|e| BackupError::io(dest, e))?;
         return Ok(());
     }
     // A name already taken: spool beside it in the same folder (the
@@ -856,15 +863,20 @@ fn place_media_direct(
     let spool = dest.with_extension(format!("restore-spool-{}", std::process::id()));
     let _ = fs::remove_file(&spool);
     let spooled = (|| {
-        let mut file = File::create(&spool).map_err(|e| BackupError::io(&spool, e))?;
+        let file = File::create(&spool).map_err(|e| BackupError::io(&spool, e))?;
+        let mut file = BufWriter::with_capacity(1 << 20, file);
         std::io::copy(entry, &mut file).map_err(|_| BackupError::Damaged)?;
+        file.flush().map_err(|e| BackupError::io(&spool, e))?;
         Ok::<(), BackupError>(())
     })();
     if let Err(error) = spooled {
         let _ = fs::remove_file(&spool);
         return Err(error);
     }
-    if hash_file(&spool) == hash_file(dest) && hash_file(dest).is_some() {
+    // fix576: hash each file once (dest was hashed twice, the
+    // spool again for every numbered name checked).
+    let spool_hash = hash_file(&spool);
+    if spool_hash.is_some() && spool_hash == hash_file(dest) {
         let _ = fs::remove_file(&spool);
         return Ok(());
     }
@@ -879,7 +891,7 @@ fn place_media_direct(
         if !numbered.exists() {
             break;
         }
-        if hash_file(&numbered) == hash_file(&spool) && hash_file(&spool).is_some() {
+        if spool_hash.is_some() && hash_file(&numbered) == spool_hash {
             let _ = fs::remove_file(&spool);
             return Ok(());
         }
@@ -964,13 +976,13 @@ impl<R: std::io::Read> std::io::Read for Counting<'_, R> {
 pub(crate) fn verify(backup: &Path, sealer: &Sealer) -> Result<(), BackupError> {
     let file = File::open(backup).map_err(|error| BackupError::io(backup, error))?;
     let Some(password) = sealer.password() else {
-        return if crate::key::header_matches(BufReader::new(file), false) {
+        return if crate::key::header_matches(BufReader::with_capacity(1 << 20, file), false) {
             Ok(())
         } else {
             Err(BackupError::Damaged)
         };
     };
-    let opened = Opener::Password(password.to_owned()).open(BufReader::new(file))?;
+    let opened = Opener::Password(password.to_owned()).open(BufReader::with_capacity(1 << 20, file))?;
     let mut archive = tar::Archive::new(GzDecoder::new(opened));
     let mut entries = archive.entries().map_err(|_| BackupError::Damaged)?;
     let mut first = true;
