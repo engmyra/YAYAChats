@@ -172,10 +172,35 @@ pub(crate) enum Kind {
 impl Kind {
     pub(crate) const ALL: [Self; 2] = [Self::Full, Self::Light];
 
+    /// fix590: DB only is not a full backup, so the kind alone
+    /// is just the DB backup; `label` says whether media is in.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Full => "Full backup",
+            Self::Full => "DB backup",
             Self::Light => "Settings backup",
+        }
+    }
+
+    /// fix590: what a new backup of this kind holds, by the
+    /// media choice: DB & Media, or DB only (not full).
+    pub(crate) fn label(self, media: bool) -> &'static str {
+        match (self, media) {
+            (Self::Full, true) => "DB & Media backup",
+            (Self::Full, false) => "DB only backup",
+            (Self::Light, _) => "Settings backup",
+        }
+    }
+
+    /// fix590: what a backup file holds, by its name (fix589):
+    /// a DB only file never lists as full/DB & Media. Older
+    /// `full` names packed media, so they read DB & Media.
+    pub(crate) fn name_of(file: &str) -> &'static str {
+        if file.starts_with("yayachats-DB-") {
+            "DB only backup"
+        } else if Self::of_name(file) == Self::Light {
+            "Settings backup"
+        } else {
+            "DB & Media backup"
         }
     }
 
@@ -330,7 +355,7 @@ impl Encryption {
 }
 
 /// The backup settings.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Preferences {
     /// Where backups are written.
     pub(crate) folder: Option<PathBuf>,
@@ -364,6 +389,29 @@ pub(crate) struct Preferences {
     pub(crate) keep: usize,
 }
 
+impl Default for Preferences {
+    /// fix590: a new user starts on DB & Media; DB only is a
+    /// choice they make, never the starting point.
+    fn default() -> Self {
+        Self {
+            folder: None,
+            destination: Destination::default(),
+            encryption: Encryption::default(),
+            schedule: Schedule::default(),
+            light_schedule: Schedule::default(),
+            schedule_time: DayTime::default(),
+            light_schedule_time: DayTime::default(),
+            schedule_day: Weekday::default(),
+            light_schedule_day: Weekday::default(),
+            media: true,
+            lock: None,
+            last: None,
+            last_light: None,
+            keep: 0,
+        }
+    }
+}
+
 impl Preferences {
     /// The keep count, clamped to 1..=4; 0 (never set) reads as
     /// the default 2, so pruning can never delete everything.
@@ -375,10 +423,7 @@ impl Preferences {
 impl Preferences {
     /// Reads the file's `text`; unknown and garbled lines keep defaults.
     pub(crate) fn parse(text: &str) -> Self {
-        let mut preferences = Self {
-            media: true,
-            ..Self::default()
-        };
+        let mut preferences = Self::default();
         for (key, value) in text
             .lines()
             .filter_map(|line| line.split_once('='))
@@ -703,6 +748,18 @@ mod tests {
         // ordered by when they were taken, not by the label.
         assert_eq!(Kind::Full.file_prefix(false), "yayachats-DB-");
         assert_eq!(Kind::Full.file_prefix(true), "yayachats-DB+media-");
+        // fix590: labels, and DB only never reads as full.
+        assert_eq!(Kind::Full.label(true), "DB & Media backup");
+        assert_eq!(Kind::Full.label(false), "DB only backup");
+        assert_eq!(
+            Kind::name_of("yayachats-DB-2027-01-01-16-15-43.yayachats-backup"),
+            "DB only backup"
+        );
+        assert_eq!(
+            Kind::name_of("yayachats-DB+media-2027-01-01-16-15-43.yayachats-backup"),
+            "DB & Media backup"
+        );
+        assert!(Preferences::default().media, "new users: DB & Media");
         assert_eq!(Kind::Light.file_prefix(true), "yayachats-settings-");
         for name in [
             "yayachats-DB-2027-01-01-16-15-43.yayachats-backup",

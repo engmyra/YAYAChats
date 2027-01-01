@@ -236,7 +236,7 @@ impl Backups {
                         if now() < backups.retry_after {
                             backups.note_schedule(format!(
                                 "backup due ({}) but the last try failed; trying again after {}",
-                                kind.name(),
+                                kind.label(backups.preferences.media),
                                 chrono::DateTime::from_timestamp(backups.retry_after, 0)
                                     .map(|at| at
                                         .with_timezone(&chrono::Local)
@@ -247,13 +247,16 @@ impl Backups {
                         } else if let Some(reason) = backups.not_ready_reason() {
                             backups.note_schedule(format!(
                                 "backup due ({}) but cannot run: {reason}",
-                                kind.name()
+                                kind.label(backups.preferences.media)
                             ));
                             backups.activity = Activity::Failed(reason.into());
                             cx.notify();
                         } else {
                             backups
-                                .note_schedule(format!("backup due ({}): starting", kind.name()));
+                                .note_schedule(format!(
+                                    "backup due ({}): starting",
+                                    kind.label(backups.preferences.media)
+                                ));
                             backups.back_up_scheduled(kind, cx);
                         }
                     } else {
@@ -933,10 +936,15 @@ impl Backups {
                                     tracing::info!(size, ?kind, "backed up");
                                     natizap_ui::log_note(&format!(
                                         "backup done ({}): {size} bytes",
-                                        kind.name()
+                                        kind.label(backups.preferences.media)
                                     ));
-                                    backups.finished_banner =
-                                        Some(format!("{} finished", kind.name()).into());
+                                    backups.finished_banner = Some(
+                                        format!(
+                                            "{} finished",
+                                            kind.label(backups.preferences.media)
+                                        )
+                                        .into(),
+                                    );
                                     backups.change(cx, |preferences| match kind {
                                         Kind::Full => preferences.last = Some(now()),
                                         Kind::Light => {

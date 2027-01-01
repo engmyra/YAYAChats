@@ -560,7 +560,7 @@ impl BackupSettings {
         page = page
             .child(row(
                 cx.tr("Backups to keep"),
-                cx.tr("Of each kind, full and settings. Older ones are deleted after a new backup. Maximum 4."),
+                cx.tr("Of each kind: DB backup (DB only and DB & Media together) and settings. Older ones are deleted after a new backup. Maximum 4."),
                 theme,
             ))
             .child(
@@ -584,63 +584,28 @@ impl BackupSettings {
                             })
                     })),
             );
-        // fix574: full backup with media, or database/settings
-        // only. Off warns plainly: media is not in the backup and
-        // the folder must be kept saved; after restore it is
-        // chosen again and the index relinks it automatically.
-        let media_entity = self.backups.clone();
-        page = page
-            .child(row(
-                cx.tr("Full backup includes"),
-                if preferences.media {
-                    cx.tr("Database, settings and the media/download folder.")
-                } else {
-                    cx.tr("Warning: database and settings only. Media will NOT be restored from this backup - keep your media/download folder saved. After restoring, choose that folder again and it relinks automatically.")
-                },
-                theme,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children([(true, "With media"), (false, "Database only")].map(
-                        |(media, label)| {
-                            let backups = media_entity.clone();
-                            Button::new(SharedString::from(format!(
-                                "backup-media-{media}"
-                            )))
-                            .label(cx.tr(label))
-                            .variant(if media == preferences.media {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .on_click(move |_, _, cx| {
-                                backups.update(cx, |backups, cx| {
-                                    backups.set_media(media, cx);
-                                });
-                            })
-                        },
-                    )),
-            );
         for kind in Kind::ALL {
             let chosen = match kind {
                 Kind::Full => preferences.schedule,
                 Kind::Light => preferences.light_schedule,
             };
             let detail = match kind {
-                Kind::Full => cx.tr(
-                    "Everything: all accounts, messages, media, recordings, models \
-                     and settings. Only the login keys stay out, so restoring \
+                Kind::Full if preferences.media => cx.tr(
+                    "DB & Media: all accounts, messages, settings and the \
+                     media folder. Only the login keys stay out, so restoring \
                      links again with a QR code.",
+                ),
+                Kind::Full => cx.tr(
+                    "DB only (not a full backup): database and settings, no \
+                     media. Keep the media folder saved; after restoring, \
+                     choose it again and it relinks automatically.",
                 ),
                 Kind::Light => cx.tr(
                     "Settings only: preferences, themes, notes, labels, scheduled \
                      messages. No messages or media, so it stays small.",
                 ),
             };
-            page = page.child(row(cx.tr(kind.name()), detail, theme)).child(
+            page = page.child(row(cx.tr(kind.label(preferences.media)), detail, theme)).child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -948,6 +913,47 @@ impl BackupSettings {
             page = page.child(row(status, SharedString::default(), theme));
         }
         page = page.children(progress.map(|progress| progress_bar(progress, theme)));
+        // fix590: DB & Media (default for new users), or DB only;
+        // DB only is not a full backup. fix574: database/settings
+        // only. Off warns plainly: media is not in the backup and
+        // the folder must be kept saved; after restore it is
+        // chosen again and the index relinks it automatically.
+        let media_entity = self.backups.clone();
+        page = page
+            .child(row(
+                cx.tr("Backup includes"),
+                if preferences.media {
+                    cx.tr("Database, settings and the media/download folder.")
+                } else {
+                    cx.tr("Warning: database and settings only. Media will NOT be restored from this backup - keep your media/download folder saved. After restoring, choose that folder again and it relinks automatically.")
+                },
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children([(true, "DB & Media"), (false, "DB only")].map(
+                        |(media, label)| {
+                            let backups = media_entity.clone();
+                            Button::new(SharedString::from(format!(
+                                "backup-media-{media}"
+                            )))
+                            .label(cx.tr(label))
+                            .variant(if media == preferences.media {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(move |_, _, cx| {
+                                backups.update(cx, |backups, cx| {
+                                    backups.set_media(media, cx);
+                                });
+                            })
+                        },
+                    )),
+            );
         for kind in Kind::ALL {
             let last = match preferences.last_of(kind) {
                 Some(last) => fill(cx.tr("Last backup: {when}"), &[("when", &when(last))]),
@@ -957,7 +963,7 @@ impl BackupSettings {
                 row(
                     fill(
                         cx.tr("{kind} — {last}"),
-                        &[("kind", cx.tr(kind.name())), ("last", &last)],
+                        &[("kind", cx.tr(kind.label(preferences.media))), ("last", &last)],
                     ),
                     SharedString::default(),
                     theme,
@@ -970,7 +976,7 @@ impl BackupSettings {
                         Button::new(SharedString::from(format!("backup-now-{}", kind.key())))
                             .label(fill(
                                 cx.tr("Back up {kind} now"),
-                                &[("kind", cx.tr(kind.name()))],
+                                &[("kind", cx.tr(kind.label(preferences.media)))],
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.backups
@@ -1064,7 +1070,7 @@ impl BackupSettings {
                     backup.name.clone(),
                     format!(
                         "{} · {} · {}",
-                        cx.tr(backup.kind().name()),
+                        cx.tr(Kind::name_of(&backup.name)),
                         size_text(backup.size),
                         backup.modified
                     ),
@@ -1465,9 +1471,11 @@ impl BackupSettings {
                         )
                     } else {
                         cx.tr(
-                            "A full backup replaces everything here but the login; a settings \
-                             backup replaces only the settings. Restoring before linking \
-                             works too; after the restart, link again with the QR code.",
+                            "A DB & Media backup replaces everything here but the login; \
+                             a DB only backup replaces the database and settings, and \
+                             the media folder is chosen again after. A settings backup \
+                             replaces only the settings. Restoring before linking works \
+                             too; after the restart, link again with the QR code.",
                         )
                     },
                     theme,
@@ -1484,7 +1492,7 @@ impl BackupSettings {
                     row(
                         fill(cx.tr("Restore a {kind}"), &[("kind", cx.tr(kind.name()))]),
                         match kind {
-                            Kind::Full => cx.tr("Chats, messages, media and settings"),
+                            Kind::Full => cx.tr("A DB & Media or DB only backup file"),
                             Kind::Light => cx.tr("Settings, notes and labels only"),
                         },
                         theme,
@@ -1661,10 +1669,14 @@ impl Render for BackupSettings {
                     .text_color(rgb(theme.muted))
                     .child(cx.tr("Back up your history")),
             )
-            .child(self.key_section(theme, cx))
+            // fix590 arrange: back up now (with the DB & Media /
+            // DB only choice) first, then where/when, encryption,
+            // cloud list, settings zip, restore last.
+            .child(self.now_section(theme, cx))
             .child(div().px_5().py_1().child(separator(theme)))
             .child(self.where_and_when(cx))
-            .child(self.now_section(theme, cx))
+            .child(div().px_5().py_1().child(separator(theme)))
+            .child(self.key_section(theme, cx))
             .children(self.cloud_section(theme, cx).map(|cloud| {
                 div()
                     .flex()
