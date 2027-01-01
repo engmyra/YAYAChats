@@ -111,7 +111,11 @@ tikv-jemallocator = { version = "0.6", default-features = false, features = ["ba
 # Must share libsqlite3-sys with whatsapp-rust's SQLite store, through
 # diesel. Bundled: SQLite is built in rather than looked for on the system,
 # where Windows has none to link and the Linux packages depend on none.
-rusqlite = { version = "0.39", features = ["bundled-sqlcipher-vendored-openssl"] } # fix555 SQLCipher
+# fix558b: SQLCipher on LibTomCrypt, built by natizap-backup's build.rs from
+# sqlcipher-src; no vendored OpenSSL (its NMAKE build fails on Windows).
+rusqlite = { version = "0.39", features = ["sqlcipher", "modern_sqlite"] }
+cc = "1.2"
+sqlcipher-src = "=420.0.0"
 # Reads which natizap release is the newest.
 semver = "1"
 serde = { version = "1", features = ["derive"] }

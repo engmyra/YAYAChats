@@ -28,5 +28,9 @@ ureq.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-dpapi.workspace = true
 
+[build-dependencies]
+cc.workspace = true
+sqlcipher-src.workspace = true
+
 [lints]
 workspace = true
