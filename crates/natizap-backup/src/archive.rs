@@ -141,10 +141,11 @@ pub(crate) fn pack(
     out: &Path,
     sealer: &Sealer,
     kind: Kind,
+    media: bool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<u64, BackupError> {
     let partial = out.with_extension("partial");
-    let written = write_archive(data_dir, &partial, sealer, kind, progress).and_then(|()| {
+    let written = write_archive(data_dir, &partial, sealer, kind, media, progress).and_then(|()| {
         fs::rename(&partial, out).map_err(|error| BackupError::io(out, error))?;
         fs::metadata(out)
             .map(|metadata| metadata.len())
@@ -162,20 +163,25 @@ fn write_archive(
     partial: &Path,
     sealer: &Sealer,
     kind: Kind,
+    media: bool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<(), BackupError> {
     let file = File::create(partial).map_err(|error| BackupError::io(partial, error))?;
     let sealed = sealer.seal(BufWriter::new(file))?;
     let mut tar = tar::Builder::new(GzEncoder::new(sealed, Compression::fast()));
-    let roots = if kind == Kind::Full {
+    // fix574: media off packs no download roots: database and
+    // settings only. The folder stays where it is; restore
+    // chooses it again and the index relinks automatically.
+    let roots = if kind == Kind::Full && media {
         download_roots(data_dir)
     } else {
         Vec::new()
     };
     let mut manifest = format!(
-        "format={FORMAT}\nkind={}\ndata_dir={}\n",
+        "format={FORMAT}\nkind={}\ndata_dir={}\nmedia={}\n",
         kind.key(),
-        data_dir.display()
+        data_dir.display(),
+        if media { "on" } else { "off" }
     );
     for (place, root) in roots.iter().enumerate() {
         let (files, bytes) = media_stats(root, Some(data_dir));
@@ -189,7 +195,7 @@ fn write_archive(
             "full backup packs this media folder"
         );
     }
-    if kind == Kind::Full && roots.is_empty() {
+    if kind == Kind::Full && media && roots.is_empty() {
         tracing::warn!("full backup packs no media folder: none chosen and no default");
     }
     let mut header = tar::Header::new_gnu();
@@ -689,6 +695,11 @@ pub(crate) fn unpack(
             // a backup made here never holds them, and one made
             // elsewhere must not smuggle them in.
             strip_left_out(&unpacking);
+            if !manifest.media {
+                tracing::warn!(
+                    "database-only backup: media not included; choose the saved media/download folder after restore, index relinks automatically"
+                );
+            }
             if manifest.kind == Kind::Light {
                 // A settings backup may hold only the allowlisted
                 // settings entries, and this computer's lock password
@@ -708,7 +719,7 @@ pub(crate) fn unpack(
     }
     if stats.0 == 0 {
         tracing::warn!(
-            "this backup contains no media files; restored chats will have no restored media"
+            "database-only backup restored: media not in backup; choose the saved media/download folder and the index relinks it automatically"
         );
     } else {
         tracing::info!(
@@ -1000,6 +1011,9 @@ struct Manifest {
     /// The download roots packed, in the order they ride under
     /// [`DOWNLOADS`]; empty in backups from before they were packed.
     download_roots: Vec<PathBuf>,
+    /// fix574: false in a database-only backup (media left out
+    /// on purpose); older backups read as true.
+    media: bool,
 }
 
 impl Manifest {
@@ -1008,11 +1022,13 @@ impl Manifest {
         let mut data_dir = None;
         let mut kind = Kind::Full;
         let mut download_roots: Vec<(usize, PathBuf)> = Vec::new();
+        let mut media = true;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "format" => format = value.parse::<u32>().ok(),
                 "data_dir" => data_dir = Some(PathBuf::from(value)),
                 "kind" if value == Kind::Light.key() => kind = Kind::Light,
+                "media" => media = value != "off",
                 _ => {
                     if let Some(place) = key
                         .strip_prefix("download_root_")
@@ -1030,6 +1046,7 @@ impl Manifest {
             data_dir: data_dir?,
             kind,
             download_roots: download_roots.into_iter().map(|(_, root)| root).collect(),
+            media,
         })
     }
 }
@@ -1527,6 +1544,7 @@ fn finish_into(
                 data_dir: data_dir.to_owned(),
                 kind: Kind::Full,
                 download_roots: vec![data_dir.to_owned(); places],
+                media: true,
             }
         });
     // The manifest stays until the restore is whole: deleting
@@ -2012,7 +2030,7 @@ mod tests {
         let (key, lock) = BackupKey::generate();
         let backup = root.join("one.natizap-backup");
         // Written while the store is open, its last write still in the journal.
-        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, true, &|_, _| {})?;
         drop(database);
         let (wrong, _) = BackupKey::generate();
         assert!(matches!(
@@ -2077,7 +2095,7 @@ mod tests {
 
         let (key, lock) = BackupKey::generate();
         let backup = root.join("one.yayachats-backup");
-        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, true, &|_, _| {})?;
         // Media extracts direct to the chosen root at unpack time:
         // already there before the restart placement, and nothing
         // staged under restore.pending.
@@ -2163,7 +2181,7 @@ mod tests {
 
         let (key, lock) = BackupKey::generate();
         let backup = root.join("one.yayachats-backup");
-        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, &|_, _| {})?;
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Full, true, &|_, _| {})?;
         // The pairing screen after the log out: mark still there.
         fs::write(new.join("logged-out"), b"delete_downloads=no\n")?;
         unpack(
@@ -2218,7 +2236,7 @@ mod tests {
 
         let (key, lock) = BackupKey::generate();
         let backup = root.join("natizap-settings-x.natizap-backup");
-        pack(&old, &backup, &Sealer::Key(lock), Kind::Light, &|_, _| {})?;
+        pack(&old, &backup, &Sealer::Key(lock), Kind::Light, true, &|_, _| {})?;
         unpack(&backup, &Opener::Key(key), &new, None, &|_, _, _| {})?;
         assert!(finish(&new)?);
         assert_eq!(fs::read(new.join("crm.conf"))?, b"notes");

@@ -327,8 +327,10 @@ pub(crate) struct Preferences {
     pub(crate) schedule_day: Weekday,
     /// The day a weekly settings backup runs.
     pub(crate) light_schedule_day: Weekday,
-    /// Kept from when media could be left out: a full backup now
-    /// always includes everything, so this no longer changes anything.
+    /// fix574: whether a full backup packs the download/media
+    /// folders. Off = database and settings only; the media folder
+    /// itself must be kept saved and chosen again after restore,
+    /// where the media index relinks it automatically.
     pub(crate) media: bool,
     /// The public half of the backup key, once there is one.
     pub(crate) lock: Option<Lock>,

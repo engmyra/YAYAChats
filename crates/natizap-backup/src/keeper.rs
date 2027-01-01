@@ -464,6 +464,10 @@ impl Backups {
         });
     }
 
+    pub(crate) fn set_media(&mut self, media: bool, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| preferences.media = media);
+    }
+
     pub(crate) fn set_keep(&mut self, keep: usize, cx: &mut Context<Self>) {
         self.change(cx, |preferences| preferences.keep = keep.clamp(1, 4));
     }
@@ -562,11 +566,12 @@ impl Backups {
             self.running_kind = None;
             return;
         };
-        let (data_dir, destination, folder, kept) = (
+        let (data_dir, destination, folder, kept, media) = (
             self.data_dir.clone(),
             self.preferences.destination,
             self.preferences.folder.clone(),
             self.preferences.kept(),
+            self.preferences.media,
         );
         self.run(cx, Stage::Packing, move |report| {
             // A cloud sign-in that expired fails here, in a
@@ -599,7 +604,7 @@ impl Backups {
                     folder.join(&name)
                 }
             };
-            let size = archive::pack(&data_dir, &out, &sealer, kind, &|done, total| {
+            let size = archive::pack(&data_dir, &out, &sealer, kind, media, &|done, total| {
                 report(Progress {
                     stage: Stage::Packing,
                     done,
@@ -666,7 +671,7 @@ impl Backups {
                 chrono::Local::now().format("%Y-%m-%d-%H%M%S")
             );
             let out = folder.join(&name);
-            let size = archive::pack(&data_dir, &out, &sealer, Kind::Full, &|done, total| {
+            let size = archive::pack(&data_dir, &out, &sealer, Kind::Full, true, &|done, total| {
                 report(Progress {
                     stage: Stage::Packing,
                     done,

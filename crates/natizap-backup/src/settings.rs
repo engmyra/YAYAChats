@@ -584,6 +584,46 @@ impl BackupSettings {
                             })
                     })),
             );
+        // fix574: full backup with media, or database/settings
+        // only. Off warns plainly: media is not in the backup and
+        // the folder must be kept saved; after restore it is
+        // chosen again and the index relinks it automatically.
+        let media_entity = self.backups.clone();
+        page = page
+            .child(row(
+                cx.tr("Full backup includes"),
+                if preferences.media {
+                    cx.tr("Database, settings and the media/download folder.")
+                } else {
+                    cx.tr("Warning: database and settings only. Media will NOT be restored from this backup - keep your media/download folder saved. After restoring, choose that folder again and it relinks automatically.")
+                },
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children([(true, "With media"), (false, "Database only")].map(
+                        |(media, label)| {
+                            let backups = media_entity.clone();
+                            Button::new(SharedString::from(format!(
+                                "backup-media-{media}"
+                            )))
+                            .label(cx.tr(label))
+                            .variant(if media == preferences.media {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(move |_, _, cx| {
+                                backups.update(cx, |backups, cx| {
+                                    backups.set_media(media, cx);
+                                });
+                            })
+                        },
+                    )),
+            );
         for kind in Kind::ALL {
             let chosen = match kind {
                 Kind::Full => preferences.schedule,
