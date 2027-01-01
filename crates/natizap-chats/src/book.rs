@@ -295,15 +295,21 @@ impl Chat {
         // preview is taken below.
         let held_a_message = other.preview.is_some() || other.active_at != 0;
         // A count collected under one address for messages the
-        // other address's row was already read past here is
-        // stale: adding it resurrects a badge read away before
-        // the two addresses were linked.
+        // other address's row was already read past — here, or
+        // on the phone while the app was away (fix591: the
+        // mark-read landed under one address, the message
+        // under the other) — is stale: adding it resurrects a
+        // badge read away before the two addresses were linked.
         let other_at = other.preview.as_ref().map(|preview| preview.sent_at);
         let self_at = self.preview.as_ref().map(|preview| preview.sent_at);
-        let other_read_here =
-            other_at.is_some_and(|at| self.read_here_until.is_some_and(|until| until >= at));
-        let self_read_here =
-            self_at.is_some_and(|at| other.read_here_until.is_some_and(|until| until >= at));
+        let other_read_here = other_at.is_some_and(|at| {
+            self.read_here_until.is_some_and(|until| until >= at)
+                || self.read_until.is_some_and(|until| until >= at)
+        });
+        let self_read_here = self_at.is_some_and(|at| {
+            other.read_here_until.is_some_and(|until| until >= at)
+                || other.read_until.is_some_and(|until| until >= at)
+        });
         self.subject = self.subject.take().or(other.subject);
         if let Some(preview) = other.preview {
             self.show(preview);
@@ -621,6 +627,14 @@ pub(crate) struct ChatBook {
     /// restore from the persisted favorite chats until the
     /// phone's list next arrives.
     favorites: Vec<ChatId>,
+    /// Message ids the phone read before those messages filed
+    /// here (fix591): at connect the read-elsewhere receipt can
+    /// land ahead of the offline message it covers, and judging
+    /// it only against the preview standing then forgot it, so
+    /// the message filed unread although the phone had read it.
+    /// Memory only, bounded per chat; the receipt it guards
+    /// against is replayed per connect.
+    read_elsewhere_ids: HashMap<ChatId, Vec<String>>,
     dirty: Dirty,
 }
 
@@ -680,6 +694,7 @@ impl ChatBook {
             archive_skip_logged: HashSet::new(),
             pin_counts: (0, 0, 0),
             favorites: Vec::new(),
+            read_elsewhere_ids: HashMap::new(),
             dirty: Dirty {
                 chats: phantom.into_iter().collect(),
                 ..Dirty::default()
@@ -1026,8 +1041,7 @@ impl ChatBook {
                     // older than the latest known one while the
                     // conversation's own activity time is current: its
                     // unread count is then the phone's current count
-                    // and may raise (recover) the counter, though it
-                    // never clears on that evidence alone.
+                    // and stands as sent, clearing included (fix591).
                     let current_by_activity = known_at
                         .is_some_and(|known| history.active_at >= known && snapshot_at < known_at);
                     // Read here past everything this snapshot
@@ -1070,7 +1084,29 @@ impl ChatBook {
                     }
                     match (snapshot_at, known_at) {
                         (Some(_), Some(_)) if current_by_activity => {
-                            if !read_here {
+                            // A current snapshot counting none
+                            // unread is the phone saying the chat
+                            // was read there while this app was
+                            // away (fix591): its included tail may
+                            // stop short of the latest message, but
+                            // its activity time evidences that
+                            // message, so the zero stands and
+                            // clears. Raise-only kept the badge
+                            // forever when no live receipt came.
+                            if history_unread == Some(0)
+                                && history.marked_unread != Some(true)
+                            {
+                                if chat.unread > 0 {
+                                    natizap_ui::log_note(
+                                        "phone read cleared unread: history snapshot counts none",
+                                    );
+                                }
+                                chat.unread = 0;
+                                if history.marked_unread == Some(false) {
+                                    chat.marked_unread = false;
+                                }
+                                chat.read_up_to(history.active_at);
+                            } else if !read_here {
                                 if let Some(unread) = history_unread {
                                     chat.unread = chat.unread.max(unread);
                                 }
@@ -1109,12 +1145,31 @@ impl ChatBook {
                             }
                         }
                         _ => {
-                            // Only ever raises, and only from a count that
-                            // was sent. Written out rather than leaning on
-                            // `Option`'s ordering, where `None` sorts below
-                            // every `Some`: `max` would work and read as a
-                            // bug.
-                            if !read_here {
+                            // A stub carrying no preview message
+                            // but current activity and a count of
+                            // none is the same phone-read evidence
+                            // as above (fix591): clearing included,
+                            // or the badge outlives the reading.
+                            if known_at.is_some_and(|known| history.active_at >= known)
+                                && history_unread == Some(0)
+                                && history.marked_unread != Some(true)
+                            {
+                                if chat.unread > 0 {
+                                    natizap_ui::log_note(
+                                        "phone read cleared unread: history snapshot counts none",
+                                    );
+                                }
+                                chat.unread = 0;
+                                if history.marked_unread == Some(false) {
+                                    chat.marked_unread = false;
+                                }
+                                chat.read_up_to(history.active_at);
+                            } else if !read_here {
+                                // Only ever raises, and only from a count that
+                                // was sent. Written out rather than leaning on
+                                // `Option`'s ordering, where `None` sorts below
+                                // every `Some`: `max` would work and read as a
+                                // bug.
                                 if let Some(unread) = history_unread {
                                     chat.unread = chat.unread.max(unread);
                                 }
@@ -1199,6 +1254,14 @@ impl ChatBook {
             }
             ChatChange::Message(id, preview) => {
                 let on_screen = self.open.as_ref() == Some(self.resolve(&id));
+                // Read on the phone before it filed here
+                // (fix591): the receipt landed first and its
+                // ids were kept, so this arrival is not new.
+                let read_elsewhere = preview.id.as_ref().is_some_and(|message_id| {
+                    self.read_elsewhere_ids
+                        .get(self.resolve(&id))
+                        .is_some_and(|ids| ids.contains(message_id))
+                });
                 // No newer than the deletion: an old message
                 // delivered or replayed late, not the chat
                 // come back. Newer clears the tombstone.
@@ -1241,13 +1304,30 @@ impl ChatBook {
                         if latest && on_screen {
                             chat.read_here_up_to(preview.sent_at);
                         }
+                    } else if latest && read_elsewhere {
+                        // The phone read up to this message
+                        // while the app was away: nothing
+                        // before it stands unread either.
+                        if chat.unread > 0 {
+                            natizap_ui::log_note(
+                                "phone read cleared unread: receipt arrived before the message",
+                            );
+                        }
+                        chat.unread = 0;
+                        chat.marked_unread = false;
+                        chat.read_up_to(preview.sent_at);
                     } else if latest && (preview.from_me || on_screen) {
                         // Replying from any device, or reading as it arrives,
                         // reads the chat, as on mobile.
                         chat.unread = 0;
                         chat.marked_unread = false;
                         chat.read_here_up_to(preview.sent_at);
-                    } else if !preview.from_me && !on_screen && !same_message && !already_read {
+                    } else if !preview.from_me
+                        && !on_screen
+                        && !same_message
+                        && !already_read
+                        && !read_elsewhere
+                    {
                         chat.unread = chat.unread.saturating_add(1);
                     }
                     chat.show(preview);
@@ -1518,38 +1598,54 @@ impl ChatBook {
                 }
                 chat.marked_unread = !read;
             }),
-            ChatChange::ReadMessages(id, ids) => self.update(&id, |chat| {
-                let latest_read = match chat.preview.as_ref() {
-                    // The latest message is our own and carries
-                    // no id to match (a history preview can):
-                    // nothing after it is unread by arrival, so
-                    // a receipt for what came before it reads
-                    // the chat. An incoming latest message with
-                    // no id proves nothing either way and keeps
-                    // its badge rather than risk clearing a
-                    // newer unread on a replayed receipt.
-                    Some(preview) if preview.id.is_none() => preview.from_me && !ids.is_empty(),
-                    // Our own latest message, or a call heading
-                    // the row: nothing after the read messages is
-                    // unread by arrival, so the phone reading
-                    // what came before reads the chat even when
-                    // the preview's own id is not among them.
-                    Some(preview) if preview.from_me || preview.is_call() => !ids.is_empty(),
-                    Some(preview) => preview
-                        .id
-                        .as_ref()
-                        .is_some_and(|latest| ids.iter().any(|id| id == latest)),
-                    None => false,
-                };
-                if latest_read {
-                    chat.unread = 0;
-                    chat.marked_unread = false;
-                    if let Some(preview) = &chat.preview {
-                        let at = preview.sent_at;
-                        chat.read_up_to(at);
+            ChatChange::ReadMessages(id, ids) => {
+                // Keep the ids (fix591): at connect this
+                // receipt can land before the offline message
+                // it covers files, and judging it only against
+                // the preview standing now forgot the reading.
+                let resolved = self.resolve(&id).clone();
+                let kept = self.read_elsewhere_ids.entry(resolved).or_default();
+                for message_id in &ids {
+                    if !kept.contains(message_id) {
+                        kept.push(message_id.clone());
                     }
                 }
-            }),
+                if kept.len() > 200 {
+                    kept.drain(..kept.len() - 200);
+                }
+                self.update(&id, |chat| {
+                    let latest_read = match chat.preview.as_ref() {
+                        // The latest message is our own and carries
+                        // no id to match (a history preview can):
+                        // nothing after it is unread by arrival, so
+                        // a receipt for what came before it reads
+                        // the chat. An incoming latest message with
+                        // no id proves nothing either way and keeps
+                        // its badge rather than risk clearing a
+                        // newer unread on a replayed receipt.
+                        Some(preview) if preview.id.is_none() => preview.from_me && !ids.is_empty(),
+                        // Our own latest message, or a call heading
+                        // the row: nothing after the read messages is
+                        // unread by arrival, so the phone reading
+                        // what came before reads the chat even when
+                        // the preview's own id is not among them.
+                        Some(preview) if preview.from_me || preview.is_call() => !ids.is_empty(),
+                        Some(preview) => preview
+                            .id
+                            .as_ref()
+                            .is_some_and(|latest| ids.iter().any(|id| id == latest)),
+                        None => false,
+                    };
+                    if latest_read {
+                        chat.unread = 0;
+                        chat.marked_unread = false;
+                        if let Some(preview) = &chat.preview {
+                            let at = preview.sent_at;
+                            chat.read_up_to(at);
+                        }
+                    }
+                })
+            }
             ChatChange::RecoverUnread(id, count) => self.update(&id, |chat| {
                 if count > chat.unread
                     && chat
@@ -2266,6 +2362,17 @@ impl ChatBook {
                 .absorb(merged);
             self.dirty.chats.insert(alias.clone());
             self.dirty.chats.insert(keep.clone());
+        }
+        // Phone-read ids kept under the alias follow the chat
+        // (fix591), or the message they cover files unread
+        // under the surviving address.
+        if let Some(ids) = self.read_elsewhere_ids.remove(&alias) {
+            let kept = self.read_elsewhere_ids.entry(keep.clone()).or_default();
+            for message_id in ids {
+                if !kept.contains(&message_id) {
+                    kept.push(message_id);
+                }
+            }
         }
         // Every address that led to the alias leads to the kept
         // chat now, and each such pair is what persistence has
@@ -3237,8 +3344,11 @@ mod tests {
             },
         ));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(3));
-        // The same evidence never clears: a zero there is not
-        // proof the newer message was read.
+        // The same current evidence counting none clears
+        // (fix591): the snapshot is generated at connect, its
+        // activity evidences the latest message, and a zero is
+        // the phone saying it was read there while the app was
+        // away. Raise-only kept that badge forever.
         book.apply(ChatChange::History(
             chat.clone(),
             HistoryChat {
@@ -3248,7 +3358,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(3));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
     }
 
     #[test]
@@ -3328,6 +3438,70 @@ mod tests {
         ));
         assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
         assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
+    }
+
+    #[test]
+    fn phone_read_while_away_clears_on_the_next_snapshot() {
+        // fix591: read on the phone while the app was closed;
+        // the snapshot at connect counts none unread, but its
+        // included tail stops short of the latest message, and
+        // a stub snapshot carries no preview at all. Both are
+        // current by activity and both clear.
+        for preview in [Some(message("older", 40, false)), None] {
+            let mut book = ChatBook::default();
+            let chat = id("a@s.whatsapp.net");
+            book.apply(ChatChange::Message(
+                chat.clone(),
+                message("live", 50, false),
+            ));
+            assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+            book.apply(ChatChange::History(
+                chat.clone(),
+                HistoryChat {
+                    preview,
+                    active_at: 50,
+                    unread: Some(0),
+                    marked_unread: Some(false),
+                    ..Default::default()
+                },
+            ));
+            assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+            assert_eq!(book.get(&chat).map(|c| c.marked_unread), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_phone_read_receipt_before_the_message_still_reads_it() {
+        // fix591: at connect the read-elsewhere receipt can
+        // land ahead of the offline message it covers.
+        let mut book = ChatBook::default();
+        let chat = id("a@s.whatsapp.net");
+        let mut first = message("one", 10, false);
+        first.id = Some("M1".into());
+        let mut second = message("two", 20, false);
+        second.id = Some("M2".into());
+        book.apply(ChatChange::ReadMessages(
+            chat.clone(),
+            vec!["M2".into(), "M1".into()],
+        ));
+        book.apply(ChatChange::Message(chat.clone(), first));
+        book.apply(ChatChange::Message(chat.clone(), second));
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
+    }
+
+    #[test]
+    fn a_phone_read_under_the_other_address_survives_the_merge() {
+        // fix591: the mark-read landed under the number, the
+        // message under the LID; linking them must not bring
+        // the badge back.
+        let mut book = ChatBook::default();
+        let lid = id("100000000000001@lid");
+        let number = id("260961717804@s.whatsapp.net");
+        book.apply(ChatChange::Message(lid.clone(), message("hi", 50, false)));
+        assert_eq!(book.get(&lid).map(|c| c.unread), Some(1));
+        book.apply(ChatChange::Read(number.clone(), true, Some(50)));
+        book.apply(ChatChange::SameChat(lid.clone(), number.clone()));
+        assert_eq!(book.get(&number).map(|c| c.unread), Some(0));
     }
 
     #[test]
