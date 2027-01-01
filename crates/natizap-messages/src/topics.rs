@@ -628,7 +628,12 @@ impl TopicBook {
     /// Which topics hold every one of `message_ids` in `chat`.
     #[must_use]
     pub fn holding(&self, chat: &ChatId, message_ids: &[String]) -> Vec<i64> {
-        if message_ids.is_empty() {
+        // Exact message only (fix561): a blank id is no
+        // identity, so it must never match a saved row and
+        // call every such message already saved.
+        if message_ids.is_empty()
+            || message_ids.iter().any(|id| id.trim().is_empty())
+        {
             return Vec::new();
         }
         let Some(db) = open(&self.path) else {

@@ -783,7 +783,14 @@ impl ConversationView {
                 if !self.topic_drop {
                     break;
                 }
-                let saved = self.topic_chosen.contains(&topic.id);
+                // Ticked for this save is not already saved
+                // (fix561): the tick follows the staged choice,
+                // the "Already" label only the exact holding
+                // check (this chat + these message ids). Before,
+                // ticking any wallet labelled every message
+                // "Already in this wallet".
+                let chosen = self.topic_chosen.contains(&topic.id);
+                let already = holding.contains(&topic.id);
                 let (view, topic_id) = (view.clone(), topic.id);
                 body = body.child(
                     div()
@@ -808,12 +815,12 @@ impl ConversationView {
                         .child(
                             div()
                                 .text_size(px(16.0))
-                                .text_color(rgb(if saved {
+                                .text_color(rgb(if chosen {
                                     theme.accent
                                 } else {
                                     theme.muted
                                 }))
-                                .child(if saved { "☑" } else { "☐" }),
+                                .child(if chosen { "☑" } else { "☐" }),
                         )
                         .child(
                             div()
@@ -831,7 +838,7 @@ impl ConversationView {
                                 .text_color(rgb(theme.text))
                                 .child(topic.name.clone()),
                         )
-                        .when(saved, |row| {
+                        .when(already, |row| {
                             row.child(
                                 div()
                                     .text_size(px(12.0))
