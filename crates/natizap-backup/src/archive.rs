@@ -543,29 +543,9 @@ fn kept(relative: &Path, downloads: bool, media: bool) -> bool {
     if LEFT_OUT.iter().any(|left| top == *left) {
         return false;
     }
-    // fix579: database-only means database/settings only. The
-    // data folder's own media/avatars/models/updates rode along
-    // before, so a "database only" backup still held 1.7G.
-    // fix583: media-cache (hashed media copies in the data
-    // folder), recordings and the log rode along too: still
-    // 1.2G with Database only chosen.
-    if !media
-        && matches!(
-            top.to_str(),
-            Some(
-                "media"
-                    | "media-cache"
-                    | "avatars"
-                    | "models"
-                    | "updates"
-                    | "recordings"
-                    | "dictionaries"
-            )
-        )
-    {
-        return false;
-    }
-    if !media && name.ends_with(".log") {
+    // A backup file kept inside the data folder is never packed
+    // into the next backup, media or not.
+    if name.ends_with(".yayachats-backup") || name.ends_with(".natizap-backup") {
         return false;
     }
     // Each account after the first keeps its data in a folder of its own,
@@ -578,6 +558,32 @@ fn kept(relative: &Path, downloads: bool, media: bool) -> bool {
             }
             Some(_) => false,
         };
+    }
+    if !media {
+        // fix585: database-only is a whitelist, not a blacklist.
+        // Naming media folders one by one (media, avatars,
+        // models, updates in fix579; media-cache, recordings,
+        // dictionaries, the log in fix583) still left a 1.2G
+        // "database only" backup: some other folder in the data
+        // folder held the bytes. Now only databases and settings
+        // pack: a top-level file whose extension is one of
+        // theirs, the user's own themes, and small dot markers.
+        // Every other folder — known or not, this account's or
+        // another's — stays out whole.
+        if top == "themes" {
+            return true;
+        }
+        if parts.next().is_some() {
+            return false;
+        }
+        let file = top.to_string_lossy().to_lowercase();
+        if file.starts_with('.') {
+            return true;
+        }
+        return matches!(
+            file.rsplit('.').next(),
+            Some("db" | "conf" | "txt" | "json" | "key" | "toml")
+        ) && file.contains('.');
     }
     true
 }
@@ -2117,6 +2123,7 @@ mod tests {
             "cloud-staging/natizap-full-x.natizap-backup",
             "restore.pending/themes.conf",
             "download.partial",
+            "yayachats-full-2027-01-01.yayachats-backup",
         ];
         assert_eq!(
             kept_names(&names),
@@ -2155,10 +2162,28 @@ mod tests {
             "dictionaries/en.dic",
             "yayachats.log",
             "accounts/2/media-cache/ab/cdef.jpg",
+            // fix585: the whitelist leaves every other folder
+            // out whole, named or not, and backup files too.
+            "drafts/chat/photo.jpg",
+            "icons/app.png",
+            "some-new-folder/big.bin",
+            "accounts/2/drafts/chat/photo.jpg",
+            "accounts/2/some-new-folder/big.bin",
+            "yayachats-full-2027-01-01.yayachats-backup",
+            "call-message.ogg",
         ] {
             assert!(!kept(Path::new(name), false, false), "{name}");
         }
-        for name in ["messages.db", "themes.conf", "accounts/2/chats.db"] {
+        for name in [
+            "messages.db",
+            "messages.db.key",
+            "themes.conf",
+            "themes/mine.toml",
+            "spelling.txt",
+            "accounts/2/chats.db",
+            "accounts/2/messages.db.key",
+            "accounts/2/conversation.conf",
+        ] {
             assert!(kept(Path::new(name), false, false), "{name}");
         }
     }
