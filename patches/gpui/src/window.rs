@@ -5457,6 +5457,12 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
+        // A collapsed or not-yet-laid-out icon has no pixels to paint;
+        // asking the renderer for a zero-size mask only spams the log
+        // once per frame while it stays collapsed.
+        if bounds.size.width.0 <= 0.0 || bounds.size.height.0 <= 0.0 {
+            return Ok(());
+        }
         let element_opacity = self.element_opacity();
         let bounds = self.snap_bounds(bounds);
 
