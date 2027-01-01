@@ -313,3 +313,29 @@ fn manual_recovery_asks_both_addresses_of_a_contact() -> rusqlite::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn today_sync_asks_full_history_for_one_day() -> rusqlite::Result<()> {
+    // fix567b: today sync is one full history sync from
+    // local midnight for 1 day, not a page before an anchor
+    // (fix567 superseded). Recent/entire still page both
+    // addresses.
+    let (store, mut seat) = chat_of(3)?;
+    seat.chat.addresses = vec![ChatId::new(CHAT), ChatId::new("42@lid")];
+    seat.chat.last_id = Some("m2".into());
+    seat.chat.last_at = Some(1_002);
+    let today = manual_recovery(&seat, &store, 1_000);
+    assert!(matches!(
+        today.as_slice(),
+        [Output::FullHistory { from: 1_000, days: 1 }]
+    ));
+    for floor in [0, -1] {
+        let asks = manual_recovery(&seat, &store, floor);
+        assert_eq!(asks.len(), 2);
+        assert!(
+            asks.iter()
+                .all(|output| matches!(output, Output::Resend { .. }))
+        );
+    }
+    Ok(())
+}

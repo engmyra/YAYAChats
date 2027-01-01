@@ -426,6 +426,13 @@ enum Output {
         before: Anchor,
         count: u8,
     },
+    /// The phone is asked for a full history sync starting
+    /// at `from` (Unix seconds) covering `days` days
+    /// (fix567b: today sync, from local midnight, 1 day).
+    FullHistory {
+        from: i64,
+        days: u32,
+    },
 }
 
 /// The newest [`LIGHT_ROWS`] rows with every inline preview
@@ -1544,6 +1551,21 @@ impl MessageLog {
                             chat.as_str()
                         ));
                         let _ = log.update(cx, |log, cx| log.phone_refused(&chat, cx));
+                    }
+                })
+                .detach();
+            }
+            Output::FullHistory { from, days } => {
+                natizap_ui::log_note(&format!(
+                    "history recovery: full history sync ask from={from} days={days}"
+                ));
+                let asking = self.protocol.read(cx).full_history_sync(from, days, cx);
+                cx.spawn(async move |_log, _cx| {
+                    if let Err(error) = asking.await {
+                        tracing::warn!(%error, "could not ask for a full history sync");
+                        natizap_ui::log_note(&format!(
+                            "history recovery: full history sync ask failed error={error}"
+                        ));
                     }
                 })
                 .detach();

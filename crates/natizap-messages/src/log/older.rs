@@ -243,14 +243,13 @@ impl MessageLog {
         }
     }
 
-    /// Syncs only today's messages of `chat`, wherever it is
-    /// open (fix563): like a fresh link's recent sync, but for
-    /// this one chat and this one day — the phone is asked for
-    /// the recent page and paged back until a page reaches
-    /// before local midnight, then the chain stops by itself.
-    /// Messages before today in that last page are not filed,
-    /// and no other chat is asked for. What already stands
-    /// dedupes on filing; nothing is resent.
+    /// Syncs today's messages, pressed on `chat` wherever it
+    /// is open (fix563, corrected fix567b): one full history
+    /// sync from local midnight for 1 day, like a fresh
+    /// link's sync of today. A page anchored at a stale
+    /// preview could never carry today messages newer than
+    /// it. The answer files through the ordinary history
+    /// path; what already stands dedupes, nothing is resent.
     pub fn sync_today(&mut self, chat: &ChatId, cx: &mut Context<Self>) {
         let pane = self
             .threads

@@ -497,7 +497,7 @@ impl Worker {
                     // for a contact whose history stands under
                     // the LID — today's messages on the phone,
                     // none of them recovered.
-                    for page in manual_pages(seat, &self.store) {
+                    for page in manual_recovery(seat, &self.store, floor) {
                         if let Output::Resend { chat, .. } = &page {
                             let order = next_order(&self.recovering);
                             self.recovering.insert(
@@ -1357,6 +1357,27 @@ fn same_seat(seats: &HashMap<Pane, Seat>, chat: &ChatId, asked: &ChatId) -> bool
 /// other address at its newest stored message instead would
 /// page before that and miss everything newer. A group or
 /// bot is asked once, by its own address.
+/// What a manual recovery asks the phone for (fix567b,
+/// superseding fix567's empty-anchor page ask). Today sync
+/// (a positive floor, local midnight) is one full history
+/// sync for that day — `request_full_history_sync` from the
+/// floor, duration 1 day — not a page before an anchor: a
+/// page anchored at or before a stale preview can never
+/// carry today messages newer than it, which is how today
+/// messages on the phone stayed missing. The answer files
+/// through the ordinary history-sync path, deduping what
+/// already stands. Recent and entire recovery keep paging
+/// this chat's addresses as before.
+fn manual_recovery(seat: &Seat, store: &MessageStore, floor: i64) -> Vec<Output> {
+    if floor > 0 {
+        return vec![Output::FullHistory {
+            from: floor,
+            days: 1,
+        }];
+    }
+    manual_pages(seat, store)
+}
+
 fn manual_pages(seat: &Seat, store: &MessageStore) -> Vec<Output> {
     let (primary, _) = recent_anchor(seat);
     if !seat.chat.id.is_conversation() {

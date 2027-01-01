@@ -650,6 +650,37 @@ impl Protocol {
         })
     }
 
+    /// Asks the phone for a full history sync starting at
+    /// `from` (Unix seconds) covering `days` days
+    /// (fix567b: today sync passes local midnight and 1).
+    /// The shared history arrives as ordinary history-sync
+    /// chunks; the session id is registered with the fanout
+    /// first, as for a page ask, so an on-demand chunk
+    /// answering it is admitted and any other is dropped.
+    pub fn full_history_sync(
+        &self,
+        from: i64,
+        days: u32,
+        cx: &App,
+    ) -> Task<Result<(), ActionError>> {
+        let fanout = self.fanout.clone();
+        self.connection.run(cx, move |client| async move {
+            let session = client.generate_message_id();
+            fanout.expect_history(session.as_str().to_owned());
+            let asked = client
+                .request_full_history_sync_with_id(
+                    Some(from.max(0) as u64),
+                    Some(days),
+                    &session,
+                )
+                .await;
+            if asked.is_err() {
+                fanout.forget_history(session.as_str());
+            }
+            asked.map_err(|error| ActionError::Rejected(error.to_string()))
+        })
+    }
+
     /// Downloads `media` after its link expired, asking the phone that
     /// sent `origin` to upload it again. Returns the file and where it now
     /// lives on WhatsApp's servers.
