@@ -473,22 +473,18 @@ impl Root {
         } else {
             shown.child(view.clone())
         };
-        // The backup pill rides in the playing voice note's row,
-        // beside the audio bar, in the focused pane only: the
-        // two sit side by side (wrapping under on a narrow pane)
-        // instead of the pill floating over the audio or the
-        // composer. With no audio it takes the row's place.
+        // fix583: the backup pill floats on the main window
+        // (layout.rs), beside this audio row; in the pane alone
+        // it was invisible from every other place.
         let voice = self.voice_bar(&view, theme, cx);
-        let backup = if focused { self.backup_pill(cx) } else { None };
-        let top_row = (voice.is_some() || backup.is_some()).then(|| {
+        let top_row = voice.map(|voice| {
             div()
                 .flex_none()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .children(voice)
-                .children(backup)
+                .child(voice)
         });
         div()
             .absolute()

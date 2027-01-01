@@ -472,10 +472,11 @@ impl Root {
     }
 
     /// Backup progress pill, and the finished line with its
-    /// Dismiss button until pressed. The pane puts it in the
-    /// playing voice note's row, beside the audio bar, so the
-    /// two never overlap; with no audio it takes that row's
-    /// place at the pane top. Never over the composer.
+    /// Dismiss button until pressed. fix583: it floats at the
+    /// main window's top right, beside the playing audio's row
+    /// (top left in the pane), on every place -- in the pane
+    /// alone it was invisible from Settings/Wallet/etc. Never
+    /// over the composer.
     pub(super) fn backup_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
         let banner = self.shared.backups.read(cx).banner()?;
         let theme = *cx.theme();
@@ -519,7 +520,22 @@ impl Root {
                 ),
             );
         }
-        Some(card)
+        // Under the azkar pill when that shows, beside the
+        // audio row otherwise: never over either.
+        let azkar_showing = self.azkar_float.is_none()
+            && natizap_ui::prayer_enabled()
+            && self
+                .places
+                .prayer
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).azkar().is_some());
+        Some(
+            div()
+                .absolute()
+                .top(TITLE_STRIP_HEIGHT + px(if azkar_showing { 56.0 } else { 8.0 }))
+                .right(px(12.0))
+                .child(card),
+        )
     }
 
     /// The relink banner floating over the chats after WhatsApp
@@ -688,6 +704,9 @@ impl Root {
             .children(self.changelog_card(cx))
             // The azkar pill under the title strip's right end.
             .children(self.azkar_pill(cx))
+            // fix583: backup progress on the main window, every
+            // place, top right beside the audio row.
+            .children(self.backup_pill(cx))
             .child(self.call_views.picker.clone())
             .children(media_ask)
             // Unlinked by WhatsApp: the relink banner floats over

@@ -229,6 +229,35 @@ fn write_archive(
             let root_files = root_file_index(&roots);
             let total = kept_bytes(data_dir, Path::new(""), false, media, None, &root_files)
                 + media_bytes;
+            // fix583: name what is packed, top folder by top
+            // folder, so a backup bigger than expected says
+            // where the bytes are instead of guessing.
+            if let Ok(entries) = fs::read_dir(data_dir) {
+                for entry in entries.filter_map(Result::ok) {
+                    let name = entry.file_name();
+                    let bytes = kept_bytes(
+                        &entry.path(),
+                        Path::new(&name),
+                        false,
+                        media,
+                        None,
+                        &root_files,
+                    );
+                    let bytes = if entry.path().is_file() && kept(Path::new(&name), false, media) {
+                        entry.metadata().map(|m| m.len()).unwrap_or_default()
+                    } else {
+                        bytes
+                    };
+                    if bytes >= 1_000_000 {
+                        tracing::info!(
+                            entry = %name.to_string_lossy(),
+                            bytes,
+                            media,
+                            "backup packs this data entry"
+                        );
+                    }
+                }
+            }
             let mut packed = 0_u64;
             progress(0, total);
             add_dir(
@@ -517,7 +546,26 @@ fn kept(relative: &Path, downloads: bool, media: bool) -> bool {
     // fix579: database-only means database/settings only. The
     // data folder's own media/avatars/models/updates rode along
     // before, so a "database only" backup still held 1.7G.
-    if !media && matches!(top.to_str(), Some("media" | "avatars" | "models" | "updates")) {
+    // fix583: media-cache (hashed media copies in the data
+    // folder), recordings and the log rode along too: still
+    // 1.2G with Database only chosen.
+    if !media
+        && matches!(
+            top.to_str(),
+            Some(
+                "media"
+                    | "media-cache"
+                    | "avatars"
+                    | "models"
+                    | "updates"
+                    | "recordings"
+                    | "dictionaries"
+            )
+        )
+    {
+        return false;
+    }
+    if !media && name.ends_with(".log") {
         return false;
     }
     // Each account after the first keeps its data in a folder of its own,
@@ -2076,6 +2124,11 @@ mod tests {
             "updates/pkg.bin",
             "accounts/2/media/thumbs/C.jpg",
             "accounts/2/models/m.bin",
+            "media-cache/ab/cdef.jpg",
+            "recordings/call.mp4",
+            "dictionaries/en.dic",
+            "yayachats.log",
+            "accounts/2/media-cache/ab/cdef.jpg",
         ] {
             assert!(!kept(Path::new(name), false, false), "{name}");
         }
