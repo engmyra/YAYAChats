@@ -666,7 +666,9 @@ impl Protocol {
         let fanout = self.fanout.clone();
         self.connection.run(cx, move |client| async move {
             let session = client.generate_message_id();
-            fanout.expect_history(session.as_str().to_owned());
+            // fix568: multi-chunk session, not a one-chunk
+            // page ask.
+            fanout.expect_full_history(session.as_str().to_owned());
             let asked = client
                 .request_full_history_sync_with_id(
                     Some(from.max(0) as u64),

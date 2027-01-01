@@ -696,6 +696,43 @@ impl Worker {
                     seat.refresh = true;
                 }
             }
+            Input::Event(event)
+                if matches!(*event, Event::FullHistorySyncOnDemandResponse(_)) =>
+            {
+                // fix568: the phone's answer to a full-history
+                // ask. fix567b never subscribed to it, so a
+                // refusal (non-SMB primary, declined sharing)
+                // was silent and today sync looked like it
+                // simply never answered.
+                if let Event::FullHistorySyncOnDemandResponse(answer) = &*event {
+                    use natizap_protocol::whatsapp_rust::waproto::whatsapp::message::peer_data_operation_request_response_message::peer_data_operation_result::FullHistorySyncOnDemandResponseCode as Code;
+                    let meaning = match answer.response_code {
+                        Some(Code::REQUEST_SUCCESS) => "accepted, history chunks follow",
+                        Some(Code::REQUEST_TIME_EXPIRED) => "request time expired",
+                        Some(Code::DECLINED_SHARING_HISTORY) => {
+                            "phone declined sharing history"
+                        }
+                        Some(Code::GENERIC_ERROR) => "generic error on the phone",
+                        Some(Code::ERROR_REQUEST_ON_NON_SMB_PRIMARY) => {
+                            "phone is not an SMB primary, full sync refused; newest-page asks carry today sync"
+                        }
+                        Some(Code::ERROR_HOSTED_DEVICE_NOT_CONNECTED) => {
+                            "hosted device not connected"
+                        }
+                        Some(Code::ERROR_HOSTED_DEVICE_LOGIN_TIME_NOT_SET) => {
+                            "hosted device login time not set"
+                        }
+                        Some(Code::ERROR_MULTI_PROVIDER_NOT_CONFIGURED) => {
+                            "multi-provider not configured"
+                        }
+                        None => "no response code carried",
+                    };
+                    natizap_ui::log_note(&format!(
+                        "history recovery: full history sync answer code={:?} ({meaning})",
+                        answer.response_code
+                    ));
+                }
+            }
             Input::Event(event) => {
                 if self.blocked {
                     return;
@@ -725,6 +762,16 @@ impl Worker {
                         _ => None,
                     })
                     .collect();
+                if let Event::HistorySync(chunk) = &*event {
+                    // fix568: in the log file, not only tracing,
+                    // so a full-sync answer (or its absence) is
+                    // visible beside the ask that caused it.
+                    natizap_ui::log_note(&format!(
+                        "history recovery: chunk arrived sync_type={} messages={}",
+                        chunk.sync_type(),
+                        carried.len()
+                    ));
+                }
                 if on_demand {
                     // Entire chat (fix565, floor -1): this chat
                     // only, compared against what stands here.
@@ -1370,12 +1417,57 @@ fn same_seat(seats: &HashMap<Pane, Seat>, chat: &ChatId, asked: &ChatId) -> bool
 /// this chat's addresses as before.
 fn manual_recovery(seat: &Seat, store: &MessageStore, floor: i64) -> Vec<Output> {
     if floor > 0 {
-        return vec![Output::FullHistory {
+        // fix568: the full-history ask alone recovered
+        // nothing live — no chunk, no failure line: the
+        // phone can refuse it (a non-SMB primary answers
+        // ERROR_REQUEST_ON_NON_SMB_PRIMARY) and that answer
+        // was not subscribed or logged anywhere. So today
+        // sync also asks each address for its newest page
+        // (empty anchor at the present, the ask a chat with
+        // nothing kept gets), which carries today messages
+        // newer than any stale preview; the floor chain
+        // then pages back to midnight and drops older.
+        // Whatever the full sync does deliver dedupes on
+        // filing against the same messages.
+        let mut asks = vec![Output::FullHistory {
             from: floor,
             days: 1,
         }];
+        asks.extend(newest_pages(seat));
+        return asks;
     }
     manual_pages(seat, store)
+}
+
+/// The newest page of every address of `seat` (fix568):
+/// empty anchor at the present, so the page is the latest
+/// messages there are, today included however stale the
+/// preview stands.
+fn newest_pages(seat: &Seat) -> Vec<Output> {
+    let (primary, _) = recent_anchor(seat);
+    let mut addresses: Vec<ChatId> = Vec::new();
+    if seat.chat.id.is_conversation() {
+        for address in std::iter::once(&primary).chain(seat.chat.addresses.iter()) {
+            if !addresses.contains(address) {
+                addresses.push(address.clone());
+            }
+        }
+    } else {
+        addresses.push(primary);
+    }
+    let now = Local::now().timestamp();
+    addresses
+        .into_iter()
+        .map(|chat| Output::Resend {
+            chat,
+            before: Anchor {
+                id: String::new(),
+                from_me: false,
+                sent_at: now,
+            },
+            count: PHONE_PAGE,
+        })
+        .collect()
 }
 
 fn manual_pages(seat: &Seat, store: &MessageStore) -> Vec<Output> {

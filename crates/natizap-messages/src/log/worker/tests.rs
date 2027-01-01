@@ -325,10 +325,29 @@ fn today_sync_asks_full_history_for_one_day() -> rusqlite::Result<()> {
     seat.chat.last_id = Some("m2".into());
     seat.chat.last_at = Some(1_002);
     let today = manual_recovery(&seat, &store, 1_000);
+    // fix568: full-history ask plus the newest page of
+    // both addresses (empty anchor), so a refused full
+    // sync still recovers today.
     assert!(matches!(
-        today.as_slice(),
-        [Output::FullHistory { from: 1_000, days: 1 }]
+        today.first(),
+        Some(Output::FullHistory { from: 1_000, days: 1 })
     ));
+    let newest: Vec<_> = today[1..]
+        .iter()
+        .filter_map(|output| match output {
+            Output::Resend { chat, before, .. } => {
+                Some((chat.as_str().to_owned(), before.id.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        newest,
+        [
+            (CHAT.to_owned(), String::new()),
+            ("42@lid".to_owned(), String::new()),
+        ]
+    );
     for floor in [0, -1] {
         let asks = manual_recovery(&seat, &store, floor);
         assert_eq!(asks.len(), 2);

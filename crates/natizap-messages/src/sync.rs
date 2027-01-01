@@ -15,6 +15,7 @@ use crate::message::{Delivery, Message, MessageChange, ViewOnce};
 /// [`Ringing`] follows.
 const MESSAGE_EVENTS: &[EventKind] = &[
     EventKind::HistorySync,
+    EventKind::FullHistorySyncOnDemandResponse,
     EventKind::Messages,
     EventKind::Receipt,
     EventKind::LoggedOut,
@@ -77,6 +78,7 @@ impl Sync {
     /// bounded bulk lane.
     pub(crate) fn bulk_events() -> Vec<EventKind> {
         [
+            EventKind::FullHistorySyncOnDemandResponse,
             EventKind::Receipt,
             EventKind::StarUpdate,
             EventKind::UndecryptableMessage,

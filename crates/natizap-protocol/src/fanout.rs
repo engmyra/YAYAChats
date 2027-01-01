@@ -29,6 +29,11 @@ const HISTORY_ASKS_KEPT: usize = 64;
 #[derive(Debug, Default)]
 struct HistoryAsks {
     pending: VecDeque<(String, Instant)>,
+    /// Full-history asks (fix568): their answer is many
+    /// chunks under one session, so a chunk matching one is
+    /// admitted without consuming the ask; it stands until
+    /// the TTL or a refusal forgets it.
+    full: VecDeque<(String, Instant)>,
     /// Unrequested on-demand chunks dropped so far, counted so
     /// the log carries a summary, not a line per chunk.
     rejected: u64,
@@ -88,7 +93,23 @@ impl Fanout {
     /// The ask with `session` will not be answered (it failed
     /// to send): stop expecting its chunk.
     pub(crate) fn forget_history(&self, session: &str) {
-        self.asks().pending.retain(|(id, _)| id != session);
+        let mut asks = self.asks();
+        asks.pending.retain(|(id, _)| id != session);
+        asks.full.retain(|(id, _)| id != session);
+    }
+
+    /// A full-history ask is about to go out with `session`
+    /// (fix568): every on-demand chunk carrying it is
+    /// admitted, not only the first — fix567b registered it
+    /// as a one-chunk page ask, so chunk two onward of a
+    /// full sync was dropped as unrequested.
+    pub(crate) fn expect_full_history(&self, session: String) {
+        let mut asks = self.asks();
+        prune(&mut asks);
+        asks.full.push_back((session, Instant::now()));
+        while asks.full.len() > HISTORY_ASKS_KEPT {
+            asks.full.pop_front();
+        }
     }
 
     /// Whether `event` may reach subscribers. An on-demand
@@ -110,6 +131,13 @@ impl Fanout {
         }
         let mut asks = self.asks();
         prune(&mut asks);
+        // A full-history chunk (fix568): admitted while its
+        // ask stands, and the ask stands for the next chunk.
+        if let Some(session) = history.peer_data_request_session_id()
+            && asks.full.iter().any(|(id, _)| id == session)
+        {
+            return true;
+        }
         let answered = match history.peer_data_request_session_id() {
             Some(session) => asks
                 .pending
@@ -137,6 +165,8 @@ impl Fanout {
 fn prune(asks: &mut HistoryAsks) {
     let now = Instant::now();
     asks.pending
+        .retain(|(_, asked)| now.duration_since(*asked) < HISTORY_ASK_TTL);
+    asks.full
         .retain(|(_, asked)| now.duration_since(*asked) < HISTORY_ASK_TTL);
 }
 
@@ -225,6 +255,23 @@ mod tests {
         fanout.expect_history("failed".into());
         fanout.forget_history("failed");
         fanout.handle_event(chunk(ON_DEMAND_HISTORY_SYNC, Some("failed")));
+        assert!(wants.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_full_history_ask_admits_every_chunk_under_its_session() {
+        // fix568: a full sync answers in many chunks under
+        // one session; consuming the ask on chunk one dropped
+        // the rest as unrequested.
+        let fanout = Fanout::default();
+        let wants = fanout.subscribe(EventInterest::of(&[EventKind::HistorySync]));
+        fanout.expect_full_history("full".into());
+        fanout.handle_event(chunk(ON_DEMAND_HISTORY_SYNC, Some("full")));
+        fanout.handle_event(chunk(ON_DEMAND_HISTORY_SYNC, Some("full")));
+        assert!(wants.try_recv().is_ok());
+        assert!(wants.try_recv().is_ok());
+        fanout.forget_history("full");
+        fanout.handle_event(chunk(ON_DEMAND_HISTORY_SYNC, Some("full")));
         assert!(wants.try_recv().is_err());
     }
 
