@@ -604,6 +604,14 @@ impl Backups {
                     folder.join(&name)
                 }
             };
+            // fix575: a backup killed mid-pack (app closed,
+            // power, build stop) leaves its `.partial` behind;
+            // pack() only removes it on a handled error. Clear
+            // stale partials before packing so they never pile
+            // up beside the finished backups.
+            if let Some(folder) = out.parent() {
+                prune_partials(folder);
+            }
             let size = archive::pack(&data_dir, &out, &sealer, kind, media, &|done, total| {
                 report(Progress {
                     stage: Stage::Packing,
@@ -671,6 +679,7 @@ impl Backups {
                 chrono::Local::now().format("%Y-%m-%d-%H%M%S")
             );
             let out = folder.join(&name);
+            prune_partials(&folder);
             let size = archive::pack(&data_dir, &out, &sealer, Kind::Full, true, &|done, total| {
                 report(Progress {
                     stage: Stage::Packing,
@@ -987,7 +996,30 @@ impl Backups {
 /// Deletes all but the newest backups of `kind` in `folder`; the other
 /// kind is left alone. Their names start with the kind and the time
 /// they were taken, so they sort by it.
+/// Deletes half-written backup files (`yayachats-….partial`,
+/// `natizap-….partial`) left by an interrupted backup. Finished
+/// backups and every other file are untouched. fix575.
+fn prune_partials(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let stale = path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            (name.starts_with("yayachats-") || name.starts_with("natizap-"))
+                && name.ends_with(".partial")
+        });
+        if stale {
+            if let Err(error) = fs::remove_file(&path) {
+                tracing::warn!(%error, path = %path.display(), "could not delete a partial backup");
+            }
+        }
+    }
+}
+
 fn prune(folder: &Path, kind: Kind, kept: usize) {
+    prune_partials(folder);
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
