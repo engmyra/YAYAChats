@@ -111,7 +111,8 @@ const DIRECT_MEDIA: &str = "restore-media-direct.txt";
 /// links again with a fresh QR code), this computer's cloud tokens and
 /// backup password, its running-instance files, and restore staging.
 /// Everything else goes in: media and its thumbnails, recordings,
-/// models, icons, avatars, downloaded updates, dictionaries.
+/// models, icons, avatars, dictionaries. The hashed media cache
+/// and downloaded updates stay out too (see `kept`, fix587).
 const LEFT_OUT: &[&str] = &[
     "session.db",
     // Cloud sign-in tokens, the backup password and an upload session
@@ -195,8 +196,15 @@ fn write_archive(
         if media { "on" } else { "off" }
     );
     let mut media_bytes = 0_u64;
+    // fix587: roots dedupe against each other, first root wins.
+    // The chosen folder (D:\WA_Data, 1011 MB) and the default
+    // Downloads\YAYAChats held the same media twice, and the
+    // data folder's media-cache held hashed copies a third
+    // time: a 2.7G full backup of 1G of media. Name+size
+    // already packed in an earlier root is not packed again.
+    let mut root_seen: HashSet<(String, u64)> = HashSet::new();
     for (place, root) in roots.iter().enumerate() {
-        let (files, bytes) = media_stats(root, Some(data_dir));
+        let (files, bytes) = media_stats_seen(root, Some(data_dir), &mut root_seen);
         media_bytes += bytes;
         manifest.push_str(&format!("download_root_{place}={}\n", root.display()));
         manifest.push_str(&format!("download_files_{place}={files}\n"));
@@ -269,6 +277,7 @@ fn write_archive(
                 Some(&snapshots),
                 None,
                 &root_files,
+                &mut HashSet::new(),
                 &mut packed,
                 total,
                 progress,
@@ -276,6 +285,7 @@ fn write_archive(
             // The download folders: chat media lives there, not in
             // the data folder, so a backup without them restores
             // chats whose files are all missing and sync again.
+            let mut packed_files: HashSet<(String, u64)> = HashSet::new();
             for (place, root) in roots.iter().enumerate() {
                 add_dir(
                     &mut tar,
@@ -285,7 +295,8 @@ fn write_archive(
                     media,
                     None,
                     Some(data_dir),
-                    &HashSet::new(),
+                    &root_files,
+                    &mut packed_files,
                     &mut packed,
                     total,
                     progress,
@@ -333,6 +344,17 @@ fn write_archive(
 /// and log so an old backup with no media is known before a
 /// restore, not after.
 pub(crate) fn media_stats(dir: &Path, skip: Option<&Path>) -> (u64, u64) {
+    media_stats_seen(dir, skip, &mut HashSet::new())
+}
+
+/// fix587: as [`media_stats`], but a file whose name+size an
+/// earlier download root already packed counts nothing: the
+/// manifest and progress say what will really be packed.
+fn media_stats_seen(
+    dir: &Path,
+    skip: Option<&Path>,
+    seen: &mut HashSet<(String, u64)>,
+) -> (u64, u64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return (0, 0);
     };
@@ -345,7 +367,7 @@ pub(crate) fn media_stats(dir: &Path, skip: Option<&Path>) -> (u64, u64) {
         }
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => {
-                let (inside_files, inside_bytes) = media_stats(&path, skip);
+                let (inside_files, inside_bytes) = media_stats_seen(&path, skip, seen);
                 files += inside_files;
                 bytes += inside_bytes;
             }
@@ -356,8 +378,11 @@ pub(crate) fn media_stats(dir: &Path, skip: Option<&Path>) -> (u64, u64) {
                     && !name.ends_with(".natizap-backup")
                     && !name.ends_with(".partial")
                 {
-                    files += 1;
-                    bytes += entry.metadata().map(|m| m.len()).unwrap_or_default();
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or_default();
+                    if seen.insert((name, size)) {
+                        files += 1;
+                        bytes += size;
+                    }
                 }
             }
             _ => {}
@@ -392,6 +417,10 @@ fn root_file_index(roots: &[PathBuf]) -> HashSet<(String, u64)> {
 
 /// fix579: a media file inside the data folder whose name+size
 /// already rides in a download root: the same copy twice.
+/// fix587: any file inside a data-folder folder (media,
+/// avatars, recordings, an account's own folders), not only
+/// `media/` — copies hid in every folder. Top-level databases
+/// and settings, and the user's themes, never dedupe.
 fn duplicate_media(relative: &Path, size: u64, root_files: &HashSet<(String, u64)>) -> bool {
     let parts: Vec<String> = relative
         .components()
@@ -400,10 +429,13 @@ fn duplicate_media(relative: &Path, size: u64, root_files: &HashSet<(String, u64
             _ => None,
         })
         .collect();
-    let in_media = parts.first().is_some_and(|top| top == "media")
-        || (parts.first().is_some_and(|top| top == ACCOUNTS)
-            && parts.get(2).is_some_and(|name| name == "media"));
-    in_media
+    let in_folder = match parts.first().map(String::as_str) {
+        Some(ACCOUNTS) => parts.len() >= 4 && parts[2] != "themes",
+        Some("themes") => false,
+        Some(_) => parts.len() >= 2,
+        None => false,
+    };
+    in_folder
         && parts
             .last()
             .is_some_and(|name| root_files.contains(&(name.clone(), size)))
@@ -458,6 +490,7 @@ fn add_dir<W: Write>(
     snapshots: Option<&Snapshots>,
     skip: Option<&Path>,
     root_files: &HashSet<(String, u64)>,
+    packed_files: &mut HashSet<(String, u64)>,
     packed: &mut u64,
     total: u64,
     progress: &dyn Fn(u64, u64),
@@ -479,12 +512,32 @@ fn add_dir<W: Write>(
             .map_err(|error| BackupError::io(&path, error))?;
         if kind.is_dir() {
             add_dir(
-                tar, &path, &inside, downloads, media, snapshots, skip, root_files, packed,
-                total, progress,
+                tar,
+                &path,
+                &inside,
+                downloads,
+                media,
+                snapshots,
+                skip,
+                root_files,
+                packed_files,
+                packed,
+                total,
+                progress,
             )?;
         } else if kind.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or_default();
             if !downloads && duplicate_media(&inside, size, root_files) {
+                continue;
+            }
+            // fix587: an earlier download root already packed
+            // this name+size (chosen folder vs default
+            // Downloads): pack it once. The media index always
+            // packs: restore merges every root's index lines.
+            if downloads
+                && entry.file_name() != "yayachats-media-index.json"
+                && !packed_files.insert((entry.file_name().to_string_lossy().into_owned(), size))
+            {
                 continue;
             }
             let add = |tar: &mut tar::Builder<W>, from: &Path| {
@@ -541,6 +594,14 @@ fn kept(relative: &Path, downloads: bool, media: bool) -> bool {
         return false;
     };
     if LEFT_OUT.iter().any(|left| top == *left) {
+        return false;
+    }
+    // fix587: even with media, the hashed media cache and
+    // downloaded update packages stay out: the cache is copies
+    // of the download folder's media (packed from there, and
+    // relinked on restore), updates download again. Together
+    // they were the extra gigabytes in a full backup.
+    if matches!(top.to_str(), Some("media-cache" | "updates")) {
         return false;
     }
     // A backup file kept inside the data folder is never packed
@@ -606,12 +667,13 @@ fn download_roots(data_dir: &Path) -> Vec<PathBuf> {
         let Ok(text) = fs::read_to_string(&conf) else {
             continue;
         };
-        // The chosen download folder and a chosen hashed-cache
-        // folder outside the data folder both pack; the default
-        // cache inside it packs with the data folder already.
+        // Only the chosen download folder packs. fix587: a
+        // chosen hashed-cache folder no longer packs as a root
+        // either — it holds copies of the download media, and
+        // packing both was the duplicate gigabytes.
         for folder in text.lines().filter_map(|line| {
             line.split_once('=')
-                .filter(|(key, _)| matches!(key.trim(), "media_copies" | "media_cache"))
+                .filter(|(key, _)| key.trim() == "media_copies")
                 .map(|(_, value)| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         }) {
@@ -2108,6 +2170,9 @@ mod tests {
             "icons/app.png",
             "avatars/a.jpg",
             "updates/pkg.bin",
+            "media-cache/ab/cdef.jpg",
+            "accounts/2/media-cache/ab/cdef.jpg",
+            "accounts/2/updates/pkg.bin",
             "media/A.jpg",
             "media/thumbs/A.jpg",
             "media/stickers/B.webp",
@@ -2133,7 +2198,6 @@ mod tests {
                 "models/ggml.bin",
                 "icons/app.png",
                 "avatars/a.jpg",
-                "updates/pkg.bin",
                 "media/A.jpg",
                 "media/thumbs/A.jpg",
                 "media/stickers/B.webp",
@@ -2185,6 +2249,35 @@ mod tests {
             "accounts/2/conversation.conf",
         ] {
             assert!(kept(Path::new(name), false, false), "{name}");
+        }
+    }
+
+    #[test]
+    fn folder_copies_of_root_media_dedupe() {
+        // fix587: copies in any data-folder folder dedupe
+        // against the download roots; databases, settings and
+        // themes never do.
+        let roots: HashSet<(String, u64)> = [("a.jpg".to_owned(), 10), ("b.ogg".to_owned(), 5)]
+            .into_iter()
+            .collect();
+        for name in [
+            "media/a.jpg",
+            "avatars/a.jpg",
+            "recordings/b.ogg",
+            "accounts/2/media/a.jpg",
+            "accounts/2/recordings/b.ogg",
+        ] {
+            let size = if name.ends_with("a.jpg") { 10 } else { 5 };
+            assert!(duplicate_media(Path::new(name), size, &roots), "{name}");
+        }
+        for name in [
+            "a.jpg",
+            "themes/a.jpg",
+            "accounts/2/a.jpg",
+            "accounts/2/themes/a.jpg",
+            "media/other.jpg",
+        ] {
+            assert!(!duplicate_media(Path::new(name), 10, &roots), "{name}");
         }
     }
 
