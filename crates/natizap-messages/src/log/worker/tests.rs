@@ -284,3 +284,32 @@ fn a_preview_whose_bubble_is_missing_rebuilds_from_its_text() -> rusqlite::Resul
     assert!(preview_bubble(&store, &seat.chat).is_none());
     Ok(())
 }
+
+#[test]
+fn manual_recovery_asks_both_addresses_of_a_contact() -> rusqlite::Result<()> {
+    // fix566: the phone keeps the phone-number and LID
+    // conversations apart. Asking only the number address
+    // answered empty for a contact whose history stands
+    // under the LID, so today's messages never recovered.
+    let (store, mut seat) = chat_of(3)?;
+    seat.chat.addresses = vec![ChatId::new(CHAT), ChatId::new("42@lid")];
+    seat.chat.last_id = Some("m2".into());
+    seat.chat.last_at = Some(1_002);
+    let asks: Vec<_> = manual_pages(&seat, &store)
+        .iter()
+        .filter_map(|output| match output {
+            Output::Resend { chat, before, .. } => {
+                Some((chat.as_str().to_owned(), before.id.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asks,
+        [
+            (CHAT.to_owned(), "m2".to_owned()),
+            ("42@lid".to_owned(), "m2".to_owned()),
+        ]
+    );
+    Ok(())
+}

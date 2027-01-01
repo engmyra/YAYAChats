@@ -108,7 +108,12 @@ struct Worker {
     /// The third value is a Unix-second floor (fix563 today
     /// sync; 0 = page back freely, -1 = entire chat, fix565):
     /// the chain stops at the first page reaching before it.
-    recovering: HashMap<ChatId, (u32, String, i64)>,
+    /// The fourth is the ask order (fix566): an empty answer
+    /// names no chat, so it ends the oldest chain still
+    /// waiting instead of leaving it standing — a finished
+    /// entire recovery left in this map filtered (and
+    /// dropped) every later chat's recovery page.
+    recovering: HashMap<ChatId, (u32, String, i64, u64)>,
     translating: Sync,
     account: Account,
     /// When rows were last read for the screen, so a flood of
@@ -485,18 +490,27 @@ impl Worker {
                     // Manual: whatever the automatic ask did
                     // this launch, ask again and page deeper.
                     self.recovered.insert(seat.chat.id.clone());
-                    let page = recent_page(seat, &self.store);
-                    if let Output::Resend { chat, .. } = &page {
-                        self.recovering.insert(
-                            chat.clone(),
-                            (pages.saturating_sub(1), String::new(), floor),
-                        );
-                        natizap_ui::log_note(&format!(
-                            "history recovery: manual ask chat={} pages={pages} floor={floor}",
-                            chat.as_str()
-                        ));
+                    // Both addresses of a one-to-one chat
+                    // (fix566): the phone keeps the phone-number
+                    // and LID conversations apart, and asking
+                    // only the number address answered empty
+                    // for a contact whose history stands under
+                    // the LID — today's messages on the phone,
+                    // none of them recovered.
+                    for page in manual_pages(seat, &self.store) {
+                        if let Output::Resend { chat, .. } = &page {
+                            let order = next_order(&self.recovering);
+                            self.recovering.insert(
+                                chat.clone(),
+                                (pages.saturating_sub(1), String::new(), floor, order),
+                            );
+                            natizap_ui::log_note(&format!(
+                                "history recovery: manual ask chat={} pages={pages} floor={floor}",
+                                chat.as_str()
+                            ));
+                        }
+                        shown.push(page);
                     }
-                    shown.push(page);
                 }
             }
             Input::Open(pane, chat, filter) => {
@@ -702,6 +716,15 @@ impl Worker {
                 );
                 let live = matches!(*event, Event::Messages(_));
                 let mut changes = self.translating.changes(&event);
+                // Chats this chunk carries messages for, read
+                // before any recovery filtering (fix566).
+                let carried: Vec<ChatId> = changes
+                    .iter()
+                    .filter_map(|change| match change {
+                        MessageChange::Received(message) => Some(message.chat.clone()),
+                        _ => None,
+                    })
+                    .collect();
                 if on_demand {
                     // Entire chat (fix565, floor -1): this chat
                     // only, compared against what stands here.
@@ -712,25 +735,30 @@ impl Worker {
                     // (existing text/flags win on conflict),
                     // only new ones are added. The counts say
                     // which, page by page.
+                    // Scoped to this chunk (fix566): only an
+                    // entire chain whose chat this page actually
+                    // carries filters it. Before, any standing
+                    // entire chain filtered every on-demand
+                    // page, so other chats' recovery pages were
+                    // counted skipped and dropped unfiled.
                     let entire: Vec<ChatId> = self
                         .recovering
                         .iter()
-                        .filter(|(_, (_, _, floor))| *floor < 0)
+                        .filter(|(asked, (_, _, floor, _))| {
+                            *floor < 0
+                                && carried
+                                    .iter()
+                                    .any(|chat| same_seat(&self.seats, chat, asked))
+                        })
                         .map(|(chat, _)| chat.clone())
                         .collect();
                     if !entire.is_empty() {
                         let (mut added, mut already, mut skipped) = (0usize, 0usize, 0usize);
                         changes.retain(|change| {
                             let same_chat = |chat: &ChatId| {
-                                entire.iter().any(|asked| {
-                                    chat == asked
-                                        || self.seats.values().any(|seat| {
-                                            (seat.chat.id == *chat
-                                                || seat.chat.addresses.contains(chat))
-                                                && (seat.chat.id == *asked
-                                                    || seat.chat.addresses.contains(asked))
-                                        })
-                                })
+                                entire
+                                    .iter()
+                                    .any(|asked| same_seat(&self.seats, chat, asked))
                             };
                             match change {
                                 MessageChange::Received(message) if same_chat(&message.chat) => {
@@ -768,8 +796,13 @@ impl Worker {
                     let floors: Vec<(ChatId, i64)> = self
                         .recovering
                         .iter()
-                        .filter(|(_, (_, _, floor))| *floor > 0)
-                        .map(|(chat, (_, _, floor))| (chat.clone(), *floor))
+                        .filter(|(asked, (_, _, floor, _))| {
+                            *floor > 0
+                                && carried
+                                    .iter()
+                                    .any(|chat| same_seat(&self.seats, chat, asked))
+                        })
+                        .map(|(chat, (_, _, floor, _))| (chat.clone(), *floor))
                         .collect();
                     if !floors.is_empty() {
                         let mut dropped = 0usize;
@@ -880,6 +913,25 @@ impl Worker {
                     // empty answer or the pages running out
                     // ends the chain.
                     if on_demand && !self.recovering.is_empty() {
+                        // An empty answer names no chat (fix566):
+                        // it ends the oldest chain still waiting.
+                        // Before, it ended none — the finished
+                        // entire chain stood in the map for the
+                        // rest of the launch, filtering every
+                        // later recovery page as skipped.
+                        if carried.is_empty()
+                            && let Some(asked) = self
+                                .recovering
+                                .iter()
+                                .min_by_key(|(_, (_, _, _, order))| *order)
+                                .map(|(chat, _)| chat.clone())
+                        {
+                            self.recovering.remove(&asked);
+                            natizap_ui::log_note(&format!(
+                                "history recovery: chain done chat={} page_messages=0",
+                                asked.as_str()
+                            ));
+                        }
                         let mut oldest: HashMap<ChatId, (usize, Anchor)> = HashMap::new();
                         for change in &changes {
                             if let MessageChange::Received(message) = change {
@@ -930,7 +982,7 @@ impl Worker {
                                 unmatched += 1;
                                 continue;
                             };
-                            let Some((left, last, floor)) = self.recovering.remove(&asked) else {
+                            let Some((left, last, floor, order)) = self.recovering.remove(&asked) else {
                                 continue;
                             };
                             if last == anchor.id {
@@ -945,7 +997,7 @@ impl Worker {
                                     "history recovery: duplicate page chat={} messages={count}, chain kept waiting",
                                     asked.as_str()
                                 ));
-                                self.recovering.insert(asked, (left, last, floor));
+                                self.recovering.insert(asked, (left, last, floor, order));
                                 continue;
                             }
                             if floor > 0 && anchor.sent_at < floor {
@@ -966,8 +1018,11 @@ impl Worker {
                                 ));
                                 continue;
                             }
-                            self.recovering
-                                .insert(asked.clone(), (left - 1, anchor.id.clone(), floor));
+                            let order = next_order(&self.recovering);
+                            self.recovering.insert(
+                                asked.clone(),
+                                (left - 1, anchor.id.clone(), floor, order),
+                            );
                             natizap_ui::log_note(&format!(
                                 "history recovery: next page chat={} before_at={} pages_left={}",
                                 asked.as_str(),
@@ -1091,7 +1146,7 @@ fn show(
     arrived: &mut Vec<(ChatId, Unread)>,
     asked: &mut HashSet<ChatId>,
     recovered: &mut HashSet<ChatId>,
-    recovering: &mut HashMap<ChatId, (u32, String, i64)>,
+    recovering: &mut HashMap<ChatId, (u32, String, i64, u64)>,
 ) -> Vec<Output> {
     let chat = &seat.chat;
     let mut shown = Vec::new();
@@ -1202,7 +1257,11 @@ fn show(
             // pages in all, then stops.
             let page = recent_page(seat, store);
             if let Output::Resend { chat, .. } = &page {
-                recovering.insert(chat.clone(), (AUTO_RECOVERY_PAGES - 1, String::new(), 0));
+                let order = next_order(recovering);
+                recovering.insert(
+                    chat.clone(),
+                    (AUTO_RECOVERY_PAGES - 1, String::new(), 0, order),
+                );
                 natizap_ui::log_note(&format!(
                     "history recovery: auto ask chat={} pages={AUTO_RECOVERY_PAGES}",
                     chat.as_str()
@@ -1262,6 +1321,67 @@ fn recent_page(seat: &Seat, store: &MessageStore) -> Output {
         before,
         count: PHONE_PAGE,
     }
+}
+
+/// The next ask order for a recovery chain (fix566): one past
+/// the newest chain still waiting, so an empty answer can end
+/// the oldest of them.
+fn next_order(recovering: &HashMap<ChatId, (u32, String, i64, u64)>) -> u64 {
+    recovering
+        .values()
+        .map(|(_, _, _, order)| *order)
+        .max()
+        .map_or(0, |order| order + 1)
+}
+
+/// Whether two addresses name the same open chat (fix566):
+/// equal, or both among one seat's addresses (phone number
+/// and LID of one contact).
+fn same_seat(seats: &HashMap<Pane, Seat>, chat: &ChatId, asked: &ChatId) -> bool {
+    chat == asked
+        || seats.values().any(|seat| {
+            (seat.chat.id == *chat || seat.chat.addresses.contains(chat))
+                && (seat.chat.id == *asked || seat.chat.addresses.contains(asked))
+        })
+}
+
+/// The pages a manual recovery asks for (fix566): every
+/// address of a one-to-one chat, because the phone keeps the
+/// phone-number and LID conversations apart — asking only
+/// the number address answered empty for a contact whose
+/// history stands under the LID, and today's messages on the
+/// phone never recovered. Every address anchors at the
+/// preview message: whichever conversation holds it answers
+/// with the page before it (today's missing messages), the
+/// other answers empty and its chain ends. Anchoring the
+/// other address at its newest stored message instead would
+/// page before that and miss everything newer. A group or
+/// bot is asked once, by its own address.
+fn manual_pages(seat: &Seat, store: &MessageStore) -> Vec<Output> {
+    let (primary, _) = recent_anchor(seat);
+    if !seat.chat.id.is_conversation() {
+        return vec![recent_page(seat, store)];
+    }
+    let mut addresses: Vec<ChatId> = Vec::new();
+    for address in std::iter::once(&primary).chain(seat.chat.addresses.iter()) {
+        if !addresses.contains(address) {
+            addresses.push(address.clone());
+        }
+    }
+    addresses
+        .into_iter()
+        .map(|address| {
+            if address == primary {
+                return recent_page(seat, store);
+            }
+            let (_, before) = recent_anchor(seat);
+            Output::Resend {
+                chat: address,
+                before,
+                count: PHONE_PAGE,
+            }
+        })
+        .collect()
 }
 
 /// Where a recent-page ask counts back from: just after the
