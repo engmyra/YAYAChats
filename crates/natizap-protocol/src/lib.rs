@@ -5,6 +5,10 @@
 //! [subscribes](Protocol::subscribe). Features translate those events into
 //! their own types; nothing outside this crate starts or stops the client.
 
+// Depending on natizap-sqlcipher puts sqlcipher.lib on the link search
+// path for whatsapp-rust's SQLite store (fix593); no Rust API to call.
+use natizap_sqlcipher as _;
+
 mod actions;
 mod answer;
 mod business;

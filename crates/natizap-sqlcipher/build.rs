@@ -1,4 +1,15 @@
-//! fix558b: builds SQLCipher on its LibTomCrypt provider, no OpenSSL.
+//! fix593: builds SQLCipher on its LibTomCrypt provider, no OpenSSL.
+//!
+//! This lived in natizap-backup (fix558b), but a build script's link
+//! search path reaches only that crate's dependents. rusqlite's
+//! `sqlcipher` feature turns on libsqlite3-sys's, so every binary that
+//! links libsqlite3-sys -- through whatsapp-rust's SQLite store as much
+//! as through rusqlite -- asks the linker for `sqlcipher.lib`, and test
+//! binaries with no natizap-backup in their graph (natizap-extras,
+//! natizap-contacts) failed LNK1181 cannot open input file. As its own
+//! crate depended on by natizap-protocol (the whatsapp-rust path) and
+//! natizap-backup (the rusqlite-only path), the search path reaches
+//! every binary that needs the library.
 //!
 //! `bundled-sqlcipher-vendored-openssl` (fix555) builds OpenSSL with NMAKE
 //! and Perl, which fails on Boss's Windows. Instead rusqlite's `sqlcipher`

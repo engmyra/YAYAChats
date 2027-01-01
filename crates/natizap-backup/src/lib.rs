@@ -14,6 +14,10 @@
 //! the settings alone as one plain zip (no login keys, no app-lock
 //! password) and imports one back the same staged way.
 
+// Depending on natizap-sqlcipher puts sqlcipher.lib on the link search
+// path for rusqlite (fix593); there is no Rust API to call.
+use natizap_sqlcipher as _;
+
 mod archive;
 mod cloud;
 mod i18n;

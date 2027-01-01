@@ -16,6 +16,7 @@ futures.workspace = true
 getrandom.workspace = true
 gpui.workspace = true
 gpui_tokio.workspace = true
+natizap-sqlcipher.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

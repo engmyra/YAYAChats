@@ -5391,18 +5391,17 @@ version = "1.0.5"
 dependencies = [
  "age",
  "base64 0.22.1",
- "cc",
  "chrono",
  "dirs",
  "flate2",
  "getrandom 0.4.3",
  "gpui",
+ "natizap-sqlcipher",
  "natizap-ui",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sqlcipher-src",
  "tar",
  "thiserror 2.0.21",
  "tracing",
@@ -5683,6 +5682,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gpui",
  "gpui_tokio",
+ "natizap-sqlcipher",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -5724,6 +5724,14 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "ureq",
+]
+
+[[package]]
+name = "natizap-sqlcipher"
+version = "1.0.5"
+dependencies = [
+ "cc",
+ "sqlcipher-src",
 ]
 
 [[package]]

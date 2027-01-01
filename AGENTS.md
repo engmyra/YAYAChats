@@ -1151,6 +1151,7 @@ organizing rule of the codebase.
 | `natizap-status`   | feature | Status updates: the list, the viewer, replies and posting. |
 | `natizap-stickers` | feature | Favorite stickers synced with the phone, and their picker. |
 | `natizap-protocol` | shared  | Owns the WhatsApp client; fans its events out to features. |
+| `natizap-sqlcipher` | shared | Builds SQLCipher (LibTomCrypt) for rusqlite; depended on by protocol and backup so every binary linking libsqlite3-sys finds sqlcipher.lib. |
 | `natizap-calls`    | feature | Voice and video calls placed and answered, and their history. |
 | `natizap-chats`    | feature | Chat list synced from WhatsApp, cached in SQLite, and its view. |
 | `natizap-contacts` | feature | Profiles of people, businesses and groups, and your own, editable. |
