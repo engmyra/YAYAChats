@@ -105,7 +105,10 @@ struct Worker {
     /// The last anchor asked from stands beside the count, so
     /// a repeated chunk is ignored — it neither loops the
     /// chain nor kills it.
-    recovering: HashMap<ChatId, (u8, String)>,
+    /// The third value is a Unix-second floor (fix563 today
+    /// sync; 0 = page back freely): the chain stops at the
+    /// first page reaching before it.
+    recovering: HashMap<ChatId, (u8, String, i64)>,
     translating: Sync,
     account: Account,
     /// When rows were last read for the screen, so a flood of
@@ -477,17 +480,19 @@ impl Worker {
                     shown.extend(go_back(seat));
                 }
             }
-            Input::Recover(pane, pages) => {
+            Input::Recover(pane, pages, floor) => {
                 if let Some(seat) = self.seats.get(&pane) {
                     // Manual: whatever the automatic ask did
                     // this launch, ask again and page deeper.
                     self.recovered.insert(seat.chat.id.clone());
                     let page = recent_page(seat, &self.store);
                     if let Output::Resend { chat, .. } = &page {
-                        self.recovering
-                            .insert(chat.clone(), (pages.saturating_sub(1), String::new()));
+                        self.recovering.insert(
+                            chat.clone(),
+                            (pages.saturating_sub(1), String::new(), floor),
+                        );
                         natizap_ui::log_note(&format!(
-                            "history recovery: manual ask chat={} pages={pages}",
+                            "history recovery: manual ask chat={} pages={pages} floor={floor}",
                             chat.as_str()
                         ));
                     }
@@ -696,7 +701,63 @@ impl Worker {
                     Event::HistorySync(chunk) if chunk.sync_type() == ON_DEMAND_HISTORY_SYNC
                 );
                 let live = matches!(*event, Event::Messages(_));
-                let changes = self.translating.changes(&event);
+                let mut changes = self.translating.changes(&event);
+                if on_demand {
+                    // Today sync (fix563): a page that reaches
+                    // before the floor carries yesterday's tail.
+                    // Those older messages of the asked chat are
+                    // dropped, not filed — today only, as asked.
+                    // Other chats in the chunk file as usual.
+                    let floors: Vec<(ChatId, i64)> = self
+                        .recovering
+                        .iter()
+                        .filter(|(_, (_, _, floor))| *floor > 0)
+                        .map(|(chat, (_, _, floor))| (chat.clone(), *floor))
+                        .collect();
+                    if !floors.is_empty() {
+                        let mut dropped = 0usize;
+                        let mut reached: Vec<ChatId> = Vec::new();
+                        changes.retain(|change| {
+                            let MessageChange::Received(message) = change else {
+                                return true;
+                            };
+                            for (chat, floor) in &floors {
+                                let same_chat = message.chat == *chat
+                                    || self.seats.values().any(|seat| {
+                                        (seat.chat.id == message.chat
+                                            || seat.chat.addresses.contains(&message.chat))
+                                            && (seat.chat.id == *chat
+                                                || seat.chat.addresses.contains(chat))
+                                    });
+                                if same_chat && message.sent_at < *floor {
+                                    dropped += 1;
+                                    if !reached.contains(chat) {
+                                        reached.push(chat.clone());
+                                    }
+                                    return false;
+                                }
+                            }
+                            true
+                        });
+                        if dropped > 0 {
+                            natizap_ui::log_note(&format!(
+                                "history recovery: today sync dropped {dropped} messages from before today"
+                            ));
+                        }
+                        // A page carrying before-today messages
+                        // spans midnight: every today message is
+                        // in this or an earlier page, and every
+                        // further page is older. Stop the chain
+                        // here instead of paging on (fix563).
+                        for chat in reached {
+                            self.recovering.remove(&chat);
+                            natizap_ui::log_note(&format!(
+                                "history recovery: today sync done chat={} reached before today, stopping",
+                                chat.as_str()
+                            ));
+                        }
+                    }
+                }
                 if live {
                     // A message arriving now carries its attachment
                     // to the automatic-download decision at once,
@@ -812,7 +873,7 @@ impl Worker {
                                 unmatched += 1;
                                 continue;
                             };
-                            let Some((left, last)) = self.recovering.remove(&asked) else {
+                            let Some((left, last, floor)) = self.recovering.remove(&asked) else {
                                 continue;
                             };
                             if last == anchor.id {
@@ -827,7 +888,18 @@ impl Worker {
                                     "history recovery: duplicate page chat={} messages={count}, chain kept waiting",
                                     asked.as_str()
                                 ));
-                                self.recovering.insert(asked, (left, last));
+                                self.recovering.insert(asked, (left, last, floor));
+                                continue;
+                            }
+                            if floor > 0 && anchor.sent_at < floor {
+                                // Today sync (fix563): this page
+                                // reached before today, so every
+                                // further page is older still.
+                                // Stop here; do not page on.
+                                natizap_ui::log_note(&format!(
+                                    "history recovery: today sync done chat={} reached before today, stopping",
+                                    asked.as_str()
+                                ));
                                 continue;
                             }
                             if left == 0 || count == 0 {
@@ -838,7 +910,7 @@ impl Worker {
                                 continue;
                             }
                             self.recovering
-                                .insert(asked.clone(), (left - 1, anchor.id.clone()));
+                                .insert(asked.clone(), (left - 1, anchor.id.clone(), floor));
                             natizap_ui::log_note(&format!(
                                 "history recovery: next page chat={} before_at={} pages_left={}",
                                 asked.as_str(),
@@ -962,7 +1034,7 @@ fn show(
     arrived: &mut Vec<(ChatId, Unread)>,
     asked: &mut HashSet<ChatId>,
     recovered: &mut HashSet<ChatId>,
-    recovering: &mut HashMap<ChatId, (u8, String)>,
+    recovering: &mut HashMap<ChatId, (u8, String, i64)>,
 ) -> Vec<Output> {
     let chat = &seat.chat;
     let mut shown = Vec::new();
@@ -1073,7 +1145,7 @@ fn show(
             // pages in all, then stops.
             let page = recent_page(seat, store);
             if let Output::Resend { chat, .. } = &page {
-                recovering.insert(chat.clone(), (AUTO_RECOVERY_PAGES - 1, String::new()));
+                recovering.insert(chat.clone(), (AUTO_RECOVERY_PAGES - 1, String::new(), 0));
                 natizap_ui::log_note(&format!(
                     "history recovery: auto ask chat={} pages={AUTO_RECOVERY_PAGES}",
                     chat.as_str()

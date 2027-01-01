@@ -40,6 +40,11 @@ const PHONE_WAIT: Duration = Duration::from_secs(20);
 /// reach a gap from earlier in a busy chat's day.
 const MANUAL_RECOVERY_PAGES: u8 = 10;
 
+/// Pages of 50 a today-only sync (fix563) may page back before
+/// it stops anyway: 1,000 messages of one chat in one day is
+/// past any real gap, and the floor normally stops it first.
+const TODAY_SYNC_PAGES: u8 = 20;
+
 /// What was asked for, and the oldest message shown when it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GoingBack {
@@ -193,7 +198,38 @@ impl MessageLog {
                 "history recovery: manual recover chat={}",
                 chat.as_str()
             ));
-            self.send_input(Input::Recover(pane, MANUAL_RECOVERY_PAGES));
+            self.send_input(Input::Recover(pane, MANUAL_RECOVERY_PAGES, 0));
+            cx.notify();
+        }
+    }
+
+    /// Syncs only today's messages of `chat`, wherever it is
+    /// open (fix563): like a fresh link's recent sync, but for
+    /// this one chat and this one day — the phone is asked for
+    /// the recent page and paged back until a page reaches
+    /// before local midnight, then the chain stops by itself.
+    /// Messages before today in that last page are not filed,
+    /// and no other chat is asked for. What already stands
+    /// dedupes on filing; nothing is resent.
+    pub fn sync_today(&mut self, chat: &ChatId, cx: &mut Context<Self>) {
+        let pane = self
+            .threads
+            .iter()
+            .find(|(_, thread)| thread.open.id == *chat || thread.open.addresses.contains(chat))
+            .map(|(pane, _)| *pane);
+        if pane.is_none() {
+            natizap_ui::log_note(&format!(
+                "history recovery: today sync found no open chat for {}",
+                chat.as_str()
+            ));
+        }
+        if let Some(pane) = pane {
+            let floor = today_floor();
+            natizap_ui::log_note(&format!(
+                "history recovery: today sync chat={} floor={floor}",
+                chat.as_str()
+            ));
+            self.send_input(Input::Recover(pane, TODAY_SYNC_PAGES, floor));
             cx.notify();
         }
     }
@@ -224,4 +260,15 @@ fn oldest_shown(items: &[Item]) -> Option<SharedString> {
         Item::Bubble(bubble) => Some(bubble.id.clone()),
         Item::Day(_) | Item::PinnedNotice(_) | Item::Note(_) => None,
     })
+}
+
+/// Local midnight at the start of today, as a Unix second:
+/// the floor a today-only sync (fix563) stops at.
+fn today_floor() -> i64 {
+    use chrono::TimeZone as _;
+    let now = chrono::Local::now();
+    now.date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|midnight| chrono::Local.from_local_datetime(&midnight).earliest())
+        .map_or(now.timestamp() - 86_400, |midnight| midnight.timestamp())
 }

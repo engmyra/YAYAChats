@@ -44,5 +44,6 @@ pub use view::{
     DraggedChat, EarlierRequested, FilesDroppedOnChat, HideChatsRequested, HitChatsChanged,
     LetThroughToggled, LockPasswordRequested, LockedChatRequested, NewChatRequested, NextChat,
     NextUnreadChat, PreviewHiddenToggled, PreviousChat, QueryChanged, RecoverRequested,
+    SyncTodayRequested,
     SearchChatOpened, StatusRequested,
 };

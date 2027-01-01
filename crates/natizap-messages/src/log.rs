@@ -239,8 +239,11 @@ enum Input {
     Older(Pane),
     /// Recover a pane's chat's missing messages: ask the phone
     /// for the recent page and keep paging back `pages` pages,
-    /// whatever was already asked this launch.
-    Recover(Pane, u8),
+    /// whatever was already asked this launch. A nonzero third
+    /// value is a Unix-second floor (fix563 today sync): paging
+    /// stops at the first page reaching before it, and older
+    /// messages in that page are not filed.
+    Recover(Pane, u8, i64),
     Apply(Box<MessageChange>),
     /// Many changes filed in the bulk lane, in slices with the
     /// control lane drained between them: index relinks and

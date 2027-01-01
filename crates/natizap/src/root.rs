@@ -15,7 +15,7 @@ use natizap_chats::{
     AllMediaRequested, ChatHovered, ChatList, ChatListView, ChatOpenedBeside, ChatOpenedInTab,
     ChatOpenedInWindow, ChatPicker, ChatRow, ChatSelected, ChatSwitcher, ChatsPicked,
     ContactAddRequested, EarlierRequested, FilesDroppedOnChat, HideChatsRequested,
-    NewChatRequested, PickerDismissed, RecoverRequested,
+    NewChatRequested, PickerDismissed, RecoverRequested, SyncTodayRequested,
 };
 use natizap_contacts::{GroupsInCommon, OwnProfile, ProfilePanel};
 use natizap_groups::CommunityBook;
@@ -452,6 +452,14 @@ impl Root {
             let chat = row.id.clone();
             root.messages
                 .update(cx, |log, cx| log.recover_missing(&chat, cx));
+        })
+        .detach();
+        cx.subscribe(&chat_list, |root, _, SyncTodayRequested(row), cx| {
+            root.history.visit(row.id.clone());
+            root.open_chat(row, cx);
+            let chat = row.id.clone();
+            root.messages
+                .update(cx, |log, cx| log.sync_today(&chat, cx));
         })
         .detach();
         Self::forward_through_picker(messages, &chats, pictures, window, cx);

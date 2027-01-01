@@ -88,6 +88,12 @@ pub struct EarlierRequested(pub ChatRow);
 #[derive(Debug, Clone)]
 pub struct RecoverRequested(pub ChatRow);
 
+/// The user asked to sync only today's messages of a chat from
+/// its menu (fix563): the app opens the chat and pages the
+/// phone's history back until before today, then stops.
+#[derive(Debug, Clone)]
+pub struct SyncTodayRequested(pub ChatRow);
+
 /// The user asked to add this chat's person to contacts from its
 /// menu: the app opens their profile on the Add to contacts form.
 #[derive(Debug, Clone)]
@@ -491,6 +497,16 @@ impl ChatListView {
                         this.close_popup(cx);
                         this.selected = Some(row.id.clone());
                         cx.emit(RecoverRequested(row.clone()));
+                    });
+                }
+            })
+            .action(Icon::ChevronUp, cx.tr("Sync today's messages"), {
+                let (view, row) = (view.clone(), row.clone());
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.close_popup(cx);
+                        this.selected = Some(row.id.clone());
+                        cx.emit(SyncTodayRequested(row.clone()));
                     });
                 }
             })
