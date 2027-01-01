@@ -14,8 +14,6 @@ use crate::cloud::{self, CloudBackup, CloudConf, Provider, SignIn};
 use crate::key::{BackupKey, Opener, Sealer};
 use crate::preferences::{DayTime, Destination, Encryption, Kind, Preferences, Schedule, Weekday};
 
-/// How many backups of each kind stay in the folder; older ones make room.
-const KEPT: usize = 2;
 /// The extension backup files carry. Ones taken before the
 /// rename carry `natizap-backup` and still restore.
 pub(crate) const EXTENSION: &str = "yayachats-backup";
@@ -466,6 +464,10 @@ impl Backups {
         });
     }
 
+    pub(crate) fn set_keep(&mut self, keep: usize, cx: &mut Context<Self>) {
+        self.change(cx, |preferences| preferences.keep = keep.clamp(1, 4));
+    }
+
     pub(crate) fn set_destination(&mut self, destination: Destination, cx: &mut Context<Self>) {
         self.change(cx, |preferences| preferences.destination = destination);
         if let Some(provider) = Provider::of(destination)
@@ -560,10 +562,11 @@ impl Backups {
             self.running_kind = None;
             return;
         };
-        let (data_dir, destination, folder) = (
+        let (data_dir, destination, folder, kept) = (
             self.data_dir.clone(),
             self.preferences.destination,
             self.preferences.folder.clone(),
+            self.preferences.kept(),
         );
         self.run(cx, Stage::Packing, move |report| {
             // A cloud sign-in that expired fails here, in a
@@ -608,7 +611,7 @@ impl Backups {
             archive::verify(&out, &sealer)?;
             let path = match Provider::of(destination) {
                 Some(provider) => {
-                    cloud::upload(&data_dir, provider, &out, &|done, total| {
+                    cloud::upload(&data_dir, provider, &out, kept, &|done, total| {
                         report(Progress {
                             stage: Stage::Uploading,
                             done,
@@ -620,7 +623,7 @@ impl Backups {
                 }
                 None => {
                     if let Some(folder) = out.parent() {
-                        prune(folder, kind);
+                        prune(folder, kind, kept);
                     }
                     Some(out)
                 }
@@ -686,10 +689,11 @@ impl Backups {
             return;
         }
         let data_dir = self.data_dir.clone();
+        let kept = self.preferences.kept();
         let kind = cloud::pending_kind(&data_dir).unwrap_or(Kind::Full);
         self.running_kind = Some(kind);
         self.run(cx, Stage::Uploading, move |report| {
-            cloud::resume_upload(&data_dir, &|done, total| {
+            cloud::resume_upload(&data_dir, kept, &|done, total| {
                 report(Progress {
                     stage: Stage::Uploading,
                     done,
@@ -978,7 +982,7 @@ impl Backups {
 /// Deletes all but the newest backups of `kind` in `folder`; the other
 /// kind is left alone. Their names start with the kind and the time
 /// they were taken, so they sort by it.
-fn prune(folder: &Path, kind: Kind) {
+fn prune(folder: &Path, kind: Kind, kept: usize) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -999,7 +1003,7 @@ fn prune(folder: &Path, kind: Kind) {
         };
         taken(a).cmp(&taken(b))
     });
-    let old = backups.len().saturating_sub(KEPT);
+    let old = backups.len().saturating_sub(kept.clamp(1, 4));
     for path in &backups[..old] {
         if let Err(error) = fs::remove_file(path) {
             tracing::warn!(%error, path = %path.display(), "could not delete an old backup");

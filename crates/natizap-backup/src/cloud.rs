@@ -75,8 +75,6 @@ const UPLOAD_STATE: &str = "cloud-upload.conf";
 pub(crate) const STAGING: &str = "cloud-staging";
 /// Upload chunk: a multiple of Google's 256 KiB and OneDrive's 320 KiB.
 const CHUNK: u64 = 5 * 1024 * 1024;
-/// How many cloud backups of each kind stay; older ones make room.
-const KEPT: usize = 2;
 const AGENT: &str = "YAYAChats backup";
 
 fn cloud_error(message: impl Into<String>) -> BackupError {
@@ -933,13 +931,18 @@ fn delete(data_dir: &Path, provider: Provider, id: &str) -> Result<(), BackupErr
     expect(&answer, provider, "delete an old backup")
 }
 
-/// Deletes all but the newest [`KEPT`] backups of `kind` that
-/// `provider` holds; the other kind is left alone.
-pub(crate) fn prune(data_dir: &Path, provider: Provider, kind: Kind) -> Result<(), BackupError> {
+/// Deletes all but the newest `kept` (1 to 4) backups of `kind`
+/// that `provider` holds; the other kind is left alone.
+pub(crate) fn prune(
+    data_dir: &Path,
+    provider: Provider,
+    kind: Kind,
+    kept: usize,
+) -> Result<(), BackupError> {
     for old in list(data_dir, provider)?
         .into_iter()
         .filter(|backup| backup.kind() == kind)
-        .skip(KEPT)
+        .skip(kept.clamp(1, 4))
     {
         delete(data_dir, provider, &old.id)?;
     }
@@ -1042,11 +1045,12 @@ fn expired_session(error: &BackupError) -> bool {
 /// is kept on disk from the first chunk, so calling
 /// [`resume_upload`] after an interruption continues it; on success
 /// the staged file and the session are removed and old cloud backups
-/// pruned to [`KEPT`].
+/// pruned to `kept` (1 to 4).
 pub(crate) fn upload(
     data_dir: &Path,
     provider: Provider,
     file: &Path,
+    kept: usize,
     progress: &dyn Fn(u64, u64),
 ) -> Result<(), BackupError> {
     let size = fs::metadata(file)
@@ -1062,7 +1066,7 @@ pub(crate) fn upload(
         && state.file == file
         && state.size == size
     {
-        return send_chunks(data_dir, state, progress);
+        return send_chunks(data_dir, state, kept, progress);
     }
     let mut conf = CloudConf::load(data_dir);
     let token = conf.access_token(data_dir, provider)?;
@@ -1127,13 +1131,14 @@ pub(crate) fn upload(
         offset: 0,
     };
     state.save(data_dir);
-    send_chunks(data_dir, state, progress)
+    send_chunks(data_dir, state, kept, progress)
 }
 
 /// Continues the upload kept on disk, if there is one. Returns whether
 /// there was.
 pub(crate) fn resume_upload(
     data_dir: &Path,
+    kept: usize,
     progress: &dyn Fn(u64, u64),
 ) -> Result<bool, BackupError> {
     let Some(state) = UploadState::load(data_dir).filter(|state| state.file.is_file()) else {
@@ -1141,7 +1146,7 @@ pub(crate) fn resume_upload(
         return Ok(false);
     };
     let (provider, file) = (state.provider, state.file.clone());
-    match send_chunks(data_dir, state, progress) {
+    match send_chunks(data_dir, state, kept, progress) {
         Ok(()) => Ok(true),
         // The session died while the app was away: the staged
         // file is whole, so send it under a fresh session now
@@ -1149,7 +1154,7 @@ pub(crate) fn resume_upload(
         // every scheduled backup that follows.
         Err(error) if expired_session(&error) => {
             tracing::warn!("the pending upload session expired; sending the staged file afresh");
-            upload(data_dir, provider, &file, progress)?;
+            upload(data_dir, provider, &file, kept, progress)?;
             Ok(true)
         }
         Err(error) => Err(error),
@@ -1239,12 +1244,13 @@ fn next_expected(body: &str) -> u64 {
 fn send_chunks(
     data_dir: &Path,
     mut state: UploadState,
+    kept: usize,
     progress: &dyn Fn(u64, u64),
 ) -> Result<(), BackupError> {
     // The provider, not the kept offset, says where to continue: a
     // chunk may have landed just before the interruption.
     match session_offset(data_dir, &state)? {
-        None => return finish_upload(data_dir, &state),
+        None => return finish_upload(data_dir, &state, kept),
         Some(offset) => state.offset = offset.min(state.size),
     }
     let mut file = File::open(&state.file).map_err(|e| BackupError::io(&state.file, e))?;
@@ -1316,10 +1322,10 @@ fn send_chunks(
         state.save(data_dir);
         progress(state.offset, state.size);
     }
-    finish_upload(data_dir, &state)
+    finish_upload(data_dir, &state, kept)
 }
 
-fn finish_upload(data_dir: &Path, state: &UploadState) -> Result<(), BackupError> {
+fn finish_upload(data_dir: &Path, state: &UploadState, kept: usize) -> Result<(), BackupError> {
     UploadState::clear(data_dir);
     let _ = fs::remove_file(&state.file);
     // The upload is up: the staging folder has done its work. Clear
@@ -1328,7 +1334,7 @@ fn finish_upload(data_dir: &Path, state: &UploadState) -> Result<(), BackupError
     clean_staging(data_dir);
     // The backup is up; failing to prune the old ones must not report
     // the upload itself as failed.
-    if let Err(error) = prune(data_dir, state.provider, Kind::of_name(&state.name)) {
+    if let Err(error) = prune(data_dir, state.provider, Kind::of_name(&state.name), kept) {
         tracing::warn!(%error, "could not prune old cloud backups");
     }
     Ok(())

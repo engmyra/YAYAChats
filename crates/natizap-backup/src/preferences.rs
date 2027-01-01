@@ -336,6 +336,17 @@ pub(crate) struct Preferences {
     pub(crate) last: Option<i64>,
     /// When the last settings backup finished.
     pub(crate) last_light: Option<i64>,
+    /// How many backups of each kind stay; older ones make room.
+    /// 1 to 4, default 2 (fix573).
+    pub(crate) keep: usize,
+}
+
+impl Preferences {
+    /// The keep count, clamped to 1..=4; 0 (never set) reads as
+    /// the default 2, so pruning can never delete everything.
+    pub(crate) fn kept(&self) -> usize {
+        if self.keep == 0 { 2 } else { self.keep.min(4) }
+    }
 }
 
 impl Preferences {
@@ -397,6 +408,11 @@ impl Preferences {
                 "lock" => preferences.lock = Lock::parse(value),
                 "last" => preferences.last = value.parse().ok(),
                 "last_light" => preferences.last_light = value.parse().ok(),
+                "keep" => {
+                    if let Ok(keep) = value.parse::<usize>() {
+                        preferences.keep = keep.clamp(1, 4);
+                    }
+                }
                 _ => {}
             }
         }
@@ -422,6 +438,7 @@ impl Preferences {
         let _ = writeln!(text, "schedule_day={}", self.schedule_day.key());
         let _ = writeln!(text, "light_schedule_day={}", self.light_schedule_day.key());
         let _ = writeln!(text, "media={}", if self.media { "on" } else { "off" });
+        let _ = writeln!(text, "keep={}", self.kept());
         if let Some(lock) = &self.lock {
             let _ = writeln!(text, "lock={}", lock.text());
         }
@@ -601,6 +618,7 @@ mod tests {
             lock: Some(lock.clone()),
             last: Some(1_700_000_000),
             last_light: Some(1_700_100_000),
+            keep: 4,
         };
         let read = Preferences::parse(&preferences.format());
         assert_eq!(read.folder, preferences.folder);
@@ -623,6 +641,12 @@ mod tests {
             "02:00"
         );
         assert_eq!(read.last_light, preferences.last_light);
+        assert_eq!(read.keep, 4);
+        // Default 2, clamped to at most 4, never 0.
+        assert_eq!(Preferences::parse("").kept(), 2);
+        assert_eq!(Preferences::parse("keep=9\n").kept(), 4);
+        assert_eq!(Preferences::parse("keep=0\n").kept(), 2);
+        assert_eq!(Preferences::parse("keep=1\n").kept(), 1);
         assert_eq!(
             Kind::of_name("natizap-settings-2026-01-01-000000.natizap-backup"),
             Kind::Light

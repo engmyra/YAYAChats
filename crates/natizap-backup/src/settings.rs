@@ -505,7 +505,7 @@ impl BackupSettings {
                     fill(
                         cx.tr(
                             "After you connect, backups upload to your {provider} account, \
-                             sealed before they leave this computer. The newest 2 of each kind are kept.",
+                             sealed before they leave this computer. The newest kept of each kind stay (below).",
                         ),
                         &[("provider", provider.name())],
                     ),
@@ -553,6 +553,37 @@ impl BackupSettings {
                 ),
             );
         }
+        // fix573: how many backups of each kind to keep, 1 to 4,
+        // default 2. Applies to the folder and to cloud alike;
+        // older ones make room after the next backup.
+        let keep_entity = self.backups.clone();
+        page = page
+            .child(row(
+                cx.tr("Backups to keep"),
+                cx.tr("Of each kind, full and settings. Older ones are deleted after a new backup. Maximum 4."),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children([1usize, 2, 3, 4].map(|keep| {
+                        let backups = keep_entity.clone();
+                        Button::new(SharedString::from(format!("backup-keep-{keep}")))
+                            .label(keep.to_string())
+                            .variant(if keep == preferences.kept() {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(move |_, _, cx| {
+                                backups.update(cx, |backups, cx| {
+                                    backups.set_keep(keep, cx);
+                                });
+                            })
+                    })),
+            );
         for kind in Kind::ALL {
             let chosen = match kind {
                 Kind::Full => preferences.schedule,
