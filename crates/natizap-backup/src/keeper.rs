@@ -580,10 +580,12 @@ impl Backups {
             if let Some(provider) = Provider::of(destination) {
                 cloud::check_access(&data_dir, provider)?;
             }
+            // fix589: DB or DB+media in the name, then the
+            // date and time taken.
             let name = format!(
                 "{}{}.{EXTENSION}",
-                kind.prefix(),
-                chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+                kind.file_prefix(media),
+                chrono::Local::now().format("%Y-%m-%d-%H-%M-%S")
             );
             let out = match Provider::of(destination) {
                 Some(_) => {
@@ -673,10 +675,11 @@ impl Backups {
         self.announce_full_done = true;
         self.running_kind = Some(Kind::Full);
         self.run(cx, Stage::Packing, move |report| {
+            // Logout backup always packs media (fix574).
             let name = format!(
                 "{}{}.{EXTENSION}",
-                Kind::Full.prefix(),
-                chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+                Kind::Full.file_prefix(true),
+                chrono::Local::now().format("%Y-%m-%d-%H-%M-%S")
             );
             let out = folder.join(&name);
             prune_partials(&folder);

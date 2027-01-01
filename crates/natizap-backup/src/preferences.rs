@@ -198,6 +198,19 @@ impl Kind {
         }
     }
 
+    /// fix589: how a new backup file's name starts, saying what
+    /// is inside before the date and time it was taken:
+    /// `yayachats-DB-2027-01-01-16-15-43.yayachats-backup` for
+    /// database only, `yayachats-DB+media-…` with the media
+    /// folder packed too. Settings backups keep their name.
+    pub(crate) fn file_prefix(self, media: bool) -> &'static str {
+        match (self, media) {
+            (Self::Full, true) => "yayachats-DB+media-",
+            (Self::Full, false) => "yayachats-DB-",
+            (Self::Light, _) => "yayachats-settings-",
+        }
+    }
+
     /// How its files' names started before the rename.
     fn old_prefix(self) -> &'static str {
         match self {
@@ -224,6 +237,14 @@ impl Kind {
     /// first across the rename: names alone sort every
     /// `yayachats-…` after every `natizap-…`, whatever their age.
     pub(crate) fn taken(name: &str) -> &str {
+        // fix589 names first: `DB-` alone would otherwise sort
+        // after `DB+media-` whatever the dates, and pruning
+        // could delete the newer backup.
+        for prefix in ["yayachats-DB+media-", "yayachats-DB-"] {
+            if let Some(rest) = name.strip_prefix(prefix) {
+                return rest;
+            }
+        }
         for kind in Self::ALL {
             for prefix in [kind.prefix(), kind.old_prefix()] {
                 if let Some(rest) = name.strip_prefix(prefix) {
@@ -676,6 +697,27 @@ mod tests {
         assert!(
             Kind::taken("yayachats-full-2026-01-02-000000.yayachats-backup")
                 > Kind::taken("natizap-full-2026-01-01-000000.natizap-backup")
+        );
+        // fix589: the name says DB or DB+media, then date/time;
+        // both still list, restore and prune as full backups,
+        // ordered by when they were taken, not by the label.
+        assert_eq!(Kind::Full.file_prefix(false), "yayachats-DB-");
+        assert_eq!(Kind::Full.file_prefix(true), "yayachats-DB+media-");
+        assert_eq!(Kind::Light.file_prefix(true), "yayachats-settings-");
+        for name in [
+            "yayachats-DB-2027-01-01-16-15-43.yayachats-backup",
+            "yayachats-DB+media-2027-01-01-16-15-43.yayachats-backup",
+        ] {
+            assert_eq!(Kind::of_name(name), Kind::Full);
+            assert!(Kind::is_backup_name(name));
+        }
+        assert!(
+            Kind::taken("yayachats-DB-2027-01-02-00-00-00.yayachats-backup")
+                > Kind::taken("yayachats-DB+media-2027-01-01-23-59-59.yayachats-backup")
+        );
+        assert!(
+            Kind::taken("yayachats-DB+media-2027-01-02-00-00-00.yayachats-backup")
+                > Kind::taken("yayachats-full-2027-01-01-235959.yayachats-backup")
         );
     }
 
