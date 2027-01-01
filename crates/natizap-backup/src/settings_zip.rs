@@ -626,7 +626,9 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                 );
             }
         }
-        if let Ok(db) = rusqlite::Connection::open(dir.join("messages.db")) {
+        if let Ok(db) = rusqlite::Connection::open(dir.join("messages.db"))
+            && crate::archive::apply_key(&db, &dir.join("messages.db")).is_ok()
+        {
             for scheduled in &account.scheduled {
                 let _ = db.execute(
                     "INSERT OR REPLACE INTO scheduled (id, chat, text, at, repeat) \

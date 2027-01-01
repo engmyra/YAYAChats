@@ -1384,6 +1384,13 @@ fn merge_bak(live: &Path, bak: &Path, known: Option<&str>) -> rusqlite::Result<b
         let connection =
             rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .ok()?;
+        // The .bak copy shares the live store's key file.
+        if live.file_name().is_some_and(|n| n == "messages.db") && !is_plaintext(path) {
+            let key = db_key(live).ok()?;
+            connection
+                .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+                .ok()?;
+        }
         connection
             .query_row("SELECT jid FROM owner LIMIT 1", [], |row| {
                 row.get::<_, String>(0)
@@ -1404,7 +1411,16 @@ fn merge_bak(live: &Path, bak: &Path, known: Option<&str>) -> rusqlite::Result<b
         return Ok(false);
     }
     let connection = rusqlite::Connection::open(live)?;
-    connection.execute("ATTACH DATABASE ?1 AS bak", [bak.to_string_lossy()])?;
+    if live.file_name().is_some_and(|n| n == "messages.db") && !is_plaintext(live) {
+        apply_key(&connection, live)?;
+        let key = db_key(live)?;
+        connection.execute_batch(&format!(
+            "ATTACH DATABASE '{}' AS bak KEY \"x'{key}'\";",
+            bak.to_string_lossy().replace('\'', "''")
+        ))?;
+    } else {
+        connection.execute("ATTACH DATABASE ?1 AS bak", [bak.to_string_lossy()])?;
+    }
     let tables: Vec<String> = {
         let mut statement = connection.prepare(
             "SELECT name FROM bak.sqlite_master WHERE type='table' \
@@ -1517,6 +1533,9 @@ fn seed_restored_owners(data_dir: &Path) {
             }
             let seeded = (|| -> rusqlite::Result<bool> {
                 let connection = rusqlite::Connection::open(&database)?;
+                if name == "messages.db" {
+                    apply_key(&connection, &database)?;
+                }
                 let has = |table: &str| -> rusqlite::Result<bool> {
                     connection.query_row(
                         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
@@ -1846,14 +1865,21 @@ fn finish_into(
     stage("Updating stored paths");
     if manifest.data_dir != data_dir {
         for database in &databases {
-            crate::paths::moved(database, &manifest.data_dir, data_dir)?;
+            // fix584: a failed path rewrite must not strand
+            // restore.pending and repeat the whole restore every
+            // startup; the media index relinks bubbles anyway.
+            if let Err(error) = crate::paths::moved(database, &manifest.data_dir, data_dir) {
+                tracing::warn!(%error, database = %database.display(), "could not rewrite stored paths; restore continues");
+            }
         }
     }
     if placed_downloads || direct.is_some() {
         for database in &databases {
             for root in &manifest.download_roots {
-                if root != &target {
-                    crate::paths::moved(database, root, &target)?;
+                if root != &target
+                    && let Err(error) = crate::paths::moved(database, root, &target)
+                {
+                    tracing::warn!(%error, database = %database.display(), "could not rewrite stored media paths; restore continues");
                 }
             }
         }

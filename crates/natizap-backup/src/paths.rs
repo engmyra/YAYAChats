@@ -19,6 +19,13 @@ pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), Backu
     let (from, to) = (folder(from), folder(to));
     let fail = |error| BackupError::database(database, error);
     let connection = Connection::open(database).map_err(fail)?;
+    // fix584: messages.db is SQLCipher-encrypted (fix555); opening
+    // it keyless failed "file is not a database", finish_into
+    // errored before clearing restore.pending, and the restore
+    // progress window repeated every startup.
+    if database.file_name().is_some_and(|n| n == "messages.db") {
+        crate::archive::apply_key(&connection, database).map_err(fail)?;
+    }
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' \
