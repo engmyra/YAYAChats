@@ -205,6 +205,10 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         }
     }
     let mut kept: Vec<Item> = Vec::new();
+    // The echo already stood shown beside the local bubble and
+    // this read holds only the echo: returning None would keep
+    // both on screen forever, so the read itself is the heal.
+    let mut healed = false;
     // Local rows the incoming read itself holds beside their
     // settled copy (echo read before acceptance): dropped from
     // the read, or both bubbles enter the screen and the cache
@@ -249,6 +253,7 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
         // answer again. A previous same-content message is
         // still excluded by its old id and by standing before
         // the send.
+        let mut answered_shown_before = false;
         let answered = settled.iter_mut().any(|candidate| {
             // A candidate already shown beside the local bubble
             // answers only near its own minute, and never from
@@ -265,6 +270,7 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
             let answers = candidate.free && same_content(local, candidate) && timely;
             if answers {
                 candidate.free = false;
+                answered_shown_before = candidate.shown_before;
             }
             answers
         });
@@ -274,9 +280,11 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
             }
         } else if !answered {
             kept.push(item.clone());
+        } else if answered_shown_before {
+            healed = true;
         }
     }
-    if kept.is_empty() && dropped.is_empty() {
+    if kept.is_empty() && dropped.is_empty() && !healed {
         return None;
     }
     let mut rows: Vec<Item> = incoming
@@ -302,7 +310,20 @@ pub(crate) fn keeping_sending(shown: &[Item], incoming: &[Item]) -> Option<Vec<I
     {
         rows.push(Item::Day(kept_day));
     }
-    rows.extend(kept);
+    for item in kept {
+        let at = match &item {
+            Item::Bubble(bubble) => bubble.sent_at,
+            _ => i64::MAX,
+        };
+        let place = rows
+            .iter()
+            .position(|row| {
+                matches!(row, Item::Bubble(bubble) if bubble.sent_at > at
+                    || (bubble.sent_at == at && !shown_ids.contains(bubble.id.as_ref())))
+            })
+            .unwrap_or(rows.len());
+        rows.insert(place, item);
+    }
     Some(rows)
 }
 

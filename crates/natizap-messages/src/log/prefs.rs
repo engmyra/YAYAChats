@@ -690,7 +690,7 @@ mod tests {
                 restore_done: false,
                 keep_view_once_sent: true,
                 translate_target: TranslateTarget::Auto,
-                online_translate: true,
+                online_translate: false,
                 online_translate_seen: false,
                 auto_translate: HashSet::new(),
                 smart_replies: true,

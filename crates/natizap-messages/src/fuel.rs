@@ -3643,7 +3643,7 @@ mod tests {
         assert!(html.contains("Vehicle Summary"));
         assert!(html.contains("Station Summary"));
         assert!(html.contains("white/black grid"));
-        assert!(html.contains("<th>NO.</th>"));
+        assert!(html.contains("<th data-sort=\"no\">NO.</th>"));
         assert!(html.contains("stationSummary"));
         assert!(html.contains("Station / Vehicle Summary"));
         assert!(html.contains("pageSummary"));

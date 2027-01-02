@@ -2011,7 +2011,8 @@ mod tests {
         );
         // A plain-named copy from before prefixes counts as kept:
         // keeping the prefixed copy makes no second file.
-        let kept = root.join("kept.pdf");
+        let kept = root.join("source/kept.pdf");
+        std::fs::create_dir_all(root.join("source"))?;
         std::fs::write(&kept, b"12345")?;
         std::fs::write(root.join("plan.pdf"), b"12345")?;
         assert_eq!(
@@ -2172,14 +2173,16 @@ mod tests {
         let second = copy_sent(&kept, &folder, "photo.jpg", "photo.jpg")?;
 
         assert_eq!(first, folder.join("photo.jpg"));
-        assert_eq!(second, folder.join("photo (2).jpg"));
+        // Same file kept again: the copy already there is the
+        // copy, no numbered duplicate beside it.
+        assert_eq!(second, first);
         assert_eq!(std::fs::read(&first)?, b"sent bytes");
         // The bubble's own copy stays where it was.
         assert_eq!(std::fs::read(&kept)?, b"sent bytes");
         // Forwarding the kept copy to the same chat again keeps
         // the one file, not a numbered duplicate beside it.
         assert_eq!(copy_sent(&first, &folder, "photo.jpg", "photo.jpg")?, first);
-        assert_eq!(std::fs::read_dir(&folder)?.count(), 2);
+        assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
         std::fs::remove_dir_all(&root)
     }
 

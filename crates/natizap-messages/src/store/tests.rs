@@ -936,8 +936,10 @@ fn keeps_a_video_note_round() -> rusqlite::Result<()> {
 
 #[test]
 fn owner_migrations_append_and_claim_guards_history() -> rusqlite::Result<()> {
-    // No batch6 translations table / reserved `into` column, ever.
-    assert!(!MIGRATIONS.iter().any(|m| m.contains("translations")));
+    // No batch6 reserved `into` column, ever: the translations
+    // table that exists names it `into_lang`.
+    assert!(!MIGRATIONS.iter().any(|m| m.contains(" into ")));
+    assert!(MIGRATIONS.iter().any(|m| m.contains("into_lang")));
     let mut store = MessageStore::in_memory()?;
     let chat = ChatId::new("1@lid");
     store.apply(&[MessageChange::Received(message("1@lid", "a", 10, "hi"))])?;
@@ -1001,7 +1003,10 @@ fn old_store_migrates_forward_keeping_rows() -> rusqlite::Result<()> {
     // Store at version before owner migrations, with a row: init
     // appends owner tables and keeps the row (never rebuilt).
     let connection = Connection::open_in_memory()?;
-    let upto = MIGRATIONS.len() - 2;
+    let upto = MIGRATIONS
+        .iter()
+        .position(|migration| migration.contains("CREATE TABLE IF NOT EXISTS owner"))
+        .unwrap_or(MIGRATIONS.len());
     for migration in &MIGRATIONS[..upto] {
         connection.execute_batch(migration)?;
     }
@@ -1022,7 +1027,10 @@ fn owner_table_already_exists_opens_and_keeps_rows() -> rusqlite::Result<()> {
     // while user_version still pointed before it, so init died
     // with "table owner already exists" and chats looked empty.
     let connection = Connection::open_in_memory()?;
-    let upto = MIGRATIONS.len() - 2;
+    let upto = MIGRATIONS
+        .iter()
+        .position(|migration| migration.contains("CREATE TABLE IF NOT EXISTS owner"))
+        .unwrap_or(MIGRATIONS.len());
     for migration in &MIGRATIONS[..upto] {
         connection.execute_batch(migration)?;
     }
@@ -1784,7 +1792,7 @@ fn links_page_by_link_and_search_and_starred_and_status_page_too() -> rusqlite::
             "ana@s.whatsapp.net",
             "two-links",
             200,
-            "github.com/natizap and gpui.rs/docs",
+            "github.com/natizap and https://gpui.rs/docs",
         )),
         MessageChange::Received(message(
             "bob@s.whatsapp.net",
@@ -1904,6 +1912,7 @@ fn a_locked_store_retries_instead_of_dropping_the_change() -> rusqlite::Result<(
         .connection
         .busy_timeout(std::time::Duration::from_millis(50))?;
     let holder = Connection::open(&path)?;
+    super::apply_key(&holder, &path)?;
     holder.execute_batch("BEGIN IMMEDIATE")?;
     let releaser = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));

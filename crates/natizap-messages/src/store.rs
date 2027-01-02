@@ -476,27 +476,73 @@ pub(crate) struct MediaLocation {
 // (RAW1:) inside the password-sealed archive, restore rewraps.
 pub(crate) fn db_key(path: &Path) -> rusqlite::Result<String> {
     let key_path = path.with_extension("db.key");
-    if let Ok(bytes) = std::fs::read(&key_path) {
-        if let Some(raw) = bytes.strip_prefix(b"RAW1:") {
-            let hex = String::from_utf8_lossy(raw).trim().to_owned();
-            let _ = std::fs::write(&key_path, dpapi_protect(hex.as_bytes()));
-            return Ok(hex);
+    // The log and its backlog open a fresh store at once: the key
+    // file is created atomically, so every opener reads the one
+    // key that encrypts the store instead of each generating its
+    // own and overwriting the others' (file is not a database).
+    for _ in 0..50 {
+        if let Ok(bytes) = std::fs::read(&key_path) {
+            if let Some(raw) = bytes.strip_prefix(b"RAW1:") {
+                let hex = String::from_utf8_lossy(raw).trim().to_owned();
+                let _ = std::fs::write(&key_path, dpapi_protect(hex.as_bytes()));
+                return Ok(hex);
+            }
+            if let Some(raw) = dpapi_unprotect(&bytes) {
+                let hex = String::from_utf8_lossy(&raw).trim().to_owned();
+                if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Ok(hex);
+                }
+            }
+            // Non-Windows/dev: raw hex file.
+            let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+            if text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Ok(text);
+            }
+            if bytes.is_empty() {
+                // Another opener created it and is writing still.
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "messages.db.key cannot be unprotected for this Windows account",
+                ),
+            )));
         }
-        if let Some(raw) = dpapi_unprotect(&bytes) {
-            return Ok(String::from_utf8_lossy(&raw).trim().to_owned());
+        let mut raw = [0u8; 32];
+        getrandom::fill(&mut raw).map_err(|e| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                e.to_string(),
+            )))
+        })?;
+        let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        if let Some(parent) = key_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
-        // Non-Windows/dev: raw hex file.
-        let text = String::from_utf8_lossy(&bytes).trim().to_owned();
-        if text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit()) { return Ok(text); }
-        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "messages.db.key cannot be unprotected for this Windows account"))));
+        use std::io::Write as _;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&key_path)
+        {
+            Ok(mut file) => {
+                file.write_all(&dpapi_protect(hex.as_bytes()))
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                return Ok(hex);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(error)));
+            }
+        }
     }
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string()))))?;
-    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    if let Some(parent) = key_path.parent() { let _ = std::fs::create_dir_all(parent); }
-    std::fs::write(&key_path, dpapi_protect(hex.as_bytes()))
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    Ok(hex)
+    Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "messages.db.key stayed unwritten by another opener",
+        ),
+    )))
 }
 // fix559b: a plaintext store still carries the SQLite header; an
 // encrypted SQLCipher store (random salt) and a new empty file do not.
@@ -896,7 +942,27 @@ impl MessageStore {
                 message_id TEXT PRIMARY KEY,
                 code TEXT NOT NULL,
                 at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS topics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                color TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS topic_messages (
+                topic_id INTEGER NOT NULL,
+                chat TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                saved_at INTEGER NOT NULL,
+                note TEXT,
+                remind_at INTEGER,
+                album_group TEXT,
+                PRIMARY KEY (topic_id, chat, message_id)
+             );
+             CREATE INDEX IF NOT EXISTS topic_messages_by_message
+                ON topic_messages (chat, message_id);",
         )?;
         // The same skew, one column on: a store whose version ran past
         // the photo drafts' updated_at without the column gets it here,

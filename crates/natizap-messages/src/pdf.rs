@@ -496,14 +496,14 @@ trailer << /Root 1 0 R >>
         assert!(
             drawn
                 .get_pixel(40, 40)
-                .0
+                .0[..3]
                 .iter()
                 .all(|channel| *channel < 60)
         );
         assert!(
             drawn
                 .get_pixel(560, 40)
-                .0
+                .0[..3]
                 .iter()
                 .all(|channel| *channel > 200)
         );

@@ -402,7 +402,12 @@ impl MentionNamer {
                 // Mentioned by their number, named from their other
                 // address, with no pairing kept: the number is the
                 // digits themselves, and still sits beside the name.
-                if let Some(phone) = numbered.phone_number().filter(|shown| shown.contains(' '))
+                let known_number = self.phones.values().any(|phone| *phone == numbered)
+                    || self.names.contains_key(&numbered)
+                    || self.chosen.contains_key(&numbered);
+                if known_number
+                    && let Some(phone) =
+                        numbered.phone_number().filter(|shown| shown.contains(' '))
                     && named != phone
                     && !named.ends_with(&phone)
                 {

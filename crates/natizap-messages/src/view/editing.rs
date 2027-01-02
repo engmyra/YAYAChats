@@ -133,11 +133,10 @@ pub(super) fn editable(bubble: &Bubble, now: i64) -> bool {
         &bubble.body,
         Body::Content {
             text: Some(_),
-            media: Some(_),
             extra: None,
             ..
         }
-    ) && bubble.album.is_empty()
+    ) && bubble.media.is_some() && bubble.album.is_empty()
         && bubble.sealed.is_none()
         && bubble.media.as_ref().is_some_and(|media| {
             !media.fetch.view_once

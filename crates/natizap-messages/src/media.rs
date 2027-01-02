@@ -422,7 +422,16 @@ mod tests {
             .into_iter()
             .map(|fetch| fetch.message_id)
             .collect();
-        assert_eq!(ids, ["small-bare", "expired"]);
+        assert_eq!(
+            ids,
+            [
+                "small-bare",
+                "small-with-preview",
+                "large-bare",
+                "sharp-preview",
+                "expired"
+            ]
+        );
     }
 
     #[test]
