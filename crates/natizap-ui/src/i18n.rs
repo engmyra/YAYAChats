@@ -282,6 +282,9 @@ pub const PT_BR: Catalog = &[
     ("Minimize", "Minimizar"),
     ("Maximize", "Maximizar"),
     ("Restore", "Restaurar"),
+    // The photo editor's expand toggle (fix604).
+    ("Expand", "Expandir"),
+    ("Shrink", "Reduzir"),
     ("Close", "Fechar"),
     ("Undo", "Desfazer"),
     ("Redo", "Refazer"),

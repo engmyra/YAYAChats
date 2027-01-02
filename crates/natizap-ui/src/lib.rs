@@ -83,7 +83,7 @@ pub use frame::{
 pub use gallery::Gallery;
 pub use hotkeys::{Hotkey, HotkeyGroup, bind_hotkeys};
 pub use i18n::{Catalog, Language, Tr, fill, set_language};
-pub use image_editor::{EditCancelled, EditDone, ImageEditor, RedoEdit, UndoEdit};
+pub use image_editor::{EditCancelled, EditDone, EditExpanded, ImageEditor, RedoEdit, UndoEdit};
 pub use input::{FilesPasted, Submitted, TextInput};
 pub use input_keys::bind_text_input_keys;
 pub use input_marks::ContextClicked;

@@ -12,7 +12,9 @@ use gpui::{
     ImageFormat, KeyDownEvent, ObjectFit, Window, div, img, px, rgb,
 };
 
-use crate::image_editor::{EditCancelled, EditDone, ImageEditor, STAGE_MARGIN, TOOLS_BAR, TOP_BAR};
+use crate::image_editor::{
+    EditCancelled, EditDone, EditExpanded, ImageEditor, STAGE_MARGIN, TOOLS_BAR, TOP_BAR,
+};
 use crate::theme::ActiveTheme as _;
 use crate::{Button, ButtonVariant, Icon, PictureSize, Tr as _, pictures};
 
@@ -23,6 +25,11 @@ use crate::{Button, ButtonVariant, Icon, PictureSize, Tr as _, pictures};
 /// Back to editing do not resize it.
 const PANEL_MAX_W: f32 = 720.0;
 const PANEL_MAX_H: f32 = 620.0;
+/// The panel while the editor is expanded (fix604): it takes
+/// nearly the whole window, still inside the scrim's margin and
+/// shrinking with a small window.
+const PANEL_EXPANDED_W: f32 = 1600.0;
+const PANEL_EXPANDED_H: f32 = 1000.0;
 /// The Done preview's picture never grows past this inside the
 /// panel: a small copy centered with its buttons under it, not a
 /// full-panel picture. Smaller than the editor's stage on purpose.
@@ -53,6 +60,8 @@ pub struct PhotoEdit {
     focus: FocusHandle,
     /// Done sends at once (Edit and resend), with no preview bar.
     send_on_done: bool,
+    /// The editor asked for the room (fix604): the panel grows.
+    expanded: bool,
 }
 
 impl EventEmitter<EditSend> for PhotoEdit {}
@@ -89,11 +98,17 @@ impl PhotoEdit {
             cx.emit(EditClosed);
         })
         .detach();
+        cx.subscribe(&editor, |this, _, expanded: &EditExpanded, cx| {
+            this.expanded = expanded.0;
+            cx.notify();
+        })
+        .detach();
         Self {
             editor,
             done: None,
             can_send,
             send_on_done,
+            expanded: false,
             focus: cx.focus_handle(),
         }
     }
@@ -348,8 +363,8 @@ impl Render for PhotoEdit {
                                     // aspect inside the cap, so the
                                     // whole frame shows, never cut
                                     // to a fixed shape.
-                                    .w(px(preview_size(done).0))
-                                    .h(px(preview_size(done).1))
+                                    .w(px(preview_size(done, self.expanded).0))
+                                    .h(px(preview_size(done, self.expanded).1))
                                     .max_w_full()
                                     .max_h_full()
                                     .overflow_hidden()
@@ -389,8 +404,16 @@ impl Render for PhotoEdit {
                     .h_full()
                     .min_w_0()
                     .min_h_0()
-                    .max_w(px(PANEL_MAX_W))
-                    .max_h(px(PANEL_MAX_H))
+                    .max_w(px(if self.expanded {
+                        PANEL_EXPANDED_W
+                    } else {
+                        PANEL_MAX_W
+                    }))
+                    .max_h(px(if self.expanded {
+                        PANEL_EXPANDED_H
+                    } else {
+                        PANEL_MAX_H
+                    }))
                     .rounded(px(16.0))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -403,22 +426,31 @@ impl Render for PhotoEdit {
 
 /// The Done preview's box: the photo's own aspect fitted inside
 /// the cap, the full cap when its size cannot be read.
-fn preview_size(done: &std::path::Path) -> (f32, f32) {
+fn preview_size(done: &std::path::Path, expanded: bool) -> (f32, f32) {
+    // Expanded (fix604), the Done preview keeps the room the
+    // editor had instead of shrinking back to the small cap.
+    let (cap_w, cap_h) = if expanded {
+        (PANEL_EXPANDED_W, PANEL_EXPANDED_H)
+    } else {
+        (PREVIEW_MAX_W, PREVIEW_MAX_H)
+    };
     let Ok((width, height)) = image::image_dimensions(done) else {
-        return (PREVIEW_MAX_W, PREVIEW_MAX_H);
+        return (cap_w, cap_h);
     };
     if width == 0 || height == 0 {
-        return (PREVIEW_MAX_W, PREVIEW_MAX_H);
+        return (cap_w, cap_h);
     }
     #[expect(clippy::cast_precision_loss, reason = "photo sides fit in f32")]
-    let scale = (PREVIEW_MAX_W / width as f32).min(PREVIEW_MAX_H / height as f32);
+    let scale = (cap_w / width as f32).min(cap_h / height as f32);
     #[expect(clippy::cast_precision_loss, reason = "photo sides fit in f32")]
     (width as f32 * scale, height as f32 * scale)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PANEL_MAX_H, PANEL_MAX_W, PREVIEW_MAX_H, PREVIEW_MAX_W};
+    use super::{
+        PANEL_EXPANDED_H, PANEL_EXPANDED_W, PANEL_MAX_H, PANEL_MAX_W, PREVIEW_MAX_H, PREVIEW_MAX_W,
+    };
     use crate::image_editor::{STAGE_MARGIN, STAGE_MAX_H, STAGE_MAX_W, TOOLS_BAR, TOP_BAR};
 
     #[test]
@@ -429,5 +461,7 @@ mod tests {
         assert!(STAGE_MAX_W + 2.0 * STAGE_MARGIN <= PANEL_MAX_W);
         assert!(TOP_BAR + STAGE_MAX_H + 2.0 * STAGE_MARGIN + TOOLS_BAR <= PANEL_MAX_H);
         assert!(PREVIEW_MAX_W < PANEL_MAX_W && PREVIEW_MAX_H < STAGE_MAX_H + STAGE_MARGIN);
+        // Expanded (fix604) is the one way past the small panel.
+        assert!(PANEL_EXPANDED_W > PANEL_MAX_W && PANEL_EXPANDED_H > PANEL_MAX_H);
     }
 }

@@ -61,6 +61,11 @@ pub(crate) const TOOLS_BAR: f32 = 94.0;
 /// preview is capped smaller still (`photo_edit`).
 pub(crate) const STAGE_MAX_W: f32 = 640.0;
 pub(crate) const STAGE_MAX_H: f32 = 400.0;
+/// The stage's cap while expanded (fix604): the photo takes the
+/// room its host gives it, bars still in reach, instead of the
+/// small working size above.
+pub(crate) const STAGE_EXPANDED_W: f32 = 1920.0;
+pub(crate) const STAGE_EXPANDED_H: f32 = 1200.0;
 
 /// The colors lines and words are drawn in. They are the photo's content,
 /// not the interface's, so they stay the same whatever theme is in use.
@@ -81,6 +86,12 @@ pub struct EditDone(pub PathBuf);
 /// The user left the editor without changing the photo.
 #[derive(Debug, Clone, Copy)]
 pub struct EditCancelled;
+
+/// The editor was expanded to the room its host can give, or
+/// shrunk back to its small working size (fix604): a host that
+/// caps the editor in a panel grows or shrinks the panel with it.
+#[derive(Debug, Clone, Copy)]
+pub struct EditExpanded(pub bool);
 
 /// What a press on the photo does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,11 +320,14 @@ pub struct ImageEditor {
     /// Asking whether to throw the changes away, after Escape or
     /// the close button with changes made.
     asking_discard: bool,
+    /// The stage fills the room the host gives it (fix604).
+    expanded: bool,
     focus: FocusHandle,
 }
 
 impl EventEmitter<EditDone> for ImageEditor {}
 impl EventEmitter<EditCancelled> for ImageEditor {}
+impl EventEmitter<EditExpanded> for ImageEditor {}
 
 impl Focusable for ImageEditor {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -383,8 +397,17 @@ impl ImageEditor {
             saving: None,
             failed: false,
             asking_discard: false,
+            expanded: false,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Expands the stage to the room the host gives it, or shrinks
+    /// it back to the small working size (fix604).
+    pub(crate) fn toggle_expanded(&mut self, cx: &mut Context<Self>) {
+        self.expanded = !self.expanded;
+        cx.emit(EditExpanded(self.expanded));
+        cx.notify();
     }
 
     /// Draws the small copy again with every step, off the UI thread.

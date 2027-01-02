@@ -198,6 +198,23 @@ impl ImageEditor {
                 ),
             )
             .child(
+                Button::new("expand-edit")
+                    .icon(if self.expanded {
+                        Icon::FullScreenExit
+                    } else {
+                        Icon::FullScreen
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .round()
+                    .selected(self.expanded)
+                    .tooltip(if self.expanded {
+                        cx.tr("Shrink")
+                    } else {
+                        cx.tr("Expand")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
+            )
+            .child(
                 Button::new("finish-edit")
                     .label(if self.saving.is_some() {
                         cx.tr("Saving…").to_owned()
@@ -228,8 +245,16 @@ impl ImageEditor {
             .relative()
             .w_full()
             .h_full()
-            .max_w(px(super::STAGE_MAX_W))
-            .max_h(px(super::STAGE_MAX_H))
+            .max_w(px(if self.expanded {
+                super::STAGE_EXPANDED_W
+            } else {
+                super::STAGE_MAX_W
+            }))
+            .max_h(px(if self.expanded {
+                super::STAGE_EXPANDED_H
+            } else {
+                super::STAGE_MAX_H
+            }))
             // The photo is fitted to this room and clipped to it, so
             // it can never paint over the bars above or below. The
             // room itself is capped, so a large window does not
