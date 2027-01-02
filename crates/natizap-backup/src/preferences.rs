@@ -480,7 +480,9 @@ impl Preferences {
                 "last_light" => preferences.last_light = value.parse().ok(),
                 "keep" => {
                     if let Ok(keep) = value.parse::<usize>() {
-                        preferences.keep = keep.clamp(1, 4);
+                        // 0 stays 0: kept() reads it as the
+                        // default 2, never as keep-1 (fix598).
+                        preferences.keep = keep.min(4);
                     }
                 }
                 _ => {}
@@ -717,6 +719,7 @@ mod tests {
         assert_eq!(Preferences::parse("keep=9\n").kept(), 4);
         assert_eq!(Preferences::parse("keep=0\n").kept(), 2);
         assert_eq!(Preferences::parse("keep=1\n").kept(), 1);
+        assert_eq!(Preferences::parse("keep=garbled\n").kept(), 2);
         assert_eq!(
             Kind::of_name("natizap-settings-2026-01-01-000000.natizap-backup"),
             Kind::Light
