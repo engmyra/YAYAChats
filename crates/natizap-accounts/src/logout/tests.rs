@@ -915,6 +915,7 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         // live in the download root; `chat.json` is an export;
         // `yayachats-pdf` is in the system temp folder.)
         "sub",
+        "source",
         "a.bin",
         "b.bin",
         "c.bin",
