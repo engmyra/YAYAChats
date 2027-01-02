@@ -154,7 +154,7 @@ impl ConversationView {
 
 /// Among `replies`, those `text` calls up: a slash then the start of
 /// their word, with no space yet.
-fn matching(replies: &[QuickReply], text: &str) -> Vec<QuickReply> {
+pub(crate) fn matching(replies: &[QuickReply], text: &str) -> Vec<QuickReply> {
     let Some(typed) = text
         .strip_prefix('/')
         .filter(|typed| !typed.contains(char::is_whitespace))

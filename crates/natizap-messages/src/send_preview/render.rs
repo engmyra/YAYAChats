@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, ExternalPaths, FontWeight, ImageSource, ObjectFit, SharedString, Stateful,
-    Window, deferred, div, img, px, relative, rgb, svg,
+    App, Context, Div, ExternalPaths, FontWeight, ImageSource, KeyDownEvent, ObjectFit,
+    SharedString, Stateful, Window, deferred, div, img, px, relative, rgb, svg,
 };
 use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
+use natizap_ui::motion::rise_in;
+use natizap_ui::text_input::{Down, Submit, Up};
 use natizap_ui::{Button, ButtonSize, ButtonVariant, Icon, fill};
 use natizap_ui::{PictureSize, pictures};
 
@@ -112,11 +114,94 @@ impl Render for SendPreview {
 }
 
 impl SendPreview {
+    /// The quick replies the caption's text calls up, over the
+    /// caption bar, as over the composer (fix600).
+    fn quick_list(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = *cx.theme();
+        let matches = self.quick_matches(cx);
+        if matches.is_empty() {
+            return None;
+        }
+        let lit = self.quick_lit.min(matches.len().min(6) - 1);
+        let rows = matches
+            .into_iter()
+            .take(6)
+            .enumerate()
+            .map(|(index, reply)| {
+                let chosen = reply.clone();
+                div()
+                    .id(("caption-quick-reply", index))
+                    .mx_1()
+                    .h(px(40.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(index == lit, |row| row.bg(rgb(theme.raised)))
+                    .hover(|row| row.bg(rgb(theme.raised)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.use_quick_reply(&chosen, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(14.0))
+                            .text_color(rgb(theme.accent))
+                            .child(SharedString::from(format!("/{}", reply.word))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.5))
+                            .text_color(rgb(theme.muted))
+                            .child(reply.text),
+                    )
+            });
+        Some(deferred(
+            div()
+                .absolute()
+                .bottom(relative(1.0))
+                .left_4()
+                .right_4()
+                .mb_2()
+                .occlude()
+                .child(rise_in(
+                    "caption-quick-replies",
+                    div()
+                        .max_w(px(480.0))
+                        .py_1()
+                        .rounded_xl()
+                        .bg(rgb(theme.panel))
+                        .map(|list| theme.glass(list))
+                        .children(rows),
+                    6.0,
+                )),
+        ))
+    }
+
     /// The caption field and the send button.
-    fn caption_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn caption_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
         let count = self.files.len();
         div()
+            .id("caption-bar")
+            // Quick replies over the caption take the arrows, Enter
+            // and Tab while listed, as in the composer: Enter uses
+            // the lit reply instead of sending the files.
+            .capture_action(cx.listener(|this, _: &Up, _, cx| this.step_quick(false, cx)))
+            .capture_action(cx.listener(|this, _: &Down, _, cx| this.step_quick(true, cx)))
+            .capture_action(cx.listener(|this, _: &Submit, window, cx| {
+                this.pick_quick(window, cx);
+            }))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" && !event.keystroke.modifiers.shift {
+                    this.pick_quick(window, cx);
+                }
+            }))
             .relative()
             .flex_none()
             .flex()
@@ -176,6 +261,7 @@ impl SendPreview {
                         ),
                 ))
             })
+            .children(self.quick_list(cx))
             .child(
                 text_pill("caption-scrollbar", &self.caption, window, cx)
                     .flex_1()

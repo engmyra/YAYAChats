@@ -137,8 +137,17 @@ impl ConversationView {
         let caption = self.composer.read(cx).text().trim().to_owned();
         self.composer
             .update(cx, |composer, cx| composer.clear(window, cx));
-        let preview =
-            cx.new(|cx| SendPreview::new(paths, as_document.unwrap_or(false), caption, window, cx));
+        let quick_replies = self.log.read(cx).quick_replies().to_vec();
+        let preview = cx.new(|cx| {
+            SendPreview::new(
+                paths,
+                as_document.unwrap_or(false),
+                caption,
+                quick_replies,
+                window,
+                cx,
+            )
+        });
         self.photo_draft_open = None;
         self.auto_draft_saved = None;
         self.show_preview(preview, window, cx);

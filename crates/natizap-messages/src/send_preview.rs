@@ -17,6 +17,8 @@ use natizap_ui::{EditCancelled, EditDone, FilesPasted, ImageEditor, Submitted, T
 use natizap_outbox::{MAX_FILE_BYTES, kind_of};
 
 use crate::emoji::{EmojiPicked, EmojiPicker};
+use crate::store::QuickReply;
+use crate::view::quick::matching;
 
 mod render;
 
@@ -106,6 +108,12 @@ pub(crate) struct SendPreview {
     /// caption bar carries its own emoji button (fix336).
     emoji_picker: Entity<EmojiPicker>,
     emoji_open: bool,
+    /// The quick replies saved in Settings, as they stood when the
+    /// preview opened: a slash word in the caption lists them, as
+    /// in the composer (fix600).
+    quick_replies: Vec<QuickReply>,
+    /// Which listed quick reply Enter uses.
+    quick_lit: usize,
     as_document: bool,
     /// The user chose to let the one photo or video be opened only once.
     view_once: bool,
@@ -131,14 +139,19 @@ impl SendPreview {
         paths: Vec<PathBuf>,
         as_document: bool,
         caption: String,
+        quick_replies: Vec<QuickReply>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| TextInput::new("Add a caption", cx).wrapping().accepting_pasted_files());
         cx.subscribe(&input, |this, _, _: &Submitted, cx| this.send(cx))
             .detach();
-        cx.observe(&input, |_, _, cx| cx.emit(PreviewChanged))
-            .detach();
+        cx.observe(&input, |_, _, cx| {
+            cx.emit(PreviewChanged);
+            // The caption's quick-reply list follows what is typed.
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&input, window, |_, _, pasted: &FilesPasted, _, cx| {
             Self::add_pasted(pasted, cx);
         })
@@ -161,6 +174,8 @@ impl SendPreview {
             caption: input,
             emoji_picker,
             emoji_open: false,
+            quick_replies,
+            quick_lit: 0,
             as_document,
             view_once: false,
             editing: None,
@@ -180,6 +195,7 @@ impl SendPreview {
         files: Vec<(PathBuf, String, String)>,
         as_document: bool,
         view_once: bool,
+        quick_replies: Vec<QuickReply>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -187,7 +203,7 @@ impl SendPreview {
             .first()
             .map_or_else(String::new, |(_, caption, _)| caption.clone());
         let paths = files.iter().map(|(path, _, _)| path.clone()).collect();
-        let mut preview = Self::new(paths, as_document, caption, window, cx);
+        let mut preview = Self::new(paths, as_document, caption, quick_replies, window, cx);
         for (file, (_, caption, name)) in preview.files.iter_mut().zip(files) {
             file.caption = caption;
             file.name = name.into();
@@ -577,6 +593,60 @@ impl SendPreview {
         self.view_once = !self.view_once;
         cx.emit(PreviewChanged);
         cx.notify();
+    }
+
+    /// The quick replies the caption's text calls up, as in the
+    /// composer: those whose word starts with what follows a
+    /// leading slash, before any space.
+    fn quick_matches(&self, cx: &gpui::App) -> Vec<QuickReply> {
+        matching(&self.quick_replies, self.caption.read(cx).text())
+    }
+
+    /// Puts quick reply `reply`'s text in the caption in place of
+    /// the slash and word.
+    fn use_quick_reply(
+        &mut self,
+        reply: &QuickReply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = reply.text.clone();
+        self.caption.update(cx, |caption, cx| {
+            caption.clear(window, cx);
+            caption.insert(&text, window, cx);
+        });
+        self.quick_lit = 0;
+        self.emoji_open = false;
+        window.focus(&self.caption.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Arrows while quick replies are listed over the caption.
+    fn step_quick(&mut self, down: bool, cx: &mut Context<Self>) {
+        let count = self.quick_matches(cx).len().min(6);
+        if count == 0 {
+            return;
+        }
+        let lit = self.quick_lit.min(count - 1);
+        self.quick_lit = match down {
+            true if lit + 1 < count => lit + 1,
+            true => 0,
+            false => lit.checked_sub(1).unwrap_or(count - 1),
+        };
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Enter or Tab while quick replies are listed: use the lit
+    /// one instead of sending the files.
+    fn pick_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let matches = self.quick_matches(cx);
+        let Some(reply) = matches.get(self.quick_lit.min(matches.len().saturating_sub(1))) else {
+            return;
+        };
+        let reply = reply.clone();
+        self.use_quick_reply(&reply, window, cx);
+        cx.stop_propagation();
     }
 
     /// Keeps what the caption field says as the selected file's caption.

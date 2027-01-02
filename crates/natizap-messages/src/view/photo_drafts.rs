@@ -220,8 +220,17 @@ impl ConversationView {
             as_document: draft.as_document,
             view_once: draft.view_once,
         });
-        let preview =
-            cx.new(|cx| SendPreview::draft(files, draft.as_document, draft.view_once, window, cx));
+        let quick_replies = self.log.read(cx).quick_replies().to_vec();
+        let preview = cx.new(|cx| {
+            SendPreview::draft(
+                files,
+                draft.as_document,
+                draft.view_once,
+                quick_replies,
+                window,
+                cx,
+            )
+        });
         self.photo_draft_open = Some(draft.id.clone());
         self.show_preview(preview, window, cx);
     }

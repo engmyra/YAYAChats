@@ -69,7 +69,7 @@ mod pdf;
 mod photo_drafts;
 mod pinned;
 mod plans;
-mod quick;
+pub(crate) mod quick;
 mod reacting;
 mod recorder;
 mod reminding;
