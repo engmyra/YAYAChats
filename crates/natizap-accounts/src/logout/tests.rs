@@ -127,7 +127,6 @@ fn assert_account_data_gone(dir: &Path) {
         "chats.db",
         "chats.db.bak-20260101-120000",
         "labels.conf",
-        "conversation.conf",
         "account.conf",
         "avatars",
         "drafts",
@@ -137,6 +136,21 @@ fn assert_account_data_gone(dir: &Path) {
         "logged-out",
     ] {
         assert!(!dir.join(name).exists(), "{name} is deleted");
+    }
+    // `conversation.conf` is trimmed, not always deleted:
+    // keeping the media keeps its folder-choice lines (and the
+    // storage-mode lines either way), so the file may stand
+    // holding only those. Every other setting in it is gone.
+    if let Ok(conf) = fs::read_to_string(dir.join("conversation.conf")) {
+        for line in conf.lines() {
+            assert!(
+                line.starts_with("media_copies=")
+                    || line.starts_with("media_folder_chosen=")
+                    || line.starts_with("media_storage=")
+                    || line.starts_with("media_cache="),
+                "conversation.conf setting is deleted: {line}"
+            );
+        }
     }
     for cache in ["thumbs", "maps", "status", "youtube"] {
         assert!(
@@ -686,6 +700,11 @@ fn an_empty_marker_and_an_unknown_number_keep_the_external_downloads() -> Result
     write(&first.path.join(LOGGED_OUT), "");
     accounts(&root);
     assert_account_data_gone(&first.path);
+    // An empty marker keeps the downloads (the default), so it
+    // keeps the folder choice that finds them too:
+    // `conversation.conf` stands trimmed to that one line.
+    let conf = fs::read_to_string(first.path.join("conversation.conf")).expect("choice kept");
+    assert_eq!(conf, format!("media_copies={}\n", chosen.display()));
     assert_downloads_kept(&first.path);
     assert!(chosen.join("+111").join("photo.jpg").exists());
 
@@ -708,6 +727,12 @@ fn an_empty_marker_and_an_unknown_number_keep_the_external_downloads() -> Result
     )?;
     accounts(&root);
     assert!(!first.path.join("media").exists());
+    // Deleting the downloads clears the folder choice with
+    // them; with no kept line left, the file itself goes.
+    assert!(
+        !first.path.join("conversation.conf").exists(),
+        "choice cleared with the downloads"
+    );
     assert!(!first.path.join(LOGGED_OUT).exists());
     assert!(chosen.join("+111").join("photo.jpg").exists());
     let _ = fs::remove_dir_all(&root);
