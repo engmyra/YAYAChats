@@ -400,20 +400,24 @@ impl Render for PhotoEdit {
             .occlude()
             .child(
                 div()
-                    .w_full()
-                    .h_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .max_w(px(if self.expanded {
+                    // The panel takes its cap as its size, never past
+                    // the window (fix606): w_full/h_full with a raised
+                    // max cap alone left it at the small size, so the
+                    // editor's Expand did nothing visible.
+                    .w(px(if self.expanded {
                         PANEL_EXPANDED_W
                     } else {
                         PANEL_MAX_W
                     }))
-                    .max_h(px(if self.expanded {
+                    .h(px(if self.expanded {
                         PANEL_EXPANDED_H
                     } else {
                         PANEL_MAX_H
                     }))
+                    .max_w_full()
+                    .max_h_full()
+                    .min_w_0()
+                    .min_h_0()
                     .rounded(px(16.0))
                     .border_1()
                     .border_color(rgb(theme.line))

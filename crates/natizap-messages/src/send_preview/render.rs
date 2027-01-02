@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, ExternalPaths, FontWeight, ImageSource, KeyDownEvent, ObjectFit,
-    SharedString, Stateful, Window, deferred, div, img, px, relative, rgb, svg,
+    SharedString, Stateful, Window, anchored, deferred, div, img, point, px, relative, rgb, svg,
 };
 use natizap_outbox::kind_of;
 use natizap_protocol::ContentKind;
@@ -32,7 +32,30 @@ impl Render for SendPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         if let Some(editor) = &self.editing {
-            return div().size_full().overflow_hidden().child(editor.clone());
+            if self.editing_expanded {
+                // Expanded (fix606), the editor takes the whole
+                // window: the chat pane it normally sits in has no
+                // room for the photo to grow into, so raising the
+                // stage cap alone did nothing visible there.
+                let viewport = window.viewport_size();
+                return deferred(
+                    anchored().position(point(px(0.0), px(0.0))).child(
+                        div()
+                            .w(viewport.width)
+                            .h(viewport.height)
+                            .overflow_hidden()
+                            .occlude()
+                            .child(editor.clone()),
+                    ),
+                )
+                .with_priority(4)
+                .into_any_element();
+            }
+            return div()
+                .size_full()
+                .overflow_hidden()
+                .child(editor.clone())
+                .into_any_element();
         }
         let Some(file) = self.files.get(self.selected).cloned() else {
             // Nothing staged — everything dropped was a folder, say:
@@ -58,7 +81,8 @@ impl Render for SendPreview {
                         .label(cx.tr("Cancel").to_owned())
                         .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewClosed))),
-                );
+                )
+                .into_any_element();
         };
         div()
             .size_full()
@@ -112,6 +136,7 @@ impl Render for SendPreview {
             // no strip (adding more lives in the caption bar then),
             // and it must not sit over the picture.
             .when(self.files.len() > 1, |panel| panel.child(self.strip(cx)))
+            .into_any_element()
     }
 }
 

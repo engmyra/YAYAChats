@@ -243,18 +243,23 @@ impl ImageEditor {
                 div()
             .id("edit-stage")
             .relative()
-            .w_full()
-            .h_full()
-            .max_w(px(if self.expanded {
+            // The stage takes its cap as its size, never past the
+            // room the host gives it (fix606): w_full/h_full with a
+            // raised max cap alone left the stage at its small size
+            // inside a flex row, so Expand looked as if it did
+            // nothing.
+            .w(px(if self.expanded {
                 super::STAGE_EXPANDED_W
             } else {
                 super::STAGE_MAX_W
             }))
-            .max_h(px(if self.expanded {
+            .h(px(if self.expanded {
                 super::STAGE_EXPANDED_H
             } else {
                 super::STAGE_MAX_H
             }))
+            .max_w_full()
+            .max_h_full()
             // The photo is fitted to this room and clipped to it, so
             // it can never paint over the bars above or below. The
             // room itself is capped, so a large window does not

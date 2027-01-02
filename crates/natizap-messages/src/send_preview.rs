@@ -12,7 +12,9 @@ use gpui::{
 };
 use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
-use natizap_ui::{EditCancelled, EditDone, FilesPasted, ImageEditor, Submitted, TextInput, fill};
+use natizap_ui::{
+    EditCancelled, EditDone, EditExpanded, FilesPasted, ImageEditor, Submitted, TextInput, fill,
+};
 
 use natizap_outbox::{MAX_FILE_BYTES, kind_of};
 
@@ -119,6 +121,10 @@ pub(crate) struct SendPreview {
     view_once: bool,
     /// The selected photo, being edited.
     editing: Option<Entity<ImageEditor>>,
+    /// The editor asked for the whole window (fix606): inside the
+    /// chat pane there is no room to grow into, so expanded it is
+    /// drawn over the window instead of in the pane.
+    editing_expanded: bool,
     /// Why a file could not be added or sent, shown over the caption
     /// bar; the staged files stay, so the user can remove the one
     /// named and send the rest.
@@ -179,6 +185,7 @@ impl SendPreview {
             as_document,
             view_once: false,
             editing: None,
+            editing_expanded: false,
             problem: None,
         };
         preview.add(paths, cx);
@@ -263,6 +270,12 @@ impl SendPreview {
             this.close_editor(window, cx);
         })
         .detach();
+        cx.subscribe_in(&editor, window, |this, _, expanded: &EditExpanded, _, cx| {
+            this.editing_expanded = expanded.0;
+            cx.notify();
+        })
+        .detach();
+        self.editing_expanded = false;
         let focus = editor.focus_handle(cx);
         window.focus(&focus, cx);
         self.editing = Some(editor);
@@ -271,6 +284,7 @@ impl SendPreview {
 
     fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.editing_expanded = false;
         let focus = self.caption.focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
