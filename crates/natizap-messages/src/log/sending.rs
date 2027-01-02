@@ -428,7 +428,7 @@ impl MessageLog {
             (caption, note) => caption.or(note),
         };
         for chat in chats {
-            self.send_file_to(chat, file.clone(), caption.clone(), None, SendAs::Media, cx);
+            self.send_file_to(chat, file.clone(), caption.clone(), None, SendAs::Media, false, cx);
         }
     }
 
@@ -893,6 +893,7 @@ pub(super) fn outgoing_message(
         secret: None,
         view_once: None,
         local_note: None,
+        separate: false,
         quote: reply.map(|reply| Quote {
             id: reply.id.clone(),
             sender: reply.sender.clone(),

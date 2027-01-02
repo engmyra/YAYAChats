@@ -1613,6 +1613,7 @@ impl MessageLog {
                 secret: None,
                 view_once: None,
                 local_note: None,
+        separate: false,
                 media_file: Some(file.clone()),
                 media_poster: None,
                 starred: false,

@@ -76,6 +76,7 @@ impl MessageLog {
         files: Vec<(PathBuf, String)>,
         as_document: bool,
         view_once: bool,
+        separately: bool,
         replace: Option<String>,
         cx: &App,
     ) -> Task<Result<PhotoDraft, String>> {
@@ -120,6 +121,7 @@ impl MessageLog {
                 updated_at: now,
                 as_document,
                 view_once,
+                separately,
                 files: kept,
             };
             let addresses: Vec<&str> = chats.iter().map(String::as_str).collect();

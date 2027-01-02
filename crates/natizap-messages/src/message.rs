@@ -144,6 +144,10 @@ pub(crate) struct Message {
     /// A note only this computer shows beside the bubble (fix263);
     /// never sent to WhatsApp or the other side.
     pub(crate) local_note: Option<String>,
+    /// Sent on its own by choice (fix607): never folded into an
+    /// album bubble here, however close the next picture stands.
+    /// Only this computer knows; WhatsApp carries no such mark.
+    pub(crate) separate: bool,
 }
 
 impl Message {

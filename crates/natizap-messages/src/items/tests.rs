@@ -35,6 +35,7 @@ fn message(sent_at: i64, from_me: bool, sender: Option<&str>) -> Message {
         secret: None,
         view_once: None,
         local_note: None,
+        separate: false,
     }
 }
 
@@ -237,6 +238,14 @@ fn folds_two_or_more_pictures_sent_together_into_one_album() {
     assert_eq!(pictures(&pair), [(2, None)]);
 
     assert_eq!(pictures(&[photo(0, None)]), [(1, None)]);
+
+    // Sent separately by choice (fix607): never folded, however
+    // close together they stand.
+    let mut apart: Vec<Message> = (0..3).map(|index| photo(index, None)).collect();
+    for message in &mut apart {
+        message.separate = true;
+    }
+    assert_eq!(pictures(&apart), [(1, None), (1, None), (1, None)]);
 }
 
 #[test]

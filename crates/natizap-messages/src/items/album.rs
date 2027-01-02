@@ -82,6 +82,7 @@ fn foldable(message: &Message) -> bool {
         && message.view_once.is_none()
         && !message.deleted
         && message.quote.is_none()
+        && !message.separate
 }
 
 /// Whether `next` was sent right after `previous`, by the same person, on

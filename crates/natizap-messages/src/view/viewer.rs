@@ -487,6 +487,7 @@ fn bubble_of_media(media: &MediaView) -> Option<Bubble> {
         author: None,
         forwarding: None,
         local_note: None,
+        separate: false,
         body: Body::Content {
             media: None,
             text: None,

@@ -665,6 +665,9 @@ pub const PT_BR: Catalog = &[
     // The send preview's quality choice (fix603).
     ("Quality", "Qualidade"),
     ("Compressed", "Comprimida"),
+    ("Send as", "Enviar como"),
+    ("Album", "Álbum"),
+    ("Separately", "Separadamente"),
     ("Add to calendar", "Adicionar à agenda"),
     // A private group invitation (fix445).
     ("Join", "Entrar"),

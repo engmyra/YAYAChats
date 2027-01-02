@@ -148,7 +148,7 @@ impl MessageLog {
         } else {
             SendAs::Media
         };
-        self.send_file_to(chat, file, caption, None, send_as, cx);
+        self.send_file_to(chat, file, caption, None, send_as, false, cx);
     }
 
     /// Resends this computer's unsent messages by themselves
@@ -205,7 +205,7 @@ impl MessageLog {
                 } else {
                     SendAs::Media
                 };
-                self.send_file_to(message.chat, file, message.text, None, send_as, cx);
+                self.send_file_to(message.chat, file, message.text, None, send_as, false, cx);
             } else if let Some(text) = message.text.filter(|text| !text.is_empty()) {
                 self.send_text(message.chat, text, None, &[], false, cx)
                     .detach();

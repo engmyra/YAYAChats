@@ -219,6 +219,7 @@ impl ConversationView {
                 .collect(),
             as_document: draft.as_document,
             view_once: draft.view_once,
+            separately: draft.separately,
         });
         let quick_replies = self.log.read(cx).quick_replies().to_vec();
         let preview = cx.new(|cx| {
@@ -226,6 +227,7 @@ impl ConversationView {
                 files,
                 draft.as_document,
                 draft.view_once,
+                draft.separately,
                 quick_replies,
                 window,
                 cx,
@@ -322,6 +324,7 @@ impl ConversationView {
             drafted.files.clone(),
             drafted.as_document,
             drafted.view_once,
+            drafted.separately,
             replace,
             cx,
         );
@@ -439,5 +442,8 @@ fn same_staging(a: &PreviewDrafted, b: &PreviewDrafted) -> bool {
             })
             .collect()
     }
-    a.as_document == b.as_document && a.view_once == b.view_once && key(a) == key(b)
+    a.as_document == b.as_document
+        && a.view_once == b.view_once
+        && a.separately == b.separately
+        && key(a) == key(b)
 }

@@ -272,6 +272,7 @@ mod tests {
                 updated_at,
                 as_document: false,
                 view_once: false,
+                separately: false,
                 files: vec![DraftFile {
                     name: "photo.jpg".to_owned(),
                     stored: "0-photo.jpg".to_owned(),

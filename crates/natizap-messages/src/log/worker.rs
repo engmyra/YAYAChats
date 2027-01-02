@@ -1183,6 +1183,7 @@ fn preview_bubble(store: &MessageStore, chat: &OpenChat) -> Option<Message> {
         secret: None,
         view_once: None,
         local_note: None,
+        separate: false,
     })
 }
 

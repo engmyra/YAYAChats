@@ -45,6 +45,9 @@ pub(crate) enum SendAs {
 pub(crate) struct PreviewSent {
     pub(crate) files: Vec<(PathBuf, Option<String>)>,
     pub(crate) send_as: SendAs,
+    /// Each picture stands on its own bubble, never folded into
+    /// an album here (fix607). Album is the default.
+    pub(crate) separately: bool,
 }
 
 /// The user closed the preview: what is staged stays as the chat's
@@ -81,6 +84,7 @@ pub(crate) struct PreviewDrafted {
     pub(crate) files: Vec<(PathBuf, String)>,
     pub(crate) as_document: bool,
     pub(crate) view_once: bool,
+    pub(crate) separately: bool,
 }
 
 /// One file about to be sent.
@@ -117,6 +121,9 @@ pub(crate) struct SendPreview {
     /// Which listed quick reply Enter uses.
     quick_lit: usize,
     as_document: bool,
+    /// Send each picture separately instead of as one album
+    /// (fix607); Album, the default, is `false`.
+    separately: bool,
     /// The user chose to let the one photo or video be opened only once.
     view_once: bool,
     /// The selected photo, being edited.
@@ -183,6 +190,7 @@ impl SendPreview {
             quick_replies,
             quick_lit: 0,
             as_document,
+            separately: false,
             view_once: false,
             editing: None,
             editing_expanded: false,
@@ -202,6 +210,7 @@ impl SendPreview {
         files: Vec<(PathBuf, String, String)>,
         as_document: bool,
         view_once: bool,
+        separately: bool,
         quick_replies: Vec<QuickReply>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -216,6 +225,7 @@ impl SendPreview {
             file.name = name.into();
         }
         preview.view_once = view_once && preview.can_view_once();
+        preview.separately = separately;
         preview.show_caption(window, cx);
         preview
     }
@@ -449,6 +459,34 @@ impl SendPreview {
         cx.notify();
     }
 
+    /// Album or Separately (fix607), from the row over the
+    /// caption bar. The draft follows, as with the quality.
+    pub(crate) fn set_separately(&mut self, separately: bool, cx: &mut Context<Self>) {
+        if self.separately == separately {
+            return;
+        }
+        self.separately = separately;
+        cx.emit(PreviewChanged);
+        cx.notify();
+    }
+
+    /// Whether Album/Separately is a choice here: at least two
+    /// photos or videos going as media, not documents.
+    pub(crate) fn can_album(&self) -> bool {
+        !self.as_document
+            && self
+                .files
+                .iter()
+                .filter(|file| {
+                    matches!(
+                        kind_of(&file.path).0,
+                        ContentKind::Photo | ContentKind::Video
+                    )
+                })
+                .count()
+                >= 2
+    }
+
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.emoji_open = false;
         if index == self.selected || index >= self.files.len() {
@@ -512,16 +550,35 @@ impl SendPreview {
         }
         self.problem = None;
         self.keep_caption(cx);
+        let separately = self.separately && self.can_album();
+        // Documents keep every caption: grouping is for an
+        // album of pictures only.
+        let grouped = self.can_album() && !self.separately;
+        let captions = grouped_captions(
+            self.files
+                .iter()
+                .map(|file| {
+                    let caption = file.caption.trim();
+                    (!caption.is_empty()).then(|| caption.to_owned())
+                })
+                .collect(),
+            &self
+                .files
+                .iter()
+                .map(|file| {
+                    matches!(
+                        kind_of(&file.path).0,
+                        ContentKind::Photo | ContentKind::Video
+                    )
+                })
+                .collect::<Vec<_>>(),
+            !grouped,
+        );
         let files = self
             .files
             .iter()
-            .map(|file| {
-                let caption = file.caption.trim();
-                (
-                    file.path.clone(),
-                    (!caption.is_empty()).then(|| caption.to_owned()),
-                )
-            })
+            .map(|file| file.path.clone())
+            .zip(captions)
             .collect();
         let send_as = if self.as_document {
             SendAs::Document
@@ -530,7 +587,11 @@ impl SendPreview {
         } else {
             SendAs::Media
         };
-        cx.emit(PreviewSent { files, send_as });
+        cx.emit(PreviewSent {
+            files,
+            send_as,
+            separately,
+        });
     }
 
     /// What is staged now, captions and all, for the draft kept
@@ -548,6 +609,7 @@ impl SendPreview {
                 .collect(),
             as_document: self.as_document,
             view_once: self.view_once && self.can_view_once(),
+            separately: self.separately,
         })
     }
 
@@ -685,6 +747,39 @@ impl SendPreview {
             input.insert(&caption, window, cx);
         });
     }
+}
+
+/// Captions as they go out (fix607). Album, the default: every
+/// caption typed on a photo or video joins, in order, on the
+/// last one, and the rest go bare — a caption on an earlier
+/// picture would end the album run there, splitting what the
+/// user asked to send as one. Separately, or fewer than two
+/// pictures, every caption stays on its own file. Files that
+/// are not photos or videos keep theirs either way.
+fn grouped_captions(
+    mut captions: Vec<Option<String>>,
+    picture: &[bool],
+    separately: bool,
+) -> Vec<Option<String>> {
+    let pictures: Vec<usize> = picture
+        .iter()
+        .enumerate()
+        .filter(|(_, is)| **is)
+        .map(|(index, _)| index)
+        .collect();
+    if separately || pictures.len() < 2 {
+        return captions;
+    }
+    let joined: Vec<String> = pictures
+        .iter()
+        .filter_map(|index| captions[*index].take())
+        .collect();
+    if let Some(last) = pictures.last()
+        && !joined.is_empty()
+    {
+        captions[*last] = Some(joined.join("\n"));
+    }
+    captions
 }
 
 /// The composer text after a removed file's caption is left in it:
@@ -848,7 +943,7 @@ fn pasted_file(image: &Image) -> (&'static str, Vec<u8>) {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{MOST_FILES, admitted, caption_left, fitted};
+    use super::{MOST_FILES, admitted, caption_left, fitted, grouped_captions};
 
     /// A folder of its own for one test, removed when dropped.
     struct Folder(PathBuf);
@@ -922,6 +1017,37 @@ mod tests {
         // Unknown or empty dimensions take the whole box, as before.
         assert_eq!(fitted(None, (640.0, 420.0)), (640.0, 420.0));
         assert_eq!(fitted(Some((0, 900)), (640.0, 420.0)), (640.0, 420.0));
+    }
+
+    #[test]
+    fn an_album_carries_every_caption_on_its_last_picture() {
+        let captions = vec![
+            Some("first".to_owned()),
+            None,
+            Some("third".to_owned()),
+            Some("doc".to_owned()),
+        ];
+        // Album: picture captions join on the last picture; the
+        // document keeps its own.
+        assert_eq!(
+            grouped_captions(captions.clone(), &[true, true, true, false], false),
+            vec![
+                None,
+                None,
+                Some("first\nthird".to_owned()),
+                Some("doc".to_owned())
+            ]
+        );
+        // Separately: nothing moves.
+        assert_eq!(
+            grouped_captions(captions.clone(), &[true, true, true, false], true),
+            captions
+        );
+        // One picture is no album: its caption stays.
+        assert_eq!(
+            grouped_captions(vec![Some("only".to_owned())], &[true], false),
+            vec![Some("only".to_owned())]
+        );
     }
 
     #[test]

@@ -165,6 +165,7 @@ pub(super) fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         secret: row.get("secret")?,
         view_once,
         local_note: row.get("local_note")?,
+        separate: row.get("separate")?,
     })
 }
 

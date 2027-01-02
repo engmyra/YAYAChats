@@ -16,6 +16,7 @@ fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoDraft> {
         updated_at: row.get(3)?,
         as_document: row.get(4)?,
         view_once: row.get(5)?,
+        separately: row.get(6)?,
         files: Vec::new(),
     })
 }
@@ -54,13 +55,14 @@ impl MessageStore {
             }
             tx.prepare_cached(
                 "INSERT INTO photo_drafts
-                     (id, chat, created_at, updated_at, as_document, view_once)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     (id, chat, created_at, updated_at, as_document, view_once, separately)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                      chat = excluded.chat,
                      updated_at = excluded.updated_at,
                      as_document = excluded.as_document,
-                     view_once = excluded.view_once",
+                     view_once = excluded.view_once,
+                     separately = excluded.separately",
             )?
             .execute(params![
                 draft.id,
@@ -69,6 +71,7 @@ impl MessageStore {
                 draft.updated_at,
                 draft.as_document,
                 draft.view_once,
+                draft.separately,
             ])?;
             tx.prepare_cached("DELETE FROM photo_draft_files WHERE draft_id = ?1")?
                 .execute(params![draft.id])?;
@@ -99,7 +102,7 @@ impl MessageStore {
         let mut drafts = Vec::new();
         for chat in chats {
             let mut statement = self.connection.prepare_cached(
-                "SELECT id, chat, created_at, updated_at, as_document, view_once
+                "SELECT id, chat, created_at, updated_at, as_document, view_once, separately
                  FROM photo_drafts WHERE chat = ?1 ORDER BY created_at, id",
             )?;
             let rows = statement.query_map(params![chat], draft_row)?;
@@ -121,7 +124,7 @@ impl MessageStore {
     /// is opened.
     pub(crate) fn all_photo_drafts(&self) -> rusqlite::Result<Vec<PhotoDraft>> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, chat, created_at, updated_at, as_document, view_once
+            "SELECT id, chat, created_at, updated_at, as_document, view_once, separately
              FROM photo_drafts ORDER BY created_at, id",
         )?;
         let rows = statement.query_map([], draft_row)?;
@@ -176,6 +179,7 @@ mod tests {
             updated_at: created_at,
             as_document: true,
             view_once: false,
+            separately: true,
             files: vec![
                 DraftFile {
                     name: "a.jpg".to_owned(),
@@ -207,6 +211,7 @@ mod tests {
         );
         assert_eq!(kept[0].files[0].caption, "look");
         assert!(kept[0].as_document);
+        assert!(kept[0].separately);
         // Re-keeping stamps updated_at and keeps the first created_at.
         let mut edited = draft("d1", "a@s.whatsapp.net", 9);
         edited.updated_at = 9;

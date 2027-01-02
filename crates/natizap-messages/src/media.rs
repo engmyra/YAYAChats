@@ -355,6 +355,7 @@ mod tests {
             secret: None,
             view_once: None,
             local_note: None,
+            separate: false,
         }
     }
 

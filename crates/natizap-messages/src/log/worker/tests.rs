@@ -31,6 +31,7 @@ fn message(index: usize) -> Message {
         secret: None,
         view_once: None,
         local_note: None,
+        separate: false,
     }
 }
 

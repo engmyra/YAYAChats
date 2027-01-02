@@ -424,6 +424,7 @@ fn live_change(inbound: &InboundMessage) -> Option<MessageChange> {
         secret: content.secret,
         view_once: view_once(content.view_once, source.is_from_me),
         local_note: None,
+        separate: false,
         media_file: None,
         media_poster: None,
         starred: false,
@@ -494,6 +495,7 @@ fn kept_on_phone(unavailable: &UndecryptableMessage) -> Option<MessageChange> {
             ViewOnce::OnPhone
         }),
         local_note: None,
+        separate: false,
         media_file: None,
         media_poster: None,
         starred: false,
@@ -726,6 +728,7 @@ fn history_content(chat: &ChatId, info: &wa::WebMessageInfo) -> Option<MessageCh
         secret: content.secret.or_else(|| info.message_secret.clone()),
         view_once: view_once(content.view_once, from_me),
         local_note: None,
+        separate: false,
         media_file: None,
         media_poster: None,
         starred: false,

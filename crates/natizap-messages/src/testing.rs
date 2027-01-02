@@ -36,6 +36,7 @@ pub(crate) fn text_message(id: &str, sent_at: i64, from_me: bool, text: &str) ->
         secret: None,
         view_once: None,
         local_note: None,
+        separate: false,
     }
 }
 

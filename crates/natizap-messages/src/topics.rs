@@ -3466,6 +3466,7 @@ mod tests {
             kind: "Photo".to_owned(),
             text: text.map(str::to_owned),
             local_note: None,
+        separate: false,
             topic_note: None,
             remind_at: None,
             deleted: false,

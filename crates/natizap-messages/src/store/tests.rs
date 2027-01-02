@@ -32,6 +32,7 @@ fn message(chat: &str, id: &str, sent_at: i64, text: &str) -> Message {
         secret: None,
         view_once: None,
         local_note: None,
+        separate: false,
     }
 }
 

@@ -131,6 +131,7 @@ impl Render for SendPreview {
                     .child(problem)
             }))
             .children(self.quality_row(cx))
+            .children(self.send_as_row(cx))
             .child(self.caption_bar(window, cx))
             // The strip is for choosing among files; one file needs
             // no strip (adding more lives in the caption bar then),
@@ -265,6 +266,64 @@ impl SendPreview {
                             cx,
                         ))
                         .child(choice("quality-file", cx.tr("File").to_owned(), true, cx)),
+                ),
+        )
+    }
+
+    /// Album or Separately (fix607): one album bubble for the
+    /// pictures, the default, or each on its own. Shown only
+    /// while two or more photos or videos go as media.
+    fn send_as_row(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.can_album() {
+            return None;
+        }
+        let theme = *cx.theme();
+        let choice = |id: &'static str, label: String, separately: bool, cx: &mut Context<Self>| {
+            Button::new(id)
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .selected(self.separately == separately)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_separately(separately, cx);
+                }))
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_4()
+                .pt_2()
+                .bg(rgb(theme.pane))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Send as").to_owned()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .p_1()
+                        .rounded_lg()
+                        .bg(rgb(theme.panel))
+                        .child(choice(
+                            "send-as-album",
+                            cx.tr("Album").to_owned(),
+                            false,
+                            cx,
+                        ))
+                        .child(choice(
+                            "send-as-separately",
+                            cx.tr("Separately").to_owned(),
+                            true,
+                            cx,
+                        )),
                 ),
         )
     }

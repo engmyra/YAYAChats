@@ -175,7 +175,11 @@ impl ConversationView {
                 }
                 this.auto_draft_saved = None;
                 let reply = this.replying.take().map(|replying| replying.reply);
-                let PreviewSent { files, send_as } = sent.clone();
+                let PreviewSent {
+                    files,
+                    send_as,
+                    separately,
+                } = sent.clone();
                 let pane = this.pane;
                 match this.photo_draft_open.take() {
                     // A kept draft sent at last: its files are copied
@@ -206,7 +210,9 @@ impl ConversationView {
                                         .map(|open| open.id.as_str().to_owned());
                                     if still == chat {
                                         this.log.update(cx, |log, cx| {
-                                            log.send_files(pane, files, reply, send_as, cx);
+                                            log.send_files(
+                                                pane, files, reply, send_as, separately, cx,
+                                            );
                                         });
                                     } else if let Some(chat) = chat {
                                         // The chat was left while copying:
@@ -223,6 +229,7 @@ impl ConversationView {
                                             kept,
                                             send_as == crate::send_preview::SendAs::Document,
                                             send_as == crate::send_preview::SendAs::ViewOnce,
+                                            separately,
                                             None,
                                             cx,
                                         );
@@ -253,7 +260,7 @@ impl ConversationView {
                     }
                     None => {
                         this.log.update(cx, |log, cx| {
-                            log.send_files(pane, files, reply, send_as, cx);
+                            log.send_files(pane, files, reply, send_as, separately, cx);
                         });
                     }
                 }

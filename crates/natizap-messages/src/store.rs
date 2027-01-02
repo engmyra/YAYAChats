@@ -390,6 +390,13 @@ const MIGRATIONS: &[&str] = &[
     // (fix263): in the message store, so a full backup carries
     // it and log out clears it with the account; never sent.
     "ALTER TABLE messages ADD COLUMN local_note TEXT;",
+    // Sent separately by choice (fix607): this computer never
+    // folds such a picture into an album bubble. Local only,
+    // like the note above; never sent to WhatsApp.
+    "ALTER TABLE messages ADD COLUMN separate INTEGER NOT NULL DEFAULT 0;",
+    // The Album/Separately choice kept with a photo draft
+    // (fix607), as its quality already is.
+    "ALTER TABLE photo_drafts ADD COLUMN separately INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Every table holding one account's data: what a different
@@ -906,7 +913,8 @@ impl MessageStore {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 as_document INTEGER NOT NULL,
-                view_once INTEGER NOT NULL
+                view_once INTEGER NOT NULL,
+                separately INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS photo_draft_files (
                 draft_id TEXT NOT NULL,
@@ -981,6 +989,24 @@ impl MessageStore {
                  UPDATE photo_drafts SET updated_at = created_at
                      WHERE updated_at = 0;",
             )?;
+        }
+        // And the fix607 columns the same way: a version-skewed
+        // store missing either would fail every read naming it.
+        for (table, column) in [("messages", "separate"), ("photo_drafts", "separately")] {
+            let present: i64 = connection.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{table}')
+                     WHERE name = '{column}'"
+                ),
+                [],
+                |row| row.get(0),
+            )?;
+            if present == 0 {
+                connection.execute_batch(&format!(
+                    "ALTER TABLE {table}
+                         ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"
+                ))?;
+            }
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         // WAL + NORMAL: a sync flood does not fsync every slice.
@@ -2711,7 +2737,8 @@ fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlit
              sound_key = coalesce(sound_key, ?43),
              sound_sha256 = coalesce(sound_sha256, ?44),
              sound_enc_sha256 = coalesce(sound_enc_sha256, ?45),
-             starred = max(starred, ?46)
+             starred = max(starred, ?46),
+             separate = max(separate, ?47)
          WHERE id = ?1 AND chat <> ?2
            AND (?3 = 1 OR from_me = ?3)",
         sealed = ViewOnce::Sealed.code(),
@@ -2781,6 +2808,7 @@ fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlit
         // (fix605); an unstarred copy never clears one, the
         // Starred change and the kept stars table decide that.
         message.starred,
+        message.separate,
     ])?;
     Ok(true)
 }
@@ -3128,11 +3156,11 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
              media_hd_thumbnail_enc_sha256, sender_phone, extra, forwarding, media_pages,
              link_url, link_title, link_description, link_thumbnail, secret, view_once,
              media_gif, media_round, sound_mime, sound_size, sound_seconds,
-             sound_direct_path, sound_key, sound_sha256, sound_enc_sha256, starred)
+             sound_direct_path, sound_key, sound_sha256, sound_enc_sha256, starred, separate)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
              ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
              ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42,
-             ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50)
+             ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51)
              ON CONFLICT (chat, id) DO UPDATE SET
                  media_mime = coalesce(media_mime, excluded.media_mime),
                  media_name = coalesce(media_name, excluded.media_name),
@@ -3193,7 +3221,8 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                  sound_key = coalesce(sound_key, excluded.sound_key),
                  sound_sha256 = coalesce(sound_sha256, excluded.sound_sha256),
                  sound_enc_sha256 = coalesce(sound_enc_sha256, excluded.sound_enc_sha256),
-                 starred = max(starred, excluded.starred)",
+                 starred = max(starred, excluded.starred),
+                 separate = max(separate, excluded.separate)",
         sealed = ViewOnce::Sealed.code(),
         opened = ViewOnce::Opened.code(),
         on_phone = ViewOnce::OnPhone.code(),
@@ -3262,6 +3291,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
         sound.map(|sound| &sound.file_sha256),
         sound.map(|sound| &sound.file_enc_sha256),
         message.starred,
+        message.separate,
     ])?;
 
     Ok(())

@@ -45,6 +45,8 @@ pub(crate) struct PhotoDraft {
     pub(crate) as_document: bool,
     /// The one photo or video may be opened only once.
     pub(crate) view_once: bool,
+    /// Each picture separately, not one album (fix607).
+    pub(crate) separately: bool,
     pub(crate) files: Vec<DraftFile>,
 }
 
@@ -338,6 +340,7 @@ mod tests {
             updated_at: 1,
             as_document: false,
             view_once: false,
+            separately: false,
             files,
         };
         assert!(draft.whole(&root));

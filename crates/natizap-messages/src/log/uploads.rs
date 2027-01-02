@@ -24,6 +24,7 @@ impl MessageLog {
         files: Vec<(PathBuf, Option<String>)>,
         mut reply: Option<Reply>,
         send_as: SendAs,
+        separately: bool,
         cx: &mut Context<Self>,
     ) {
         for (path, caption) in files {
@@ -31,7 +32,7 @@ impl MessageLog {
                 return;
             };
             let reply = reply.take();
-            self.send_file_to(chat, path, caption, reply, send_as, cx);
+            self.send_file_to(chat, path, caption, reply, send_as, separately, cx);
         }
     }
 
@@ -46,6 +47,7 @@ impl MessageLog {
         caption: Option<String>,
         reply: Option<Reply>,
         send_as: SendAs,
+        separately: bool,
         cx: &mut Context<Self>,
     ) {
         {
@@ -139,6 +141,7 @@ impl MessageLog {
                                 outgoing,
                                 kept,
                                 picked_name,
+                                separately,
                                 cx,
                             );
                         });
@@ -243,6 +246,7 @@ impl MessageLog {
                             outgoing,
                             kept,
                             Some("WhatsApp voice note.ogg".to_owned()),
+                            false,
                             cx,
                         );
                     });
@@ -311,6 +315,7 @@ impl MessageLog {
                             outgoing,
                             kept,
                             Some("WhatsApp video note.mp4".to_owned()),
+                            false,
                             cx,
                         );
                     });
@@ -344,6 +349,7 @@ impl MessageLog {
         outgoing: Outgoing,
         kept: PathBuf,
         picked_name: Option<String>,
+        separately: bool,
         cx: &mut Context<Self>,
     ) {
         let mut message = outgoing_message(&chat, &local_id, sent_at, reply.as_ref());
@@ -352,6 +358,7 @@ impl MessageLog {
         message.media = Some(describe(&outgoing));
         message.media_file = Some(kept.clone());
         message.view_once = outgoing.view_once.then_some(ViewOnce::Sent);
+        message.separate = separately;
         self.file_sending(message, cx);
         cx.emit(MessageSent {
             chat: chat.clone(),
