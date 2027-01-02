@@ -2710,7 +2710,8 @@ fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlit
              sound_direct_path = coalesce(sound_direct_path, ?42),
              sound_key = coalesce(sound_key, ?43),
              sound_sha256 = coalesce(sound_sha256, ?44),
-             sound_enc_sha256 = coalesce(sound_enc_sha256, ?45)
+             sound_enc_sha256 = coalesce(sound_enc_sha256, ?45),
+             starred = max(starred, ?46)
          WHERE id = ?1 AND chat <> ?2
            AND (?3 = 1 OR from_me = ?3)",
         sealed = ViewOnce::Sealed.code(),
@@ -2776,6 +2777,10 @@ fn merge_elsewhere(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlit
         sound.map(|sound| &sound.media_key),
         sound.map(|sound| &sound.file_sha256),
         sound.map(|sound| &sound.file_enc_sha256),
+        // A copy that arrives starred (history) keeps its star
+        // (fix605); an unstarred copy never clears one, the
+        // Starred change and the kept stars table decide that.
+        message.starred,
     ])?;
     Ok(true)
 }
@@ -3123,11 +3128,11 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
              media_hd_thumbnail_enc_sha256, sender_phone, extra, forwarding, media_pages,
              link_url, link_title, link_description, link_thumbnail, secret, view_once,
              media_gif, media_round, sound_mime, sound_size, sound_seconds,
-             sound_direct_path, sound_key, sound_sha256, sound_enc_sha256)
+             sound_direct_path, sound_key, sound_sha256, sound_enc_sha256, starred)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
              ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
              ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42,
-             ?43, ?44, ?45, ?46, ?47, ?48, ?49)
+             ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50)
              ON CONFLICT (chat, id) DO UPDATE SET
                  media_mime = coalesce(media_mime, excluded.media_mime),
                  media_name = coalesce(media_name, excluded.media_name),
@@ -3187,7 +3192,8 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
                  sound_direct_path = coalesce(sound_direct_path, excluded.sound_direct_path),
                  sound_key = coalesce(sound_key, excluded.sound_key),
                  sound_sha256 = coalesce(sound_sha256, excluded.sound_sha256),
-                 sound_enc_sha256 = coalesce(sound_enc_sha256, excluded.sound_enc_sha256)",
+                 sound_enc_sha256 = coalesce(sound_enc_sha256, excluded.sound_enc_sha256),
+                 starred = max(starred, excluded.starred)",
         sealed = ViewOnce::Sealed.code(),
         opened = ViewOnce::Opened.code(),
         on_phone = ViewOnce::OnPhone.code(),
@@ -3255,6 +3261,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, message: &Message) -> rusqlite::Result
         sound.map(|sound| &sound.media_key),
         sound.map(|sound| &sound.file_sha256),
         sound.map(|sound| &sound.file_enc_sha256),
+        message.starred,
     ])?;
 
     Ok(())
