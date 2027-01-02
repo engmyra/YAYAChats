@@ -662,6 +662,9 @@ pub const PT_BR: Catalog = &[
     ("Delete draft", "Apagar rascunho"),
     ("Video", "Vídeo"),
     ("File", "Arquivo"),
+    // The send preview's quality choice (fix603).
+    ("Quality", "Qualidade"),
+    ("Compressed", "Comprimida"),
     ("Add to calendar", "Adicionar à agenda"),
     // A private group invitation (fix445).
     ("Join", "Entrar"),

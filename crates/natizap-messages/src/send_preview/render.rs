@@ -11,6 +11,7 @@ use gpui::{
     App, Context, Div, ExternalPaths, FontWeight, ImageSource, KeyDownEvent, ObjectFit,
     SharedString, Stateful, Window, deferred, div, img, px, relative, rgb, svg,
 };
+use natizap_outbox::kind_of;
 use natizap_protocol::ContentKind;
 use natizap_ui::Tr as _;
 use natizap_ui::theme::ActiveTheme as _;
@@ -105,6 +106,7 @@ impl Render for SendPreview {
                     .bg(rgb(theme.pane))
                     .child(problem)
             }))
+            .children(self.quality_row(cx))
             .child(self.caption_bar(window, cx))
             // The strip is for choosing among files; one file needs
             // no strip (adding more lives in the caption bar then),
@@ -181,6 +183,65 @@ impl SendPreview {
                     6.0,
                 )),
         ))
+    }
+
+    /// How what is staged goes out (fix603): Compressed, as photos,
+    /// videos and sound WhatsApp shrinks, or File, every file as a
+    /// document at its own quality, as the phone's quality choice
+    /// offers. Shown only while something staged can go either
+    /// way; a document-only staging has no choice to make.
+    fn quality_row(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self
+            .files
+            .iter()
+            .any(|file| kind_of(&file.path).0 != ContentKind::Document)
+        {
+            return None;
+        }
+        let theme = *cx.theme();
+        let choice = |id: &'static str, label: String, document: bool, cx: &mut Context<Self>| {
+            Button::new(id)
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .selected(self.as_document == document)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_as_document(document, cx);
+                }))
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_4()
+                .pt_2()
+                .bg(rgb(theme.pane))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(rgb(theme.muted))
+                        .child(cx.tr("Quality").to_owned()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .p_1()
+                        .rounded_lg()
+                        .bg(rgb(theme.panel))
+                        .child(choice(
+                            "quality-compressed",
+                            cx.tr("Compressed").to_owned(),
+                            false,
+                            cx,
+                        ))
+                        .child(choice("quality-file", cx.tr("File").to_owned(), true, cx)),
+                ),
+        )
     }
 
     /// The caption field and the send button.
@@ -437,7 +498,9 @@ fn top_bar(file: &Staged, selected: usize, cx: &mut Context<SendPreview>) -> Div
                 .tooltip(cx.tr("Minimize"))
                 .on_click(cx.listener(|this, _, _, cx| this.minimize(cx))),
         )
-        .when(file.kind == ContentKind::Photo, |bar| {
+        // A photo staged as a file (fix603) is still a photo to
+        // edit; its staged kind says Document, its file does not.
+        .when(kind_of(&file.path).0 == ContentKind::Photo, |bar| {
             bar.child(
                 Button::new("edit-photo")
                     .icon(Icon::Edit)

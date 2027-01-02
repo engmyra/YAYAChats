@@ -227,7 +227,7 @@ impl SendPreview {
         let Some(file) = self.files.get(self.selected) else {
             return;
         };
-        if file.kind != ContentKind::Photo {
+        if kind_of(&file.path).0 != ContentKind::Photo {
             return;
         }
         let path = file.path.clone();
@@ -344,14 +344,17 @@ impl SendPreview {
                 still: None,
             });
         }
-        let as_document = self.as_document;
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn(async move {
                     fresh
                         .into_iter()
                         .map(|path| {
-                            let details = read_details(&path, as_document);
+                            // Read as media even while staged as
+                            // documents: the quality choice (fix603)
+                            // can flip back, and the picture must
+                            // be there to show then.
+                            let details = read_details(&path, false);
                             (path, details)
                         })
                         .collect::<Vec<_>>()
@@ -423,10 +426,10 @@ impl SendPreview {
             } else {
                 kind_of(&file.path).0
             };
-            if as_document {
-                file.still = None;
-                file.dimensions = None;
-            }
+            // The picture's size and a video's still stay read:
+            // the document card does not draw them, and flipping
+            // back to Compressed (fix603) shows the picture again
+            // at once instead of a card with nothing to draw.
         }
         cx.emit(PreviewChanged);
         cx.notify();
