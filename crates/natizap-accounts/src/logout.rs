@@ -102,7 +102,9 @@ const DOWNLOADS: &[&str] = &["media", "media-cache", "recordings"];
 /// the downloaded attachments themselves, `channels/`,
 /// `status-saved/` and the favourite stickers' files — is
 /// downloads, and follows the user's choice.
-const MEDIA_CACHE: &[&str] = &["thumbs", "maps", "status"];
+// `youtube` sits beside `maps` in `media/`: fetched link-preview
+// thumbnails, cache like the rest.
+const MEDIA_CACHE: &[&str] = &["thumbs", "maps", "status", "youtube"];
 
 /// What the user chose when logging an account out, kept in the
 /// marker so the next start honours it.
@@ -317,6 +319,12 @@ fn account_owns(name: &str, delete_downloads: bool) -> bool {
         .any(|owned| {
             name.strip_prefix(owned).is_some_and(|rest| {
                 matches!(rest, "-wal" | "-shm" | "-journal")
+                    // The SQLCipher key beside its database
+                    // (`messages.db.key`) and the half-converted
+                    // copy a conversion left (`messages.db.encrypted.tmp`)
+                    // are the account's own too.
+                    || rest == ".key"
+                    || rest == ".encrypted.tmp"
                     || rest == ".bak"
                     || rest.starts_with(".bak-")
                     || rest.starts_with(".bak.")

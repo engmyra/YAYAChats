@@ -13,6 +13,13 @@ fn write(path: &Path, text: &str) {
 /// and the downloaded files among them.
 fn fill_account(dir: &Path) {
     for name in ALWAYS_DELETED {
+        // The done files are log-out state, not account data:
+        // writing them here would make every deletion below take
+        // the relink path and spare the stores it must delete.
+        // The relink tests write them themselves.
+        if *name == LOGGED_OUT_MESSAGES_CLEARED || *name == LOGGED_OUT_CHATS_CLEARED {
+            continue;
+        }
         if *name == "avatars" || *name == "drafts" {
             write(&dir.join(name).join("me.jpg"), "avatar");
         } else {
@@ -26,6 +33,8 @@ fn fill_account(dir: &Path) {
         "messages.db.bak",
         "messages.db.bak-20260101-120000",
         "messages.db.restore-aside",
+        "messages.db.key",
+        "messages.db.encrypted.tmp",
         "chats.db.bak-20260101-120000",
         "session.db-wal",
     ] {
@@ -51,6 +60,10 @@ fn fill_account(dir: &Path) {
     );
     write(&dir.join("recordings").join("Ana").join("call.wav"), "call");
     write(&dir.join("media").join("thumbs").join("small.jpg"), "thumb");
+    write(
+        &dir.join("media").join("youtube").join("preview.jpg"),
+        "preview",
+    );
     write(&dir.join("media").join("maps").join("tile.png"), "tile");
     write(
         &dir.join("media").join("status").join("today.jpg"),
@@ -80,7 +93,14 @@ fn fill_shared(root: &Path) {
     ] {
         write(&root.join(name), "shared");
     }
-    for name in ["themes", "models", "dictionaries", "icons", "updates"] {
+    for name in [
+        "themes",
+        "models",
+        "dictionaries",
+        "icons",
+        "updates",
+        "accounts",
+    ] {
         write(&root.join(name).join("kept"), "shared");
     }
 }
@@ -112,11 +132,13 @@ fn assert_account_data_gone(dir: &Path) {
         "avatars",
         "drafts",
         "messages.db.restore-aside",
+        "messages.db.key",
+        "messages.db.encrypted.tmp",
         "logged-out",
     ] {
         assert!(!dir.join(name).exists(), "{name} is deleted");
     }
-    for cache in ["thumbs", "maps", "status"] {
+    for cache in ["thumbs", "maps", "status", "youtube"] {
         assert!(
             !dir.join("media").join(cache).exists(),
             "media/{cache} is deleted"
@@ -702,6 +724,8 @@ fn sidecars_and_backups_go_with_their_database_and_nothing_else_does() {
         "messages.db.bak",
         "messages.db.bak-20260101-120000",
         "messages.db.restore-aside",
+        "messages.db.key",
+        "messages.db.encrypted.tmp",
         "session.db-wal",
         "avatars",
         "drafts",
@@ -766,6 +790,22 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "restore.partial",
         "restore.pending",
         "natizap-backup",
+        // Data-folder move/merge markers and the return marker:
+        // the app's own, whichever account is linked.
+        ".data-folder-renamed",
+        "return-to-default-data.txt",
+        ".settings-merged",
+        ".channels-merged",
+        // Updater choices and the bundled azan recording, written
+        // beside the shared settings.
+        "update.conf",
+        "azan-default.mp3",
+        // Cloud upload session and staging: the app's own, cleared
+        // with the sign-ins when no linked account remains (see
+        // `clear_cloud_sign_ins`), never one account's to delete
+        // while another stays linked.
+        "cloud-upload.conf",
+        "cloud-staging",
     ];
     // Inside a folder already classified: the media cache and
     // downloads' own folders, and the translation models'.
@@ -778,6 +818,9 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "channels",
         "stickers",
         "translation",
+        // Link-preview thumbnails inside `media/`, deleted with
+        // the media cache (see `MEDIA_CACHE`).
+        "youtube",
     ];
     // No part of the data folder: tests, exports, the system, and
     // names inside folders the user chose.
@@ -841,9 +884,75 @@ fn every_store_conf_and_folder_in_the_codebase_is_classified() {
         "wave.gif",
         "yayachats.png",
         "messages.db-wal",
+        // Test fixtures, download-root and export names, temp
+        // previews and build output: no part of the data folder.
+        // (`yayachats-media-index.json` and `fuel-groups.json`
+        // live in the download root; `chat.json` is an export;
+        // `yayachats-pdf` is in the system temp folder.)
+        "sub",
+        "a.bin",
+        "b.bin",
+        "c.bin",
+        "cut.webp",
+        "whole.webp",
+        "empty.mp4",
+        "full.mp4",
+        "gone.mp4",
+        "src",
+        "clip.m4a",
+        "empty.eml",
+        "big.zip",
+        "pole.jpg",
+        "2026-12-14",
+        "2026-12-16",
+        "2026-12-18",
+        "other.jpg",
+        "shared.jpg",
+        "own.jpg",
+        "b.jpg",
+        "c.jpg",
+        "old.jpg",
+        "loose.pdf",
+        "squares.pdf",
+        "notes.pdf",
+        "gone.pdf",
+        "kept.pdf",
+        "plan.pdf",
+        "kept.jpg",
+        "other.xls",
+        "kept.xls",
+        "notes.md",
+        "notes.txt",
+        "fake.docx",
+        "fuel-groups.json",
+        "chat.json",
+        "yayachats-pdf",
+        "chat",
+        "sent",
+        "chosen",
+        "nested",
+        "old-downloads",
+        "blocker",
+        "0",
+        "yayachats-open",
+        "winbox.exe",
+        "winbox.exe.blocked",
+        "yayachats-labels-reorder-test.conf",
+        "call-message.ogg",
+        "cloud.conf.partial",
+        "half.partial",
+        "waiting.yayachats-backup",
+        "done.yayachats-backup",
+        "yayachats-full-x.yayachats-backup",
+        "one.yayachats-backup",
+        "natizap-settings-x.natizap-backup",
+        "yayachats-media-index.json",
     ];
     let classified = |name: &str| {
-        account_owns(name, false)
+        // The log-out marker itself: consumed by the deletion it
+        // asks for, never a file that survives it.
+        name == LOGGED_OUT
+            || account_owns(name, false)
             || ALWAYS_DELETED.contains(&name)
             || DOWNLOADS.contains(&name)
             || SHARED.contains(&name)
