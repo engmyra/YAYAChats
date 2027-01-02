@@ -2377,7 +2377,11 @@ mod tests {
         assert!(finish(&new)?);
         assert_eq!(fs::read(new.join("session.db"))?, b"new keys");
         assert_eq!(fs::read(new.join("themes.conf"))?, b"theme=Nord\n");
-        assert_eq!(fs::read(new.join("media").join("a.jpg"))?, b"jpeg");
+        // fix588: media inside the data folder no longer packs
+        // (chosen media folder only, covered by the downloads
+        // test below); the stored path still points at the new
+        // folder.
+        assert!(!new.join("media").join("a.jpg").exists());
         let file: String = rusqlite::Connection::open(new.join("messages.db"))?.query_row(
             "SELECT file FROM m",
             [],

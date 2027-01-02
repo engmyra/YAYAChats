@@ -68,16 +68,26 @@ pub(crate) fn moved(database: &Path, from: &Path, to: &Path) -> Result<(), Backu
                 continue;
             }
             let column = quoted(&column);
-            connection
-                .execute(
-                    &format!(
-                        "UPDATE {table} SET {column} = ?2 || substr({column}, length(?1) + 1) \
-                         WHERE typeof({column}) = 'text' AND substr({column}, 1, length(?1)) = ?1",
-                        table = quoted(table),
-                    ),
-                    [&from, &to],
-                )
-                .map_err(fail)?;
+            // fix597: stored paths may carry either separator
+            // (Windows writes `\`, imports and older stores `/`);
+            // rewrite both spellings of the old folder, each to
+            // the same spelling of the new one.
+            for (from, to) in [
+                (from.clone(), to.clone()),
+                (from.replace('\\', "/"), to.replace('\\', "/")),
+                (from.replace('/', "\\"), to.replace('/', "\\")),
+            ] {
+                connection
+                    .execute(
+                        &format!(
+                            "UPDATE {table} SET {column} = ?2 || substr({column}, length(?1) + 1) \
+                             WHERE typeof({column}) = 'text' AND substr({column}, 1, length(?1)) = ?1",
+                            table = quoted(table),
+                        ),
+                        [&from, &to],
+                    )
+                    .map_err(fail)?;
+            }
         }
     }
     connection.execute_batch("COMMIT").map_err(fail)?;

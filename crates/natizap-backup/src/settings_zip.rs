@@ -431,20 +431,49 @@ fn read_state(prefix: &str, dir: &Path) -> AccountState {
         match with_notes {
             Ok(rows) => account.topic_messages = rows,
             Err(_) => {
-                if let Ok(mut statement) = db.prepare(
-                    "SELECT topic_id, chat, message_id, saved_at FROM topic_messages",
-                ) && let Ok(rows) = statement.query_map([], |row| {
-                    Ok(TopicMessageState {
-                        topic_id: row.get(0)?,
-                        chat: row.get(1)?,
-                        message_id: row.get(2)?,
-                        saved_at: row.get(3)?,
-                        note: None,
-                        remind_at: None,
-                        album_group: None,
-                    })
-                }) {
-                    account.topic_messages = rows.filter_map(Result::ok).collect();
+                // fix597: a store with item notes but before
+                // reminders/albums (fix484/fix508) failed the
+                // full query and the plain fallback dropped the
+                // notes. Try note-only before plain.
+                let note_only = db
+                    .prepare(
+                        "SELECT topic_id, chat, message_id, saved_at, note FROM topic_messages",
+                    )
+                    .and_then(|mut statement| {
+                        statement
+                            .query_map([], |row| {
+                                Ok(TopicMessageState {
+                                    topic_id: row.get(0)?,
+                                    chat: row.get(1)?,
+                                    message_id: row.get(2)?,
+                                    saved_at: row.get(3)?,
+                                    note: row.get(4)?,
+                                    remind_at: None,
+                                    album_group: None,
+                                })
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    });
+                match note_only {
+                    Ok(rows) => account.topic_messages = rows,
+                    Err(_) => {
+                        if let Ok(mut statement) = db.prepare(
+                            "SELECT topic_id, chat, message_id, saved_at FROM topic_messages",
+                        ) && let Ok(rows) = statement.query_map([], |row| {
+                            Ok(TopicMessageState {
+                                topic_id: row.get(0)?,
+                                chat: row.get(1)?,
+                                message_id: row.get(2)?,
+                                saved_at: row.get(3)?,
+                                note: None,
+                                remind_at: None,
+                                album_group: None,
+                            })
+                        }) {
+                            account.topic_messages =
+                                rows.filter_map(Result::ok).collect();
+                        }
+                    }
                 }
             }
         }
@@ -611,7 +640,13 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
             continue;
         }
         let dir = data_dir.join(&account.dir);
-        if let Ok(db) = rusqlite::Connection::open(dir.join("chats.db")) {
+        // fix597: open only stores that are there — Connection::open
+        // creates an empty database (and apply_key a key file for
+        // messages.db), so a settings restore into a fresh folder
+        // planted empty stores a light backup never carried.
+        if dir.join("chats.db").exists()
+            && let Ok(db) = rusqlite::Connection::open(dir.join("chats.db"))
+        {
             for chat in &account.chats {
                 let _ = db.execute(
                     "UPDATE chats SET snoozed_until = ?1, auto_download = ?2, \
@@ -626,7 +661,8 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                 );
             }
         }
-        if let Ok(db) = rusqlite::Connection::open(dir.join("messages.db"))
+        if dir.join("messages.db").exists()
+            && let Ok(db) = rusqlite::Connection::open(dir.join("messages.db"))
             && crate::archive::apply_key(&db, &dir.join("messages.db")).is_ok()
         {
             for scheduled in &account.scheduled {
@@ -777,7 +813,9 @@ pub(crate) fn apply_state(data_dir: &Path) -> Result<bool, BackupError> {
                 );
             }
         }
-        if let Ok(db) = rusqlite::Connection::open(dir.join("channels.db")) {
+        if dir.join("channels.db").exists()
+            && let Ok(db) = rusqlite::Connection::open(dir.join("channels.db"))
+        {
             for (id, rule) in &account.channels {
                 let _ = db.execute(
                     "UPDATE channels SET auto_download = ?1 WHERE id = ?2",

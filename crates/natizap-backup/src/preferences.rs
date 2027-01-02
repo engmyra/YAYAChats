@@ -261,23 +261,25 @@ impl Kind {
     /// The time part of a backup's name, for ordering newest
     /// first across the rename: names alone sort every
     /// `yayachats-…` after every `natizap-…`, whatever their age.
-    pub(crate) fn taken(name: &str) -> &str {
+    pub(crate) fn taken(name: &str) -> String {
         // fix589 names first: `DB-` alone would otherwise sort
         // after `DB+media-` whatever the dates, and pruning
-        // could delete the newer backup.
-        for prefix in ["yayachats-DB+media-", "yayachats-DB-"] {
-            if let Some(rest) = name.strip_prefix(prefix) {
-                return rest;
-            }
-        }
-        for kind in Self::ALL {
-            for prefix in [kind.prefix(), kind.old_prefix()] {
-                if let Some(rest) = name.strip_prefix(prefix) {
-                    return rest;
-                }
-            }
-        }
-        name.strip_prefix("natizap-").unwrap_or(name)
+        // could delete the newer backup. fix597: digits only,
+        // so `2027-01-01-23-59-59` (new) and `2027-01-01-235959`
+        // (old) compare by the moment, not by where the dashes
+        // fall — a dash sorts before a digit.
+        let rest = ["yayachats-DB+media-", "yayachats-DB-"]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix))
+            .or_else(|| {
+                Self::ALL.iter().find_map(|kind| {
+                    [kind.prefix(), kind.old_prefix()]
+                        .iter()
+                        .find_map(|prefix| name.strip_prefix(prefix))
+                })
+            })
+            .unwrap_or_else(|| name.strip_prefix("natizap-").unwrap_or(name));
+        rest.chars().filter(char::is_ascii_digit).collect()
     }
 
     pub(crate) fn other(self) -> Self {

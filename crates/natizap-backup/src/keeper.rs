@@ -1047,7 +1047,7 @@ fn prune(folder: &Path, kind: Kind, kept: usize) {
     // By the time taken, across the rename, oldest first.
     backups.sort_by(|a, b| {
         let taken = |path: &PathBuf| {
-            Kind::taken(&path.file_name().unwrap_or_default().to_string_lossy()).to_owned()
+            Kind::taken(&path.file_name().unwrap_or_default().to_string_lossy())
         };
         taken(a).cmp(&taken(b))
     });

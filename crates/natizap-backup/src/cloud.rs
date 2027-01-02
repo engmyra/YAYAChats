@@ -906,7 +906,7 @@ pub(crate) fn list(data_dir: &Path, provider: Provider) -> Result<Vec<CloudBacku
     // an old backup still lists and restores.
     backups.retain(|backup| Kind::is_backup_name(&backup.name));
     // Newest first by the time taken, across the rename.
-    backups.sort_by(|a, b| Kind::taken(&b.name).cmp(Kind::taken(&a.name)));
+    backups.sort_by(|a, b| Kind::taken(&b.name).cmp(&Kind::taken(&a.name)));
     Ok(backups)
 }
 
