@@ -55,7 +55,7 @@ pub const PT_BR: Catalog = &[
     ("Community group", "Grupo da comunidade"),
     ("Group", "Grupo"),
     ("{kind} · {count} members", "{kind} · {count} membros"),
-    ("About", "Recado"),
+    ("About", "Sobre"),
     // Group members.
     ("{count} members", "{count} membros"),
     ("{count} of {total} members", "{count} de {total} membros"),
@@ -106,7 +106,7 @@ pub const PT_BR: Catalog = &[
     ("Bubble new messages", "Bolha para mensagens novas"),
     ("Open as bubble", "Abrir como bolha"),
     ("Disappearing messages", "Mensagens temporárias"),
-    ("Off", "Desativadas"),
+    ("Off", "Desligado"),
     ("COMING UP", "EM BREVE"),
     // Your own profile.
     ("Name", "Nome"),
@@ -168,7 +168,6 @@ pub const PT_BR: Catalog = &[
     ("Get link", "Obter link"),
     ("Loading link…", "Carregando link…"),
     ("Manage permissions", "Gerenciar permissões"),
-    ("Done", "Concluído"),
     (
         "Only admins have access to this link here.",
         "Somente admins têm acesso a este link aqui.",

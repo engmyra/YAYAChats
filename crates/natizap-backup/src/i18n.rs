@@ -170,7 +170,6 @@ pub const PT_BR: Catalog = &[
     ),
     ("Import", "Importar"),
     ("Encryption", "Criptografia"),
-    ("Backup key", "Chave de backup"),
     ("Password", "Senha"),
     ("This computer", "Este computador"),
     ("Google Drive", "Google Drive"),

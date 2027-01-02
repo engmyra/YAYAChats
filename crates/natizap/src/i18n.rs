@@ -195,6 +195,9 @@ const PT_BR: Catalog = &[
     ("Pane right", "Painel à direita"),
     ("Pane above", "Painel acima"),
     ("Pane below", "Painel abaixo"),
+    // fix594: shortcut names the catalog lacked.
+    ("Zoom reset", "Redefinir zoom"),
+    ("Account 1 to 9", "Conta 1 a 9"),
 ];
 
 /// Speaks the language `themes` keeps, and follows the user's choice.

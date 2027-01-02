@@ -18,7 +18,7 @@ pub const PT_BR: Catalog = &[
     ("Calling…", "Chamando…"),
     ("Ringing…", "Chamando…"),
     ("Connecting…", "Conectando…"),
-    ("Mute", "Desativar microfone"),
+    ("Mute", "Silenciar"),
     ("Unmute", "Ativar microfone"),
     (
         "Show the call over the chat",
@@ -225,7 +225,6 @@ pub const PT_BR: Catalog = &[
     ("No sound", "Sem som"),
     ("Record this call?", "Gravar esta chamada?"),
     ("Record", "Gravar"),
-    ("Cancel", "Cancelar"),
     (
         "Both sides are recorded on this computer (voice as WAV, video as MP4 \
          with sound), with a red dot and a clock on screen while it goes. \
@@ -312,7 +311,6 @@ pub const PT_BR: Catalog = &[
     ("Remove", "Remover"),
     ("Choose file…", "Escolher arquivo…"),
     ("Record message", "Gravar mensagem"),
-    ("Stop recording", "Parar de gravar"),
     (
         "Play this message to callers",
         "Tocar esta mensagem para quem ligar",

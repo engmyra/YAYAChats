@@ -38,7 +38,7 @@ pub const PT_BR: Catalog = &[
         "Asked when YAYAChats opens, and to see locked chats.",
         "Pedida quando o YAYAChats abre e para ver as conversas trancadas.",
     ),
-    ("Change password", "Mudar senha"),
+    ("Change password", "Trocar senha"),
     ("App lock", "Bloqueio do app"),
     (
         "Lock YAYAChats with a password",
