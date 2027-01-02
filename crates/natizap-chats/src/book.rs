@@ -3840,13 +3840,15 @@ mod tests {
         assert!(
             dirty.chats.contains(&id("a@lid")) && dirty.chats.contains(&id("a@s.whatsapp.net"))
         );
-        assert_eq!(dirty.aliases, [(id("a@s.whatsapp.net"), id("a@lid"))]);
+        // The phone address survives the merge; the LID is
+        // the alias pointing at it.
+        assert_eq!(dirty.aliases, [(id("a@lid"), id("a@s.whatsapp.net"))]);
 
         book.apply(ChatChange::Deleted(
             id("a@s.whatsapp.net"),
             CoveredAction::local(100),
         ));
-        assert!(book.take_dirty().chats.contains(&id("a@lid")));
+        assert!(book.take_dirty().chats.contains(&id("a@s.whatsapp.net")));
         assert_eq!(book.listed(0).len(), 0);
     }
 
@@ -3991,7 +3993,18 @@ mod tests {
                 username: None,
             })
         );
-        assert_eq!(names.len(), 1);
+        // A business name alone is a name too: it stands in
+        // the map beside saved/chosen (naming order uses it).
+        assert_eq!(
+            names.get(&ChatId::new("2@lid")),
+            Some(&PersonName {
+                saved: None,
+                chosen: None,
+                business: Some("Loja".into()),
+                username: None,
+            })
+        );
+        assert_eq!(names.len(), 2);
     }
     #[test]
     fn a_deleted_chats_setting_replays_make_no_stub() {
@@ -4108,7 +4121,9 @@ mod tests {
         call.sent_at = 101;
         call.id = Some("C2".into());
         book.apply(ChatChange::Call(chat.clone(), call));
-        assert_eq!(book.get(&chat).map(|c| c.unread), Some(1));
+        // Resurrected, but a call never counts unread
+        // (fix522/fix536), answered elsewhere or not.
+        assert_eq!(book.get(&chat).map(|c| c.unread), Some(0));
         assert_eq!(book.deleted_at(&chat), None);
 
         // A history snapshot: the deleted chat's own history

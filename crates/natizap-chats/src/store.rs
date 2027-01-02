@@ -214,6 +214,19 @@ impl ChatStore {
         if !has_read_here_until {
             connection.execute_batch("ALTER TABLE chats ADD COLUMN read_here_until INTEGER;")?;
         }
+        // Same skew guard for the deleted-preview flag
+        // (fix535): a cache whose version ran ahead without
+        // the column would fail every load the same way.
+        let has_preview_deleted: bool = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('chats') WHERE name = 'preview_deleted')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_preview_deleted {
+            connection.execute_batch(
+                "ALTER TABLE chats ADD COLUMN preview_deleted INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { connection })
     }
@@ -834,7 +847,7 @@ mod tests {
         store.save(&book, &dirty)?;
         store
             .connection
-            .execute_batch("INSERT INTO people VALUES ('1@lid', 'Ana', NULL, NULL, 0, 0);")?;
+            .execute_batch("INSERT INTO people VALUES ('1@lid', 'Ana', NULL, NULL, 0, 0, NULL);")?;
         if let Some(owner) = owner {
             store.set_owner_jid(owner)?;
         }

@@ -644,7 +644,9 @@ mod tests {
                 .collect()
         };
         assert_eq!(titles(&HashSet::new()), ["Ana Lid", "Ana Souza", "Mariana"]);
-        assert_eq!(titles(&HashSet::from([&ana])), ["Mariana"]);
+        // Ana's phone chat is known, so she goes; the LID-only
+        // Ana Lid is a different saved contact and stays.
+        assert_eq!(titles(&HashSet::from([&ana])), ["Ana Lid", "Mariana"]);
     }
 
     #[test]

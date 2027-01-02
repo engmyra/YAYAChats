@@ -335,8 +335,16 @@ impl CrmBook {
                     record.snooze_until = None;
                 }
             } else if record.entry.no_reply_days.is_some()
-                && at > record.entry.last_outgoing_at.unwrap_or_default()
-                && at >= record.armed_at.unwrap_or_default()
+                && match record.entry.last_outgoing_at {
+                    // A reply to my message cancels whenever it
+                    // lands, even delivered late after the timer
+                    // was armed: it answers that message.
+                    Some(outgoing) => at > outgoing,
+                    // No message of mine known: only a reply
+                    // after arming counts, an older one delivered
+                    // late is not an answer to anything.
+                    None => at >= record.armed_at.unwrap_or_default(),
+                }
             {
                 // They replied: the no-reply timer is done. A picked
                 // follow-up date, if any, still stands.
